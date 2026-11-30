@@ -408,7 +408,8 @@ impl Device {
     }
 
     /// Grants an already authenticated device administrator access to
-    /// spaces, at `rank`, at most this device's own in each.
+    /// spaces, at `rank`, at most this device's own in each. Each new grant
+    /// records `via` = `none`, whatever the known space's grant records.
     #[wasm_bindgen(js_name = admitSpacesViaPeer)]
     pub fn admit_spaces_via_peer(
         &self,

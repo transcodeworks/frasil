@@ -73,6 +73,8 @@
 //! to many spaces with `Device::admit_spaces_via_peer`; the recipient uses
 //! `Device::receive_spaces_via_peer`. Each space has its own authority check
 //! and progress report, and failed delivery can be retried after reconnecting.
+//! Each new grant records `via` = `none`; the device's original `via`, such
+//! as `code`, stays on its grant in the known space.
 //! `Space::admit_member` admits a direct device member of another space this
 //! device holds, with no code and no peer: the welcome goes over the member
 //! connection the two devices hold for that space.
