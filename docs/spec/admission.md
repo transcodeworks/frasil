@@ -44,7 +44,15 @@ rests on. It is shown and never checked.
 | `code` | a compared admission code (section 3.2), or a setup code (section 3.8) | the approver |
 | `link` | an invite link ([ext-invite-links.md](ext-invite-links.md)) | the invite key, in its successor |
 | `lookup` | an account's answer, with no code (section 3.9) | an administering device |
-| `none` | no admission step: a founder, an administrator's own new device, an access request answered from a roster both read (section 3.14), a direct device member of another space (section 3.16) | an administering device |
+| `none` | no admission step: a founder, an administrator's own new device, an access request answered from a roster both read (section 3.14), a direct device member of another space (section 3.16), whether its welcome goes over a member connection or through a peer | an administering device |
+
+A grant's `via` records the step taken in that space. A grant that rests
+on another space's roster, by a device ID read from it, is `none`
+whatever `via` the other space's grant carries: that `via` records how the
+other space admitted the device, and stays there. A change of an existing
+member's level, such as a raise to `administer`, admits no one: it carries
+no `via`, and the member keeps the one it was granted with
+([roster.md](roster.md), 2.3 Changes).
 
 A client offers a person "with history", and a guest and a device member
 "from now on", and lets the administrator change it. An admission from now

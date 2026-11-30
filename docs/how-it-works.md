@@ -175,7 +175,11 @@ let received = recipient.receive_spaces_via_peer(
 ```
 
 This grants new members `Administer` with history; existing members are
-promoted and retain their original history boundary. The sender reads the device's keys
+promoted and retain their original history boundary. Each new grant
+records `via` = `none`, since no code was compared for that space: a
+device admitted to `known_space` by a compared code shows `code` there
+and `none` in every space the batch grants it. A promoted member keeps
+the `via` it was granted with in that space. The sender reads the device's keys
 once, and checks its own authority separately in each target space. Each
 roster grant is atomic. A report's `granted` says whether it committed;
 `result` says whether the peer took the grant and sealed welcome. A failure

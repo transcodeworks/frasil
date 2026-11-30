@@ -383,7 +383,9 @@ notice for a space establishes its observed count, including zero.
 
 For an already authenticated device, `Device::admit_spaces_via_peer` grants
 administrator access with history to many spaces using the device's direct
-grant in one known space. `Device::receive_spaces_via_peer` collects and
+grant in one known space. Each new grant records `via` = `none`; the
+device's original `via`, such as `code`, stays on its grant in the known
+space. `Device::receive_spaces_via_peer` collects and
 verifies the welcomes. Their npm counterparts are `admitSpacesViaPeer` and
 `receiveSpacesViaPeer`. Both accept a progress callback and return one
 report per space: `{ space, granted, error? }` in npm. An error may follow a
