@@ -182,6 +182,13 @@ impl PeerHandle {
         let _ = self.commands.send(Command::Attach(space));
     }
 
+    /// The connection carries a space the device forgot no more: nothing
+    /// the peer sends of it is taken, and attaching it again, once the
+    /// device follows it again, presents it afresh.
+    pub fn forget(&self, space: EventId) {
+        let _ = self.commands.send(Command::Forget(space));
+    }
+
     /// Offers the space's events not yet durable at this peer again: after
     /// an administration connection stored the twins they cite.
     pub fn reoffer(&self, space: EventId) {
@@ -412,6 +419,7 @@ impl PeerHandle {
 
 enum Command {
     Attach(EventId),
+    Forget(EventId),
     Reoffer(EventId),
     Resume(EventId),
     Seek(EventId),
@@ -2237,8 +2245,34 @@ impl Driver {
                 },
             };
             if let Err(error) = step {
+                // A space the device forgot meanwhile, as the application
+                // did, or as one whose welcome failed its checks: the
+                // connection carries it no more, and goes on.
+                if matches!(error, Error::UnknownSpace) {
+                    self.unfollowed().await;
+                    continue;
+                }
                 return self.failed(error, incoming).await;
             }
+        }
+    }
+
+    /// The spaces this connection carries that the device no longer
+    /// follows, and keeps no residue of, are carried no more: nothing the
+    /// peer sends of them is taken, and a present of one, once the device
+    /// follows it again, attaches it afresh.
+    async fn unfollowed(&mut self) {
+        let mut gone = Vec::new();
+        for space in self.spaces.keys() {
+            if self.device.read(space, |_| ()).await.is_err()
+                && !self.device.residue_only(space).await
+            {
+                gone.push(*space);
+            }
+        }
+        for space in gone {
+            self.spaces.remove(&space);
+            self.status().granted.remove(&space);
         }
     }
 
@@ -2261,6 +2295,11 @@ impl Driver {
         }
         match command {
             Command::Attach(space) => self.attach(space).await,
+            Command::Forget(space) => {
+                self.spaces.remove(&space);
+                self.status().granted.remove(&space);
+                Ok(())
+            }
             Command::Reoffer(space) => self.reoffer(space).await,
             Command::Resume(space) => self.resume(space).await,
             Command::Seek(space) => {
@@ -2937,6 +2976,10 @@ impl Driver {
             Incoming::Sync(space, _)
                 if self.paused(&space) || self.device.residue_only(&space).await =>
             {
+                Ok(())
+            }
+            Incoming::Sync(space, _) if self.device.read(&space, |_| ()).await.is_err() => {
+                self.unfollowed().await;
                 Ok(())
             }
             Incoming::Sync(space, bytes) => self.on_sync(space, &bytes).await,

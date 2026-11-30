@@ -157,6 +157,9 @@ pub(crate) struct State {
     pub(crate) welcomed_requests: BTreeSet<(DeviceId, [u8; 16])>,
     /// Erasures completed or given up in this run do not accept delayed welcomes.
     pub(crate) ignored_erasure_welcomes: BTreeSet<EventId>,
+    /// The spaces this device forgot by its own choice while their rosters
+    /// granted it (admission.md, 3.10 Welcomes, "The forgotten list").
+    pub(crate) forgotten: crate::forgotten::Forgotten,
     /// Loro documents lent to the application, by space and stream: the
     /// incarnation each is written under, with its opening.
     #[cfg(feature = "adapter-loro")]
@@ -278,6 +281,25 @@ impl State {
 /// For each space, what each always-on peer reached holds, by its key.
 type PeerHoldings = BTreeMap<EventId, BTreeMap<[u8; 32], BTreeSet<EventId>>>;
 
+/// Counts of the welcomes a device receives with no exchange that named
+/// their approver, for tests.
+#[derive(Debug, Default)]
+#[cfg_attr(
+    not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+    allow(dead_code)
+)]
+pub(crate) struct WelcomeCounts {
+    /// Welcomes that opened, over a member connection from their approver.
+    pub(crate) received: std::sync::atomic::AtomicU64,
+    /// Welcomes whose space the device followed to check them, by either
+    /// route.
+    pub(crate) followed: std::sync::atomic::AtomicU64,
+    /// Welcomes being checked over member connections now.
+    pub(crate) checking: std::sync::atomic::AtomicUsize,
+    /// The most that were at once.
+    pub(crate) peak: std::sync::atomic::AtomicUsize,
+}
+
 struct Shared {
     platform: Platform,
     keys: Keys,
@@ -304,6 +326,11 @@ struct Shared {
     /// as a client that does not would: for tests of what replicas and
     /// peers judge.
     unchecked_ranks: std::sync::atomic::AtomicBool,
+    /// How many welcomes this device received with no exchange that named
+    /// their approver, followed to check, and checked at once over member
+    /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome").
+    pub(crate) welcome_counts: WelcomeCounts,
     /// For each space, the always-on peers this device reaches, by their
     /// stable key, with the events each is known to hold: those it sent,
     /// listed as heads or acknowledged. A checkpoint is voted for only once
@@ -472,6 +499,7 @@ impl Engine {
         let device = Self::assemble(platform, &keys, public, vault, kept, registry).await?;
         device.lock().await.person = person;
         device.load().await?;
+        device.load_forgotten().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         device.load_welcomes().await?;
         device.find_personal_space().await;
@@ -521,6 +549,7 @@ impl Engine {
                 uses: Arc::default(),
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
+                welcome_counts: WelcomeCounts::default(),
                 peer_holdings: std::sync::Mutex::default(),
                 erased_at_peer: std::sync::Mutex::default(),
                 checkpoint_policy: std::sync::Mutex::default(),
@@ -549,6 +578,7 @@ impl Engine {
                     erasing: BTreeMap::new(),
                     welcomed_requests: BTreeSet::new(),
                     ignored_erasure_welcomes: BTreeSet::new(),
+                    forgotten: crate::forgotten::Forgotten::default(),
                     #[cfg(feature = "adapter-loro")]
                     lent: BTreeMap::new(),
                     #[cfg(feature = "adapter-loro")]
@@ -1117,6 +1147,16 @@ impl Engine {
         not(any(feature = "server", feature = "iroh", feature = "server-socket")),
         allow(dead_code)
     )]
+    /// The counts of the welcomes this device received with no exchange
+    /// that named their approver.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn welcome_counts(&self) -> &WelcomeCounts {
+        &self.shared.welcome_counts
+    }
+
     pub(crate) fn links(&self) -> std::sync::MutexGuard<'_, crate::links::Links> {
         self.shared
             .links

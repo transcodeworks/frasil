@@ -1374,6 +1374,19 @@ impl Device {
         }
     }
 
+    /// A space the device forgot is presented no more on its peer
+    /// connections, so that one it follows again is attached afresh.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(unused_variables)
+    )]
+    pub(crate) fn unpresent(&self, space: &frasil_events::EventId) {
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+        for peer in self.peers() {
+            peer.unpresent(space);
+        }
+    }
+
     /// The device's iroh endpoint, bound on first use.
     #[cfg(feature = "iroh")]
     pub(crate) async fn node(&self) -> Result<crate::node::Node> {

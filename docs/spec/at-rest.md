@@ -141,6 +141,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x05` | `deposit_keys` | device | the peer's ID (32) | `{1: seen, 2: latest, 3: 1, 4: paused}`, keys 1 and 2 present: what the device keeps of a peer's deposit keys ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.2): the issuing keys it has seen there, each `[key ID (32), first sight]`, the first sight a timeline's `T`, oldest first, the newest 1 to 64; its latest key list, 1 or 2 entries `[key ID (32), public key (32), role]` with exactly one of role 1 and no key ID twice, as `TokenKeys` key 2 carries it; `1` once the peer is `KeyInconsistent`; the reading at which the peer answered a draw `allowance_exhausted` (3.11) |
 | `0x06` | `token` | device | the peer's ID (32) `\|\|` the token's nonce (32) | the token, 129 bytes, version 1, whose nonce is the item's: an unspent deposit token of that peer ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.5) |
 | `0x07` | `deposit` | device | a deposit ID: 16 random bytes | `{1: peer, 2: address, 3: item, 4: first, 5: attempts, 6: next, 7: token}`, keys 1 to 6 present: a deposit in a device mailbox that the peer has not accepted yet ([transport.md](transport.md), "A sender keeps what was refused"): the origin of the peer, a text of 1 to 512 bytes; the mailbox's address (32); the item, 1 to 262,144 bytes; the reading of the first attempt; the attempts refused or unanswered so far; the timeline's `T` before which the device does not try again; and, once the device sent it with one, the token, 129 bytes, that pays for it ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.6) |
+| `0x08` | `forgotten` | device | space ID (32) | `{1: grants, 2: since, 3: welcomed}`, keys 1 and 2 present: a space this device forgot by its own choice while its roster granted it, on its forgotten list ([admission.md](admission.md), "Welcomes", "The forgotten list"): the grants by which the roster reached the device then, the most senior grant in force of its device and of its person, 1 or 2 event IDs (32), strictly ascending; the timeline's `T` at which it forgot the space; the events named by welcomes found to rest on those grants, 1 to 16 event IDs (32), oldest first, none twice and none among key 1, absent when there are none |
 | `0x10` | `event` | log | event ID (32) | section 2.5 |
 | `0x11` | `object` | log | object ID (32) `\|\| u32be(part)` | part 0: the object's header; part `i` ≥ 1: chunk `i − 1`, as received, at most 1,048,576 bytes ([units.md](units.md)) |
 | `0x12` | `key` | log | `u8(key kind) \|\| name` | section 2.5 |
@@ -212,6 +213,18 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   deletes those past either bound, the oldest by key 3 first. A client
   that does not know the table leaves its records where they are, and they
   go with their log when it is forgotten.
+- A `forgotten` record names the space by its ID, under the store
+  secret, as a `log` record does. The device puts it in a commit before
+  the one that deletes the space's `log` record (section 3.4), and when
+  it opens it deletes a `forgotten` record of a space whose `log` record
+  it holds, as one a restart between the two commits leaves. It keeps at
+  most 4,096: one put past the bound deletes the oldest by key 2, then by
+  item, in the same commit. A welcome that rests on the grants of key 1
+  puts its event at the end of key 3, the oldest out past 16. The device
+  deletes the record when it keeps the space again, follows it by a route
+  of its own, or the application takes the space off the list. A space
+  kept in memory only (section 3.7) has no `forgotten` record: its entry
+  is kept in memory.
 
 ### 2.5 The head, events and keys
 
@@ -520,7 +533,9 @@ record as missing.
   person removes it from this device, the device deletes the log's `log`
   record in one commit, then the log's other records by their scope prefix.
   From then on no record of the log that the medium still holds can be
-  opened, even with the unlock key. A store that can SHOULD then leave no
+  opened, even with the unlock key. A device that forgets a space by its
+  own choice while the roster still grants it first puts a `forgotten`
+  record of it ([admission.md](admission.md), "The forgotten list"). A store that can SHOULD then leave no
   copy of the deleted records in its file: overwrite them in place rather
   than free their pages, and empty any journal or write-ahead log that
   still holds them. A store that cannot, such as a browser's, leaves them
@@ -1136,9 +1151,11 @@ finds it held or not held; neither fails.
   of origin 1,
   with and without a height, and of origin 2; a `retention` record of each
   state, one of state 2 whose last read is no multiple of 3,600, and one
-  of state 3 with key 3; and a `welcome` record deposited nowhere and one
-  deposited at two peers, at one of them four times.
-  `record_refusals`: forty
+  of state 3 with key 3; a `welcome` record deposited nowhere and one
+  deposited at two peers, at one of them four times; and a `forgotten`
+  record naming the grants of a device and of its person, and one that
+  remembers the events of two welcomes.
+  `record_refusals`: fifty-one
   records refused by section 3.2, each with the log key it is opened
   under, among them a moved record, another log's key or scope, an item
   that is not the address's, a claim naming another space, `dropped`
@@ -1152,7 +1169,11 @@ finds it held or not held; neither fails.
   with no state, and with an item that is not 32 bytes, and `welcome`
   records with no key 3, an empty welcome, an empty key 4, peers out of
   order or named twice, a peer with no `T`, a peer with no count, counts
-  of 0 and of 5, and a peer named by bytes rather than text.
+  of 0 and of 5, and a peer named by bytes rather than text, and
+  `forgotten` records with no grant, three grants, grants out of order, a
+  grant that is not 32 bytes, no key 2, an empty key 3, seventeen events
+  remembered, one event remembered twice, a grant remembered, an unknown
+  key, and an item that is not a space ID.
 - `mark`: a mark, and four refusals, each with the mark and the device ID
   it is opened with.
 - `continuity`: section 3.5's nine outcomes, from agreeing head and mark to

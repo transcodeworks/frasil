@@ -489,6 +489,51 @@
       "note": "transport.md, \"A sender keeps what was refused\""
     },
     {
+      "name": "a space forgotten while its roster granted the device and its person",
+      "table": 8,
+      "table_name": "forgotten",
+      "log": null,
+      "item": "eb843614e8870b68da0b29b8bb17200d5ae49a3964d2da22bda666a221d0f232",
+      "value": "a2018258208805eb2c7ba6522e5113e21f177f56909e01bd195e9b8aa4eb95ae8362206dca5820c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd021a0002a300",
+      "opened": {
+        "1": [
+          "8805eb2c7ba6522e5113e21f177f56909e01bd195e9b8aa4eb95ae8362206dca",
+          "c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd"
+        ],
+        "2": 172800
+      },
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "plaintext": "00000020eb843614e8870b68da0b29b8bb17200d5ae49a3964d2da22bda666a221d0f232a2018258208805eb2c7ba6522e5113e21f177f56909e01bd195e9b8aa4eb95ae8362206dca5820c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd021a0002a300",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "nonce": "6769c4590184558441c8d07bf8c98eaa7153a43453420bbf",
+      "record": "016769c4590184558441c8d07bf8c98eaa7153a43453420bbf4e0f36f5ebe2748d6ba0de90c75bd78e693e461a6020ceb94ef7a98878d27951c3c5ec0be3bc4b9184c817952f9eefbdd2e53ee7f90d65fe93d2f56325c62dece689b22f97264d4882ec67daae855bc34ed6681b82b10a1a0b099a7c3a1945d273862df6bdb65df3fab748c166926928f36d7cf57a7d85706b30316a7ba2537253",
+      "note": "admission.md, \"The forgotten list\": the item is the space ID; key 1 the most senior grant in force of the device and of its person, ascending"
+    },
+    {
+      "name": "a forgotten space whose welcomes rested twice on the grant it was forgotten under",
+      "table": 8,
+      "table_name": "forgotten",
+      "log": null,
+      "item": "7a1f740233a303aec6275147a22ba3e83145a7c403bfbd9463b5802bf61a7fd4",
+      "value": "a301815820c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd021a0002a300038258208774579aa48bb24c275496f09c80662138b180c00822845db610d2aefb7026305820e8782fb7fc5ef69437e1ef1ece542551ad589a274f10db72bfb6707b5f966f00",
+      "opened": {
+        "1": [
+          "c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd"
+        ],
+        "2": 172800,
+        "3": [
+          "8774579aa48bb24c275496f09c80662138b180c00822845db610d2aefb702630",
+          "e8782fb7fc5ef69437e1ef1ece542551ad589a274f10db72bfb6707b5f966f00"
+        ]
+      },
+      "address": "000000000000000000000000000000000837a5719fdc209841d037bbf6d8f8d32b",
+      "plaintext": "000000207a1f740233a303aec6275147a22ba3e83145a7c403bfbd9463b5802bf61a7fd4a301815820c9d651fda81d124358b20da37ce26f46f654103821c525cc521d65495f912fbd021a0002a300038258208774579aa48bb24c275496f09c80662138b180c00822845db610d2aefb7026305820e8782fb7fc5ef69437e1ef1ece542551ad589a274f10db72bfb6707b5f966f00",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000837a5719fdc209841d037bbf6d8f8d32b",
+      "nonce": "db3dd2d14428895f3899dd467e0f75cc4df4e97b0ddb216d",
+      "record": "01db3dd2d14428895f3899dd467e0f75cc4df4e97b0ddb216dbe1624fc63b9a23f0ec11ad5949f1759b0073ed631f6a225052be85dc3f0ef1f0ec34d70e9f77c3017dc3fcff15816dfbab060e49d6ce3aa9ede22fffa40a177477121b78cdb0a1db2dcb8c3aefcea49b7a62f669d44ab9d9e84c929310c7f6218530f70526fd5124b4f0cd6f32886c0ab5862c05a035131cfca04fbd7ce7a4d26cf67fd93dbcacb95ca781d690a4f16f41ab2f87d3834905f3b1f6094625c272c9320c9fc",
+      "note": "key 3: the events those welcomes named, oldest first, each a later delivery under the same grant, so that the same welcome costs no fetch again"
+    },
+    {
       "name": "the browser's unit: valid, signature verified",
       "table": 16,
       "table_name": "event",
@@ -1642,6 +1687,105 @@
       "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
       "error": "Malformed",
       "reason": "an origin is text"
+    },
+    {
+      "name": "a forgotten record with no grant",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "01d3c677619a9868e91690cd5af51806e2660c33c322b715ba8ade19923736dc94f45bd361b3a3607bbd13b69abaefbd7a40023fa7b917137472930453139df7342eed0b641f9a35c6e36df046d2509b5d83ae55372b",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 names 1 or 2 grants"
+    },
+    {
+      "name": "a forgotten record with three grants",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "010c28062785014d419dfb757156d5fa16cf079430e2dac1c952b1b62249bb649cb67720bf5fd83196d14dabdb53fd6ea32ed27726f411f30ef9c34da11608300944786b276e06e55ef04743727d0513dd27a8b2a6096faa864ac31957ba89dc7dd0a889f0d0bd2c55b0fa5bd736e8c9e34c94ae33f0cd68a3537a4559fccc06ae9e0cee0389832421bf56a63aaff9f2d32bd558ed664b9bb27f618c2636eb1d7384b7477757e842441d173f882e780e0bd1690726080dba128831c1",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 names 1 or 2 grants"
+    },
+    {
+      "name": "a forgotten record whose grants are out of order",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "01b16655faf546c4c1642cee947c8ef03d5d62220002a05a743b85bad606046a14ed131e2704d919027d360a1e28ab320b4b1b3edb7e90b1fb7c2859de6c36204f7360d1ad7c61e0f1e6ae3e18554468b539e7e722a7e6e3a60afee7943b7eda51a4f89da2af9d1991b41db13b5e8adf1303a7b9eb1cf73197cd4bef94dda75a539762d62cc555b53f2fc46c57308c95cdcf7dda886003cfcf47",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 is strictly ascending"
+    },
+    {
+      "name": "a forgotten record whose grant is not an event ID",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "017f554526e24f0c8e890f1e04b1ca5717117401d2320be885fd928055c8842f6eda23d46b8c60fdadf2ca7d0e2d525f634b450b9a3555414ece2009177921062b0f3da2936d8ccc5cc7d1d5ed8d04000cf2b05c07aa8ec68e2ffed451e3860437ae8ef656ab421bcc9a30d8f35f931836ebbba482a0fd",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a grant is an event ID, 32 bytes"
+    },
+    {
+      "name": "a forgotten record with no time it was forgotten",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "0189846036e2e499774a897ee95bc82165e0e199c64ca52cdeb2f7c16fbb3ba6a56032bc58ff8435c7bb75593fd7cb58afcc55362d279a927e1db3d01e148f4fea3cc60b1b76eb2e103dbc05a71dc97966db6a18c2280c3dd0fd9f65d4eceb1c5bc7cfc1d7a9cf6fd39135efd2aa52a3169f",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1 and 2 are present"
+    },
+    {
+      "name": "a forgotten record with an empty key 3",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "0126ef103df13ea2f846baf796386954fc357729d108e3a80430789bf2cdc59da73624cad4879adbaa0688808b6e2aa1e1fe682562e83d2fae291b6751146eda269da2e572c01a31d98d198156bffde07d8423016694e651b59203799cd8b0007bf02c9bb8eabbc800fde88362a456bdc98ba4d27f38d86696b1",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 is absent when there are none"
+    },
+    {
+      "name": "a forgotten record that remembers 17 events",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "0131709f8a46922cab027baff063a4b3a918402c6ce68ec2ab594c79308367968f9e11761a6391e33e7d85213323a9d4de2a2c58c00c4239d873e308284b4d2ad5aabaf99dd698e5fe34f3a5ac5ced40657496769000025573ace4fe5d77d646f53245ec86b7356471d0c3c317067d841d17119e552b8f06761caaaced2dba61620d7f27e7d01903d7ac41e0bef440ddd6bc4c211235de01a9d4632c2173d42f6ca7083948dee129218e30841476e4c3371df837fa93e520ae19e06de3a78d7cf3878cfacf2baf9bdec250b693314a06b77c647cc89f3f3603a6f19eebaa6d1e2b82c2b532b52c59fa572f964e573f05b69f41ccf5f68004a5d0741e02b8eb7709f4a188ffd933368fe126865149ec7ac489dcca3642842b9107112f8b833f79cca7998c6267cfc1f3fc4258eb9111ca9d4afc4dda4625d489298f1fbe620e576bc83bb8481800d2cb9ad9be498b030426d49f614c2bd5cb350ccee881a074c2a3d67576a0b74d8a0b6a6442bc8f7e6fab93bb6cb13f9df4d0b4a4307b6cbd8933e616ea2780582ea2617a26e3420670d10307ed748d2b4a7ac69a8fb46d868c894ae8a93a4c3eb902bcb23c998a3dce5837ab7e94d2c14515c3e5643e190c940489050a56e7d24f83f82d45f8dcf876967189d23a0584323c8568e5cb508a107706a2881d0ec37ff1e4d1198b67700ecdddbfae6a3a25d61a249010492d9e7bad9599e4f6b75cad9aed19f33e5a6c934e1490c771890b8283e0f6fad6e5c28ef4a29491d2e7c8e6b20457b87a5775cd2f6eef4d5ffe1338ea3bc074a94309b93dea72616c8de92849fd599e0934d74f8ec9a70385dbd3bc6589802291e91576719f6366e76ecf9a8b82ab6d5fd45b660cb0d028a77757677580e5d13c56663dcb4120ac25b93b0ffa159f1bac5acf259c95df5ec0e3b5afb69cc8fb6c1c74a0afd1fe2535e082eaddc34ac49bb729fd290680c383bd44818ac765a2",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 names at most 16 events"
+    },
+    {
+      "name": "a forgotten record that remembers an event twice",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "01e4a3bbb160849b944691108290024bec6fd6051625233c3fb35bd643a610d40f46adec3f81ce45696b1db99c2ea942f712a6afd519acd19b5d61bb7a03e4013af01621a73d41ea22f9c298d985142a1daab4dda764579fc94cd7f57c88f077ecb2e5fd662ff2d26db4b63faac513d0592744d9a6636d8163802d5618cbfd77067c181320e706d7babed8d8958511642890e978fac5eb8b25c70ae2107689a9983b756a250eb446707167e3f2da3bcdba4c1f3dcc67b1bd2ccf6ca2ec9a",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 names no event twice"
+    },
+    {
+      "name": "a forgotten record that remembers one of its grants",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "012af16e3c4ccec2011c09d44846f98971dce9e5cce5379429b726551452a860efd54d1c6d2d102543c4d6f008435cc8850731d5b63d9b97345ddc98996c2a2d74cf8d9578bd97d7ead727cfaa0eb4c310ff688d3c0d8d7ea330d5b52485fac8bd929e8f565b005ff5e091baace7e93990f7ee47279d37d7e197e175fe3b8c705a5ff22571309350535bd4991448ac2de9c1534a9744ff2183de7607",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 names none of key 1"
+    },
+    {
+      "name": "a forgotten record with an unknown key",
+      "address": "000000000000000000000000000000000815940eebab10711672214c6ad752d70f",
+      "record": "017eb3b911db0eedc6182c899620d61cbcfc0469cc5820d436e8b7f4e2b5d9210758ec8958dabe4facde18d9fb52b5a64d34bbbea842fa1e70658319046409c448a5637adc7a81ceb64220a842e5544eeb72d3cd6e21613a75e725ba431f9fa41ee0cf6c6c5944bcf2f54f7e2db305128bbc1099364d7436ee4c",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1 to 3 only"
+    },
+    {
+      "name": "a forgotten record whose item is not a space ID",
+      "address": "0000000000000000000000000000000008c3a443c6c092b61635bad23112368b0a",
+      "record": "0178c74ba97b41cf3cba912623535026ec94ee7664e8bea986c378fa3c7da4d4b82a62a7d82dcb1916417b3b8930f02742dc0fc58517ffc49366bc65e6bbe5b49d74efb2a0863f89199ffd6f30e81e31ebaab72310c38de19b476afdcfac57a655a8163cfe1474b4949c7211e166588610e5594d63b141",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "the item is a space ID, 32 bytes"
     },
     {
       "name": "a retention record whose item is not an object ID",

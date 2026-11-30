@@ -5,13 +5,12 @@
 //! keeps a space only once the space's own roster admits it.
 
 use super::batch_admission::SpaceAdmission;
-use super::exchange::{POLL_EVERY, SPACE_DEADLINE, collect_own, peer_at};
+use super::exchange::{POLL_EVERY, collect_own, peer_at};
 use super::{Device, SpaceId};
+use crate::received::{Route, WELCOME_DEADLINE};
 use crate::{Error, Result};
 use frasil_admission::welcome::Welcome;
-use frasil_base::errors::Class;
 use frasil_events::EventId;
-use frasil_space::{MemberRef, Status};
 use frasil_transport::mailbox::{Kind, address};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -300,14 +299,24 @@ impl Device {
     /// own resolution, the welcome's event is valid, authored by the
     /// welcome's approver as an administrator, holds the welcome's wrap,
     /// and the roster grants this device directly or through its person
-    /// (admission.md, 3.10 Welcomes). It forgets a space that fails those
-    /// checks, or whose event does not arrive within 60 seconds.
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome"), the same checks
+    /// a welcome handed over a member connection gets. It forgets a space
+    /// that fails those checks, or whose event does not arrive within 60
+    /// seconds, unless the roster reaches the device all the same.
+    ///
+    /// A space this device [forgot](super::Space::forget) while its roster
+    /// granted it stays forgotten: a welcome that rests on the grants it
+    /// forgot the space under is reported `Forgotten` and the space
+    /// forgotten again, and only a new grant brings it back
+    /// ([`Device::forgotten_spaces`]).
     ///
     /// The device's upkeep runs this by itself for each connected peer
     /// whose mailbox holds a welcome. The mailbox is collected from its
     /// start each time, so a call after a restart or a dropped connection
     /// finds what an earlier one did not finish. Spaces this device
-    /// already follows are left out of the report.
+    /// already follows are left out of the report, and so are welcomes its
+    /// forgotten list already knows to rest on those grants, which cost no
+    /// fetch.
     ///
     /// [`Space::grant_person`]: super::Space::grant_person
     ///
@@ -345,22 +354,10 @@ impl Device {
         let mut pending = Vec::new();
         let mut reports = Vec::new();
         for (space, welcome) in latest {
-            // A space the device follows already is fetched, and judged,
-            // as any other.
-            if engine.read(&space, |_| ()).await.is_ok() && !engine.erasing().await.contains(&space)
-            {
+            let Some(restoring) = engine.may_take_welcome(&welcome, Route::Mailbox).await else {
                 continue;
-            }
-            let restoring = engine.erasing().await.contains(&space);
-            let ignored = engine
-                .lock()
-                .await
-                .ignored_erasure_welcomes
-                .contains(&space);
-            if ignored || (restoring && !engine.erasure_awaiting_welcome(&space).await) {
-                continue;
-            }
-            match engine.begin_welcomed(&welcome).await {
+            };
+            match engine.follow_to_check(&welcome).await {
                 Ok(space) => {
                     if restoring {
                         self.reconnect_for_welcome(url).await?;
@@ -385,29 +382,23 @@ impl Device {
             let mut still = Vec::new();
             for welcome in pending {
                 let space = EventId(welcome.space);
-                let result = match check_welcome(self, &welcome).await {
-                    Err(Error::Class("Pending" | "Sealed")) if waited < SPACE_DEADLINE => {
+                let result = match engine.check_welcome(&welcome).await {
+                    Err(Error::Class("Pending" | "Sealed")) if waited < WELCOME_DEADLINE => {
                         still.push(welcome);
                         continue;
                     }
                     Err(Error::Class("Pending" | "Sealed")) => Err(Error::Timeout),
                     result => result,
                 };
-                match &result {
-                    Ok(()) => {
-                        if engine.erasing().await.contains(&space) {
-                            engine.refetch_erased(&space).await?;
-                            self.settle_refetched(space).await;
-                        }
-                        let _ = engine.keep_peer_hints(&space, &welcome.peers).await;
-                    }
-                    Err(_)
-                        if !admitted(self, &space).await
-                            && !engine.erasing().await.contains(&space) =>
-                    {
-                        let _ = engine.forget_space(&space).await;
-                    }
-                    Err(_) => {}
+                let outcome = engine.welcome_outcome(&welcome, result).await;
+                let forgets = outcome.forgets();
+                let result = engine.settle_welcome(&welcome, outcome).await;
+                if forgets {
+                    self.unpresent(&space);
+                }
+                if result.is_ok() && engine.erasing().await.contains(&space) {
+                    engine.refetch_erased(&space).await?;
+                    self.settle_refetched(space).await;
                 }
                 let report = SpaceAdmission {
                     space: SpaceId::of(space),
@@ -426,77 +417,6 @@ impl Device {
         }
         Ok(reports)
     }
-}
-
-/// Whether this device holds `space` and its roster reaches the device.
-async fn admitted(device: &Device, space: &EventId) -> bool {
-    let me = device.engine().device_id();
-    device
-        .engine()
-        .read(space, |replica| {
-            replica.log().is_some() && replica.level_of(&me).is_some()
-        })
-        .await
-        .unwrap_or(false)
-}
-
-/// admission.md, 3.10 Welcomes, a welcome collected at a peer: the checks,
-/// in order, by this device's own resolution of the space. `Pending` until
-/// the event has arrived and resolved.
-async fn check_welcome(device: &Device, welcome: &Welcome) -> Result<()> {
-    let engine = device.engine();
-    let me = engine.device_id();
-    let person = engine.person().await;
-    engine
-        .read(&EventId(welcome.space), |replica| {
-            let event = replica
-                .event(welcome.event)
-                .ok_or(Error::Class("Pending"))?;
-            if event.kind() != frasil_events::kind::SPACE || event.is_genesis() {
-                return Err(Error::Class("Malformed"));
-            }
-            match replica.status(&welcome.event) {
-                Some(Status::Valid(_)) => {}
-                Some(Status::Void { class, .. }) => return Err(Error::Class(class.name())),
-                None => return Err(Error::Class("Pending")),
-            }
-            if *event.author() != welcome.approver
-                || !replica.authored_as_administrator(&welcome.event)
-            {
-                return Err(Error::Class("WrongApprover"));
-            }
-            // A valid event's signature verified in full.
-            let verified = replica
-                .verified_event(&welcome.event)
-                .ok_or(Error::Class("Pending"))?;
-            let visible =
-                frasil_keys::body::VisiblePart::read(verified.body(), event.author(), event.seq())
-                    .map_err(Error::class)?;
-            let holds = visible.deliveries.iter().any(|delivery| {
-                delivery
-                    .key_name
-                    .as_ref()
-                    .is_some_and(|name| name.encode() == welcome.key_name)
-                    && delivery
-                        .grant_name
-                        .as_ref()
-                        .map(|name| name.encode())
-                        .unwrap_or_default()
-                        == welcome.grant_name
-                    && delivery.wraps.contains(&welcome.wrap)
-            });
-            if !holds {
-                return Err(Error::Class("Malformed"));
-            }
-            let direct = replica.roster().state(&MemberRef::device(me)).is_some();
-            let through_person =
-                person.is_some_and(|p| replica.roster().state(&MemberRef::person(p)).is_some());
-            if !(direct || through_person) || replica.level_of(&me).is_none() {
-                return Err(Error::Class("WrongMember"));
-            }
-            Ok(())
-        })
-        .await?
 }
 
 #[cfg(all(test, feature = "iroh"))]

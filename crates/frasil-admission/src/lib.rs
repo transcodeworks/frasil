@@ -98,6 +98,10 @@ frasil_base::error_classes! {
         WrongMember = "wrong_member", Decision;
         /// A grant other than the offer the code authenticated.
         OfferMismatch = "offer_mismatch", Decision;
+        /// A welcome of a space the device forgot that rests on the
+        /// admission it forgot the space under (admission.md, 3.10
+        /// Welcomes, "The forgotten list").
+        Forgotten = "forgotten", Decision;
         /// A ctx 0x01 Result for another person.
         WrongPerson = "wrong_person", Decision;
         /// A ctx 0x01 Result whose `add` is not valid.

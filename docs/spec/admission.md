@@ -327,6 +327,7 @@ of sort decision:
 | `Mismatch` | the person says the codes differ |
 | `BadList`, `ListMismatch` | a person joiner's list that is not a valid list, or not the committed one |
 | `WrongApprover`, `WrongSpace`, `NotFollowing`, `WrongMember`, `OfferMismatch` | a grant or `add` other than the one the code authenticated |
+| `Forgotten` | a welcome of a space the device forgot, which rests on the admission it forgot the space under (section 3.10, "The forgotten list") |
 | `WrongPerson`, `NotInList` | a ctx `0x01` Response or Result for another person than the one expected, or a Result whose `add` is not valid |
 | `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `Cancelled`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
@@ -824,16 +825,14 @@ space up, past the bound or the age, or with the signer's store, is
 admitted again by an administrator, who removes it from the space and
 grants it once more.
 
-A device that forgets a space whose roster still grants it follows the
-space again from a welcome it receives later: one still waiting at the
-signer, which hands it over when the two next meet over a member
-connection, or one still in its device mailbox at a peer, which it collects
-again after a restart. Forgetting a space does not leave its roster; a
-removal does.
-
-A peer does not authenticate who deposits in a device mailbox, so a
-newcomer that collects a welcome there, with no exchange that named the
-approver, keeps the space only once its own resolution finds, in order:
+**Taking a welcome.** A welcome is sealed, not signed: any device that
+knows a device's public keys can make one that names itself as approver.
+A peer does not authenticate who deposits in a device mailbox, and over a
+member connection the other device can name itself approver of any
+welcome. So a device that receives a welcome from its device mailbox at a
+peer, or over a member connection, with no exchange that named the
+approver, follows the welcome's space only to check it, fetches the
+space, and keeps it only once its own resolution finds, in order:
 
 ```text
 1. The event is a space event of the welcome's space, valid.          else that verdict
@@ -842,11 +841,96 @@ approver, keeps the space only once its own resolution finds, in order:
 3. The event's delivery holds exactly the welcome's wrap.             else Malformed
 4. The roster grants the newcomer: directly, or through a person
    whose list holds it.                                               else WrongMember
+5. The space is not on the device's forgotten list (below), or a
+   grant of step 4 is not among those its entry names.                else Forgotten
 ```
 
-It forgets a space whose checks fail, or whose event has not arrived from
-the peer within 60 seconds, and collects its mailbox again from its start
-when it retries, so that a welcome it collected before is not lost.
+The device forgets a space whose checks fail, or whose event has not
+arrived within 60 seconds of following it, unless the space's roster
+reaches the device all the same, as when a stale welcome names a delivery
+that another grant has replaced; a space on its forgotten list it forgets
+whatever its roster says, when any check fails. Forgetting it leaves nothing of the welcome
+behind: the replica, the state the wrap holds and what the device stored
+of the space go ([at-rest.md](at-rest.md), "Forgetting a log, and
+re-keying"), and an attach of the space on the member connection the
+welcome came over ends (`done`). A welcome that fails ends nothing else:
+the device judges no member connection, and no peer, by it, since an
+honest welcome fails too, as when a removal crosses its hand-over. A
+device takes no welcome for a space it holds, nor over a member
+connection for a space an attach of that connection carries or is
+offering. A device that dropped a space for its own erasure takes a
+welcome for that space from its device mailbox only, and only once it
+has asked for one ([peers.md](peers.md), "A device's own erasure"), and
+once it forgets the space at the end of that erasure it takes no welcome
+for it until it next opens.
+
+From its device mailbox, the device takes the latest welcome of each
+space in the mailbox, and collects the mailbox again from its start when
+it retries, so that a welcome it collected before is not lost. Over a
+member connection, it takes a welcome only from the welcome's approver
+(above), and bounds what one connection costs it:
+
+| What | Bound | Past it |
+|---|---|---|
+| Welcomes of one connection being checked at once, each from following its space to keeping or forgetting it | 8 | the next waits its turn |
+| Welcomes of one connection waiting their turn, in the order they arrived | 4,096 | dropped |
+| The sealed welcomes waiting on one connection | 16 MiB | dropped |
+| Welcomes of one space on one connection, waiting or being checked | 1 | dropped |
+
+A check that a connection started runs to its end after the connection
+closes; a welcome still waiting its turn then is dropped, and nothing of
+its space was followed. A signer keeps at most 4,096 waiting welcomes and
+hands each over once per connection, so an honest signer's welcomes are
+dropped only past 16 MiB, more than 4 KiB a welcome on average, which
+eight peer hints of 512 bytes can reach; such a welcome comes again over
+the next connection between the two, or from the device mailbox.
+
+**The forgotten list.** Forgetting a space does not leave its roster: a
+signer still hands over, and a peer still holds, the welcome of the grant
+that reaches the device. So a device that forgets a space by its own
+choice while the space's roster still grants it, directly or through its
+person, puts the space on its **forgotten list**, at rest as a
+`forgotten` record ([at-rest.md](at-rest.md), "Tables"), with the grants
+by which the roster reached it then: the most senior grant in force
+([roster.md](roster.md), 3.2 The roster at a place) of its device and of
+its person, one or two event IDs. A grant keeps its ID through a
+checkpoint, whose record names each member's most senior grant
+([roster.md](roster.md), 2.8 The checkpoint record), and a change of a
+member's level or capabilities keeps its grants. From then on:
+
+- A welcome for a listed space that names an event the entry names,
+  among its grants or the events it remembers, fails step 5 with nothing
+  followed or fetched.
+- Any other welcome for a listed space is followed and checked as above.
+  Once checks 1 to 4 pass, a grant by which the roster now reaches the
+  device that is not among the entry's grants, which an administrator
+  signed after the forget, passes step 5: the device keeps the space and
+  deletes the entry. Otherwise the welcome rests on the admission the
+  device forgot the space under, as a later delivery or the answer to a
+  welcome request does: the device forgets the space again, and the entry
+  remembers the welcome's event, so that the same welcome, collected again
+  from the mailbox's start or handed over again, costs no fetch.
+- A welcome whose checks 1 to 4 fail, or whose event does not arrive,
+  leaves the entry as it was, and the space forgotten, though its roster
+  reaches the device: a welcome that fails its checks brings nothing
+  back.
+
+An entry remembers at most 16 events, the oldest out first, and the list
+holds at most 4,096 spaces, the one forgotten longest ago out first. The
+application can read the list and take a space off it; the next welcome
+for that space is then followed as any other: a copy in the device
+mailbox at a peer, which the device collects from the mailbox's start, or
+one a signer still keeps waiting, which it hands over on the next member
+connection between the two. A space the device follows by a route of its
+own, as the Result of an exchange, on a direct connection, or by an
+application's route, leaves the list: the device or its application asked
+for it. A space the device forgets because it left it or was removed
+from it, whose roster no longer reaches it, goes on no list: a welcome of
+a grant that no longer reaches it fails step 4, and an administrator's
+new grant is followed as any. Nor does a space dropped for the device's
+own erasure, which the device forgets with no log to name its grants by
+(above). A space kept in memory only ([at-rest.md](at-rest.md), "A
+memory-only log") has its entry in memory only, and a restart loses it.
 
 ### 3.11 The newcomer's snapshot
 
@@ -1026,7 +1110,8 @@ the device's mailbox at the peers it is connected to, as for a person's
 grant, before and after a restart. Over a member connection, the device takes it only
 from the signer: the two devices meet on a connection formed for any
 space they share, such as the known space, and the granted device follows
-the space and attaches it there.
+the space, attaches it there, and keeps it once the checks of section 3.10
+("Taking a welcome") pass.
 
 What the grant proves is only that some administrator of the known space
 granted that device ID there; the welcome opens for that device alone. It
@@ -1084,6 +1169,16 @@ the device in this one until an administrator removes it here.
   space's members to its own space gives that space's administrators the
   power to choose whom it admits, and a removal there does not reach the
   grant here.
+- **A welcome is sealed, not signed.** Any device that knows a device's
+  public keys, as every member of a space it shares does, can seal it a
+  welcome that names itself as approver, for any space. What the device
+  follows on such a welcome it keeps only once its own resolution of the
+  space admits it (section 3.10, "Taking a welcome"), and what one member
+  connection can make it follow at once is bounded. A space the device
+  forgot comes back only on an administrator's new grant (section 3.10,
+  "The forgotten list"), so a device that shares a space with it cannot
+  bring back, with the welcome it once handed over, a space its
+  application dropped.
 - **Forks a newcomer cannot see.** A newcomer judges a granted space's
   roster from its space events alone. If an author of that space forked
   only in units the newcomer never receives, the newcomer does not void

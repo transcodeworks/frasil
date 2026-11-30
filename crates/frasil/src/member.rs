@@ -33,8 +33,10 @@
 //!    (units.md, "Sync", sources between members).
 //! 5. **Welcomes**: a welcome waiting for the other device, such as one for
 //!    a space that grants its person, goes over as an item of its device
-//!    mailbox; the other side follows the space and attaches it on the
-//!    same connection (admission.md, "Welcomes"; transport.md,
+//!    mailbox; the other side follows the space, attaches it on the same
+//!    connection, and keeps it only once the checks a welcome collected
+//!    from a mailbox gets pass, at most 8 of one connection at a time
+//!    (admission.md, 3.10 Welcomes, "Taking a welcome"; transport.md,
 //!    "Mailboxes").
 //! 6. **Member addresses**: once both sides admitted each other for a
 //!    space, each tells the other where the space's other members are, in
@@ -86,6 +88,103 @@ enum Incoming {
     /// An `Ephemeral` message, from a datagram or an ephemeral stream.
     #[cfg_attr(not(feature = "ephemeral"), allow(dead_code))]
     Ephemeral(Message),
+    /// A welcome taken over the connection whose checks ran, or whose
+    /// event did not arrive in time, with what they found.
+    Checked(Box<Welcome>, Result<()>),
+}
+
+/// The most welcomes of one connection being checked at once, each from
+/// following its space to keeping or forgetting it (admission.md, 3.10
+/// Welcomes, "Taking a welcome").
+const CHECKING: usize = 8;
+/// The most welcomes of one connection waiting their turn: the most a
+/// signer keeps waiting, all of which it may hand over on one connection.
+const WAITING: usize = 4_096;
+/// The most bytes of sealed welcomes waiting on one connection.
+const WAITING_BYTES: usize = 16 * 1024 * 1024;
+
+/// The welcomes taken over one connection: those being checked, by space,
+/// and those waiting their turn, in the order they arrived, with the size
+/// each arrived at (admission.md, 3.10 Welcomes, "Taking a welcome").
+#[derive(Debug, Default)]
+struct Welcomes {
+    /// The spaces of the welcomes being checked.
+    checking: BTreeSet<EventId>,
+    /// The welcomes waiting their turn, with their sealed sizes.
+    waiting: std::collections::VecDeque<(Welcome, usize)>,
+    /// The spaces of the welcomes waiting or being checked.
+    spaces: BTreeSet<EventId>,
+    /// The sealed bytes of the welcomes waiting.
+    bytes: usize,
+}
+
+impl Welcomes {
+    /// Puts a welcome, `bytes` long sealed, at the end of the line. `false`
+    /// when it is dropped: past either bound of the line, or of a space
+    /// whose welcome waits or is being checked.
+    fn put(&mut self, welcome: Welcome, bytes: usize) -> bool {
+        let space = EventId(welcome.space);
+        if self.spaces.contains(&space)
+            || self.waiting.len() >= WAITING
+            || self.bytes.saturating_add(bytes) > WAITING_BYTES
+        {
+            return false;
+        }
+        self.spaces.insert(space);
+        self.bytes += bytes;
+        self.waiting.push_back((welcome, bytes));
+        true
+    }
+
+    /// The next welcome to check, while fewer than [`CHECKING`] are.
+    fn next(&mut self) -> Option<Welcome> {
+        if self.checking.len() >= CHECKING {
+            return None;
+        }
+        let (welcome, bytes) = self.waiting.pop_front()?;
+        self.bytes -= bytes;
+        self.checking.insert(EventId(welcome.space));
+        Some(welcome)
+    }
+
+    /// A welcome's check is over, or it was never begun.
+    fn done(&mut self, space: &EventId) {
+        self.checking.remove(space);
+        self.spaces.remove(space);
+    }
+}
+
+/// Waits for the checks of a welcome whose space the device follows to
+/// pass or fail, polling as a welcome collected from a mailbox is, until
+/// `WELCOME_DEADLINE` on the device's timeline from now, then hands what
+/// they found to the connection, or, once it is closed, acts on it here
+/// (admission.md, 3.10 Welcomes, "Taking a welcome").
+fn spawn_check(device: Engine, welcome: Welcome, incoming: mpsc::UnboundedSender<Incoming>) {
+    tokio::spawn(async move {
+        let since = device.welcome_time().await;
+        let deadline = crate::received::WELCOME_DEADLINE.as_secs();
+        let result = loop {
+            match device.check_welcome(&welcome).await {
+                Err(Error::Class("Pending" | "Sealed"))
+                    if device.welcome_time().await.saturating_sub(since) < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(Error::Class("Pending" | "Sealed")) => break Err(Error::Timeout),
+                result => break result,
+            }
+        };
+        if let Err(mpsc::error::SendError(Incoming::Checked(welcome, result))) =
+            incoming.send(Incoming::Checked(Box::new(welcome), result))
+        {
+            let outcome = device.welcome_outcome(&welcome, result).await;
+            let _ = device.settle_welcome(&welcome, outcome).await;
+            device
+                .welcome_counts()
+                .checking
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
 }
 
 /// Frames this device sends on the ephemeral channel, by space.
@@ -240,6 +339,9 @@ struct Driver {
     started: Instant,
     /// The spaces whose welcomes this connection handed over.
     handed: BTreeSet<EventId>,
+    /// The welcomes the other side handed over, being checked or waiting
+    /// their turn.
+    welcomes: Welcomes,
     /// The admitted attaches the device's links count, with their spaces.
     counted: BTreeMap<u32, (EventId, Option<DeviceId>)>,
     /// The admitted attaches whose member the links count as reached, with
@@ -428,6 +530,7 @@ pub async fn run_member_with(
         opened: Instant::now(),
         started: Instant::now(),
         handed: BTreeSet::new(),
+        welcomes: Welcomes::default(),
         counted: BTreeMap::new(),
         reached: BTreeMap::new(),
         reannounce: Reannounce::default(),
@@ -747,6 +850,10 @@ impl Driver {
                 Ok(true)
             }
             Incoming::Sync(_, _) => Ok(true),
+            Incoming::Checked(welcome, result) => {
+                self.on_checked(*welcome, result).await?;
+                Ok(true)
+            }
         }
     }
 
@@ -1318,9 +1425,11 @@ impl Driver {
     }
 
     /// An item of this device's own mailbox, handed over by the other
-    /// device. A welcome its signer hands over makes this device follow
-    /// the space and attach it on this connection: the roster decides the
-    /// rest (admission.md, "Welcomes"). Anything else is dropped.
+    /// device. A welcome its signer hands over waits its turn, and then
+    /// makes this device follow the space and attach it on this
+    /// connection, to be checked (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome"). Anything else is dropped, and so is a welcome past the
+    /// bounds of the line.
     async fn on_mailbox_put(&mut self, message: &Message) -> Result<()> {
         let Some(remote) = self.session.remote_device().copied() else {
             return Ok(());
@@ -1340,19 +1449,83 @@ impl Driver {
         if welcome.approver != remote {
             return Ok(());
         }
-        let space = EventId(welcome.space);
-        let held = self
-            .device
-            .read(&space, |replica| replica.log().is_some())
-            .await
-            .unwrap_or(false);
-        let attaching =
-            self.to_offer.contains(&space) || self.attaches.values().any(|a| a.space == space);
-        if held || attaching || self.device.begin_welcomed(&welcome).await.is_err() {
+        self.device
+            .welcome_counts()
+            .received
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !self.welcomes.put(welcome, put.item.len()) {
             return Ok(());
         }
-        self.to_offer.push(space);
-        Box::pin(self.offer_next()).await
+        self.take_welcomes().await
+    }
+
+    /// Begins the checks of the welcomes waiting their turn, while fewer
+    /// than [`CHECKING`] are being checked: the device follows each one's
+    /// space, unless it may not take it (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome"), attaches the space on this connection, and
+    /// waits for its checks beside the connection.
+    async fn take_welcomes(&mut self) -> Result<()> {
+        // An attach of a space the device forgot meanwhile is no attach:
+        // its space's welcome is taken.
+        self.end_unfollowed().await?;
+        while let Some(welcome) = self.welcomes.next() {
+            let space = EventId(welcome.space);
+            let attaching = self.to_offer.contains(&space) || self.carries(&space);
+            if attaching
+                || self
+                    .device
+                    .may_take_welcome(&welcome, crate::received::Route::Member)
+                    .await
+                    .is_none()
+                || self.device.follow_to_check(&welcome).await.is_err()
+            {
+                self.welcomes.done(&space);
+                continue;
+            }
+            let counts = self.device.welcome_counts();
+            let now = counts
+                .checking
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            counts
+                .peak
+                .fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+            spawn_check(self.device.clone(), welcome, self.incoming.clone());
+            self.to_offer.push(space);
+            Box::pin(self.offer_next()).await?;
+        }
+        Ok(())
+    }
+
+    /// A welcome's checks ran, or its event did not arrive in time. A space
+    /// the device forgets for it first leaves this connection: its attach
+    /// ends (`done`), and it is offered no more. Then the next welcome
+    /// waiting its turn is taken.
+    async fn on_checked(&mut self, welcome: Welcome, result: Result<()>) -> Result<()> {
+        let space = EventId(welcome.space);
+        let outcome = self.device.welcome_outcome(&welcome, result).await;
+        if outcome.forgets() {
+            self.to_offer.retain(|offered| *offered != space);
+            let attaches: Vec<u32> = self
+                .attaches
+                .iter()
+                .filter(|(_, state)| state.space == space)
+                .map(|(attach, _)| *attach)
+                .collect();
+            for attach in attaches {
+                self.remove_attach(attach);
+                if let Ok(events) = self.session.detach(attach, Code::Done) {
+                    Box::pin(self.handle(events)).await?;
+                }
+            }
+        }
+        let _ = self.device.settle_welcome(&welcome, outcome).await;
+        self.welcomes.done(&space);
+        self.device
+            .welcome_counts()
+            .checking
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.take_welcomes().await
     }
 
     /// Sends units.md's messages on an attach's sync stream, or keeps them
@@ -1442,6 +1615,12 @@ impl Driver {
         if sync.scope != Scope::Attach(attach.into()) {
             self.connection.close(Code::Malformed);
             return Ok(());
+        }
+        let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
+            return Ok(());
+        };
+        if self.device.read(&space, |_| ()).await.is_err() {
+            return self.end_unfollowed().await;
         }
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
@@ -1777,6 +1956,28 @@ impl Driver {
         Ok(())
     }
 
+    /// Ends (`done`) every proved attach of a space the device no longer
+    /// follows, as one the application forgot meanwhile: the connection
+    /// carries it no more, and nothing more of it reaches the device.
+    async fn end_unfollowed(&mut self) -> Result<()> {
+        let mut gone = Vec::new();
+        for (attach, state) in &self.attaches {
+            if self.session.state(*attach).is_some()
+                && self.device.read(&state.space, |_| ()).await.is_err()
+                && !self.device.residue_only(&state.space).await
+            {
+                gone.push(*attach);
+            }
+        }
+        for attach in gone {
+            self.remove_attach(attach);
+            if let Ok(events) = self.session.detach(attach, Code::Done) {
+                Box::pin(self.handle(events)).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// `handshake_deadline`, and probation's bound. `false` once the
     /// connection is over.
     async fn on_tick(&mut self) -> Result<bool> {
@@ -1784,6 +1985,7 @@ impl Driver {
             self.connection.close(closed.code);
             return Ok(false);
         }
+        self.end_unfollowed().await?;
         let probations: Vec<u32> = self
             .attaches
             .iter()
@@ -1810,7 +2012,9 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::taken_before_admission;
+    use super::{CHECKING, WAITING, WAITING_BYTES, Welcomes, taken_before_admission};
+    use frasil_admission::welcome::Welcome;
+    use frasil_crypto::device::DeviceId;
     use frasil_events::EventId;
     use frasil_units::messages::{Message, SyncMessage};
 
@@ -1945,5 +2149,62 @@ mod tests {
         device.drop_local_object(space, &locator).await.unwrap();
         assert_eq!(arrivals.try_recv(), Ok((space, locator)));
         assert_eq!(wholes.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    fn welcome(n: u32) -> Welcome {
+        let mut space = [0u8; 32];
+        space[..4].copy_from_slice(&n.to_be_bytes());
+        Welcome {
+            space,
+            event: EventId([1; 32]),
+            key_name: vec![1],
+            grant_name: Vec::new(),
+            wrap: Vec::new(),
+            approver: DeviceId([2; 32]),
+            peers: Vec::new(),
+            snapshot: None,
+        }
+    }
+
+    /// admission.md, 3.10 Welcomes, "Taking a welcome": at most 8 of one
+    /// connection's welcomes are checked at once, the others wait their
+    /// turn in the order they arrived, and the next begins as one ends.
+    #[test]
+    fn eight_welcomes_are_checked_at_once_and_the_rest_wait_in_order() {
+        let mut welcomes = Welcomes::default();
+        for n in 0..10 {
+            assert!(welcomes.put(welcome(n), 2_000));
+        }
+        let begun: Vec<_> = std::iter::from_fn(|| welcomes.next()).collect();
+        assert_eq!(begun.len(), CHECKING);
+        assert_eq!(begun, (0..8).map(welcome).collect::<Vec<_>>());
+        assert_eq!(welcomes.next(), None, "the ninth waits");
+        welcomes.done(&EventId(welcome(3).space));
+        assert_eq!(welcomes.next(), Some(welcome(8)));
+        assert_eq!(welcomes.next(), None);
+    }
+
+    /// A welcome of a space whose welcome waits or is being checked on the
+    /// connection is dropped, and so is one past 4,096 waiting or 16 MiB.
+    #[test]
+    fn the_line_is_bounded_by_count_bytes_and_space() {
+        let mut welcomes = Welcomes::default();
+        assert!(welcomes.put(welcome(0), 2_000));
+        assert!(!welcomes.put(welcome(0), 2_000), "waiting");
+        assert_eq!(welcomes.next(), Some(welcome(0)));
+        assert!(!welcomes.put(welcome(0), 2_000), "being checked");
+
+        let mut welcomes = Welcomes::default();
+        for n in 0..WAITING as u32 {
+            assert!(welcomes.put(welcome(n), 1));
+        }
+        assert!(!welcomes.put(welcome(WAITING as u32), 1), "past the count");
+        assert!(welcomes.next().is_some());
+        assert!(welcomes.put(welcome(WAITING as u32), 1), "room again");
+
+        let mut welcomes = Welcomes::default();
+        assert!(welcomes.put(welcome(0), WAITING_BYTES - 10));
+        assert!(!welcomes.put(welcome(1), 11), "past the bytes");
+        assert!(welcomes.put(welcome(1), 10));
     }
 }

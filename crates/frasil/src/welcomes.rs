@@ -78,6 +78,57 @@ impl Engine {
         self.timeline_now(&mut state)
     }
 
+    /// The sealed welcome waiting for `recipient` in `space`. For tests.
+    #[doc(hidden)]
+    pub fn waiting_sealed(&self, recipient: &DeviceId, space: &EventId) -> Option<Vec<u8>> {
+        self.links()
+            .waiting(recipient, space)
+            .map(|welcome| welcome.sealed)
+    }
+
+    /// Keeps `sealed` waiting for `recipient` in the space `under`, with no
+    /// check of what it holds, so that a member connection with the
+    /// recipient hands it over as a welcome of `under`'s: what a device
+    /// that does not follow admission.md's rules for a signer can hand
+    /// over. For tests.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    #[doc(hidden)]
+    pub async fn keep_unchecked_welcome(
+        &self,
+        recipient: DeviceId,
+        under: EventId,
+        sealed: Vec<u8>,
+    ) -> Result<()> {
+        let since = self.welcome_time().await;
+        self.keep_welcomes(
+            under,
+            vec![Waiting {
+                recipient,
+                space: under,
+                event: under,
+                sealed,
+                since,
+                deposited: Vec::new(),
+                looked: None,
+            }],
+        )
+        .await
+    }
+
+    /// Opens a welcome sealed to this device. For tests.
+    ///
+    /// # Errors
+    ///
+    /// The welcome's class.
+    #[doc(hidden)]
+    pub fn open_welcome(&self, sealed: &[u8]) -> Result<frasil_admission::welcome::Welcome> {
+        frasil_admission::welcome::Welcome::open(sealed, &self.device_id(), self.xwing_seed())
+            .map_err(Error::class)
+    }
+
     /// The welcome naming `event`, which holds `wraps`, for each device
     /// of `recipients` the delivery wraps for, this one aside, sealed to
     /// its keys (admission.md, "The welcome"), with `hints` as its peer

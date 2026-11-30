@@ -23,15 +23,33 @@ use frasil_space::{Status, Via};
 use zeroize::Zeroizing;
 
 impl Engine {
-    /// Follows the space a welcome admits this device to, and keeps the
-    /// state its wrap holds, which the device presents to peers until the
+    /// Follows the space a welcome admits this device to, by a route the
+    /// device or its application chose, such as an exchange's Result, as
+    /// [`Self::begin_received`] does, and takes the space off the
+    /// forgotten list (admission.md, 3.10 Welcomes, "The forgotten list").
+    /// Returns the space.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::begin_received`]; the store's.
+    pub async fn begin_welcomed(&self, welcome: &Welcome) -> Result<EventId> {
+        let space = self.begin_received(welcome).await?;
+        self.unforget(&space).await?;
+        Ok(space)
+    }
+
+    /// Follows the space a welcome names, to check it, and keeps the state
+    /// its wrap holds, which the device presents to peers until the
     /// space's log arrives, and the snapshot it names, which the device
-    /// fetches and uses before the space's events. Returns the space.
+    /// fetches and uses before the space's events. Returns the space. The
+    /// forgotten list is left as it is: a welcome received from a device
+    /// mailbox or over a member connection is judged against it once
+    /// checked (admission.md, 3.10 Welcomes, "Taking a welcome").
     ///
     /// # Errors
     ///
     /// `Malformed` for key names that do not read; the wrap's class.
-    pub async fn begin_welcomed(&self, welcome: &Welcome) -> Result<EventId> {
+    pub async fn begin_received(&self, welcome: &Welcome) -> Result<EventId> {
         let whole = |bytes: &[u8]| match KeyName::read(bytes, true) {
             Ok((name, [])) => Ok(name),
             _ => Err(Error::Class("Malformed")),

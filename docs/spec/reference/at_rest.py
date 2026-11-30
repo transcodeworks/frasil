@@ -185,7 +185,7 @@ MIN_RECORD = RECORD_OVERHEAD + 4                                       # 45
 SEALED_CHUNK_MIN = 24 + 16
 
 T_HEAD, T_LOG, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT = 0x00, 0x01, 0x02, 0x03, 0x04
-T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT = 0x05, 0x06, 0x07
+T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT, T_FORGOTTEN = 0x05, 0x06, 0x07, 0x08
 T_EVENT, T_OBJECT, T_KEY, T_OUTBOX = 0x10, 0x11, 0x12, 0x13
 T_ACK, T_LISTING, T_STATE, T_PSEUDONYM = 0x14, 0x15, 0x16, 0x17
 T_INVITE, T_CLAIM, T_REPLAY, T_VOUCHED, T_ENDPOINT, T_HOST = 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20
@@ -197,7 +197,7 @@ TABLES = {
     T_HEAD: ("head", DEVICE), T_LOG: ("log", DEVICE), T_TIMELINE: ("timeline", DEVICE),
     T_EPOCH: ("epoch", DEVICE), T_NEXT_ENDPOINT: ("next_endpoint", DEVICE),
     T_DEPOSIT_KEYS: ("deposit_keys", DEVICE), T_TOKEN: ("token", DEVICE),
-    T_DEPOSIT: ("deposit", DEVICE),
+    T_DEPOSIT: ("deposit", DEVICE), T_FORGOTTEN: ("forgotten", DEVICE),
     T_EVENT: ("event", LOG), T_OBJECT: ("object", LOG), T_KEY: ("key", LOG),
     T_OUTBOX: ("outbox", LOG), T_ACK: ("ack", LOG), T_LISTING: ("listing", LOG),
     T_STATE: ("state", LOG), T_PSEUDONYM: ("pseudonym", LOG), T_INVITE: ("invite", LOG),
@@ -254,6 +254,11 @@ MAX_WELCOME_PEERS = 64
 # The most deposits of a waiting welcome at one peer: the first and three
 # repeats (admission.md, "A welcome that waits").
 WELCOME_DEPOSITS = 4
+# The grants a `forgotten` record names: the most senior grant in force of
+# the device and of its person; and the most events of welcomes it
+# remembers (admission.md, "The forgotten list").
+MAX_FORGOTTEN_GRANTS = 2
+MAX_FORGOTTEN_WELCOMED = 16
 MAX_HELD_STAMP = 64
 
 
@@ -339,7 +344,7 @@ def item_ok(table: int, item: bytes) -> bool:
         return item == b""
     if table in (T_LOG, T_EVENT, T_ACK, T_LISTING, T_REPLAY, T_INVITE, T_CLAIM, T_VOUCHED,
                  T_ENDPOINT, T_HELD, T_ANNOUNCED, T_DEPOSIT_KEYS, T_DROPPED,
-                 T_RETENTION, T_WELCOME):
+                 T_RETENTION, T_WELCOME, T_FORGOTTEN):
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
@@ -648,6 +653,22 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
         if len(value) != TOKEN_BYTES or value[0] != 1 or value[33:65] != item[32:]:
             raise SpecError("Malformed")
         return value
+    if table == T_FORGOTTEN:
+        m = _map(value, {1, 2, 3}, {1, 2})
+        # Key 1, the grants the roster reached the device by when it forgot
+        # the space, strictly ascending; key 3, the events of welcomes found
+        # to rest on them, oldest first, none twice and none of key 1,
+        # absent when there are none.
+        grants, welcomed = m[1], m.get(3, [])
+        if not (_ascending(grants) and 1 <= len(grants) <= MAX_FORGOTTEN_GRANTS
+                and is_uint(m[2])
+                and (3 not in m or (isinstance(welcomed, list)
+                                    and 1 <= len(welcomed) <= MAX_FORGOTTEN_WELCOMED))
+                and all(is_bytes(e, 32) for e in welcomed)
+                and len({bytes(e) for e in welcomed}) == len(welcomed)
+                and not {bytes(e) for e in welcomed} & {bytes(g) for g in grants}):
+            raise SpecError("Malformed")
+        return m
     if table == T_DEPOSIT:
         m = _map(value, {1, 2, 3, 4, 5, 6, 7}, {1, 2, 3, 4, 5, 6})
         if not (isinstance(m[1], str) and 1 <= len(m[1].encode()) <= MAX_PEER_URL
@@ -1326,6 +1347,21 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
               3: b"a sealed welcome", 4: reading, 5: 1, 6: 86460,
               7: bytes([1]) + second_key + token_nonce + example("at-rest/token-mac") * 2}),
         note="transport.md, \"A sender keeps what was refused\"")
+    forgotten_grants = sorted([example("at-rest/forgotten/device-grant"),
+                               example("at-rest/forgotten/person-grant")])
+    add("a space forgotten while its roster granted the device and its person", T_FORGOTTEN,
+        example("at-rest/forgotten/space"), cbor({1: forgotten_grants, 2: 172800}),
+        label="forgotten/granted",
+        note="admission.md, \"The forgotten list\": the item is the space ID; key 1 the most "
+             "senior grant in force of the device and of its person, ascending")
+    add("a forgotten space whose welcomes rested twice on the grant it was forgotten under",
+        T_FORGOTTEN, example("at-rest/forgotten/space/welcomed"),
+        cbor({1: [example("at-rest/forgotten/device-grant")], 2: 172800,
+              3: [example("at-rest/forgotten/delivery/2"),
+                  example("at-rest/forgotten/delivery/1")]}),
+        label="forgotten/welcomed",
+        note="key 3: the events those welcomes named, oldest first, each a later delivery "
+             "under the same grant, so that the same welcome costs no fetch again")
     unit_rec = add("the browser's unit: valid, signature verified", T_EVENT, unit_id,
                    unit_value, space)
     add("the object's header", T_OBJECT, obj["id"] + (0).to_bytes(4, "big"), obj["header"],
@@ -1631,6 +1667,47 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
             else example(f"at-rest/space/dropped/{label}")
         bad = store.seal(table, item, value, space, f"refused/{label}")
         refuse(name, bad["address"], bad["record"], space, reason)
+    grant = example("at-rest/forgotten/device-grant")
+    other = example("at-rest/forgotten/person-grant")
+    for name, item, value, label, reason in (
+            ("a forgotten record with no grant", None, cbor({1: [], 2: 172800}),
+             "forgotten-no-grant", "key 1 names 1 or 2 grants"),
+            ("a forgotten record with three grants", None,
+             cbor({1: sorted([grant, other, example("at-rest/forgotten/third-grant")]),
+                   2: 172800}),
+             "forgotten-three-grants", "key 1 names 1 or 2 grants"),
+            ("a forgotten record whose grants are out of order", None,
+             cbor({1: sorted([grant, other], reverse=True), 2: 172800}),
+             "forgotten-unordered", "key 1 is strictly ascending"),
+            ("a forgotten record whose grant is not an event ID", None,
+             cbor({1: [grant[:31]], 2: 172800}),
+             "forgotten-short-grant", "a grant is an event ID, 32 bytes"),
+            ("a forgotten record with no time it was forgotten", None, cbor({1: [grant]}),
+             "forgotten-since", "keys 1 and 2 are present"),
+            ("a forgotten record with an empty key 3", None,
+             cbor({1: [grant], 2: 172800, 3: []}),
+             "forgotten-no-welcomed", "key 3 is absent when there are none"),
+            ("a forgotten record that remembers 17 events", None,
+             cbor({1: [grant], 2: 172800,
+                   3: [example(f"at-rest/forgotten/delivery/{i}") for i in range(17)]}),
+             "forgotten-17", "key 3 names at most 16 events"),
+            ("a forgotten record that remembers an event twice", None,
+             cbor({1: [grant], 2: 172800,
+                   3: [example("at-rest/forgotten/delivery/1")] * 2}),
+             "forgotten-twice", "key 3 names no event twice"),
+            ("a forgotten record that remembers one of its grants", None,
+             cbor({1: [grant], 2: 172800, 3: [grant]}),
+             "forgotten-grant-welcomed", "key 3 names none of key 1"),
+            ("a forgotten record with an unknown key", None,
+             cbor({1: [grant], 2: 172800, 4: 1}),
+             "forgotten-unknown-key", "keys 1 to 3 only"),
+            ("a forgotten record whose item is not a space ID",
+             example("at-rest/forgotten/space")[:31], cbor({1: [grant], 2: 172800}),
+             "forgotten-item", "the item is a space ID, 32 bytes")):
+        bad = store.seal(T_FORGOTTEN,
+                         item if item is not None else example("at-rest/forgotten/space"),
+                         value, None, f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], None, reason)
     short = store.seal(T_RETENTION, example("at-rest/space/dropped/retention-item")[:31],
                        retention_value(R_KEPT), space, "refused/retention-item")
     refuse("a retention record whose item is not an object ID", short["address"],
@@ -2012,6 +2089,8 @@ def self_test() -> None:
                      (bytes(range(150)), 64), (b"", units.CHUNK_BYTES))]
     assert {r["item"][:2] for r in a["records"] if r["table"] == T_KEY} == {
         "01", "02", "03", "04", "05"}
+    forgotten = [r["opened"] for r in a["records"] if r["table"] == T_FORGOTTEN]
+    assert [sorted(f) for f in forgotten] == [["1", "2"], ["1", "2", "3"]], forgotten
     welcomes = [r["opened"] for r in a["records"] if r["table"] == T_WELCOME]
     assert [sorted(w) for w in welcomes] == [["1", "2", "3"], ["1", "2", "3", "4"]], welcomes
     errors = {c["name"]: c["error"] for c in a["record_refusals"]}
@@ -2053,6 +2132,17 @@ def self_test() -> None:
         "a welcome record whose peer has a count of 0": "Malformed",
         "a welcome record whose peer has a count of 5": "Malformed",
         "a welcome record whose peer is named by bytes": "Malformed",
+        "a forgotten record with no grant": "Malformed",
+        "a forgotten record with three grants": "Malformed",
+        "a forgotten record whose grants are out of order": "Malformed",
+        "a forgotten record whose grant is not an event ID": "Malformed",
+        "a forgotten record with no time it was forgotten": "Malformed",
+        "a forgotten record with an empty key 3": "Malformed",
+        "a forgotten record that remembers 17 events": "Malformed",
+        "a forgotten record that remembers an event twice": "Malformed",
+        "a forgotten record that remembers one of its grants": "Malformed",
+        "a forgotten record with an unknown key": "Malformed",
+        "a forgotten record whose item is not a space ID": "Malformed",
         "a retention record whose item is not an object ID": "Malformed",
         "a claim naming another space": "Malformed",
         "a device-wide record sealed under a log key": "Decrypt",

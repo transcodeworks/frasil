@@ -483,6 +483,25 @@ export class Device extends Handle<raw.Device> {
     await callAsync(() => this.raw().giveUpSpace(id) as Promise<void>);
   }
 
+  /**
+   * The spaces this device forgot with {@link Space.forget} while their rosters granted it, the one
+   * forgotten longest ago first. A welcome that rests on the grants it forgot one under does not
+   * bring it back; an administrator's new grant of this device or its person does, and takes it
+   * off the list. The list holds at most 4,096 spaces.
+   */
+  async forgottenSpaces(): Promise<SpaceId[]> {
+    return await callAsync(() => this.raw().forgottenSpaces() as Promise<SpaceId[]>);
+  }
+
+  /**
+   * Takes a space off the forgotten list, so that the next welcome of it brings it back once its
+   * checks pass: one still in this device's mailbox at a peer, which is collected from its start,
+   * or one its granter hands over when the two next meet. Resolves to whether it was on the list.
+   */
+  async unblockForgotten(id: SpaceId): Promise<boolean> {
+    return await callAsync(() => this.raw().unblockForgotten(id) as Promise<boolean>);
+  }
+
   /** A space the device holds. Rejects with `unknown_space` if it holds none of this ID. */
   async space(id: SpaceId): Promise<Space> {
     return Space.wrap(await callAsync(() => this.raw().space(id) as Promise<raw.Space>), this);

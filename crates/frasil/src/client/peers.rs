@@ -444,6 +444,16 @@ impl Peer {
             .unwrap_or_else(PoisonError::into_inner) = Some(id);
     }
 
+    /// Collects this device's own device mailbox from its start again on
+    /// the device's next upkeep, as a fresh connection does.
+    pub(super) fn rewind_collected(&self) {
+        *self
+            .link
+            .collected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Presents a space on the connection, once, only to find out whether
     /// the peer hosts it ([`PeerHandle::seek`]).
     pub(super) fn seek(&self, space: EventId) {
@@ -470,6 +480,20 @@ impl Peer {
             if rights.contains(&frasil_transport::codes::Right::Store) {
                 self.link.handle.offer_puts(*space);
             }
+        }
+    }
+
+    /// The space is presented no more, as one the device forgot: once the
+    /// device follows it again, presenting it attaches it afresh.
+    pub(super) fn unpresent(&self, space: &EventId) {
+        let presented = self
+            .link
+            .presented
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(space);
+        if presented {
+            self.link.handle.forget(*space);
         }
     }
 

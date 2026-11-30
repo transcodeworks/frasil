@@ -1,0 +1,368 @@
+//! The forgotten list (admission.md, 3.10 Welcomes, "The forgotten list"):
+//! the spaces this device forgot by its own choice while their rosters
+//! granted it. A welcome brings such a space back only on a new admission
+//! of the device: one that names an event the entry knows is refused with
+//! nothing fetched, and one that rests on the grants the device forgot the
+//! space under forgets it again, its event remembered. Each entry is kept
+//! at rest as a `forgotten` record (at-rest.md, "Tables"), or in memory
+//! for a space kept in memory only.
+
+use crate::at_rest::Batch;
+use crate::device::{Engine, State};
+use crate::error::Result;
+use crate::replica::Replica;
+use frasil_crypto::device::DeviceId;
+use frasil_events::EventId;
+use frasil_space::MemberRef;
+use frasil_store::tables::MAX_FORGOTTEN_WELCOMED;
+use frasil_store::{ForgottenRecord, Table, TableValue};
+use std::collections::BTreeMap;
+
+/// The most spaces the forgotten list holds; past it, the one forgotten
+/// longest ago goes.
+pub const MAX_FORGOTTEN: usize = 4_096;
+
+/// One space on the forgotten list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// The grants by which the roster reached the device when it forgot
+    /// the space, ascending.
+    pub(crate) grants: Vec<EventId>,
+    /// The timeline's `T` at which the device forgot it.
+    pub(crate) since: u64,
+    /// The events named by welcomes found to rest on those grants, oldest
+    /// first.
+    pub(crate) welcomed: Vec<EventId>,
+    /// Whether its `forgotten` record is at rest: not for a space kept in
+    /// memory only.
+    pub(crate) at_rest: bool,
+}
+
+impl Entry {
+    /// Whether a welcome naming `event` is known to rest on the grants the
+    /// device forgot the space under.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn knows(&self, event: &EventId) -> bool {
+        self.grants.contains(event) || self.welcomed.contains(event)
+    }
+
+    fn record(&self) -> TableValue {
+        TableValue::Forgotten(ForgottenRecord {
+            grants: self.grants.iter().map(|grant| grant.0).collect(),
+            since: self.since,
+            welcomed: self.welcomed.iter().map(|event| event.0).collect(),
+        })
+    }
+}
+
+/// The forgotten list, by space.
+#[derive(Debug, Default)]
+pub(crate) struct Forgotten {
+    entries: BTreeMap<EventId, Entry>,
+}
+
+impl Forgotten {
+    /// The entry of a space.
+    pub(crate) fn get(&self, space: &EventId) -> Option<&Entry> {
+        self.entries.get(space)
+    }
+
+    /// The spaces on the list, the one forgotten longest ago first.
+    fn by_age(&self) -> Vec<EventId> {
+        let mut spaces: Vec<(u64, EventId)> = self
+            .entries
+            .iter()
+            .map(|(space, entry)| (entry.since, *space))
+            .collect();
+        spaces.sort();
+        spaces.into_iter().map(|(_, space)| space).collect()
+    }
+
+    /// Puts an entry, and takes out the oldest past the bound. Returns the
+    /// spaces taken out, with whether their records were at rest.
+    fn put(&mut self, space: EventId, entry: Entry) -> Vec<(EventId, bool)> {
+        self.entries.insert(space, entry);
+        let over = self.entries.len().saturating_sub(MAX_FORGOTTEN);
+        self.by_age()
+            .into_iter()
+            .filter(|oldest| *oldest != space)
+            .take(over)
+            .filter_map(|oldest| {
+                self.entries
+                    .remove(&oldest)
+                    .map(|entry| (oldest, entry.at_rest))
+            })
+            .collect()
+    }
+}
+
+/// The grants by which a space's roster reaches this device, directly or
+/// through its person: the most senior grant in force of each state
+/// (roster.md, 3.2 The roster at a place), which a checkpoint's record
+/// keeps by its ID and a change of level keeps. Ascending; empty when the
+/// roster grants neither.
+pub(crate) fn grants_reaching(
+    replica: &Replica,
+    device: &DeviceId,
+    person: Option<[u8; 32]>,
+) -> Vec<EventId> {
+    let roster = replica.roster();
+    let mut grants: Vec<EventId> = [
+        roster.state(&MemberRef::device(*device)),
+        person.and_then(|person| roster.state(&MemberRef::person(person))),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|state| state.seniority.grant)
+    .collect();
+    grants.sort();
+    grants.dedup();
+    grants
+}
+
+impl Engine {
+    /// Loads the forgotten list from the store as the device opens, and
+    /// deletes, in one commit, the record of a space whose log the device
+    /// holds, as a restart between the record's commit and the forget
+    /// leaves (at-rest.md, "Tables", `forgotten`).
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn load_forgotten(&self) -> Result<()> {
+        let mut state = self.lock().await;
+        let mut stale = Vec::new();
+        for (item, value) in state.vault.scan_device(Table::Forgotten).await? {
+            let (TableValue::Forgotten(record), Ok(space)) =
+                (value, <[u8; 32]>::try_from(&item[..]))
+            else {
+                continue;
+            };
+            if state.vault.has_log(&space) {
+                stale.push(item);
+                continue;
+            }
+            let entry = Entry {
+                grants: record.grants.into_iter().map(EventId).collect(),
+                since: record.since,
+                welcomed: record.welcomed.into_iter().map(EventId).collect(),
+                at_rest: true,
+            };
+            let out = state.forgotten.put(EventId(space), entry);
+            stale.extend(out.into_iter().map(|(space, _)| space.0.to_vec()));
+        }
+        if !stale.is_empty() {
+            let mut batch = Batch::default();
+            for item in &stale {
+                state
+                    .vault
+                    .delete_device(&mut batch, Table::Forgotten, item);
+            }
+            state.vault.commit(batch).await?;
+        }
+        Ok(())
+    }
+
+    /// Forgets a space by the application's choice (at-rest.md,
+    /// "Forgetting a log, and re-keying"), first putting it on the
+    /// forgotten list when its roster still grants this device, directly
+    /// or through its person, with the grants it does so by
+    /// (admission.md, 3.10 Welcomes, "The forgotten list"). A space kept
+    /// in memory only has its entry in memory only.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn forget_by_choice(&self, space: &EventId) -> Result<()> {
+        let me = self.device_id();
+        let person = self.person().await;
+        let grants = self
+            .read(space, |replica| {
+                if replica.log().is_some() {
+                    grants_reaching(replica, &me, person)
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default();
+        if !grants.is_empty() {
+            let mut state = self.lock().await;
+            let since = self.timeline_now(&mut state);
+            let at_rest = !state.vault.is_memory_only(&space.0);
+            let entry = Entry {
+                grants,
+                since,
+                welcomed: Vec::new(),
+                at_rest,
+            };
+            put_entry(&mut state, *space, entry).await?;
+        }
+        self.forget_space(space).await
+    }
+
+    /// Whether a welcome for `space` naming `event` is refused with
+    /// nothing followed or fetched: the space is on the forgotten list,
+    /// and its entry names the event, among its grants or the events it
+    /// remembers.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn forgotten_knows(&self, space: &EventId, event: &EventId) -> bool {
+        self.lock()
+            .await
+            .forgotten
+            .get(space)
+            .is_some_and(|entry| entry.knows(event))
+    }
+
+    /// Once a welcome of `space` passed the checks of admission.md, 3.10
+    /// Welcomes, 1 to 4, whether it rests on the admission the device
+    /// forgot the space under: the space is on the list, and every grant
+    /// by which the roster now reaches the device is one its entry names.
+    /// `false` for a space not on the list, and for a new grant.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn rests_on_forgotten(&self, space: &EventId) -> bool {
+        let me = self.device_id();
+        let person = self.person().await;
+        let state = self.lock().await;
+        let (Some(entry), Some(replica)) = (state.forgotten.get(space), state.replicas.get(space))
+        else {
+            return false;
+        };
+        grants_reaching(replica, &me, person)
+            .iter()
+            .all(|grant| entry.grants.contains(grant))
+    }
+
+    /// The entry of `space` remembers `event`, a welcome's found to rest on
+    /// the grants the space was forgotten under, the oldest out past 16.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn remember_forgotten(&self, space: &EventId, event: EventId) -> Result<()> {
+        let mut state = self.lock().await;
+        let Some(mut entry) = state.forgotten.get(space).cloned() else {
+            return Ok(());
+        };
+        if entry.knows(&event) {
+            return Ok(());
+        }
+        entry.welcomed.push(event);
+        let over = entry.welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
+        entry.welcomed.drain(..over);
+        put_entry(&mut state, *space, entry).await
+    }
+
+    /// Takes a space off the forgotten list. Whether it was on it.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn unforget(&self, space: &EventId) -> Result<bool> {
+        let mut state = self.lock().await;
+        let Some(entry) = state.forgotten.entries.remove(space) else {
+            return Ok(false);
+        };
+        if entry.at_rest {
+            let mut batch = Batch::default();
+            state
+                .vault
+                .delete_device(&mut batch, Table::Forgotten, &space.0);
+            state.vault.commit(batch).await?;
+        }
+        Ok(true)
+    }
+
+    /// The spaces on the forgotten list, the one forgotten longest ago
+    /// first. A space the device holds again is left out.
+    pub async fn forgotten_spaces(&self) -> Vec<EventId> {
+        let state = self.lock().await;
+        state
+            .forgotten
+            .by_age()
+            .into_iter()
+            .filter(|space| !state.replicas.contains_key(space))
+            .collect()
+    }
+
+    /// The events the forgotten list's entry of `space` names: its grants,
+    /// then the events it remembers. For tests.
+    #[doc(hidden)]
+    pub async fn forgotten_entry(&self, space: &EventId) -> Option<(Vec<EventId>, Vec<EventId>)> {
+        self.lock()
+            .await
+            .forgotten
+            .get(space)
+            .map(|entry| (entry.grants.clone(), entry.welcomed.clone()))
+    }
+}
+
+/// Puts `entry` for `space`, at rest unless it is kept in memory, with the
+/// deletion of those the bound takes out, in one commit.
+async fn put_entry(state: &mut State, space: EventId, entry: Entry) -> Result<()> {
+    let at_rest = entry.at_rest;
+    let record = entry.record();
+    let out = state.forgotten.put(space, entry);
+    let mut batch = Batch::default();
+    for (gone, kept) in out {
+        if kept {
+            state
+                .vault
+                .delete_device(&mut batch, Table::Forgotten, &gone.0);
+        }
+    }
+    if at_rest {
+        state
+            .vault
+            .put_device(&mut batch, Table::Forgotten, &space.0, &record)?;
+    }
+    state.vault.commit(batch).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, Forgotten, MAX_FORGOTTEN};
+    use frasil_events::EventId;
+
+    fn entry(since: u64) -> Entry {
+        Entry {
+            grants: vec![EventId([1; 32])],
+            since,
+            welcomed: Vec::new(),
+            at_rest: true,
+        }
+    }
+
+    /// The list holds 4,096 spaces: one more takes out the one forgotten
+    /// longest ago, by `T` then by space ID (admission.md, "The forgotten
+    /// list").
+    #[test]
+    fn the_list_is_bounded_oldest_out() {
+        let mut list = Forgotten::default();
+        for n in 0..MAX_FORGOTTEN {
+            let mut id = [0u8; 32];
+            id[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            assert!(list.put(EventId(id), entry(100 + n as u64)).is_empty());
+        }
+        let newest = EventId([0xff; 32]);
+        let out = list.put(newest, entry(1_000_000));
+        assert_eq!(out, vec![(EventId([0; 32]), true)]);
+        assert_eq!(list.entries.len(), MAX_FORGOTTEN);
+        assert!(list.get(&newest).is_some());
+        // An entry put again in place takes nothing out.
+        assert!(list.put(newest, entry(1_000_001)).is_empty());
+    }
+}

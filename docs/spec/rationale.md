@@ -1221,6 +1221,52 @@ administrator who admits a few dozen people within `welcome_retention`
 would pass a bound of a few hundred, and the oldest welcomes, still
 waiting, would go without a word.
 
+On the receiving side, a welcome proves nothing about the space it names.
+It is sealed to the device, not signed by anyone, so the only fact it
+carries is that some device knew the receiver's public keys, which every
+member of a space the receiver shares can read in that roster. That the
+approver hands it over a member connection authenticates only who handed
+it, not that the approver may admit anyone to the space it names. So a
+welcome taken over a member connection gets the checks a welcome collected
+from a mailbox gets, by the device's own resolution of the space once it
+has fetched it, and the same 60 seconds for the event to arrive, after
+which it is forgotten. A device that handed over a welcome that failed is
+not judged by it: a removal concurrent with the hand-over makes an honest
+welcome fail, and a device that wanted to cost the receiver work could
+just as well send nothing that ever fails. What bounds the cost is the
+number of checks one connection runs at once, eight, each one fetch of
+one space, and the queue behind them. The queue is bounded by count at
+the most welcomes an honest signer keeps waiting, 4,096, which no honest
+signer passes on one connection since it hands each over once per
+connection; and by bytes, since a welcome that opens can still be large:
+its key names are bounded only by the item, up to 256 KiB. At 16 MiB an
+honest signer's queue is cut short only when its welcomes average more
+than 4 KiB, which takes peer hints near their limit, and what is dropped
+comes again on the next connection or from a peer.
+
+Forgetting a space is the application's choice, and a choice that a stale
+welcome undoes is no choice. The roster still grants the device, so its
+signer's waiting welcome, or a copy in its device mailbox, which the
+device collects from the start each time, would bring the space back at
+the next connection or restart. The device cannot tell a new admission
+from the old one by the event a welcome names alone: the welcome names the
+admitting event or any later delivery to the device, such as a key
+delivery after a rotation or the answer to a welcome request, so a new
+event name can carry the old admission. What tells them apart is the
+grant beneath the roster's state of the device and of its person, which a
+level change keeps and only a new grant replaces, and which a checkpoint
+keeps by name. The device records those grants when it forgets the space,
+judges a welcome that names an event it does not know only once it has
+fetched the space and resolved the roster, and keeps the space only when
+a grant that reaches it now is one it did not forget the space under. A
+welcome found to rest on the old grants is remembered by its event, so
+the same copy, met again at every collection, costs nothing more; one
+whose event never arrives is not remembered, so that a new admission whose
+first welcome came before its event could reach the device is not refused
+for good. A space the device left, or was removed from, needs no entry:
+the roster no longer reaches it, so check 4 refuses the old welcome, and
+only an administrator's new grant brings it back, which is the same rule.
+
 ## References
 
 - RFC 2104 (HMAC), RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (EdDSA),

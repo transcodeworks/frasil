@@ -565,3 +565,104 @@ async fn welcomes_of_grants_made_at_once_are_deposited_once_each() {
     drop((space, known));
     peer.shutdown().await;
 }
+
+/// A space the member forgot while its roster granted it stays forgotten
+/// at a peer (admission.md, 3.10 Welcomes, "The forgotten list"): its
+/// device mailbox still holds the welcome it was admitted by, which it
+/// collects from the start each time, and that welcome follows nothing and
+/// fetches nothing, after a restart too. Lifting the block brings it back
+/// at the next upkeep. A new grant, after a removal, is followed, and takes
+/// the space off the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forgotten_space_stays_forgotten_at_a_peer_until_granted_again() {
+    let peer = spawn_loopback().await.unwrap();
+    let origin = peer.origin.clone();
+    let dir = temp_dir("forgotten");
+    let granter = device(95).await;
+    let member = stored(&dir, 96).await;
+    let known = known(&granter, &member).await;
+    let space = with_note(&granter, "granted").await;
+    space
+        .admit_member(known.id(), member.id(), Level::Read)
+        .await
+        .unwrap();
+    granter.connect(&origin).await.unwrap();
+    member.connect(&origin).await.unwrap();
+    within(space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    reads(&member, space.id(), "granted").await;
+
+    member
+        .space(space.id())
+        .await
+        .unwrap()
+        .forget()
+        .await
+        .unwrap();
+    assert_eq!(member.forgotten_spaces().await, vec![space.id()]);
+    let followed = member.engine().welcome_counts_now().1;
+    let reports = within(member.receive_welcomes_via_peer(&origin, |_| {}))
+        .await
+        .unwrap();
+    assert!(
+        reports.iter().all(|report| report.space != space.id()),
+        "{reports:?}"
+    );
+    assert!(!member.engine().spaces().await.contains(&ev(space.id())));
+    assert_eq!(member.engine().welcome_counts_now().1, followed, "no fetch");
+
+    // After a restart, the welcome still in the mailbox is refused again.
+    member.close().await.unwrap();
+    drop(member);
+    let member = stored(&dir, 96).await;
+    member.connect(&origin).await.unwrap();
+    assert_eq!(member.forgotten_spaces().await, vec![space.id()]);
+    let reports = within(member.receive_welcomes_via_peer(&origin, |_| {}))
+        .await
+        .unwrap();
+    assert!(reports.iter().all(|report| report.space != space.id()));
+    assert_eq!(member.engine().welcome_counts_now().1, 0, "no fetch");
+    assert!(!member.engine().spaces().await.contains(&ev(space.id())));
+
+    // Lifted: the next upkeep collects the mailbox from the start, and the
+    // welcome still there brings the space back. Forgotten again after.
+    assert!(member.unblock_forgotten(space.id()).await.unwrap());
+    reads(&member, space.id(), "granted").await;
+    assert!(member.forgotten_spaces().await.is_empty());
+    member
+        .space(space.id())
+        .await
+        .unwrap()
+        .forget()
+        .await
+        .unwrap();
+    assert_eq!(member.forgotten_spaces().await, vec![space.id()]);
+
+    // Removed, then granted again: the new welcome is followed.
+    space.remove(member.id()).await.unwrap();
+    space
+        .admit_member(known.id(), member.id(), Level::Write)
+        .await
+        .unwrap();
+    within(space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    reads(&member, space.id(), "granted").await;
+    within(async {
+        while !member.forgotten_spaces().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        member.space(space.id()).await.unwrap().level().await,
+        Some(Level::Write)
+    );
+
+    for device in [granter, member] {
+        device.close().await.unwrap();
+    }
+    peer.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

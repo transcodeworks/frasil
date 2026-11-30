@@ -62,6 +62,13 @@ pub const MAX_WELCOME_PEERS: usize = 64;
 /// repeats, `welcome_redeposit` apart (admission.md, 3.10 Welcomes, "A
 /// welcome that waits").
 pub const WELCOME_DEPOSITS: u8 = 4;
+/// The most grants a `forgotten` record names: the most senior grant in
+/// force of the device and of its person (admission.md, 3.10 Welcomes,
+/// "The forgotten list").
+pub const MAX_FORGOTTEN_GRANTS: usize = 2;
+/// The most events of welcomes a `forgotten` record remembers, the oldest
+/// out first.
+pub const MAX_FORGOTTEN_WELCOMED: usize = 16;
 /// The number of administrator slots; a slot reference's index is below it
 /// (peers.md).
 pub const MAX_SLOT_INDEX: u64 = 64;
@@ -144,6 +151,10 @@ tables! {
     /// `0x07`, a deposit in a device mailbox that a peer has not accepted
     /// yet (transport.md, "A sender keeps what was refused").
     Deposit = 0x07, "deposit", Device;
+    /// `0x08`, a space this device forgot by its own choice while its
+    /// roster granted it, by the space ID: the device's forgotten list
+    /// (admission.md, 3.10 Welcomes, "The forgotten list").
+    Forgotten = 0x08, "forgotten", Device;
     /// `0x10`, an event, its state, flags, verdict class and first sight.
     Event = 0x10, "event", Log;
     /// `0x11`, an object's header or one of its chunks (units.md).
@@ -349,7 +360,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::DepositKeys
         | Table::Dropped
         | Table::Retention
-        | Table::Welcome => item.len() == 32,
+        | Table::Welcome
+        | Table::Forgotten => item.len() == 32,
         Table::Token => item.len() == 64,
         Table::Deposit => item.len() == 16,
         Table::Object => item.len() == 36,
@@ -1218,6 +1230,22 @@ pub struct DepositRecord {
     pub token: Option<TokenBytes>,
 }
 
+/// A `forgotten` record: a space this device forgot by its own choice
+/// while its roster granted it, the item (admission.md, 3.10 Welcomes, "The
+/// forgotten list").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgottenRecord {
+    /// Key 1: the grants by which the roster reached the device when it
+    /// forgot the space, the most senior grant in force of its device and
+    /// of its person, 1 or 2, strictly ascending.
+    pub grants: Vec<[u8; 32]>,
+    /// Key 2: the timeline's `T` at which the device forgot the space.
+    pub since: u64,
+    /// Key 3: the events named by welcomes found to rest on those grants,
+    /// 0 to 16, oldest first, none twice and none among the grants.
+    pub welcomed: Vec<[u8; 32]>,
+}
+
 /// A record's value, by table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableValue {
@@ -1239,6 +1267,8 @@ pub enum TableValue {
     Token(TokenBytes),
     /// `deposit`: a deposit a peer has not accepted yet.
     Deposit(DepositRecord),
+    /// `forgotten`: a space on the device's forgotten list.
+    Forgotten(ForgottenRecord),
     /// `event`.
     Event(EventRecord),
     /// `object`: part 0, the object's header; part `i` ≥ 1, chunk `i − 1` as
@@ -1425,6 +1455,44 @@ fn read_deposit(value: &[u8]) -> Result<DepositRecord, ErrorClass> {
     })
 }
 
+/// A `forgotten` value (at-rest.md, "Tables").
+fn read_forgotten(value: &[u8]) -> Result<ForgottenRecord, ErrorClass> {
+    let malformed = ErrorClass::Malformed;
+    let map = map_with(value, &[1, 2], &[3])?;
+    let ids = |value: &Value| -> Result<Vec<[u8; 32]>, ErrorClass> {
+        value
+            .as_array()?
+            .iter()
+            .map(|id| id.as_byte_array::<32>().map_err(|_| malformed))
+            .collect()
+    };
+    let grants = ids(&map[&1])?;
+    if !(1..=MAX_FORGOTTEN_GRANTS).contains(&grants.len())
+        || grants.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(malformed);
+    }
+    let welcomed = match map.get(&3) {
+        Some(value) => {
+            let welcomed = ids(value)?;
+            let distinct: std::collections::BTreeSet<&[u8; 32]> = welcomed.iter().collect();
+            if !(1..=MAX_FORGOTTEN_WELCOMED).contains(&welcomed.len())
+                || distinct.len() != welcomed.len()
+                || welcomed.iter().any(|id| grants.contains(id))
+            {
+                return Err(malformed);
+            }
+            welcomed
+        }
+        None => Vec::new(),
+    };
+    Ok(ForgottenRecord {
+        grants,
+        since: map[&2].as_unsigned()?,
+        welcomed,
+    })
+}
+
 /// A `welcome` value (at-rest.md, "Tables").
 fn read_welcome(value: &[u8]) -> Result<WelcomeRecord, ErrorClass> {
     let malformed = ErrorClass::Malformed;
@@ -1488,6 +1556,7 @@ impl TableValue {
             Self::DepositKeys(_) => Table::DepositKeys,
             Self::Token(_) => Table::Token,
             Self::Deposit(_) => Table::Deposit,
+            Self::Forgotten(_) => Table::Forgotten,
             Self::Event(_) => Table::Event,
             Self::Object(_) => Table::Object,
             Self::Key(_) => Table::Key,
@@ -1557,6 +1626,7 @@ impl TableValue {
                 Self::Token(TokenBytes::new(token))
             }
             Table::Deposit => Self::Deposit(read_deposit(value)?),
+            Table::Forgotten => Self::Forgotten(read_forgotten(value)?),
             Table::Event => Self::Event(read_event(item, value, log)?),
             Table::Object => {
                 check_object_value(item, value)?;
@@ -1867,6 +1937,18 @@ impl TableValue {
                 map.insert(6, deposit.next.into());
                 if let Some(token) = &deposit.token {
                     map.insert(7, token.expose().as_slice().into());
+                }
+                Value::Map(map).encode()
+            }
+            Self::Forgotten(forgotten) => {
+                let ids = |ids: &[[u8; 32]]| {
+                    Value::Array(ids.iter().map(|id| Value::from(*id)).collect())
+                };
+                let mut map = Map::new();
+                map.insert(1, ids(&forgotten.grants));
+                map.insert(2, forgotten.since.into());
+                if !forgotten.welcomed.is_empty() {
+                    map.insert(3, ids(&forgotten.welcomed));
                 }
                 Value::Map(map).encode()
             }
