@@ -616,6 +616,9 @@ impl Engine {
                 return Err(Error::Class("KeyMismatch"));
             }
         }
+        // A route of the device's own (admission.md, 3.10 Welcomes, "Taking
+        // a welcome").
+        let _taking = self.take_up(space).await?;
         self.follow(space).await;
         let keeping = self.keep_content_keys(space, secrets).await;
         let placed = match keeping {

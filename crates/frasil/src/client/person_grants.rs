@@ -333,8 +333,10 @@ impl Device {
         let engine = self.engine();
         let me = engine.device_id();
         // Every page first, so that the latest welcome of each space is the
-        // one taken.
-        let mut latest: BTreeMap<EventId, Welcome> = BTreeMap::new();
+        // one taken. A welcome the forgotten list knows is dropped before
+        // the latest is chosen, so that an old copy deposited late hides no
+        // later one; one per event, the latest copy last.
+        let mut collected = Vec::new();
         let mut after = None;
         loop {
             let items = collect_own(self, &peer, after).await?;
@@ -347,58 +349,64 @@ impl Device {
             after = Some(*last);
             for (_, item) in items {
                 if let Ok(welcome) = Welcome::open(&item, &me, engine.xwing_seed()) {
-                    latest.insert(EventId(welcome.space), welcome);
+                    let known = engine
+                        .forgotten_knows(&EventId(welcome.space), &welcome.event)
+                        .await;
+                    collected.push((welcome, known));
                 }
             }
         }
+        let found = unknown_by_space(collected);
         let mut pending = Vec::new();
         let mut reports = Vec::new();
-        for (space, welcome) in latest {
-            let Some(restoring) = engine.may_take_welcome(&welcome, Route::Mailbox).await else {
-                continue;
-            };
-            match engine.follow_to_check(&welcome).await {
-                Ok(space) => {
-                    if restoring {
-                        self.reconnect_for_welcome(url).await?;
-                    } else {
-                        self.present(space);
-                    }
-                    pending.push(welcome);
-                }
-                Err(error) => {
-                    let report = SpaceAdmission {
-                        space: SpaceId::of(space),
-                        granted: false,
-                        result: Err(error),
-                    };
-                    progress(&report);
-                    reports.push(report);
-                }
+        for (_, mut copies) in found {
+            if let Some(next) = self
+                .take_next(url, &mut copies, &mut reports, &mut progress)
+                .await?
+            {
+                pending.push((next, copies, Duration::ZERO, 0));
             }
         }
-        let mut waited = Duration::ZERO;
         while !pending.is_empty() {
             let mut still = Vec::new();
-            for welcome in pending {
-                let space = EventId(welcome.space);
+            for ((welcome, taken), mut copies, mut waited, mut arrived) in pending {
+                let space = taken.space;
+                let now = engine.welcome_progress(&space).await;
+                if now > arrived {
+                    (arrived, waited) = (now, Duration::ZERO);
+                }
                 let result = match engine.check_welcome(&welcome).await {
                     Err(Error::Class("Pending" | "Sealed")) if waited < WELCOME_DEADLINE => {
-                        still.push(welcome);
+                        still.push(((welcome, taken), copies, waited, arrived));
                         continue;
                     }
                     Err(Error::Class("Pending" | "Sealed")) => Err(Error::Timeout),
                     result => result,
                 };
-                let outcome = engine.welcome_outcome(&welcome, result).await;
-                let forgets = outcome.forgets();
-                let result = engine.settle_welcome(&welcome, outcome).await;
-                if forgets {
+                let (result, forgot) = engine.settle_received(&welcome, &taken, result).await;
+                if forgot {
                     self.unpresent(&space);
                 }
                 if result.is_ok() && engine.erasing().await.contains(&space) {
                     engine.refetch_erased(&space).await?;
                     self.settle_refetched(space).await;
+                }
+                // A welcome that rests on the grants the space was forgotten
+                // under: an earlier copy of another event may not.
+                let rested = matches!(
+                    &result,
+                    Err(Error::Class(class))
+                        if *class == frasil_base::errors::Class::name(
+                            frasil_admission::AdmissionClass::Forgotten
+                        )
+                );
+                if rested
+                    && let Some(next) = self
+                        .take_next(url, &mut copies, &mut reports, &mut progress)
+                        .await?
+                {
+                    still.push((next, copies, Duration::ZERO, 0));
+                    continue;
                 }
                 let report = SpaceAdmission {
                     space: SpaceId::of(space),
@@ -413,9 +421,128 @@ impl Device {
                 break;
             }
             self.sleep(POLL_EVERY).await;
-            waited += POLL_EVERY;
+            for (_, _, waited, _) in &mut pending {
+                *waited += POLL_EVERY;
+            }
         }
         Ok(reports)
+    }
+
+    /// Takes the latest of a space's welcomes collected from the mailbox at
+    /// `url` that the device may take, to be checked (admission.md, 3.10
+    /// Welcomes, "Taking a welcome"), and presents its space, or for a
+    /// space being restored after the device's erasure connects to that
+    /// peer again for it. A welcome whose wrap does not open is reported,
+    /// and the next tried. `None` once none is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Connection`] when the peer does not answer again.
+    async fn take_next(
+        &self,
+        url: &str,
+        copies: &mut Vec<Welcome>,
+        reports: &mut Vec<SpaceAdmission>,
+        progress: &mut impl FnMut(&SpaceAdmission),
+    ) -> Result<Option<(Welcome, crate::received::Taken)>> {
+        let engine = self.engine();
+        while let Some(welcome) = copies.pop() {
+            match engine.take_received(&welcome, Route::Mailbox).await {
+                Ok(Some(taken)) => {
+                    if taken.restoring {
+                        self.reconnect_for_welcome(url).await?;
+                    } else {
+                        self.present(taken.space);
+                    }
+                    return Ok(Some((welcome, taken)));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) => {
+                    let report = SpaceAdmission {
+                        space: SpaceId::of(EventId(welcome.space)),
+                        granted: false,
+                        result: Err(error),
+                    };
+                    progress(&report);
+                    reports.push(report);
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The welcomes collected from a device mailbox, in the order they were
+/// deposited, each with whether the forgotten list knows it, by space:
+/// those it does not know, one per event, the latest copy last
+/// (admission.md, 3.10 Welcomes, "Taking a welcome"). A known welcome is
+/// dropped before the latest is chosen, so an old copy deposited late
+/// hides no later admission.
+fn unknown_by_space(collected: Vec<(Welcome, bool)>) -> BTreeMap<EventId, Vec<Welcome>> {
+    let mut found: BTreeMap<EventId, Vec<Welcome>> = BTreeMap::new();
+    for (welcome, known) in collected {
+        if known {
+            continue;
+        }
+        let copies = found.entry(EventId(welcome.space)).or_default();
+        copies.retain(|copy| copy.event != welcome.event);
+        copies.push(welcome);
+    }
+    found
+}
+
+#[cfg(test)]
+mod picking {
+    use super::unknown_by_space;
+    use frasil_admission::welcome::Welcome;
+    use frasil_crypto::device::DeviceId;
+    use frasil_events::EventId;
+
+    fn welcome(space: u8, event: u8) -> Welcome {
+        Welcome {
+            space: [space; 32],
+            event: EventId([event; 32]),
+            key_name: vec![1],
+            grant_name: Vec::new(),
+            wrap: Vec::new(),
+            approver: DeviceId([2; 32]),
+            peers: Vec::new(),
+            snapshot: None,
+        }
+    }
+
+    /// A re-admission's welcome (event 3) deposited before an old copy of
+    /// the grant the space was forgotten under (event 1), which the
+    /// forgotten list knows: the re-admission is the one taken.
+    #[test]
+    fn a_known_welcome_deposited_late_hides_no_readmission() {
+        let found = unknown_by_space(vec![
+            (welcome(1, 3), false),
+            (welcome(1, 1), true),
+            (welcome(4, 1), true),
+        ]);
+        let events: Vec<u8> = found[&EventId([1; 32])]
+            .iter()
+            .map(|copy| copy.event.0[0])
+            .collect();
+        assert_eq!(events, vec![3]);
+        assert!(!found.contains_key(&EventId([4; 32])));
+    }
+
+    /// Unknown welcomes are tried latest first, one per event: a copy of
+    /// an event deposited again counts where it was deposited last.
+    #[test]
+    fn unknown_welcomes_are_tried_latest_first() {
+        let found = unknown_by_space(vec![
+            (welcome(1, 2), false),
+            (welcome(1, 3), false),
+            (welcome(1, 2), false),
+        ]);
+        let events: Vec<u8> = found[&EventId([1; 32])]
+            .iter()
+            .map(|copy| copy.event.0[0])
+            .collect();
+        assert_eq!(events, vec![3, 2], "popped from the end");
     }
 }
 

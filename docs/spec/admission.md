@@ -724,8 +724,6 @@ with no other trigger. In a space the signer keeps in memory only
 deposits are kept in memory only, and a restart loses them. One of these
 ends an entry, and the signer then deletes its record:
 
-- a member connection admits the newcomer's attach of the space, whether
-  that attach is still live or has ended;
 - the space's log, in the signer's own view, holds an event the
   newcomer's device signed, accepted in full ([events.md](events.md),
   "Accepted in full, and what is cited"), that has the event the entry
@@ -740,8 +738,12 @@ ends an entry, and the signer then deletes its record:
   it SHOULD also check it for every waiting welcome from time to time, so
   that an entry it deposits no more does not keep its place under the
   bound until its age. It need not check it before a hand-over over a
-  member connection, which takes no room in a mailbox and whose attach
-  ends the entry. Since each event of a device's chain names the one
+  member connection, which takes no room in a mailbox: a newcomer that
+  holds the space already refuses the hand-over with nothing followed or
+  fetched (section 3.10, "Taking a welcome"). An attach of the space that
+  the newcomer makes on a member connection ends nothing, since it may
+  be only the check of the welcome, which can still fail or be cut
+  short. Since each event of a device's chain names the one
   before it as `prev` ([events.md](events.md), "Chains and evidence of a
   fork"), the signer MAY look at one event of the newcomer's chain only:
   the newest event accepted in full that `prev` leads to, in at most 64
@@ -807,10 +809,11 @@ it between deposits. A mailbox at its bound of 64 items or 4 MiB
 among them, and each of the at most four copies a peer receives counts
 against that bound until the peer's retention for it passes. A peer the
 signer is not connected to receives nothing until the two are connected
-again. And a newcomer that collects the welcome from a peer and then
-signs no event in the space, as a device that only reads may never do,
-gives the signer no sign that it holds the space: for it, only the count
-of four bounds the copies at each peer, and the entry lasts until
+again. And a newcomer that takes the space up and then signs no event in
+the space, as a device that only reads may never do, gives the signer no
+sign that it holds the space: for it, only the count of four bounds the
+copies at each peer, the signer hands the welcome over again on each
+member connection between the two, and the entry lasts until
 `welcome_retention` or the bound passes it. A signer that looks at one
 event of the newcomer's chain only, as it MAY, misses in the same way an
 event that `prev` does not lead to from the chain's latest: one on another
@@ -854,8 +857,10 @@ space, and keeps it only once its own resolution finds, in order:
 ```
 
 The device forgets a space whose checks fail, or whose event has not
-arrived within 60 seconds of following it, unless the space's roster
-reaches the device all the same, as when a stale welcome names a delivery
+arrived and resolved by the time `welcome_check_deadline`
+([overview.md](overview.md), "Every timer"), 60 seconds, has passed on
+its timeline with nothing more of the space arriving, unless the space's
+roster reaches the device all the same, as when a stale welcome names a delivery
 that another grant has replaced; a space on its forgotten list it forgets
 whatever its roster says, when any check fails. Forgetting it leaves nothing of the welcome
 behind: the replica, the state the wrap holds and what the device stored
@@ -864,17 +869,40 @@ re-keying"), and an attach of the space on the member connection the
 welcome came over ends (`done`). A welcome that fails ends nothing else:
 the device judges no member connection, and no peer, by it, since an
 honest welcome fails too, as when a removal crosses its hand-over. A
-device takes no welcome for a space it holds, nor over a member
-connection for a space an attach of that connection carries or is
-offering. A device that dropped a space for its own erasure takes a
+device takes no welcome for a space it holds, nor for one it is checking
+a welcome for, nor over a member connection for a space an attach of
+that connection carries or is offering.
+
+Until a welcome's checks pass, the device follows its space only to
+check it, and the space is not yet one of the device's: the device lists
+it to the application nowhere, opens it for none, signs nothing in it,
+offers it on no member connection but the one the welcome came over, and
+presents it to peers only to fetch a welcome collected from a peer. It
+puts the space's `log` record with a mark that the log is followed only
+for the check, in one commit as it follows the space, and deletes the
+mark in the commit that keeps it ([at-rest.md](at-rest.md), "Tables",
+`state` key 10). A device that opens and finds a log so marked forgets
+it, as for a check that failed, and keeps its space on the forgotten list
+(below) if it was there: a check a restart cuts short ends nothing else,
+and the welcome comes again. Only the check that followed a space settles
+it: a route of the device's own that takes the space up while the check
+runs, such as an exchange's Result, a compared code, an invite link, a
+space file, a recovery or a batch admission, ends that check, drops what
+it followed and starts afresh, and the check's outcome then changes
+nothing. While such a route is taking a space up, the device takes no
+welcome for it. A device that dropped a space for its own erasure takes a
 welcome for that space from its device mailbox only, and only once it
 has asked for one ([peers.md](peers.md), "A device's own erasure"), and
 once it forgets the space at the end of that erasure it takes no welcome
 for it until it next opens.
 
-From its device mailbox, the device takes the latest welcome of each
-space in the mailbox, and collects the mailbox again from its start when
-it retries, so that a welcome it collected before is not lost. Over a
+From its device mailbox, the device takes, for each space, the latest of
+the welcomes in the mailbox that its forgotten list (below) does not
+know, and collects the mailbox again from its start when it retries, so
+that a welcome it collected before is not lost. When that welcome rests
+on the grants the space was forgotten under, it takes the latest before
+it of another event, and so on, so that an old copy deposited late does
+not hide a new admission. Over a
 member connection, it takes a welcome only from the welcome's approver
 (above), and bounds what one connection costs it:
 
@@ -886,12 +914,26 @@ member connection, it takes a welcome only from the welcome's approver
 | Welcomes of one space on one connection, waiting or being checked | 1 | dropped |
 
 A check that a connection started runs to its end after the connection
-closes; a welcome still waiting its turn then is dropped, and nothing of
-its space was followed. A signer keeps at most 4,096 waiting welcomes and
-hands each over once per connection, so an honest signer's welcomes are
-dropped only past 16 MiB, more than 4 KiB a welcome on average, which
-eight peer hints of 512 bytes can reach; such a welcome comes again over
-the next connection between the two, or from the device mailbox.
+closes, and settles the space as it would have, so a space whose checks
+fail is forgotten whatever became of the connection; a welcome still
+waiting its turn then is dropped, and nothing of its space was followed.
+A connection takes a welcome only while it has an attach number left for
+its space, beyond the spaces it has yet to offer ([transport.md](transport.md),
+at most 1,024 attaches per connection, half of them each side's); the
+welcomes waiting then are dropped. So one connection takes fewer
+welcomes than a signer can keep waiting (4,096), and one connection
+whose waiting welcomes pass 16 MiB, more than 4 KiB a welcome on average,
+which eight peer hints of 512 bytes can reach, drops the rest. A welcome
+dropped, or whose check timed out, comes again over the next connection
+between the two, since its signer keeps it waiting until the newcomer
+signs in the space ("A welcome that waits"), or from the device mailbox.
+
+A member of a space can learn whether another device holds that space by
+handing it a welcome for it over a member connection: a device that
+takes the welcome attaches the space on the connection, and one that
+holds the space, is checking a welcome for it, or whose forgotten list
+knows the welcome, does not. Any member can make such a welcome, since
+it needs only the space's ID and the device's public keys.
 
 **The forgotten list.** Forgetting a space does not leave its roster: a
 signer still hands over, and a peer still holds, the welcome of the grant
@@ -913,7 +955,13 @@ member's level or capabilities keeps its grants. From then on:
   Once checks 1 to 4 pass, a grant by which the roster now reaches the
   device that is not among the entry's grants, which an administrator
   signed after the forget, passes step 5: the device keeps the space and
-  deletes the entry. Otherwise the welcome rests on the admission the
+  deletes the entry. The grants compared are the most senior grant in
+  force of the device and of its person, as when the entry was made,
+  whichever event the welcome names: a grant signed while an older one
+  of the same member stays in force leaves the older one the most senior
+  ([roster.md](roster.md), 3.2 The roster at a place), so its welcome
+  rests on the entry. An administrator brings such a space back by
+  removing the device, or its person, and granting it again. Otherwise the welcome rests on the admission the
   device forgot the space under, as a later delivery or the answer to a
   welcome request does: the device forgets the space again, and the entry
   remembers the welcome's event, so that the same welcome, collected again
@@ -929,7 +977,11 @@ application can read the list and take a space off it; the next welcome
 for that space is then followed as any other: a copy in the device
 mailbox at a peer, which the device collects from the mailbox's start, or
 one a signer still keeps waiting, which it hands over on the next member
-connection between the two. A space the device follows by a route of its
+connection between the two. A signer keeps a welcome waiting until the
+newcomer signs an event in the space after the grant, or until
+`welcome_retention` passes ("A welcome that waits"), so a space taken off
+the list comes back over the next member connection with its signer
+while the signer's welcome waits. A space the device follows by a route of its
 own, as the Result of an exchange, on a direct connection, or by an
 application's route, leaves the list: the device or its application asked
 for it. A space the device forgets because it left it or was removed

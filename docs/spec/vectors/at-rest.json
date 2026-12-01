@@ -985,6 +985,23 @@
       "note": "roster.md, section 3.15.6: the event ID of the kept checkpoint"
     },
     {
+      "name": "the log's state: a space followed only to check a welcome",
+      "table": 22,
+      "table_name": "state",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "",
+      "value": "a10a5820044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891",
+      "opened": {
+        "10": "044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891"
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "plaintext": "00000000a10a5820044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "nonce": "e1b82577245a496a1c9aabdbff3b85af5b06c6c7b8176f2b",
+      "record": "01e1b82577245a496a1c9aabdbff3b85af5b06c6c7b8176f2b88871714385e40093eb0f9b1a167e18141c3e36f66d48597931785c6b8fd000bc96e7c91ca3fc692905dbf8ab9d00d71b2c8dfbbc68052ce",
+      "note": "admission.md, \"Taking a welcome\": the event the welcome names; a log that names one when the device opens is forgotten, and its forgotten record kept"
+    },
+    {
       "name": "a dropped space event, held and forgotten",
       "table": 33,
       "table_name": "dropped",
@@ -1498,6 +1515,15 @@
       "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
       "error": "Malformed",
       "reason": "key 9 is a residue's, alone"
+    },
+    {
+      "name": "a state whose welcome being checked is not an event ID",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "record": "01891017987f692212f7898575886808ed77844c00cd499933e1dfee30a2d98f8a7e46f9ab84cab9c9770b47051bc75601f11efa40befe074d3f8d85ca2a113261a2b6fe2273be269404847576e34313",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 10 is an event ID, 32 bytes"
     },
     {
       "name": "a dropped record of origin 2 with a height",

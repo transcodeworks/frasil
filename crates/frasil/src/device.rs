@@ -160,6 +160,16 @@ pub(crate) struct State {
     /// The spaces this device forgot by its own choice while their rosters
     /// granted it (admission.md, 3.10 Welcomes, "The forgotten list").
     pub(crate) forgotten: crate::forgotten::Forgotten,
+    /// The spaces this device follows only to check a welcome it received
+    /// with no exchange that named its approver, each with the check that
+    /// decides it (admission.md, 3.10 Welcomes, "Taking a welcome").
+    pub(crate) checking: BTreeMap<EventId, crate::received::Checking>,
+    /// The number the next such check gets.
+    pub(crate) next_check: u64,
+    /// Logs found at load that the device followed only to check a
+    /// welcome: forgotten as the device opens (at-rest.md, "Tables",
+    /// `state` key 10).
+    pub(crate) checked_at_open: Vec<EventId>,
     /// Loro documents lent to the application, by space and stream: the
     /// incarnation each is written under, with its opening.
     #[cfg(feature = "adapter-loro")]
@@ -331,6 +341,10 @@ struct Shared {
     /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
     /// welcome").
     pub(crate) welcome_counts: WelcomeCounts,
+    /// The spaces a route of the device's own is taking up, each with how
+    /// many are: no welcome is checked for one of them meanwhile
+    /// ([`Engine::take_up`]).
+    pub(crate) taking_up: std::sync::Mutex<BTreeMap<EventId, usize>>,
     /// For each space, the always-on peers this device reaches, by their
     /// stable key, with the events each is known to hold: those it sent,
     /// listed as heads or acknowledged. A checkpoint is voted for only once
@@ -550,6 +564,7 @@ impl Engine {
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
                 welcome_counts: WelcomeCounts::default(),
+                taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 peer_holdings: std::sync::Mutex::default(),
                 erased_at_peer: std::sync::Mutex::default(),
                 checkpoint_policy: std::sync::Mutex::default(),
@@ -579,6 +594,9 @@ impl Engine {
                     welcomed_requests: BTreeSet::new(),
                     ignored_erasure_welcomes: BTreeSet::new(),
                     forgotten: crate::forgotten::Forgotten::default(),
+                    checking: BTreeMap::new(),
+                    next_check: 0,
+                    checked_at_open: Vec::new(),
                     #[cfg(feature = "adapter-loro")]
                     lent: BTreeMap::new(),
                     #[cfg(feature = "adapter-loro")]
@@ -1137,9 +1155,10 @@ impl Engine {
 
     /// Whether this device may sign in a space: always, unless it was
     /// restored and has not synced the space since (at-rest.md, "After a
-    /// restore").
+    /// restore"), or it follows the space only to check a welcome
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome").
     pub async fn may_sign(&self, space: &EventId) -> bool {
-        self.lock().await.vault.head().may_sign(&space.0)
+        Self::check_may_sign(&*self.lock().await, space).is_ok()
     }
 
     /// What the device's member connections share.
@@ -1155,6 +1174,12 @@ impl Engine {
     )]
     pub(crate) fn welcome_counts(&self) -> &WelcomeCounts {
         &self.shared.welcome_counts
+    }
+
+    /// The spaces routes of the device's own are taking up, each with how
+    /// many are ([`Engine::take_up`]).
+    pub(crate) fn taking_up(&self) -> &std::sync::Mutex<BTreeMap<EventId, usize>> {
+        &self.shared.taking_up
     }
 
     pub(crate) fn links(&self) -> std::sync::MutexGuard<'_, crate::links::Links> {
@@ -1571,6 +1596,14 @@ impl Engine {
                 continue;
             }
             let space = EventId(log);
+            // A log followed only to check a welcome: it is forgotten as
+            // the device opens (at-rest.md, "Tables", `state` key 10).
+            if state.vault.scan(&log, Table::State).await?.iter().any(
+                |(_, value)| matches!(value, TableValue::State(kept) if kept.checking.is_some()),
+            ) {
+                state.checked_at_open.push(space);
+                continue;
+            }
             let mut replica = Replica::new(space);
             let mut events = Vec::new();
             // Decoded, each signature checked again, at once where there
@@ -2012,7 +2045,13 @@ impl Engine {
 
     /// The spaces this device keeps.
     pub async fn spaces(&self) -> Vec<EventId> {
-        self.lock().await.replicas.keys().copied().collect()
+        let state = self.lock().await;
+        state
+            .replicas
+            .keys()
+            .filter(|space| !state.checking.contains_key(space))
+            .copied()
+            .collect()
     }
 
     /// Forgets the logs a claim began and never finished, found at load
@@ -2055,13 +2094,24 @@ impl Engine {
     /// it holds but one whose claim from a space file waits for the
     /// person's consent (ext-invite-links.md, "Records at rest"). A claim
     /// by link stays presented: its connections fetch the space with the
-    /// fetch key the drop gives ("Claiming", step 4).
+    /// fetch key the drop gives ("Claiming", step 4). Nor one it follows
+    /// only to check a welcome handed over a member connection, which goes
+    /// over that connection alone (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome"); one collected from a mailbox is fetched from peers.
     pub async fn presentable_spaces(&self) -> Vec<EventId> {
         let state = self.lock().await;
         state
             .replicas
             .keys()
             .copied()
+            // A space followed only to check a welcome over a member
+            // connection goes over that connection alone.
+            .filter(|space| {
+                state
+                    .checking
+                    .get(space)
+                    .is_none_or(crate::received::Checking::presented)
+            })
             .filter(|space| {
                 #[cfg(feature = "ext-invite-links")]
                 {
@@ -2280,7 +2330,15 @@ impl Engine {
             }
         }
         let mut state = self.lock().await;
+        self.forget_in(&mut state, space).await
+    }
+
+    /// [`Self::forget_space`] once the provider heard of each held object,
+    /// with the state locked. A welcome being checked for the space no
+    /// longer decides it.
+    pub(crate) async fn forget_in(&self, state: &mut State, space: &EventId) -> Result<()> {
         state.vault.forget(&space.0).await?;
+        state.checking.remove(space);
         state.replicas.remove(space);
         state.outboxes.remove(space);
         state.pseudonyms.remove(space);
@@ -3513,6 +3571,7 @@ impl Engine {
         state
             .replicas
             .iter()
+            .filter(|(space, _)| !state.checking.contains_key(space))
             .filter(|(_, replica)| {
                 matches!(
                     Self::standing_in(&state, replica, device),
@@ -4309,7 +4368,19 @@ impl Engine {
         }
     }
 
+    /// Whether this device may sign in a space now: not before it synced
+    /// a space after a restore (at-rest.md, "After a restore"), and not in
+    /// a space it follows only to check a welcome, which is no space of
+    /// its yet (admission.md, 3.10 Welcomes, "Taking a welcome").
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`] for a space being checked;
+    /// [`Error::SyncBeforeWriting`].
     pub(crate) fn check_may_sign(state: &State, space: &EventId) -> Result<()> {
+        if state.checking.contains_key(space) {
+            return Err(Error::UnknownSpace);
+        }
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
         }
@@ -5138,7 +5209,7 @@ impl Engine {
         state: &mut State,
         space: &EventId,
     ) -> Result<Option<EventId>> {
-        if !state.vault.head().may_sign(&space.0) {
+        if Self::check_may_sign(state, space).is_err() {
             return Ok(None);
         }
         let me = self.device_id();

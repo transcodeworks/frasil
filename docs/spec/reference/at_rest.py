@@ -547,14 +547,15 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
             raise SpecError("Malformed")
         return m
     if table == T_STATE:
-        m = _map(value, {1, 2, 3, 4, 5, 6, 7, 8, 9}, set())
+        m = _map(value, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, set())
         if not m or (9 in m and (len(m) != 1 or not _erasing(m[9]))) or (1 in m and not (_ascending(m[1]) and 1 <= len(m[1]) <= MAX_BASE_HEADS)) \
                 or (2 in m and not (isinstance(m[2], list) and all(is_bytes(x) for x in m[2]))) \
                 or (4 in m and not (_ascending(m[4]) and 1 <= len(m[4]) <= MAX_LEFT_GRANTS)) \
                 or (5 in m and m[5] != 1) \
                 or (6 in m and not (is_bytes(m[6]) and len(m[6]) == 32)) \
                 or (7 in m and not (is_bytes(m[7]) and len(m[7]) == 32)) \
-                or (8 in m and not _expressed_again(m[8])):
+                or (8 in m and not _expressed_again(m[8])) \
+                or (10 in m and not is_bytes(m[10], 32)):
             raise SpecError("Malformed")
         if 3 in m:
             _check_reading(m[3])
@@ -1444,6 +1445,10 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
     add("the log's state: the kept checkpoint of a log that forgot", T_STATE, b"",
         cbor({3: reading, 7: kept}), space, label="state/kept",
         note="roster.md, section 3.15.6: the event ID of the kept checkpoint")
+    add("the log's state: a space followed only to check a welcome", T_STATE, b"",
+        cbor({10: example("at-rest/space/checking")}), space, label="state/checking",
+        note="admission.md, \"Taking a welcome\": the event the welcome names; a log that "
+             "names one when the device opens is forgotten, and its forgotten record kept")
     add("a dropped space event, held and forgotten", T_DROPPED,
         example("at-rest/space/dropped"), cbor({1: D_HELD, 2: 1}), space,
         label="dropped/held",
@@ -1595,6 +1600,9 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
             ("an erasing state beside another key", T_STATE,
              cbor({3: {1: 1, 2: 1}, 9: admins}), "erasing-not-alone",
              "key 9 is a residue's, alone"),
+            ("a state whose welcome being checked is not an event ID", T_STATE,
+             cbor({10: example("at-rest/space/checking")[:31]}), "checking-short",
+             "key 10 is an event ID, 32 bytes"),
             ("a dropped record of origin 2 with a height", T_DROPPED,
              cbor({1: D_MISSING, 3: 41}), "missing-height",
              "key 3 is a dropped parent's height, from 1, and only with origin 1"),
@@ -2111,6 +2119,7 @@ def self_test() -> None:
         "a frozen attribution out of order": "Malformed",
         "a frozen attribution with an empty label": "Malformed",
         "an erasing state beside another key": "Malformed",
+        "a state whose welcome being checked is not an event ID": "Malformed",
         "a dropped record of origin 2 with a height": "Malformed",
         "a dropped record with height 0": "Malformed",
         "a retention record of an unknown state": "Malformed",

@@ -226,11 +226,17 @@ space.admit_member_administrator(known.id(), device_id, rank).await?;
   wrap, and the roster grants the device. A welcome is sealed, not
   signed, so any device that shares a space with this one could make one
   for a space that never granted it; the device forgets such a space,
-  and one whose event does not arrive within 60 seconds, and keeps
-  nothing of it. It checks at most 8 welcomes of one connection at a
-  time; up to 4,096 more, and 16 MiB of them, wait their turn, and
-  beyond that they are dropped, to come again on the next connection or
-  from a peer.
+  and one whose event has not arrived after 60 seconds with nothing more
+  of the space arriving, and keeps nothing of it, whether or not the
+  connection is still open. A restart during the check forgets the space
+  too. Until the checks pass, the space is not listed, cannot be opened,
+  is not signed in and goes over that connection only. A space the
+  application joins by another route meanwhile, such as a compared code
+  or an invite link, is that route's, and the check no longer decides
+  it. The device checks at most 8 welcomes of one connection at a time;
+  up to 4,096 more, and 16 MiB of them, wait their turn, as many as the
+  connection has attach numbers left for (512 a side), and beyond that
+  they are dropped, to come again on the next connection or from a peer.
 - If the device is not connected, the welcome waits until it is. This
   device keeps it at rest, in the same commit as the grant, so it waits
   through restarts: the next member connection with the device hands it
@@ -243,9 +249,9 @@ space.admit_member_administrator(known.id(), device_id, rank).await?;
   to 30 days, holds no more than four. A device that never collects at a
   peer finds the welcome there for about 9 days; after that the member
   connection, or a first deposit at another peer, still brings it. The
-  welcome stops waiting once the device has attached the space with this
-  device, once this device sees an event the device signed in the space
-  after the grant, once it is removed from the space (a device removed
+  welcome stops waiting once this device sees an event the device signed
+  in the space after the grant (until then, each member connection hands
+  it over again, which costs a device that holds the space nothing), once it is removed from the space (a device removed
   while away is neither handed nor sent the welcome at a peer), after 30
   days, the longest a peer keeps a mailbox item, and when it is the
   oldest of more than 4,096 waiting. A welcome is never made again: a
@@ -371,7 +377,15 @@ device.unblock_forgotten(space_id).await?; // the next welcome brings it back
 After `Device::unblock_forgotten`, the next welcome of the space is
 followed as any other: one still in the device's mailbox at a peer, which
 the device's upkeep collects, or one the granting device still keeps,
-which it hands over on their next member connection. The list holds at
+which it hands over on their next member connection. The granting device
+keeps its welcome until it sees an event this device signed in the space
+after the grant, for at most 30 days, so a space forgotten before this
+device wrote there comes back on the next connection with the granting
+device; after that, only a copy at a peer, or a new grant, brings it
+back. A grant signed while an older grant of the same device or person
+stays in force does not bring a forgotten space back, since the older
+grant still decides: the administrator removes the device and grants it
+again. The list holds at
 most 4,096 spaces and drops the one forgotten longest ago first. A space
 kept in memory only is on the list in memory only, until the device
 closes. A space the device left with `Space::leave`, or was removed from,

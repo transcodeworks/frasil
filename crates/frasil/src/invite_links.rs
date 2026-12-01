@@ -496,6 +496,9 @@ impl Engine {
         let content = *bundle.content().ok_or(Error::Class("NoWrap"))?;
         let held = bundle.clone();
         let plain = plain.clone();
+        // A route of the device's own (admission.md, 3.10 Welcomes, "Taking
+        // a welcome").
+        let _taking = self.take_up(space).await?;
         let mut state = self.lock().await;
         if state.invites.claimed.contains_key(&entry) {
             return Ok(space);

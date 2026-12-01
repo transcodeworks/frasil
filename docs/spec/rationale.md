@@ -1241,13 +1241,35 @@ welcome fail, and a device that wanted to cost the receiver work could
 just as well send nothing that ever fails. What bounds the cost is the
 number of checks one connection runs at once, eight, each one fetch of
 one space, and the queue behind them. The queue is bounded by count at
-the most welcomes an honest signer keeps waiting, 4,096, which no honest
-signer passes on one connection since it hands each over once per
-connection; and by bytes, since a welcome that opens can still be large:
-its key names are bounded only by the item, up to 256 KiB. At 16 MiB an
-honest signer's queue is cut short only when its welcomes average more
-than 4 KiB, which takes peer hints near their limit, and what is dropped
-comes again on the next connection or from a peer.
+the most welcomes an honest signer keeps waiting, 4,096; by bytes, since a
+welcome that opens can still be large: its key names are bounded only by
+the item, up to 256 KiB; and by the connection's attach numbers, 512 a
+side, since a welcome is checked over an attach of its own. What is
+dropped comes again on the next connection or from a peer.
+
+That a welcome comes again is what makes dropping it, or forgetting a
+space whose check timed out, safe. So the signer no longer ends a waiting
+welcome when the newcomer attaches the space: an attach is only the
+check's fetch, which can still time out on a slow link, be cut short by a
+restart, or lose to the connection closing. The signer ends it once the
+newcomer signs in the space after the grant, which shows it holds the
+space, and a copy handed over meanwhile to a device that holds the space
+costs that device nothing, since it takes no welcome for a space it holds.
+The deadline starts again whenever more of the space arrives, so a large
+space on a slow link is not forgotten while it is still arriving; a
+sender that trickles events to keep a check alive costs the receiver no
+more than the space itself, and only while the connection lasts.
+
+A check settles its own space, whatever became of the connection, and
+only while it still decides it. Everything the check followed is marked
+at rest as followed only for it, so a restart in the middle cannot turn a
+space that was never checked into one the device holds, nor bring back a
+space on the forgotten list. A route of the device's own that takes the
+space up meanwhile, which the user asked for, ends the check, so that a
+false welcome cannot forget a space the user is joining. Until its checks
+pass, the space is no space of the application's, and the device signs
+nothing in it: a false welcome must not make the device speak in a space
+that never admitted it.
 
 Forgetting a space is the application's choice, and a choice that a stale
 welcome undoes is no choice. The roster still grants the device, so its

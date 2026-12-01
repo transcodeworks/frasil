@@ -728,13 +728,19 @@ fn sessions_refuse_out_of_order_messages() {
     let message = common::peer_control(&other).unwrap();
     assert_eq!(message.kind, MessageType::Accepted);
     assert_eq!(listener.receive(&message).unwrap(), [Event::Other(message)]);
-    // Attach numbers stop at 1,024.
-    let mut dialer = sessions(&h).0;
-    for _ in 0..512 {
+    // Attach numbers stop at 1,024: 512 of each parity.
+    let (mut dialer, listener) = sessions(&h);
+    assert_eq!(
+        (dialer.attaches_left(), listener.attaches_left()),
+        (512, 512)
+    );
+    for n in 0..512 {
+        assert_eq!(dialer.attaches_left(), 512 - n);
         dialer
             .offer_with([("{C}".to_owned(), [0; 32])], [0; 32], &[[0; 32]; 16])
             .unwrap();
     }
+    assert_eq!(dialer.attaches_left(), 0);
     assert_eq!(
         dialer
             .offer_with([("{C}".to_owned(), [0; 32])], [0; 32], &[[0; 32]; 16])

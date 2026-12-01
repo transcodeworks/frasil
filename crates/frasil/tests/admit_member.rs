@@ -309,18 +309,15 @@ async fn a_granter_that_restarts_hands_the_kept_welcome_over() {
     // The welcome the grant made, and no other event.
     assert_eq!(events_in(&granter, space_id).await, before);
     assert_eq!(events_in(&device, space_id).await, before);
-    // The attach the member connection admitted ends it, at rest too.
-    within(async {
-        while !granter.waiting_welcomes().is_empty() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    // The attach the member connection admitted ends nothing: the
+    // device signed nothing in the space, so the welcome waits on, at rest
+    // too (admission.md, 3.10 Welcomes, "A welcome that waits").
+    assert_eq!(granter.waiting_welcomes().len(), 1);
     granter.close().await.unwrap();
     device.close().await.unwrap();
     drop((theirs, arrived, granter, device));
     let granter = stored_with(&dir.join("granter"), 45, discovering()).await;
-    assert!(granter.waiting_welcomes().is_empty());
+    assert_eq!(granter.waiting_welcomes().len(), 1);
     granter.close().await.unwrap();
     drop(granter);
     let _ = std::fs::remove_dir_all(&dir);
@@ -416,19 +413,24 @@ async fn a_device_removed_before_it_connects_is_offered_nothing() {
         !device.engine().spaces().await.contains(&ev(space.id())),
         "the device never follows the space"
     );
-    // The removed device's welcome ended at the hand-over, and the later
-    // one once the device attached its space.
+    // The removed device's welcome ended at the hand-over; the later one
+    // waits on until the device signs in its space.
     within(async {
-        while !granter.waiting_welcomes().is_empty() {
+        while granter.waiting_welcomes().len() != 1 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
+    assert_eq!(granter.waiting_welcomes()[0].1, later.id());
     granter.close().await.unwrap();
     device.close().await.unwrap();
     drop((arrived, device, space, later, known, granter));
     let granter = stored(&dir.join("granter"), 47).await;
-    assert!(granter.waiting_welcomes().is_empty(), "no record is left");
+    assert_eq!(
+        granter.waiting_welcomes().len(),
+        1,
+        "no record of the removed device's is left"
+    );
     granter.close().await.unwrap();
     drop(granter);
     let _ = std::fs::remove_dir_all(&dir);

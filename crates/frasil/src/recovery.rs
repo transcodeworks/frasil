@@ -564,6 +564,7 @@ impl Engine {
             return Err(Error::NotAllowed("the device is already a person's"));
         }
         let space = member.personal_space;
+        let _taking = self.take_up(space).await?;
         self.follow(space).await;
         self.lock().await.recovering = Some(Recovering {
             member,
@@ -675,6 +676,7 @@ impl Engine {
         };
         let mut followed = Vec::new();
         for (space, seed) in others {
+            let _taking = self.take_up(space).await?;
             self.follow(space).await;
             if let Some(recovering) = self.lock().await.recovering.as_mut() {
                 recovering.seeds.insert(space, seed);

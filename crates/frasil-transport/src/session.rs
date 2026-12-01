@@ -295,6 +295,13 @@ impl<T> MemberSession<T> {
         })
     }
 
+    /// How many more attaches this side can start: the attach numbers of
+    /// its parity below 1,024 it has not used.
+    #[must_use]
+    pub fn attaches_left(&self) -> u32 {
+        (MAX_ATTACHES.saturating_sub(self.next_attach) + 1) / 2
+    }
+
     /// Starts an attach: the next attach number of the session's parity
     /// (the dialer's first is 0), and its `Offer` of these states, each
     /// with its secret `k(S)`, in the order of section 3.2. `nonce` and

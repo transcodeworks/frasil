@@ -165,6 +165,20 @@ fn device_of(member: MemberId) -> DeviceId {
     DeviceId(*member.as_bytes())
 }
 
+/// Moves `clock` on by 61 seconds every second until `done`, at most
+/// [`DEADLINE`]: a check's deadline starts again whenever more of its space
+/// arrives, which may be after one move.
+async fn advance_until(clock: &ManualClock, what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let waited = tokio::time::timeout(DEADLINE, async {
+        while !done().await {
+            clock.advance(61);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "not within the deadline: {what}");
+}
+
 /// Whether `device` follows `space`, with or without its log.
 async fn follows(device: &Device, space: SpaceId) -> bool {
     device.engine().read(&ev(space), |_| ()).await.is_ok()
@@ -430,6 +444,7 @@ async fn a_forgotten_space_stays_forgotten_until_it_is_granted_again() {
     drop(victim);
     let victim = stored(&dir, 111, &clock).await;
     assert_eq!(victim.forgotten_spaces().await, vec![space.id()]);
+    drop(sealed);
     until("the welcome handed over after the reopen", async || {
         victim.engine().welcome_counts_now().0 >= 1
     })
@@ -445,19 +460,8 @@ async fn a_forgotten_space_stays_forgotten_until_it_is_granted_again() {
     victim.close().await.unwrap();
     drop(victim);
     let victim = stored(&dir, 111, &clock).await;
-    // The granter ends a waiting welcome once a connection admits the
-    // victim's attach of the known space, as the last one did: once this
-    // one has, the welcome waits again, as one its signer still keeps,
-    // and the connection hands it over.
-    until("the victim is connected again", async || {
-        known.connected_members().contains(&id)
-    })
-    .await;
-    granter
-        .engine()
-        .keep_unchecked_welcome(device_of(id), ev(known.id()), sealed)
-        .await
-        .unwrap();
+    // The granter still keeps the welcome it signed: the victim has
+    // signed nothing in the space.
     until("the space held once the block is lifted", async || {
         holds(&victim, space.id()).await
     })
@@ -492,6 +496,302 @@ async fn a_forgotten_space_stays_forgotten_until_it_is_granted_again() {
         Some(Level::Write)
     );
 
+    granter.close().await.unwrap();
+    victim.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The victim is handed a welcome whose event never arrives. While it is
+/// checked, the space is the application's in no way: not listed, not
+/// opened, not signed in. The connection it came over then closes; the
+/// check runs on, times out and forgets the space all the same, at rest
+/// too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_space_being_checked_is_hidden_and_forgotten_after_the_connection_closes() {
+    let dir = dir("closed");
+    let clock = clock();
+    let granter = memory(112).await;
+    let victim = stored(&dir, 113, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let id = victim.id();
+    victim.close().await.unwrap();
+    drop(victim);
+    let (space, sealed) = taken_back(&granter, &known, id).await;
+    let forged = forge(&dir, 113, &clock, &sealed, |welcome| {
+        welcome.event = EventId([9; 32]);
+    })
+    .await;
+    granter
+        .engine()
+        .keep_unchecked_welcome(device_of(id), ev(known.id()), forged)
+        .await
+        .unwrap();
+
+    let victim = stored(&dir, 113, &clock).await;
+    until("the space followed to check it", async || {
+        follows(&victim, space.id()).await
+    })
+    .await;
+    carry(&granter, &victim, space.id()).await;
+    assert!(!victim.engine().spaces().await.contains(&ev(space.id())));
+    assert!(victim.space(space.id()).await.is_err(), "not opened");
+    assert!(
+        victim
+            .spaces()
+            .await
+            .iter()
+            .all(|held| held.id() != space.id()),
+        "not listed"
+    );
+    assert!(
+        !victim.engine().may_sign(&ev(space.id())).await,
+        "not signed in"
+    );
+    assert!(
+        !victim
+            .engine()
+            .presentable_spaces()
+            .await
+            .contains(&ev(space.id())),
+        "not presented"
+    );
+    // The connection goes; the check does not.
+    granter.close().await.unwrap();
+    until("the connection closed", async || {
+        !known.connected_members().contains(&id)
+    })
+    .await;
+    assert!(follows(&victim, space.id()).await);
+    advance_until(&clock, "the space forgotten", async || {
+        !follows(&victim, space.id()).await
+    })
+    .await;
+    holds_nothing(&dir, 113, &clock, victim, space.id()).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A restart while a welcome of a forgotten space is checked: the log
+/// the check followed, stored by then, is forgotten as the device opens,
+/// and the space is still on the forgotten list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_during_a_check_forgets_the_space_and_keeps_it_listed() {
+    let dir = dir("restart");
+    let clock = clock();
+    let granter = memory(114).await;
+    let victim = stored(&dir, 115, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let id = victim.id();
+    let space = space_with_note(&granter).await;
+    space
+        .admit_member(known.id(), id, Level::Read)
+        .await
+        .unwrap();
+    let sealed = granter
+        .engine()
+        .waiting_sealed(&device_of(id), &ev(space.id()))
+        .unwrap();
+    until("the space held", async || holds(&victim, space.id()).await).await;
+    victim
+        .space(space.id())
+        .await
+        .unwrap()
+        .forget()
+        .await
+        .unwrap();
+    assert_eq!(victim.forgotten_spaces().await, vec![space.id()]);
+    victim.close().await.unwrap();
+    drop(victim);
+    // A welcome its entry does not know, whose event never arrives.
+    let forged = forge(&dir, 115, &clock, &sealed, |welcome| {
+        welcome.event = EventId([9; 32]);
+    })
+    .await;
+    granter
+        .engine()
+        .keep_unchecked_welcome(device_of(id), ev(known.id()), forged)
+        .await
+        .unwrap();
+    let victim = stored(&dir, 115, &clock).await;
+    until("the space followed to check it", async || {
+        follows(&victim, space.id()).await
+    })
+    .await;
+    carry(&granter, &victim, space.id()).await;
+    assert!(victim.forgotten_spaces().await.contains(&space.id()));
+    victim.close().await.unwrap();
+    drop(victim);
+    granter.close().await.unwrap();
+
+    let victim = stored(&dir, 115, &clock).await;
+    assert!(!follows(&victim, space.id()).await, "forgotten as it opens");
+    assert_eq!(victim.forgotten_spaces().await, vec![space.id()]);
+    victim.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While a false welcome for a space is being checked, the user joins the
+/// same space by a compared code. The join is the space's: the failed
+/// check forgets nothing, and the space leaves the forgotten list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_by_code_during_a_false_welcomes_check_survives_it() {
+    let dir = dir("joined");
+    let clock = clock();
+    let granter = memory(116).await;
+    let victim = stored(&dir, 117, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let id = victim.id();
+    let space = space_with_note(&granter).await;
+    space
+        .admit_member(known.id(), id, Level::Read)
+        .await
+        .unwrap();
+    let sealed = granter
+        .engine()
+        .waiting_sealed(&device_of(id), &ev(space.id()))
+        .unwrap();
+    until("the space held", async || holds(&victim, space.id()).await).await;
+    victim
+        .space(space.id())
+        .await
+        .unwrap()
+        .forget()
+        .await
+        .unwrap();
+    space.remove(id).await.unwrap();
+    victim.close().await.unwrap();
+    drop(victim);
+    let forged = forge(&dir, 117, &clock, &sealed, |welcome| {
+        welcome.event = EventId([9; 32]);
+    })
+    .await;
+    granter
+        .engine()
+        .keep_unchecked_welcome(device_of(id), ev(known.id()), forged)
+        .await
+        .unwrap();
+    let victim = stored(&dir, 117, &clock).await;
+    until("the space followed to check it", async || {
+        follows(&victim, space.id()).await
+    })
+    .await;
+
+    // The genuine join, by a compared code.
+    let invitation = space
+        .invite(Level::Write, "granter", |_, _| async { true })
+        .await
+        .unwrap();
+    within(victim.join(invitation.text(), "victim", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    assert!(victim.forgotten_spaces().await.is_empty());
+    // The false welcome's check ends.
+    advance_until(&clock, "the check over", async || {
+        victim.engine().welcome_counts_now().3 == 0
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(holds(&victim, space.id()).await, "the join survives");
+    assert_eq!(
+        victim.space(space.id()).await.unwrap().level().await,
+        Some(Level::Write)
+    );
+    granter.close().await.unwrap();
+    victim.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The granter keeps a welcome waiting once the newcomer attached the
+/// space, and once it holds it: only the newcomer signing in the space,
+/// its removal, the bound or the age end it. A check cut short by a
+/// restart is handed over again on the next connection and kept, and a
+/// copy handed over to a device that holds the space costs it no fetch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_welcome_cut_short_comes_again_and_a_held_space_costs_nothing() {
+    let dir = dir("again");
+    let clock = clock();
+    let granter = memory(118).await;
+    let victim = stored(&dir, 119, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let id = victim.id();
+    victim.close().await.unwrap();
+    drop(victim);
+    let space = space_with_note(&granter).await;
+    space
+        .admit_member(known.id(), id, Level::Read)
+        .await
+        .unwrap();
+
+    // Cut short as soon as the space is followed.
+    let victim = stored(&dir, 119, &clock).await;
+    until("the space followed", async || {
+        follows(&victim, space.id()).await
+    })
+    .await;
+    victim.close().await.unwrap();
+    drop(victim);
+    assert_eq!(granter.waiting_welcomes().len(), 1, "still waiting");
+
+    let victim = stored(&dir, 119, &clock).await;
+    until("the space held", async || holds(&victim, space.id()).await).await;
+    until("the check over", async || {
+        victim.engine().welcome_counts_now().3 == 0
+    })
+    .await;
+    let followed = victim.engine().welcome_counts_now().1;
+    assert_eq!(granter.waiting_welcomes().len(), 1, "kept after the attach");
+    victim.close().await.unwrap();
+    drop(victim);
+
+    // Handed over again to a device that holds the space.
+    let victim = stored(&dir, 119, &clock).await;
+    until("the welcome handed over again", async || {
+        victim.engine().welcome_counts_now().0 >= 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(victim.engine().welcome_counts_now().1, 0, "no fetch");
+    assert!(followed >= 1);
+    assert!(holds(&victim, space.id()).await);
+    granter.close().await.unwrap();
+    victim.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A space forgotten, then taken off the forgotten list, comes back on
+/// the next member connection with its granter, which still keeps the
+/// welcome it signed: nothing hands it over but the granter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unblocked_space_comes_back_on_the_next_connection() {
+    let dir = dir("unblock");
+    let clock = clock();
+    let granter = memory(120).await;
+    let victim = stored(&dir, 121, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let id = victim.id();
+    victim.close().await.unwrap();
+    drop(victim);
+    let space = space_with_note(&granter).await;
+    space
+        .admit_member(known.id(), id, Level::Read)
+        .await
+        .unwrap();
+    let victim = stored(&dir, 121, &clock).await;
+    until("the space held", async || holds(&victim, space.id()).await).await;
+    victim
+        .space(space.id())
+        .await
+        .unwrap()
+        .forget()
+        .await
+        .unwrap();
+    assert!(victim.unblock_forgotten(space.id()).await.unwrap());
+    victim.close().await.unwrap();
+    drop(victim);
+
+    let victim = stored(&dir, 121, &clock).await;
+    until("the space back", async || holds(&victim, space.id()).await).await;
+    assert!(victim.forgotten_spaces().await.is_empty());
     granter.close().await.unwrap();
     victim.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

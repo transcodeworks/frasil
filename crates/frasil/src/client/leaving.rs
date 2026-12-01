@@ -143,7 +143,14 @@ impl super::Device {
     /// brings it back once its checks pass, as for any space. That welcome
     /// is one still in this device's mailbox at a peer, or one the device
     /// that granted it still keeps waiting, which it hands over on the next
-    /// member connection between the two. When the space was on the list,
+    /// member connection between the two. The granting device keeps its
+    /// welcome waiting until it sees an event this device signed in the
+    /// space after the grant, for at most `welcome_retention` (30 days),
+    /// so a space forgotten before this device signed there comes back on
+    /// the next member connection with the granting device; one it signed
+    /// in comes back only from a copy at a peer, or on a new grant
+    /// (admission.md, 3.10 Welcomes, "A welcome that waits" and "The
+    /// forgotten list"). When the space was on the list,
     /// the device's next upkeep collects its mailbox at each connected peer
     /// from the start again, as `Device::receive_welcomes_via_peer` does,
     /// so a copy still there brings the space back with nothing more to

@@ -7,17 +7,24 @@
 //! it, forget it, or forget it again as a space on its forgotten list
 //! ("The forgotten list").
 
-use crate::device::Engine;
+use crate::at_rest::Batch;
+use crate::device::{Engine, State};
 use crate::error::{Error, Result};
+use crate::replica::Replica;
 use frasil_admission::welcome::Welcome;
 use frasil_base::errors::Class;
 use frasil_events::EventId;
+use frasil_keys::{KeyName, RotationSet};
 use frasil_space::{MemberRef, Status};
+use frasil_store::tables::{LogKind, LogState};
+use frasil_store::{Table, TableValue};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
-/// How long a device waits for a welcome's event to arrive once it follows
-/// the welcome's space, before it forgets the space (admission.md, 3.10
-/// Welcomes, "Taking a welcome").
+/// How long a device waits, once it follows a welcome's space, for the
+/// welcome's event to arrive and resolve while nothing more of the space
+/// arrives, before it forgets the space (admission.md, 3.10 Welcomes,
+/// "Taking a welcome").
 pub(crate) const WELCOME_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The route a welcome came by.
@@ -28,6 +35,40 @@ pub(crate) enum Route {
     /// A member connection, from the welcome's approver.
     #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     Member,
+}
+
+/// A space this device follows only to check a welcome: the check that
+/// decides it, and whether its log is marked at rest as followed only for
+/// it (at-rest.md, "Tables", `state` key 10).
+#[derive(Debug, Clone)]
+pub(crate) struct Checking {
+    /// The check's number: only that check settles the space.
+    token: u64,
+    /// Whether the log's `state` record names the welcome's event.
+    at_rest: bool,
+    /// The route the welcome came by: a space checked for a welcome from
+    /// the mailbox is presented to peers, to be fetched from them.
+    route: Route,
+}
+
+impl Checking {
+    /// Whether the space is presented to peers: only for a welcome
+    /// collected from a mailbox, which is fetched from them.
+    pub(crate) fn presented(&self) -> bool {
+        self.route == Route::Mailbox
+    }
+}
+
+/// A welcome taken to be checked: its space, whether that space is being
+/// restored after this device's erasure, and the check's number.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken {
+    /// The welcome's space.
+    pub(crate) space: EventId,
+    /// Whether the space is being restored after the device's erasure.
+    pub(crate) restoring: bool,
+    /// The check's number, which [`Engine::settle_received`] takes.
+    pub(crate) token: u64,
 }
 
 /// What became of a welcome once its checks ran, or its event did not
@@ -57,6 +98,35 @@ impl Outcome {
     }
 }
 
+/// A route of the device's own taking a space up ([`Engine::take_up`]):
+/// while it lives, no welcome received with no exchange is checked for
+/// that space.
+#[must_use = "the space is taken up only while this lives"]
+#[derive(Debug)]
+pub struct TakingUp {
+    engine: Engine,
+    space: EventId,
+}
+
+impl Drop for TakingUp {
+    fn drop(&mut self) {
+        let mut taking = self
+            .engine
+            .taking_up()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = taking.get_mut(&self.space) {
+            *count -= 1;
+            if *count == 0 {
+                taking.remove(&self.space);
+            }
+        }
+    }
+}
+
+/// The rotation set and content key a welcome's wrap holds.
+type Opened = (RotationSet, Zeroizing<[u8; 32]>);
+
 impl Engine {
     /// Of the welcomes this device received with no exchange that named
     /// their approver: how many opened over member connections from their
@@ -75,57 +145,241 @@ impl Engine {
         )
     }
 
-    /// Whether to follow a welcome's space to check it, and if so whether
-    /// the space is being restored after this device's erasure. Not for a
-    /// space the device follows already, unless it is being restored. Over
-    /// a member connection, not for a space it dropped for its erasure at
-    /// all; from its mailbox, only for one whose erasure asked for a
-    /// welcome. Neither for a space whose welcomes it ignores since its
-    /// erasure ended, nor for a welcome its forgotten list knows to rest on
-    /// the grants it forgot the space under, which costs no fetch
-    /// (admission.md, 3.10 Welcomes, "Taking a welcome" and "The forgotten
-    /// list").
-    pub(crate) async fn may_take_welcome(&self, welcome: &Welcome, route: Route) -> Option<bool> {
-        let space = EventId(welcome.space);
-        let restoring = self.erasing().await.contains(&space);
-        if self.read(&space, |_| ()).await.is_ok() && !restoring {
-            return None;
-        }
-        let (ignored, residue) = {
-            let state = self.lock().await;
-            (
-                state.ignored_erasure_welcomes.contains(&space),
-                state.erasing.contains_key(&space),
-            )
+    /// Opens a welcome's wrap: the rotation set it names and the content
+    /// key it holds.
+    ///
+    /// # Errors
+    ///
+    /// `Malformed` for key names that do not read; the wrap's class.
+    pub(crate) fn open_wrap(&self, welcome: &Welcome) -> Result<Opened> {
+        let whole = |bytes: &[u8]| match KeyName::read(bytes, true) {
+            Ok((name, [])) => Ok(name),
+            _ => Err(Error::Class("Malformed")),
         };
-        if ignored {
+        let key = whole(&welcome.key_name)?;
+        let grant = if welcome.grant_name.is_empty() {
+            None
+        } else {
+            Some(whole(&welcome.grant_name)?)
+        };
+        let bundle = frasil_keys::wraps::open_bundle_wrap(
+            &welcome.wrap,
+            &welcome.space,
+            Some(&key),
+            grant.as_ref(),
+            &self.device_id(),
+            self.xwing_seed(),
+        )
+        .map_err(Error::class)?;
+        let content = *bundle.content().ok_or(Error::Class("Malformed"))?;
+        let set = match key {
+            KeyName::Set(set) => set,
+            KeyName::SelfRef(_) => RotationSet::single(welcome.event),
+        };
+        Ok((set, Zeroizing::new(content)))
+    }
+
+    /// A route of the device's own, such as an exchange's Result, a
+    /// compared code, an invite link, a space file or a batch admission,
+    /// takes `space` up (admission.md, 3.10 Welcomes, "Taking a welcome"
+    /// and "The forgotten list"): a welcome being checked for it no longer
+    /// decides it, and what that check followed goes, so the route starts
+    /// afresh; the space leaves the forgotten list; and while the returned
+    /// guard lives, no welcome received with no exchange is checked for
+    /// it. The route keeps the guard until it follows the space.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn take_up(&self, space: EventId) -> Result<TakingUp> {
+        *self
+            .taking_up()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(space)
+            .or_default() += 1;
+        let guard = TakingUp {
+            engine: self.clone(),
+            space,
+        };
+        let mut state = self.lock().await;
+        if state.checking.contains_key(&space) {
+            // A space followed only for a check holds no object of the
+            // application's.
+            let _ = self.take_held(&mut state, &space);
+            self.forget_in(&mut state, &space).await?;
+        }
+        crate::forgotten::take_off(&mut state, &space).await?;
+        Ok(guard)
+    }
+
+    /// Whether a welcome may be taken to be checked, by `state`, and if so
+    /// whether its space is being restored after this device's erasure.
+    /// Not for a space the device follows already, unless it is being
+    /// restored, nor one being checked or taken up by a route of the
+    /// device's own. Over a member connection, not for a space it dropped
+    /// for its erasure at all; from its mailbox, only for one whose
+    /// erasure asked for a welcome. Neither for a space whose welcomes it
+    /// ignores since its erasure ended, nor for a welcome its forgotten
+    /// list knows to rest on the grants it forgot the space under, which
+    /// costs no fetch (admission.md, 3.10 Welcomes, "Taking a welcome" and
+    /// "The forgotten list").
+    fn may_take_in(&self, state: &State, welcome: &Welcome, route: Route) -> Option<bool> {
+        let space = EventId(welcome.space);
+        let residue = state.erasing.get(&space);
+        let restoring = residue.is_some_and(|residue| !residue.refetching);
+        if (state.replicas.contains_key(&space) && !restoring)
+            || state.checking.contains_key(&space)
+            || state.ignored_erasure_welcomes.contains(&space)
+            || self
+                .taking_up()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&space)
+        {
             return None;
         }
         match route {
-            Route::Member if residue => return None,
-            Route::Mailbox if restoring && !self.erasure_awaiting_welcome(&space).await => {
+            Route::Member if residue.is_some() => return None,
+            Route::Mailbox
+                if restoring
+                    && !residue.is_some_and(|residue| residue.welcome_requested.is_some()) =>
+            {
                 return None;
             }
             _ => {}
         }
-        if self.forgotten_knows(&space, &welcome.event).await {
+        if state
+            .forgotten
+            .get(&space)
+            .is_some_and(|entry| entry.knows(&welcome.event))
+        {
             return None;
         }
         Some(restoring)
     }
 
-    /// Follows a welcome's space to check it ([`Self::begin_received`]),
-    /// counted. Returns the space.
+    /// Takes a welcome to be checked, unless it may not be taken
+    /// ([`Self::may_take_in`]), all in one step: follows its space, keeps
+    /// the state its wrap holds, which the device presents to peers until
+    /// the space's log arrives, and the snapshot it names, which the device
+    /// fetches and uses before the space's events, and records the check
+    /// that decides the space. The space's `log` record and a `state`
+    /// record naming the welcome's event go in one commit (at-rest.md,
+    /// "Tables", `state` key 10), unless it is being restored or kept in
+    /// memory only. The forgotten list is left as it is: the welcome is
+    /// judged against it once checked. `None` when it is not taken.
     ///
     /// # Errors
     ///
-    /// As [`Self::begin_received`].
-    pub(crate) async fn follow_to_check(&self, welcome: &Welcome) -> Result<EventId> {
-        let space = self.begin_received(welcome).await?;
+    /// The wrap's class; the store's.
+    pub(crate) async fn take_received(
+        &self,
+        welcome: &Welcome,
+        route: Route,
+    ) -> Result<Option<Taken>> {
+        if self
+            .may_take_in(&*self.lock().await, welcome, route)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let (set, content) = self.open_wrap(welcome)?;
+        #[cfg(feature = "partial-replicas")]
+        let partial = self.is_partial();
+        let space = EventId(welcome.space);
+        let mut state = self.lock().await;
+        let Some(restoring) = self.may_take_in(&state, welcome, route) else {
+            return Ok(None);
+        };
+        let at_rest = !restoring && !state.vault.is_memory_only(&space.0);
+        if at_rest {
+            let mut batch = Batch::default();
+            state.vault.add_log(&mut batch, &space.0, LogKind::Space)?;
+            let kept = crate::device::log_state(&state.vault, &space.0).await?;
+            state.vault.put(
+                &mut batch,
+                &space.0,
+                Table::State,
+                &[],
+                &TableValue::State(LogState {
+                    checking: Some(welcome.event.0),
+                    ..kept
+                }),
+            )?;
+            state.vault.commit(batch).await?;
+        }
+        #[cfg_attr(not(feature = "partial-replicas"), allow(unused_variables))]
+        let replica = state
+            .replicas
+            .entry(space)
+            .or_insert_with(|| Replica::new(space));
+        #[cfg(feature = "partial-replicas")]
+        if partial {
+            replica.make_partial();
+        }
+        replica.keep_bootstrap_state(set, content);
+        // Admitted "from now on": the snapshot comes first (admission.md,
+        // "The newcomer's snapshot").
+        if let Some(snapshot) = welcome.snapshot {
+            replica.await_snapshot(snapshot);
+        }
+        state.outboxes.entry(space).or_default();
+        let token = state.next_check;
+        state.next_check += 1;
+        state.checking.insert(
+            space,
+            Checking {
+                token,
+                at_rest,
+                route,
+            },
+        );
+        drop(state);
         self.welcome_counts()
             .followed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(space)
+        Ok(Some(Taken {
+            space,
+            restoring,
+            token,
+        }))
+    }
+
+    /// Records a check of `space`, which the device follows already, as
+    /// [`Self::take_received`] does, with nothing marked at rest. For
+    /// tests.
+    #[cfg(test)]
+    pub(crate) async fn check_followed(&self, space: EventId) -> Taken {
+        let mut state = self.lock().await;
+        let token = state.next_check;
+        state.next_check += 1;
+        state.checking.insert(
+            space,
+            Checking {
+                token,
+                at_rest: false,
+                route: Route::Member,
+            },
+        );
+        Taken {
+            space,
+            restoring: false,
+            token,
+        }
+    }
+
+    /// Whether the device follows `space` only to check a welcome.
+    pub(crate) async fn is_checking(&self, space: &EventId) -> bool {
+        self.lock().await.checking.contains_key(space)
+    }
+
+    /// How much of a space being checked has arrived: the events its log
+    /// places. A check's deadline starts again whenever this grows.
+    pub(crate) async fn welcome_progress(&self, space: &EventId) -> usize {
+        self.read(space, |replica| replica.log().map_or(0, |log| log.len()))
+            .await
+            .unwrap_or(0)
     }
 
     /// admission.md, 3.10 Welcomes, "Taking a welcome": checks 1 to 4, in
@@ -190,38 +444,45 @@ impl Engine {
         .await?
     }
 
-    /// Whether this device holds `space`'s log and its roster reaches the
-    /// device.
-    async fn welcome_admitted(&self, space: &EventId) -> bool {
-        let me = self.device_id();
-        self.read(space, |replica| {
-            replica.log().is_some() && replica.level_of(&me).is_some()
-        })
-        .await
-        .unwrap_or(false)
-    }
-
-    /// What becomes of a welcome whose checks gave `result`: `Timeout` for
-    /// one whose event did not arrive within [`WELCOME_DEADLINE`]. Changes
-    /// nothing; [`Self::settle_welcome`] acts on it.
-    pub(crate) async fn welcome_outcome(&self, welcome: &Welcome, result: Result<()>) -> Outcome {
+    /// What becomes of a welcome whose checks gave `result`, by `state`:
+    /// `Timeout` for one whose event did not arrive in time. Changes
+    /// nothing; [`Self::settle_received`] acts on it.
+    fn outcome_in(
+        &self,
+        state: &State,
+        welcome: &Welcome,
+        result: Result<()>,
+        person: Option<[u8; 32]>,
+    ) -> Outcome {
         let space = EventId(welcome.space);
+        let me = self.device_id();
+        let replica = state.replicas.get(&space);
+        let listed = state.forgotten.get(&space);
         match result {
-            // Forgotten meanwhile, by the application: nothing to keep, and
-            // its forgotten list stays as the forget left it.
-            Ok(()) if self.read(&space, |_| ()).await.is_err() => {
-                Outcome::Stays(Error::UnknownSpace)
+            // Forgotten meanwhile: nothing to keep, and the forgotten list
+            // stays as the forget left it.
+            Ok(()) if replica.is_none() => Outcome::Stays(Error::UnknownSpace),
+            // Every grant that reaches the device now is one the entry
+            // names: the admission the device forgot the space under.
+            Ok(())
+                if listed.is_some_and(|entry| {
+                    replica.is_some_and(|replica| {
+                        crate::forgotten::grants_reaching(replica, &me, person)
+                            .iter()
+                            .all(|grant| entry.grants.contains(grant))
+                    })
+                }) =>
+            {
+                Outcome::Forgotten
             }
-            Ok(()) if self.rests_on_forgotten(&space).await => Outcome::Forgotten,
             Ok(()) => Outcome::Kept,
             // A space on the forgotten list comes back only once every check
             // passes: a failed one forgets it whatever its roster says.
-            Err(error) if self.lock().await.forgotten.get(&space).is_some() => {
-                Outcome::Failed(error)
-            }
+            Err(error) if listed.is_some() => Outcome::Failed(error),
             Err(error)
-                if self.welcome_admitted(&space).await
-                    || self.lock().await.erasing.contains_key(&space) =>
+                if replica.is_some_and(|replica| {
+                    replica.log().is_some() && replica.level_of(&me).is_some()
+                }) || state.erasing.contains_key(&space) =>
             {
                 Outcome::Stays(error)
             }
@@ -229,39 +490,116 @@ impl Engine {
         }
     }
 
-    /// Acts on a welcome's outcome (admission.md, 3.10 Welcomes, "Taking a
-    /// welcome"): a space kept leaves the forgotten list and keeps the
-    /// welcome's peer hints; a space that failed is forgotten, which leaves
-    /// nothing of it, its state from the wrap and what was stored of it
-    /// included; one that rests on the grants it was forgotten under is
-    /// forgotten again, and its entry remembers the welcome's event.
+    /// Settles the check `taken` of a welcome whose checks gave `result`
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome"), whatever became
+    /// of the connection it came over, in one step with the state locked,
+    /// and only while that check still decides the space: not once a
+    /// route of the device's own took the space up, or the space was
+    /// forgotten meanwhile. A space kept leaves the forgotten list, its
+    /// log is no longer marked as followed only for the check, and it
+    /// keeps the welcome's peer hints; a space that failed is forgotten,
+    /// which leaves nothing of it, its state from the wrap and what was
+    /// stored of it included; one that rests on the grants it was
+    /// forgotten under is forgotten again, and its entry remembers the
+    /// welcome's event. Returns the welcome's result, and whether the
+    /// device forgot the space for it.
     ///
     /// # Errors
     ///
-    /// `Forgotten` for a welcome that rests on the grants the space was
-    /// forgotten under; the class of the check that failed; `Timeout`.
-    pub(crate) async fn settle_welcome(&self, welcome: &Welcome, outcome: Outcome) -> Result<()> {
-        let space = EventId(welcome.space);
-        match outcome {
-            Outcome::Kept => {
-                let _ = self.unforget(&space).await;
-                let _ = self.keep_peer_hints(&space, &welcome.peers).await;
-                Ok(())
+    /// In the result: `Forgotten` for a welcome that rests on the grants
+    /// the space was forgotten under; the class of the check that failed;
+    /// `Timeout`; the store's.
+    pub(crate) async fn settle_received(
+        &self,
+        welcome: &Welcome,
+        taken: &Taken,
+        result: Result<()>,
+    ) -> (Result<()>, bool) {
+        let space = taken.space;
+        let person = self.person().await;
+        let mut state = self.lock().await;
+        let Some(checking) = state
+            .checking
+            .get(&space)
+            .filter(|checking| checking.token == taken.token)
+            .cloned()
+        else {
+            return (result, false);
+        };
+        let outcome = self.outcome_in(&state, welcome, result, person);
+        let forgets = outcome.forgets();
+        let settled = match outcome {
+            Outcome::Kept | Outcome::Stays(_) => {
+                state.checking.remove(&space);
+                let unmarked = if checking.at_rest {
+                    unmark(&mut state, &space).await
+                } else {
+                    Ok(())
+                };
+                match outcome {
+                    Outcome::Kept => match unmarked {
+                        Ok(()) => crate::forgotten::take_off(&mut state, &space)
+                            .await
+                            .map(|_| ()),
+                        Err(error) => Err(error),
+                    },
+                    Outcome::Stays(error) => Err(error),
+                    _ => unreachable!("kept or stays"),
+                }
             }
-            Outcome::Forgotten => {
-                let _ = self.forget_space(&space).await;
-                let _ = self.remember_forgotten(&space, welcome.event).await;
-                Err(Error::Class(
-                    frasil_admission::AdmissionClass::Forgotten.name(),
-                ))
+            Outcome::Forgotten | Outcome::Failed(_) => {
+                // A space followed only for a check holds no object of the
+                // application's.
+                let _ = self.take_held(&mut state, &space);
+                let forgot = self.forget_in(&mut state, &space).await;
+                match (outcome, forgot) {
+                    (_, Err(error)) => Err(error),
+                    (Outcome::Forgotten, Ok(())) => {
+                        match crate::forgotten::remember_in(&mut state, &space, welcome.event).await
+                        {
+                            Ok(()) => Err(Error::Class(
+                                frasil_admission::AdmissionClass::Forgotten.name(),
+                            )),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    (Outcome::Failed(error), Ok(())) => Err(error),
+                    _ => unreachable!("forgotten or failed"),
+                }
             }
-            Outcome::Failed(error) => {
-                let _ = self.forget_space(&space).await;
-                Err(error)
-            }
-            Outcome::Stays(error) => Err(error),
+        };
+        drop(state);
+        if settled.is_ok() {
+            let _ = self.keep_peer_hints(&space, &welcome.peers).await;
         }
+        (settled, forgets)
     }
+}
+
+/// Puts a space's `state` record again without key 10: its log is no
+/// longer followed only for a check (at-rest.md, "Tables").
+async fn unmark(state: &mut State, space: &EventId) -> Result<()> {
+    if !state.vault.has_log(&space.0) {
+        return Ok(());
+    }
+    let kept = crate::device::log_state(&state.vault, &space.0).await?;
+    let without = LogState {
+        checking: None,
+        ..kept
+    };
+    let mut batch = Batch::default();
+    if without == LogState::default() {
+        state.vault.delete(&mut batch, &space.0, Table::State, &[]);
+    } else {
+        state.vault.put(
+            &mut batch,
+            &space.0,
+            Table::State,
+            &[],
+            &TableValue::State(without),
+        )?;
+    }
+    state.vault.commit(batch).await
 }
 
 #[cfg(test)]
@@ -269,7 +607,6 @@ mod tests {
     //! The forgotten list's judgement, once a welcome's checks passed
     //! (admission.md, 3.10 Welcomes, "The forgotten list").
 
-    use super::Outcome;
     use crate::device::Engine;
     use crate::{Device, Level, Options, Storage};
     use frasil_admission::welcome::Welcome;
@@ -337,9 +674,12 @@ mod tests {
         // reaches the device is the one it forgot the space under.
         carry(engine, theirs, space).await;
         let rests = welcome(space, later, engine);
-        let outcome = theirs.welcome_outcome(&rests, Ok(())).await;
-        assert!(matches!(outcome, Outcome::Forgotten), "{outcome:?}");
-        assert!(theirs.settle_welcome(&rests, outcome).await.is_err());
+        let taken = theirs.check_followed(space).await;
+        let (result, forgot) = theirs.settle_received(&rests, &taken, Ok(())).await;
+        assert!(
+            matches!(result, Err(crate::Error::Class("Forgotten"))) && forgot,
+            "{result:?}"
+        );
         assert!(
             theirs.read(&space, |_| ()).await.is_err(),
             "forgotten again"
@@ -354,11 +694,11 @@ mod tests {
         // roster reaches the device.
         carry(engine, theirs, space).await;
         let forged = welcome(space, EventId([6; 32]), engine);
-        let outcome = theirs
-            .welcome_outcome(&forged, Err(crate::Error::Class("WrongApprover")))
+        let taken = theirs.check_followed(space).await;
+        let (result, forgot) = theirs
+            .settle_received(&forged, &taken, Err(crate::Error::Class("WrongApprover")))
             .await;
-        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
-        assert!(theirs.settle_welcome(&forged, outcome).await.is_err());
+        assert!(result.is_err() && forgot, "{result:?}");
         assert!(
             theirs.read(&space, |_| ()).await.is_err(),
             "forgotten again"
@@ -384,9 +724,11 @@ mod tests {
         assert!(!theirs.forgotten_knows(&space, &again).await);
         carry(engine, theirs, space).await;
         let new = welcome(space, again, engine);
-        let outcome = theirs.welcome_outcome(&new, Ok(())).await;
-        assert!(matches!(outcome, Outcome::Kept), "{outcome:?}");
-        theirs.settle_welcome(&new, outcome).await.unwrap();
+        let taken = theirs.check_followed(space).await;
+        let (result, forgot) = theirs.settle_received(&new, &taken, Ok(())).await;
+        result.unwrap();
+        assert!(!forgot);
+        assert!(!theirs.is_checking(&space).await);
         assert!(theirs.read(&space, |_| ()).await.is_ok(), "kept");
         assert!(theirs.forgotten_spaces().await.is_empty());
 
