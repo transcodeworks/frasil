@@ -1147,6 +1147,79 @@ async fn a_subscription_moves_with_its_space_without_gaps_or_repeats() {
     .await;
 }
 
+/// The node that owns `space`'s shard once `owner` is gone.
+fn next_owner(cluster: &TestCluster, owner: usize, space: EventId) -> usize {
+    let shard = cluster.node(owner).shards.space_shard_of(space.as_bytes());
+    let gone = cluster.node(owner).id;
+    let placed: Vec<_> = cluster
+        .node(owner)
+        .cluster
+        .membership()
+        .placed()
+        .into_iter()
+        .filter(|(id, _)| *id != gone)
+        .collect();
+    let next = frasil_relay::cluster::placement::owner(&shard, &placed).unwrap();
+    cluster.index_of(next).unwrap()
+}
+
+/// The next owner of a space lives but cannot open it: its bucket is
+/// down, so it refuses `busy` the present the gateway makes again there
+/// as the owner dies. The gateway does not move the connection there
+/// without its grant: it answers a unit `busy` once its wait for an owner
+/// ends, never `not_authorized`, which would be final. Once the next
+/// owner's bucket is back, the same unit sent again is acknowledged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateway_refuses_busy_while_the_next_owner_cannot_open_the_space() {
+    within(async {
+        // The nodes run the core protocol with no extension: what this
+        // tests is the gateway's.
+        let mut cluster = TestCluster::start(3, TIMING, 47)
+            .await
+            .expect("three nodes form a cluster");
+        let mut history = History::credentials();
+        let space = history.space();
+        let owner = cluster.owner_of_space(space.as_bytes()).unwrap();
+        let next = next_owner(&cluster, owner, space);
+        let gateway = others(&cluster, owner)
+            .into_iter()
+            .find(|&n| n != next)
+            .unwrap();
+        let mut founder = founder_on(cluster.node(gateway), &history).await;
+        let all = events(&history)[1..].to_vec();
+        assert_eq!(
+            founder.store(space, all.clone(), DEADLINE).await.len(),
+            all.len()
+        );
+        founder.close().await;
+        let mut writer = writer_on(cluster.node(gateway), &history).await;
+
+        cluster.bucket_of(next).set_down(true);
+        cluster.kill(owner).await;
+        let written = unit(&mut history, 0);
+        let sent = Instant::now();
+        let answer = writer.store_answer(space, &written, TAKEOVER * 2).await;
+        let waited = sent.elapsed();
+        assert_eq!(answer, Some(Err("busy".into())), "refused for now");
+        // The gateway's wait, `takeover`: twice `ended_after` and two
+        // seconds; and a margin for its last try and the answer, on a
+        // runner twice as slow as a laptop.
+        let takeover = TIMING.ended_after() * 2 + Duration::from_secs(2);
+        let margin = Duration::from_secs(4);
+        assert!(
+            waited < takeover + margin,
+            "refused after {waited:?}, beyond {takeover:?} and {margin:?}"
+        );
+
+        cluster.bucket_of(next).set_down(false);
+        let acked = writer.store_again(space, vec![written], TAKEOVER).await;
+        assert_eq!(acked.len(), 1, "the same unit sent again is acknowledged");
+        writer.close().await;
+        cluster.shutdown().await;
+    })
+    .await;
+}
+
 /// A node holding more than its share of devices asks a few at a time to
 /// reconnect elsewhere (transport.md, 3.10, "Reconnecting elsewhere").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
