@@ -20,12 +20,33 @@ use std::future::Future;
 use tokio::sync::oneshot;
 
 /// An invitation into a space, waiting for its newcomer.
+///
+/// This device hosts it until a newcomer is admitted, another invitation
+/// replaces it, [`Invitation::cancel`] withdraws it, or the device closes.
+/// Dropping it ends none of these: the device goes on hosting it, and
+/// admits a newcomer whose person and this device's both confirm the code.
 #[cfg(feature = "iroh")]
 #[derive(Debug)]
 pub struct Invitation {
     text: String,
     space: SpaceId,
     done: oneshot::Receiver<Result<EventId>>,
+    canceller: InvitationCanceller,
+}
+
+/// Cancels one [`Invitation`], from wherever the application holds it,
+/// such as while another task waits in [`Invitation::admitted`]. Clones
+/// share it; [`Invitation::canceller`] gives it.
+#[cfg(feature = "iroh")]
+#[derive(Debug, Clone)]
+pub struct InvitationCanceller(crate::node::Withdrawal);
+
+#[cfg(feature = "iroh")]
+impl InvitationCanceller {
+    /// Cancels the invitation, as [`Invitation::cancel`] says.
+    pub fn cancel(&self) {
+        self.0.withdraw();
+    }
 }
 
 #[cfg(feature = "iroh")]
@@ -39,8 +60,10 @@ impl Invitation {
     /// It names nothing of the space and admits no one by itself: the
     /// newcomer still has to show the same admission code, which both
     /// people compare. It serves while this invitation is hosted, until a
-    /// newcomer is admitted or another invitation replaces it, and stops
-    /// reaching this device once its member endpoint key rotates. Whoever
+    /// newcomer is admitted, another invitation replaces it or the
+    /// application cancels it; every invitation of this device has the
+    /// same text, so it serves again whenever a later one is hosted. It
+    /// stops reaching this device once its member endpoint key rotates. Whoever
     /// reads it learns those addresses and relays, so send it only to the
     /// person invited.
     pub fn text(&self) -> &str {
@@ -52,13 +75,54 @@ impl Invitation {
         self.space
     }
 
+    /// Cancels the invitation: this device stops hosting it, and admits
+    /// no one by it.
+    ///
+    /// - Before a newcomer connects, a newcomer that dials the invitation's
+    ///   text later is not served by it. Every invitation of this device
+    ///   has the same text, so a later invitation, while it is hosted,
+    ///   serves a newcomer that holds this one's.
+    /// - While a newcomer's exchange runs and before it reaches the code,
+    ///   the connection is closed at once, as for a newcomer that dials an
+    ///   invitation no longer hosted: no code is shown on either side, and
+    ///   the newcomer's [`Device::join`] fails with a connection error.
+    ///   `confirm` is never called.
+    /// - While this device's person is asked, both screens show the code:
+    ///   the newcomer is sent a Cancel, as when the person does not
+    ///   confirm the code, the `confirm` future is dropped, and the
+    ///   newcomer's [`Device::join`] fails with `Cancelled`. The connection
+    ///   closes once the newcomer has read the Cancel, or a few seconds
+    ///   after.
+    /// - Once this device's person has confirmed the code, the admission
+    ///   goes ahead, the grant signed and the welcome sent, and cancelling
+    ///   has no effect. Which of the two comes first is decided at one
+    ///   point, so either the admission completes or nothing is signed.
+    ///
+    /// Until then, [`Invitation::admitted`] fails with
+    /// [`Error::Class`]`("Cancelled")` as soon as the invitation is
+    /// cancelled. Cancelling an invitation that has ended, or that another
+    /// has replaced, does nothing and leaves the newer invitation hosted.
+    /// It may be called more than once, and after the device closed.
+    pub fn cancel(&self) {
+        self.canceller.cancel();
+    }
+
+    /// A handle that cancels this invitation, to keep where the
+    /// application can reach it once [`Invitation::admitted`] has taken
+    /// the invitation.
+    pub fn canceller(&self) -> InvitationCanceller {
+        self.canceller.clone()
+    }
+
     /// Waits until the newcomer is admitted.
     ///
     /// # Errors
     ///
     /// `Mismatch` when either person did not confirm the code;
     /// `AlreadyMember` or `SelfGrant` for a newcomer the space grants
-    /// already ([`Space::invite`]); the connection's failure;
+    /// already ([`Space::invite`]); `Cancelled` when the application
+    /// cancelled the invitation ([`Invitation::cancel`]); the connection's
+    /// failure;
     /// [`Error::Connection`] when the device closed before a newcomer came.
     pub async fn admitted(self) -> Result<()> {
         self.done
@@ -153,11 +217,13 @@ where
         .ticket(TicketKind::Nearby)
         .encode()
         .map_err(Error::class)?;
-    let done = node.host_pairing(space.id().event(), offer, name, confirm);
+    let (done, withdrawal) =
+        node.host_pairing_withdrawable(space.id().event(), offer, name, confirm);
     Ok(Invitation {
         text,
         space: space.id(),
         done,
+        canceller: InvitationCanceller(withdrawal),
     })
 }
 

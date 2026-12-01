@@ -18,7 +18,7 @@ use crate::at_rest::Batch;
 use crate::device::Engine;
 use crate::error::{Error, Result};
 use crate::links::Learned;
-use crate::member::run_member_with;
+use crate::member::run_member_led;
 use frasil_admission::Offer;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
@@ -32,9 +32,9 @@ use frasil_transport::ticket::{Ticket, TicketKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 /// How often a node dials again the members it keeps tickets of that it is
@@ -53,6 +53,117 @@ struct Hosting {
     display: String,
     confirm: Confirm,
     done: tokio::sync::oneshot::Sender<Result<EventId>>,
+    /// Where it stands, shared with its [`Withdrawal`]; the `Arc` is the
+    /// pairing's identity.
+    stage: Arc<watch::Sender<HostStage>>,
+}
+
+/// Where a hosted pairing stands, for its withdrawal. Each change is made
+/// under the watch's lock, so that a withdrawal and the person's answer
+/// never both take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostStage {
+    /// Waiting for its newcomer, or running the exchange before this
+    /// device's person answered.
+    Open,
+    /// This device's person answered, or the exchange ended: withdrawing
+    /// changes nothing.
+    Settled,
+    /// Withdrawn by the application.
+    Withdrawn,
+}
+
+/// Settles a hosted pairing unless it was withdrawn: `false` when it was.
+fn settle(stage: &watch::Sender<HostStage>) -> bool {
+    let mut withdrawn = false;
+    stage.send_if_modified(|stage| {
+        if *stage == HostStage::Open {
+            *stage = HostStage::Settled;
+        }
+        withdrawn = *stage == HostStage::Withdrawn;
+        false
+    });
+    !withdrawn
+}
+
+/// The person's `confirm`, asked only while the pairing stands: never
+/// called once the pairing is withdrawn, dropped when a withdrawal comes
+/// while it waits, and its yes counts only if the pairing settles on it.
+/// `shown` is raised when the exchange reaches the code.
+fn asked_while_standing(
+    confirm: Confirm,
+    stage: Arc<watch::Sender<HostStage>>,
+    shown: Arc<AtomicBool>,
+) -> Confirm {
+    Box::new(move |code, newcomer| {
+        shown.store(true, Ordering::SeqCst);
+        let mut withdrawn = stage.subscribe();
+        Box::pin(async move {
+            // `wait_for` sees a withdrawal made already, and the second
+            // branch calls `confirm` only when it is polled.
+            let answer = tokio::select! {
+                biased;
+                Ok(_) = withdrawn.wait_for(|stage| *stage == HostStage::Withdrawn) => false,
+                answer = async move { confirm(code, newcomer).await } => answer,
+            };
+            settle(&stage) && answer
+        })
+    })
+}
+
+/// Withdraws one pairing [`Node::host_pairing_withdrawable`] hosts. Clones
+/// share it.
+#[derive(Clone)]
+pub(crate) struct Withdrawal {
+    shared: Weak<Shared>,
+    stage: Arc<watch::Sender<HostStage>>,
+}
+
+impl core::fmt::Debug for Withdrawal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Withdrawal")
+            .field("stage", &*self.stage.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Withdrawal {
+    /// Withdraws the pairing, unless this device's person has answered
+    /// or its exchange has ended. One that waits for its newcomer is no
+    /// longer hosted. One whose exchange runs signs nothing: before the
+    /// code, its connection is closed with `Done`; while the person is
+    /// asked, the newcomer is sent a Cancel. Either way the receiver gets
+    /// `Cancelled` at once. A pairing another has replaced, or that has
+    /// ended, is left as it is, and so is the pairing that replaced it.
+    pub(crate) fn withdraw(&self) {
+        let withdrawn = self.stage.send_if_modified(|stage| {
+            let open = *stage == HostStage::Open;
+            if open {
+                *stage = HostStage::Withdrawn;
+            }
+            open
+        });
+        if !withdrawn {
+            return;
+        }
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let mut slot = shared
+            .hosting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|hosting| Arc::ptr_eq(&hosting.stage, &self.stage))
+        {
+            let hosting = slot.take();
+            drop(slot);
+            if let Some(hosting) = hosting {
+                let _ = hosting.done.send(Err(Error::Class("Cancelled")));
+            }
+        }
+    }
 }
 
 /// A nearby exchange its caller runs on the next nearby connection, such as
@@ -254,7 +365,9 @@ impl Node {
             match connection.alpn() {
                 Alpn::Member => {
                     let node = self.clone();
-                    self.spawn(async move { node.serve(connection, Vec::new()).await });
+                    self.spawn(async move {
+                        node.serve(connection, Vec::new()).await;
+                    });
                 }
                 Alpn::Nearby => {
                     // A device awaiting setup takes the administrator that
@@ -299,7 +412,10 @@ impl Node {
         }
     }
 
-    async fn serve(&self, connection: Connection, spaces: Vec<EventId>) {
+    /// Runs a member connection until it closes. Gives the space a dial
+    /// led with when the other side held none of the states offered of it,
+    /// as [`run_member_led`] does.
+    async fn serve(&self, connection: Connection, spaces: Vec<EventId>) -> Option<EventId> {
         let peer = connection.peer();
         let number = self.shared.next_connection.fetch_add(1, Ordering::Relaxed);
         let (further, receiver) = mpsc::unbounded_channel();
@@ -308,7 +424,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(number, (peer, further));
-        let _ = run_member_with(
+        let ended = run_member_led(
             self.shared.device.clone(),
             connection,
             spaces,
@@ -320,6 +436,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&number);
+        ended.ok().flatten()
     }
 
     /// Attaches a space on every member connection with an endpoint key.
@@ -346,7 +463,10 @@ impl Node {
     /// paths goes ahead beside one under way, so that a key dialed where
     /// it no longer listens, such as a member's announced key at its
     /// earlier addresses (ext-next-endpoints.md, "Reconnecting"), does not
-    /// hold back a dial where it does.
+    /// hold back a dial where it does. A dial whose attach 0 is refused
+    /// with `no_common_state` dials again at once, attaching the other
+    /// spaces, so that each dial goes with one space fewer (transport.md,
+    /// "Reconnecting").
     fn dial_once(
         &self,
         key: [u8; 32],
@@ -386,25 +506,79 @@ impl Node {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&dial);
-            if let Ok(connection) = dialed {
-                node.serve(connection, spaces).await;
+            let Ok(connection) = dialed else {
+                return;
+            };
+            let Some(refused) = node.serve(connection, spaces.clone()).await else {
+                return;
+            };
+            let mut rest = spaces;
+            let before = rest.len();
+            rest.retain(|space| *space != refused);
+            if !rest.is_empty() && rest.len() < before {
+                let (key, addresses, relays) = dial;
+                node.dial_once(key, addresses, relays, rest);
             }
         });
     }
 
     async fn host(&self, connection: Connection, hosting: Hosting) {
+        let Hosting {
+            space,
+            offer,
+            display,
+            confirm,
+            done,
+            stage,
+        } = hosting;
+        // Withdrawn as the newcomer dialed: not served.
+        if *stage.borrow() == HostStage::Withdrawn {
+            connection.close(frasil_transport::Code::Done);
+            let _ = done.send(Err(Error::Class("Cancelled")));
+            return;
+        }
+        // Raised once the exchange reaches the code, which both screens
+        // then show.
+        let shown = Arc::new(AtomicBool::new(false));
+        let confirm = asked_while_standing(confirm, stage.clone(), shown.clone());
         let ticket = self.ticket(TicketKind::Member);
         let pairing = crate::pairing::host_pairing(
             &self.shared.device,
             &connection,
-            hosting.space,
-            hosting.offer,
-            &hosting.display,
+            space,
+            offer,
+            &display,
             &ticket,
-            hosting.confirm,
+            confirm,
         );
-        let result = within_pairing_deadline(&connection, Box::pin(pairing)).await;
-        let _ = hosting.done.send(result);
+        let mut pairing = std::pin::pin!(within_pairing_deadline(&connection, Box::pin(pairing)));
+        let mut watching = stage.subscribe();
+        let finished = tokio::select! {
+            biased;
+            result = &mut pairing => Some(result),
+            Ok(_) = watching.wait_for(|stage| *stage == HostStage::Withdrawn) => None,
+        };
+        let ended = finished.is_some();
+        if let Some(result) = finished
+            && settle(&stage)
+        {
+            let _ = done.send(result);
+            return;
+        }
+        // Withdrawn: the waiter learns it before anything else happens.
+        let _ = done.send(Err(Error::Class("Cancelled")));
+        if shown.load(Ordering::SeqCst) {
+            // Both screens show the code: the exchange sends the newcomer
+            // the Cancel, which it reads before the connection closes.
+            // The exchange waits for the newcomer to close after it.
+            if !ended {
+                let _ = pairing.await;
+            }
+        } else {
+            // Before the code there is nothing to compare: closed as for a
+            // newcomer that dials a withdrawn invitation.
+            connection.close(frasil_transport::Code::Done);
+        }
     }
 
     async fn provision(&self, connection: Connection, mut setup: AwaitingSetup) {
@@ -533,7 +707,23 @@ impl Node {
     where
         F: std::future::Future<Output = bool> + Send + 'static,
     {
+        self.host_pairing_withdrawable(space, offer, display, confirm)
+            .0
+    }
+
+    /// [`Node::host_pairing`], with the [`Withdrawal`] of this pairing.
+    pub(crate) fn host_pairing_withdrawable<F>(
+        &self,
+        space: EventId,
+        offer: Offer,
+        display: &str,
+        confirm: impl FnOnce(String, String) -> F + Send + 'static,
+    ) -> (tokio::sync::oneshot::Receiver<Result<EventId>>, Withdrawal)
+    where
+        F: std::future::Future<Output = bool> + Send + 'static,
+    {
         let (done, receiver) = tokio::sync::oneshot::channel();
+        let stage = Arc::new(watch::Sender::new(HostStage::Open));
         // One pairing at a time: this one replaces any other.
         self.shared
             .nearby
@@ -550,8 +740,13 @@ impl Node {
             display: display.to_owned(),
             confirm: Box::new(move |code, newcomer| Box::pin(confirm(code, newcomer))),
             done,
+            stage: stage.clone(),
         });
-        receiver
+        let withdrawal = Withdrawal {
+            shared: Arc::downgrade(&self.shared),
+            stage,
+        };
+        (receiver, withdrawal)
     }
 
     /// Hosts the next nearby exchange with `run`, which takes the node and
@@ -623,7 +818,9 @@ impl Node {
     pub async fn dial(&self, ticket: &Ticket, spaces: Vec<EventId>) -> Result<()> {
         let connection = self.shared.endpoint.dial(ticket).await.map_err(failed)?;
         let node = self.clone();
-        self.spawn(async move { node.serve(connection, spaces).await });
+        self.spawn(async move {
+            node.serve(connection, spaces).await;
+        });
         Ok(())
     }
 
@@ -1007,5 +1204,111 @@ async fn within_pairing_deadline<T>(
             connection.close(frasil_transport::Code::Timeout);
             Err(Error::Class("Timeout"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn standing() -> Arc<watch::Sender<HostStage>> {
+        Arc::new(watch::Sender::new(HostStage::Open))
+    }
+
+    fn withdraw(stage: &Arc<watch::Sender<HostStage>>) {
+        Withdrawal {
+            shared: Weak::new(),
+            stage: stage.clone(),
+        }
+        .withdraw();
+    }
+
+    /// A withdrawn pairing never calls the person's `confirm`, even one
+    /// that does its work as it is called, such as showing the code.
+    #[tokio::test]
+    async fn a_withdrawn_pairing_never_asks_the_person() {
+        let stage = standing();
+        let called = Arc::new(AtomicBool::new(false));
+        let shown = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        let confirm: Confirm = Box::new(move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Box::pin(async { true })
+        });
+        let asked = asked_while_standing(confirm, stage.clone(), shown.clone());
+        withdraw(&stage);
+        assert!(!asked("123456".into(), "newcomer".into()).await);
+        assert!(!called.load(Ordering::SeqCst), "confirm is never called");
+        assert!(shown.load(Ordering::SeqCst), "the code was reached");
+        assert_eq!(*stage.borrow(), HostStage::Withdrawn);
+    }
+
+    /// A person who answers yes before any withdrawal settles the pairing,
+    /// and a later withdrawal changes nothing.
+    #[tokio::test]
+    async fn a_yes_before_the_withdrawal_settles_the_pairing() {
+        let stage = standing();
+        let confirm: Confirm = Box::new(|_, _| Box::pin(async { true }));
+        let asked = asked_while_standing(confirm, stage.clone(), Arc::default());
+        assert!(asked("123456".into(), "newcomer".into()).await);
+        withdraw(&stage);
+        assert_eq!(*stage.borrow(), HostStage::Settled);
+    }
+
+    /// A pairing withdrawn after the accept loop took it, before its
+    /// exchange started, closes the newcomer's connection with `Done`
+    /// and tells its waiter `Cancelled`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pairing_withdrawn_as_the_newcomer_dials_is_not_served() {
+        let device = crate::Device::open_with(
+            crate::Storage::Memory,
+            &[90; 32],
+            crate::Options::new().loopback().never_restored(),
+        )
+        .await
+        .unwrap();
+        let space = device.create_space().await.unwrap();
+        let node = device.node().await.unwrap();
+        let (done, withdrawal) = node.host_pairing_withdrawable(
+            space.id().event(),
+            crate::pairing::default_offer(crate::Level::Write),
+            "host",
+            |_, _| async { true },
+        );
+        // Taken as the accept loop takes it, then withdrawn before `host`
+        // runs: the slot is empty, so only `host` can answer the waiter.
+        let hosting = node
+            .shared
+            .hosting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("hosted");
+        withdrawal.withdraw();
+        node.host_nearby(Box::new(move |node, connection| {
+            Box::pin(async move { node.host(connection, hosting).await })
+        }));
+        let dialer = Endpoint::bind(Config::new([91; 32], &[Alpn::Nearby]).loopback())
+            .await
+            .unwrap();
+        let connection = dialer.dial(&node.ticket(TicketKind::Nearby)).await.unwrap();
+        let deadline = Duration::from_secs(10);
+        let answer = tokio::time::timeout(deadline, done).await.unwrap().unwrap();
+        assert!(
+            matches!(answer, Err(Error::Class("Cancelled"))),
+            "{answer:?}"
+        );
+        let closed = tokio::time::timeout(deadline, connection.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                closed,
+                frasil_iroh::Error::ClosedByPeer(code) if code == frasil_transport::Code::Done.number()
+            ),
+            "{closed}"
+        );
+        dialer.close().await;
+        device.close().await.unwrap();
     }
 }

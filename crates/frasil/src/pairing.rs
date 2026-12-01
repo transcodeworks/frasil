@@ -583,7 +583,8 @@ pub(crate) fn events_messages(space: EventId, events: Vec<Vec<u8>>) -> Vec<SyncM
 ///
 /// # Errors
 ///
-/// admission.md's classes; the connection's failure.
+/// `Cancelled` when the host sent a Cancel; admission.md's classes; the
+/// connection's failure.
 pub async fn join_nearby<F>(
     device: &Engine,
     connection: &Connection,
@@ -630,7 +631,8 @@ where
         return Err(Error::Class("Mismatch"));
     }
     let frame = next_frame(&mut receiver).await?;
-    // The host stops the exchange with a Cancel when it signs nothing.
+    // The host stops the exchange with a Cancel when it signs nothing: its
+    // person did not confirm, it withdrew, or it refused the newcomer.
     if frasil_admission::message::read_message(&frame.message).is_ok_and(|message| {
         message.kind == frasil_admission::MessageType::Cancel
             && message.request == *joiner.request()
