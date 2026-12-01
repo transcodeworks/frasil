@@ -568,11 +568,12 @@ impl Engine {
         let space = member.personal_space;
         let taking = self.take_up(space).await?;
         self.follow(space).await;
-        taking.followed().await?;
         self.lock().await.recovering = Some(Recovering {
             member,
             seeds: BTreeMap::new(),
         });
+        // Off the forgotten list only once the route has succeeded.
+        taking.followed().await?;
         Ok(space)
     }
 
@@ -678,16 +679,21 @@ impl Engine {
                 .collect()
         };
         let mut followed = Vec::new();
+        let mut takings = Vec::new();
         for (space, seed) in others {
             let taking = self.take_up(space).await?;
             self.follow(space).await;
-            taking.followed().await?;
             if let Some(recovering) = self.lock().await.recovering.as_mut() {
                 recovering.seeds.insert(space, seed);
             }
             followed.push(space);
+            takings.push(taking);
         }
         let sealed = self.seal_again(&person, unlock_key)?;
+        // Off the forgotten list only once the route has succeeded.
+        for taking in &takings {
+            taking.followed().await?;
+        }
         Ok(Recovered {
             person,
             personal_space,

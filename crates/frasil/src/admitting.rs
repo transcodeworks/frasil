@@ -39,17 +39,20 @@ impl Engine {
         let space = EventId(welcome.space);
         let taking = self.take_up(space).await?;
         self.follow(space).await;
-        taking.followed().await?;
-        let mut held = self.lock().await;
-        held.ignored_erasure_welcomes.remove(&space);
-        if let Some(replica) = held.replicas.get_mut(&space) {
-            replica.keep_bootstrap_state(state, content);
-            // Admitted "from now on": the snapshot comes first
-            // (admission.md, "The newcomer's snapshot").
-            if let Some(snapshot) = welcome.snapshot {
-                replica.await_snapshot(snapshot);
+        {
+            let mut held = self.lock().await;
+            held.ignored_erasure_welcomes.remove(&space);
+            if let Some(replica) = held.replicas.get_mut(&space) {
+                replica.keep_bootstrap_state(state, content);
+                // Admitted "from now on": the snapshot comes first
+                // (admission.md, "The newcomer's snapshot").
+                if let Some(snapshot) = welcome.snapshot {
+                    replica.await_snapshot(snapshot);
+                }
             }
         }
+        // Off the forgotten list only once the route has succeeded.
+        taking.followed().await?;
         Ok(space)
     }
 }
