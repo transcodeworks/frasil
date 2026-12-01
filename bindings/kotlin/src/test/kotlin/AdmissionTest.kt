@@ -174,7 +174,7 @@ class AdmissionTest {
         other.close()
     }
 
-    @Test fun aCancelledWaitAbandonsItsInvitation() = runBlocking {
+    @Test fun aCancelledWaitCancelsItsInvitation() = runBlocking {
         val devices = Devices.make(170)
         // The inviter's person never answers.
         val hosts = Asks(true, held = true)
@@ -211,7 +211,7 @@ class AdmissionTest {
         devices.close()
     }
 
-    @Test fun aCancellationAbandonsAnInvitation() = runBlocking {
+    @Test fun aCancellationCancelsAnInvitation() = runBlocking {
         val devices = Devices.make(180)
         val hosts = Asks(true, held = true)
         val invitation = devices.space.invite("write", "host", hosts)

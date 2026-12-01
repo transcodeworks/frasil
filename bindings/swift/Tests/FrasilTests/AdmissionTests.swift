@@ -178,7 +178,7 @@ private struct Pair {
     try await other.close()
 }
 
-@Test func aCancelledWaitAbandonsItsInvitation() async throws {
+@Test func aCancelledWaitCancelsItsInvitation() async throws {
     let pair = try await Pair.make(key: 170)
     // The inviter's person never answers.
     let hosts = Asks(true, held: true)
