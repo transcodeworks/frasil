@@ -299,7 +299,7 @@ impl<T> MemberSession<T> {
     /// its parity below 1,024 it has not used.
     #[must_use]
     pub fn attaches_left(&self) -> u32 {
-        (MAX_ATTACHES.saturating_sub(self.next_attach) + 1) / 2
+        MAX_ATTACHES.saturating_sub(self.next_attach).div_ceil(2)
     }
 
     /// Starts an attach: the next attach number of the session's parity
