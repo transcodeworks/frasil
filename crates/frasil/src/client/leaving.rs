@@ -54,6 +54,12 @@ impl Space {
     /// and an administrator's new grant does. A device that is no longer a
     /// member forgets it as soon as what it wrote is durable.
     ///
+    /// In an unhosted space only another member's device can hold the
+    /// removals: an administering device leaves only while one is connected,
+    /// and forgets the space once a member acknowledged them; a member that
+    /// does not administer sends its leave request only to administering
+    /// devices connected now (ext-unhosted-spaces.md, "Leaving").
+    ///
     /// Only an administering device signs roster events. With the
     /// `ext-guests` feature, a member that does not administer sends a
     /// leave request to the administering devices instead, and from then
@@ -69,6 +75,9 @@ impl Space {
     /// device first; [`Error::Connection`] when no connected peer holds the
     /// removals within 30 seconds: the space stays on this device, and a
     /// later call finishes leaving; the store's.
+    /// [`Error::Unhosted`] in an unhosted space with no other member's
+    /// device connected (no administering one, for a member that does not
+    /// administer): nothing is signed, and the space stays.
     pub async fn leave(&self) -> Result<()> {
         let engine = self.device().engine();
         let space = self.id().event();

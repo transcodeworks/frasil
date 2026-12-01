@@ -542,7 +542,9 @@ impl Space {
     /// [`Error::NotAllowed`] unless this device administers the space and
     /// is connected to a peer, or without a wall clock; [`Error::Invalid`]
     /// for `administer` or a lifetime out of range; [`Error::Connection`]
-    /// when no peer keeps the link's drop, or the snapshot.
+    /// when no peer keeps the link's drop, or the snapshot;
+    /// [`Error::Unhosted`](crate::Error::Unhosted) in an unhosted space, at
+    /// once.
     #[cfg(all(
         feature = "ext-invite-links",
         any(feature = "server", feature = "iroh", feature = "server-socket")
@@ -659,7 +661,9 @@ impl Space {
     /// too, with nothing signed; `AlreadyMember` or `SelfGrant` for a
     /// device the space grants already, as `Space::invite` says;
     /// [`Error::Connection`] when the peer does not answer, or the last
-    /// poll before signing fails, with nothing signed.
+    /// poll before signing fails, with nothing signed;
+    /// [`Error::Unhosted`](crate::Error::Unhosted) in an unhosted space,
+    /// at once, before any code is read.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit<F>(
         &self,

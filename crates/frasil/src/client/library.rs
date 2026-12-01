@@ -60,6 +60,7 @@ impl Space {
     ///
     /// # Errors
     ///
+    /// [`Error::Unhosted`] in an unhosted space, which no peer hosts;
     /// [`Error::Invalid`] for bytes that are no ticket; the peer's
     /// refusal, as a class such as `QuotaExceeded`, `TicketExpired` or
     /// `SpaceExists`; [`Error::Timeout`] when no peer has answered in time.

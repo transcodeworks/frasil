@@ -1067,7 +1067,9 @@ impl Device {
     /// and keeps every space the device holds there: the connection syncs
     /// them both ways, live, and the peer's acknowledgements make this
     /// device's changes durable. Spaces the device creates or joins later
-    /// are presented too. The connection runs until [`Peer::close`] or
+    /// are presented too. An unhosted space
+    /// ([`Device::create_unhosted_space`](Device::create_unhosted_space))
+    /// never is, on this connection or any other. The connection runs until [`Peer::close`] or
     /// [`Device::close`]; when the peer asks the device to connect again,
     /// it does, and the same [`Peer`] goes on ([`PeerStatus::reconnecting`]).
     /// A device with no relay yet takes the relays the

@@ -86,7 +86,8 @@ impl Device {
     /// # Errors
     ///
     /// A missing source space or directly granted device, or a connection
-    /// failure before the batch starts. Per-space errors are in the report.
+    /// failure before the batch starts; [`Error::Unhosted`] at once when
+    /// any of `spaces` is unhosted. Per-space errors are in the report.
     pub async fn admit_spaces_via_peer(
         &self,
         url: &str,

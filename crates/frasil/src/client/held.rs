@@ -92,7 +92,8 @@ impl PutVersion {
 
     /// Only once a connected peer holds every chunk: otherwise the put is
     /// `Missing`, and nothing reaches the stream. A member takes no object
-    /// before a unit names it, so this needs a peer. Unpublished, a held
+    /// before a unit names it, so this needs a peer: in an unhosted space
+    /// the put returns [`Error::Unhosted`](crate::Error::Unhosted) at once. Unpublished, a held
     /// file saved over before a peer or a member took it loses this
     /// version's bytes, though its unit still reaches peers.
     #[must_use]
