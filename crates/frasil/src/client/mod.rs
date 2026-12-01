@@ -1372,8 +1372,16 @@ impl Device {
         allow(unused_variables)
     )]
     pub(crate) fn present(&self, space: frasil_events::EventId) {
+        // A space a route of the device's own took over from a check of a
+        // welcome from the mailbox is attached afresh, as one the device
+        // forgot and follows again.
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+        let afresh = self.inner.engine.take_retaken(&space);
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         for peer in self.peers() {
+            if afresh {
+                peer.unpresent(&space);
+            }
             peer.present(space);
         }
     }

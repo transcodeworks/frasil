@@ -263,16 +263,21 @@ impl Engine {
         match state
             .checking
             .get(&space)
-            .map(|checking| checking.restoring)
+            .map(|checking| (checking.restoring, checking.presented()))
         {
-            Some(true) => {
+            Some((true, _)) => {
                 state.checking.remove(&space);
             }
-            Some(false) => {
+            Some((false, presented)) => {
                 // A space followed only for a check holds no object of the
                 // application's.
                 let _ = self.take_held(&mut state, &space);
                 self.forget_in(&mut state, &space).await?;
+                // Presented to peers for the check: what they sync of it
+                // starts again with the route's.
+                if presented {
+                    self.note_retaken(space);
+                }
             }
             None => {}
         }

@@ -345,6 +345,10 @@ struct Shared {
     /// many are: no welcome is checked for one of them meanwhile
     /// ([`Engine::take_up`]).
     pub(crate) taking_up: std::sync::Mutex<BTreeMap<EventId, usize>>,
+    /// Spaces whose check of a welcome from the mailbox a route of the
+    /// device's own took over: presented to peers for that check, each is
+    /// attached afresh as the route presents it ([`Engine::take_up`]).
+    retaken: std::sync::Mutex<BTreeSet<EventId>>,
     /// Set once the device is closed: a welcome's check settles nothing
     /// from then on, and no further welcome is taken, so that a check of
     /// this run never acts on a store the device opened again (at-rest.md,
@@ -571,6 +575,7 @@ impl Engine {
                 welcome_counts: WelcomeCounts::default(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
+                retaken: std::sync::Mutex::new(BTreeSet::new()),
                 peer_holdings: std::sync::Mutex::default(),
                 erased_at_peer: std::sync::Mutex::default(),
                 checkpoint_policy: std::sync::Mutex::default(),
@@ -1190,6 +1195,31 @@ impl Engine {
         self.shared
             .closed
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Notes a space whose check of a welcome from the mailbox, presented
+    /// to peers, a route of the device's own took over.
+    pub(crate) fn note_retaken(&self, space: EventId) {
+        self.shared
+            .retaken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(space);
+    }
+
+    /// Whether `space` was noted by [`Self::note_retaken`] since it was last
+    /// presented, which this takes back: its peer connections then attach
+    /// it afresh, as for a space the device forgot and follows again.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn take_retaken(&self, space: &EventId) -> bool {
+        self.shared
+            .retaken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(space)
     }
 
     /// Whether [`Self::close_checks`] was called.
