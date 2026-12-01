@@ -235,6 +235,11 @@ struct Driver {
     /// The device's spaces or their rosters may have changed since this
     /// side last looked for spaces it shares with the other device.
     shared_due: bool,
+    /// The space attach 0 led with, once the other side refused every
+    /// offer of it with `no_common_state`: it holds none of the states
+    /// offered of that space, and the dial goes again without it (transport.md,
+    /// "Reconnecting").
+    refused_lead: Option<EventId>,
     incoming: mpsc::UnboundedSender<Incoming>,
     opened: Instant,
     started: Instant,
@@ -398,8 +403,24 @@ pub async fn run_member_with(
     device: Engine,
     connection: Connection,
     spaces: Vec<EventId>,
-    mut further: Option<Further>,
+    further: Option<Further>,
 ) -> Result<()> {
+    run_member_led(device, connection, spaces, further)
+        .await
+        .map(|_| ())
+}
+
+/// [`run_member_with`], which also gives the space the dialer's attach 0
+/// led with when the other side refused every offer of it with
+/// `no_common_state` and the connection closed: the other side holds none
+/// of the states offered of that space, and a dial of the other spaces goes
+/// again without it (transport.md, "Reconnecting").
+pub(crate) async fn run_member_led(
+    device: Engine,
+    connection: Connection,
+    spaces: Vec<EventId>,
+    mut further: Option<Further>,
+) -> Result<Option<EventId>> {
     let connection = Arc::new(connection);
     let identity_seed = device.identity_seed();
     let session: MemberSession<Attached> = connection
@@ -424,6 +445,7 @@ pub async fn run_member_with(
         to_offer: spaces,
         declined: BTreeSet::new(),
         shared_due: false,
+        refused_lead: None,
         incoming,
         opened: Instant::now(),
         started: Instant::now(),
@@ -439,7 +461,7 @@ pub async fn run_member_with(
     // (ext-ephemeral.md, "Relaying").
     #[cfg(feature = "ephemeral")]
     device.ephemeral_closed(driver.ephemeral_connection).await;
-    ended
+    ended.map(|()| driver.refused_lead)
 }
 
 /// A member connection's traffic, until it closes.
@@ -780,7 +802,9 @@ impl Driver {
                     }
                     Event::Proved { attach } => pending.extend(self.on_proved(attach).await?),
                     Event::Refused {
-                        attach, may_retry, ..
+                        attach,
+                        code,
+                        may_retry,
                     } => {
                         // The other side's offer of the space, sent at the
                         // same moment, attached it: this offer is no longer
@@ -805,6 +829,9 @@ impl Driver {
                             }
                             self.remove_attach(attach);
                             if attach == 0 {
+                                if code == Code::NoCommonState {
+                                    self.refused_lead = space;
+                                }
                                 self.connection.close(Code::Done);
                                 return Ok(false);
                             }

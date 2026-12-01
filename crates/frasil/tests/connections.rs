@@ -1,7 +1,8 @@
 //! Connections and sync over loopback QUIC: admission by code on a nearby
 //! connection, then a member connection that syncs Loro units both ways,
 //! live; local discovery; every space two devices share on one connection;
-//! and a removal that ends a member's connection.
+//! a removal that ends a member's connection; and reconnecting to a member
+//! that holds no state of the space the dial leads with.
 //! Every wait has a deadline, and nothing leaves the host.
 #![cfg(all(feature = "iroh", feature = "adapter-loro"))]
 
@@ -14,6 +15,7 @@ use frasil_iroh::{Alpn, Config, Endpoint};
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
 use frasil_transport::ticket::TicketKind;
 use std::future::Future;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -730,4 +732,125 @@ async fn a_device_with_no_display_is_set_up_by_its_setup_code() {
     );
     until(|| async { text_of(&dave, &space, &doc.stream()).await.as_deref() == Some("hello") })
         .await;
+}
+
+/// Bob listening on a member endpoint of his own, which counts the member
+/// connections it accepts.
+async fn counting_listener(bob: &Engine) -> (Endpoint, Arc<AtomicUsize>) {
+    static NEXT: AtomicU8 = AtomicU8::new(100);
+    let endpoint = member_endpoint(NEXT.fetch_add(1, Ordering::SeqCst)).await;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (listening, counting, device) = (endpoint.clone(), accepted.clone(), bob.clone());
+    tokio::spawn(async move {
+        while let Some(connection) = listening.accept().await {
+            let Ok(connection) = connection else {
+                continue;
+            };
+            counting.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(run_member(device.clone(), connection, Vec::new()));
+        }
+    });
+    (endpoint, accepted)
+}
+
+/// Alice and Bob share `count` spaces, in ascending order of ID. Alice
+/// dials Bob with all of them, and keeps the ticket at which she reached
+/// him in each; Bob then forgets the spaces at `forgotten`, and the
+/// connection drops. Alice opens again and dials the ticket she keeps
+/// (transport.md, "Reconnecting"). Gives the two devices, the spaces,
+/// Alice's new node, Bob's key and the connections Bob accepted since the
+/// drop.
+async fn reconnect_after_forgetting(
+    count: usize,
+    forgotten: &[usize],
+) -> (
+    Engine,
+    Engine,
+    Vec<EventId>,
+    Node,
+    [u8; 32],
+    impl Fn() -> usize,
+) {
+    let (alice, bob, spaces) = members_of(count).await;
+    let (bob_endpoint, accepted) = counting_listener(&bob).await;
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    alice_node
+        .dial(&bob_endpoint.ticket(TicketKind::Member), spaces.clone())
+        .await
+        .unwrap();
+    for space in &spaces {
+        until(|| async {
+            alice
+                .kept_endpoints(space)
+                .await
+                .unwrap()
+                .iter()
+                .any(|(member, ticket)| {
+                    *member == bob.device_id() && ticket.endpoint == bob_endpoint.key()
+                })
+        })
+        .await;
+    }
+    for index in forgotten {
+        bob.forget_space(&spaces[*index]).await.unwrap();
+    }
+    alice_node.close().await;
+    let before = accepted.load(Ordering::SeqCst);
+    assert_eq!(before, 1);
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    alice_node.reconnect().await;
+    let dials = move || accepted.load(Ordering::SeqCst) - before;
+    (alice, bob, spaces, alice_node, bob_endpoint.key(), dials)
+}
+
+/// The space a reconnecting dial leads with, the first by ID, is one the
+/// other side forgot: its attach 0 is refused with `no_common_state`, and
+/// the device dials again at once without it, so the space the two still
+/// share syncs (transport.md, "Reconnecting").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_led_by_a_space_the_other_side_forgot_dials_again_without_it() {
+    let (alice, bob, spaces, _node, _, dials) = reconnect_after_forgetting(2, &[0]).await;
+    carries(&alice, &bob, spaces[1], "after the drop").await;
+    carries(&bob, &alice, spaces[1], "back").await;
+    assert_eq!(dials(), 2);
+}
+
+/// The same, with the forgotten space second by ID: the dial leads with a
+/// space both hold, attaches it, and is not dialed again; the forgotten
+/// space is refused on its own attach and the connection stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_led_by_a_space_both_hold_dials_once() {
+    let (alice, bob, spaces, node, bob_key, dials) = reconnect_after_forgetting(2, &[1]).await;
+    carries(&alice, &bob, spaces[0], "after the drop").await;
+    carries(&bob, &alice, spaces[0], "back").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(dials(), 1);
+    assert!(node.connected_to(&bob_key));
+}
+
+/// Of three spaces, the other side forgot the first two by ID: the device
+/// dials three times, each time without the space refused, and the third
+/// space syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_drops_each_refused_lead_in_turn() {
+    let (alice, bob, spaces, _node, _, dials) = reconnect_after_forgetting(3, &[0, 1]).await;
+    carries(&alice, &bob, spaces[2], "after the drop").await;
+    carries(&bob, &alice, spaces[2], "back").await;
+    assert_eq!(dials(), 3);
+}
+
+/// When the other side forgot every space a ticket is kept in, the device
+/// dials once per space, each without the space refused before, and then
+/// stops: no space is left to lead with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_refused_for_every_space_ends() {
+    for (count, forgotten) in [(1, &[0][..]), (2, &[0, 1][..])] {
+        let (_alice, _bob, _spaces, node, bob_key, dials) =
+            reconnect_after_forgetting(count, forgotten).await;
+        until(|| async { dials() >= count }).await;
+        until(|| async { !node.connected_to(&bob_key) }).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(dials(), count);
+        assert!(!node.connected_to(&bob_key));
+    }
 }

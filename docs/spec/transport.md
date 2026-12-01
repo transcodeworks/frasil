@@ -1244,7 +1244,17 @@ keep a member ticket of the other side in the attach's space, in
 and the addresses and relays the connection reaches it at. A device that
 opens again dials each ticket it keeps of a member still in the space, with
 the member ALPN, attaching each space that keeps that ticket, and MAY dial
-again for a while one that does not answer. A ticket whose endpoint key has
+again for a while one that does not answer. When attach 0 of such a dial
+ends refused with `no_common_state` (section 3.2), the other side holds
+none of the states offered of the space the dial led with, and the
+connection, which has no attach 0, carries none of the other spaces. The
+device then dials the ticket again at once, attaching the same spaces but
+that one, while any remain: each dial attaches one space fewer, so a
+ticket kept in N spaces is dialed at most N times in a row. A refusal with
+any other code, or a connection that fails, starts no such dial. The
+ticket stays kept in the refused space, and a connection that forms offers
+that space as section 3.6 says. The refusal tells the dialer only what an
+offer that led with that space tells it. A ticket whose endpoint key has
 rotated no longer dials; the next connection with that member replaces it.
 [ext-next-endpoints.md](ext-next-endpoints.md) adds the key a member
 announced as its next.
