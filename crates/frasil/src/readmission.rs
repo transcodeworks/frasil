@@ -89,6 +89,7 @@ impl Engine {
     ///
     /// `SelfGrant` or `AlreadyMember` as
     /// [`sign_code_grant`](Self::sign_code_grant) refuses; the replica's.
+    #[cfg(feature = "iroh")]
     pub(crate) async fn check_code_grant(&self, space: EventId, grant: &Change) -> Result<()> {
         let Some(device) = grant.member.and_then(|member| member.device_id()) else {
             return Ok(());
@@ -843,6 +844,7 @@ mod tests {
             HistoryMode::FromNowOn,
             Via::Code,
         );
+        #[cfg(feature = "iroh")]
         assert_eq!(
             host.engine().check_code_grant(space, &own).await.err(),
             Some(Error::Class("SelfGrant"))
