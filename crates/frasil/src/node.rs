@@ -18,7 +18,7 @@ use crate::at_rest::Batch;
 use crate::device::Engine;
 use crate::error::{Error, Result};
 use crate::links::Learned;
-use crate::member::run_member_with;
+use crate::member::run_member_led;
 use frasil_admission::Offer;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
@@ -254,7 +254,9 @@ impl Node {
             match connection.alpn() {
                 Alpn::Member => {
                     let node = self.clone();
-                    self.spawn(async move { node.serve(connection, Vec::new()).await });
+                    self.spawn(async move {
+                        node.serve(connection, Vec::new()).await;
+                    });
                 }
                 Alpn::Nearby => {
                     // A device awaiting setup takes the administrator that
@@ -299,7 +301,10 @@ impl Node {
         }
     }
 
-    async fn serve(&self, connection: Connection, spaces: Vec<EventId>) {
+    /// Runs a member connection until it closes. Gives the space a dial
+    /// led with when the other side held none of the states offered of it,
+    /// as [`run_member_led`] does.
+    async fn serve(&self, connection: Connection, spaces: Vec<EventId>) -> Option<EventId> {
         let peer = connection.peer();
         let number = self.shared.next_connection.fetch_add(1, Ordering::Relaxed);
         let (further, receiver) = mpsc::unbounded_channel();
@@ -308,7 +313,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(number, (peer, further));
-        let _ = run_member_with(
+        let ended = run_member_led(
             self.shared.device.clone(),
             connection,
             spaces,
@@ -320,6 +325,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&number);
+        ended.ok().flatten()
     }
 
     /// Attaches a space on every member connection with an endpoint key.
@@ -346,7 +352,10 @@ impl Node {
     /// paths goes ahead beside one under way, so that a key dialed where
     /// it no longer listens, such as a member's announced key at its
     /// earlier addresses (ext-next-endpoints.md, "Reconnecting"), does not
-    /// hold back a dial where it does.
+    /// hold back a dial where it does. A dial whose attach 0 is refused
+    /// with `no_common_state` dials again at once, attaching the other
+    /// spaces, so that each dial goes with one space fewer (transport.md,
+    /// "Reconnecting").
     fn dial_once(
         &self,
         key: [u8; 32],
@@ -386,8 +395,18 @@ impl Node {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&dial);
-            if let Ok(connection) = dialed {
-                node.serve(connection, spaces).await;
+            let Ok(connection) = dialed else {
+                return;
+            };
+            let Some(refused) = node.serve(connection, spaces.clone()).await else {
+                return;
+            };
+            let mut rest = spaces;
+            let before = rest.len();
+            rest.retain(|space| *space != refused);
+            if !rest.is_empty() && rest.len() < before {
+                let (key, addresses, relays) = dial;
+                node.dial_once(key, addresses, relays, rest);
             }
         });
     }
@@ -623,7 +642,9 @@ impl Node {
     pub async fn dial(&self, ticket: &Ticket, spaces: Vec<EventId>) -> Result<()> {
         let connection = self.shared.endpoint.dial(ticket).await.map_err(failed)?;
         let node = self.clone();
-        self.spawn(async move { node.serve(connection, spaces).await });
+        self.spawn(async move {
+            node.serve(connection, spaces).await;
+        });
         Ok(())
     }
 
