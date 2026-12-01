@@ -220,6 +220,12 @@ impl LogKeys {
         app_key(&self.log_key, purpose)
     }
 
+    /// The log key `L` itself, which the log's `log` record holds: for
+    /// putting that record again with another kind.
+    pub fn log_key(&self) -> &[u8; 32] {
+        &self.log_key
+    }
+
     /// The address of an item of a log's table, or `None` for a device-wide
     /// table.
     pub fn address(&self, table: Table, item: &[u8]) -> Option<Address> {

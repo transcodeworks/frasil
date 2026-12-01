@@ -489,7 +489,16 @@ impl Engine {
     /// device follows from then on, from the space events, storage events
     /// and anchors the snapshot carries, with their body keys and the stubs
     /// of the units they name. A log the device holds already is left as
-    /// it is.
+    /// it is. While the space is followed only to check a welcome, and not
+    /// to restore it after the device's erasure, each log along the grant
+    /// path is followed under the same check (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome"): its `log` record goes as kind 3 in a commit of
+    /// its own, it is no space of the device's until the check keeps the
+    /// space, and it is forgotten with the space; a log a route of the
+    /// device's own is taking up is left to that route. No log is followed
+    /// for a snapshot whose space is itself a log another snapshot carried
+    /// under a check, nor once the check of its space ended as the lists
+    /// it carries arrived.
     ///
     /// # Errors
     ///
@@ -499,13 +508,50 @@ impl Engine {
         state: &mut crate::device::State,
         adopted: Adopted,
     ) -> Result<()> {
+        // The check the space is followed under, read before the lists: a
+        // list for the space's ID ends that check as it arrives.
+        let before = state
+            .checking
+            .get(&adopted.space)
+            .filter(|checking| !checking.restoring())
+            .map(crate::received::Checking::token);
         if !adopted.lists.is_empty() {
             self.keep_lists(state, adopted.lists).await?;
         }
+        let under = match before {
+            None => None,
+            Some(token) => match state.checking.get(&adopted.space) {
+                Some(checking) if checking.token() == token && !checking.is_carried() => {
+                    Some(checking.clone())
+                }
+                // The check ended as the lists arrived, or the space is
+                // itself a log another space's snapshot carried under its
+                // check: the snapshot's logs are followed neither under a
+                // check nor as spaces.
+                _ => return Ok(()),
+            },
+        };
         let reading = self.read_timeline(state).await?;
         for entry in adopted.logs {
             let granted = entry.space;
             if state.replicas.contains_key(&granted) {
+                continue;
+            }
+            // A log the device keeps as another kind, or holds at rest with
+            // no replica, a check does not take over, nor one a route of the
+            // device's own is taking up, which that route follows.
+            if state
+                .vault
+                .log_kind(&granted.0)
+                .is_some_and(|kind| kind != LogKind::Space)
+                || (under.is_some()
+                    && (state.vault.has_log(&granted.0)
+                        || self
+                            .taking_up()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains_key(&granted)))
+            {
                 continue;
             }
             let events: Vec<frasil_events::Event> = entry
@@ -542,6 +588,22 @@ impl Engine {
             let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
             replica.place(events);
             replica.keep_bodies(&entry.body_keys);
+            if let Some(checking) = &under {
+                let at_rest = checking.at_rest() && !state.vault.is_memory_only(&granted.0);
+                if at_rest {
+                    let mut batch = Batch::default();
+                    state
+                        .vault
+                        .add_log(&mut batch, &granted.0, LogKind::Checking)?;
+                    state.vault.commit(batch).await?;
+                }
+                state
+                    .checking
+                    .insert(granted, checking.carried(adopted.space, at_rest));
+                if let Some(of) = state.checking.get_mut(&adopted.space) {
+                    of.adopt(granted);
+                }
+            }
             state.replicas.insert(granted, replica);
             state.outboxes.entry(granted).or_default();
             let mut batch = Batch::default();
@@ -740,7 +802,6 @@ impl Engine {
 #[derive(Debug)]
 pub(crate) struct Adopted {
     /// The space whose snapshot it is.
-    #[cfg_attr(not(feature = "ext-guests"), allow(dead_code))]
     space: EventId,
     /// The snapshot's sender, which handed the body keys.
     sender: [u8; 32],
@@ -748,6 +809,29 @@ pub(crate) struct Adopted {
     logs: Vec<LogEntry>,
     /// Signed device-list events.
     lists: Vec<Vec<u8>>,
+}
+
+#[cfg(test)]
+impl Adopted {
+    /// What `signed`, a snapshot of `of`, carries along its grant path, as
+    /// a snapshot of `space` that carries `lists` would: what a forger can
+    /// sign for any ID. For tests.
+    pub(crate) fn carried_as(
+        space: EventId,
+        of: EventId,
+        signed: &[u8],
+        lists: Vec<Vec<u8>>,
+    ) -> Self {
+        let snapshot = SpaceSnapshot::read(signed, &of, &())
+            .expect("a snapshot")
+            .into_unverified();
+        Self {
+            space,
+            sender: snapshot.sender.device_id().0,
+            logs: snapshot.logs,
+            lists,
+        }
+    }
 }
 
 /// The logs along a space's grant path that this device holds (admission.md,

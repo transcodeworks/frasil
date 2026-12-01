@@ -1,7 +1,7 @@
 //! Leaving a space, and forgetting it on this device (at-rest.md,
 //! "Forgetting a log, and re-keying").
 
-use super::Space;
+use super::{Space, SpaceId};
 use crate::error::{Error, Result};
 use frasil_space::{Level, MemberRef};
 
@@ -15,23 +15,32 @@ impl Space {
     /// or to drop a space this device no longer wants to hold. Changes not
     /// yet durable at a peer are lost.
     ///
-    /// While the roster still grants this device, a welcome it receives
-    /// later makes it follow the space again (admission.md, 3.10
-    /// Welcomes): one still waiting at the device that granted it, which
-    /// hands it over when the two next meet over a member connection, or
-    /// one still in its device mailbox at a peer, which
+    /// The space stays forgotten. While the roster still grants this
+    /// device, directly or through its person, the space goes on the
+    /// device's forgotten list, at rest, with the grants it does so by
+    /// (admission.md, 3.10 Welcomes, "The forgotten list"). A welcome that
+    /// rests on those grants does not bring the space back: not one still
+    /// waiting at the device that granted it, which hands it over when the
+    /// two next meet over a member connection, nor one still in the device
+    /// mailbox at a peer, which
     /// [`Device::receive_welcomes_via_peer`](super::Device::receive_welcomes_via_peer)
-    /// collects from the mailbox's start. A removal from the space ends
-    /// that.
+    /// collects from the mailbox's start, nor a later key delivery to this
+    /// device. Only a new grant of this device or its person, which an
+    /// administrator signs after this call, brings it back, and takes it
+    /// off the list. [`Device::forgotten_spaces`](super::Device::forgotten_spaces)
+    /// lists these spaces, and
+    /// [`Device::unblock_forgotten`](super::Device::unblock_forgotten) lets
+    /// the next welcome of one bring it back. A space kept in memory only
+    /// is on the list in memory only, until the device closes.
     ///
     /// # Errors
     ///
     /// The store's.
     pub async fn forget(&self) -> Result<()> {
-        self.device()
-            .engine()
-            .forget_space(&self.id().event())
-            .await
+        let space = self.id().event();
+        self.device().engine().forget_by_choice(&space).await?;
+        self.device().unpresent(&space);
+        Ok(())
     }
 
     /// Leaves the space, then forgets it on this device. An administering
@@ -39,9 +48,11 @@ impl Space {
     /// device on the person's list, then itself; the space rotates its
     /// keys for the person's removal, and another writer heals after its
     /// own (roster.md, "The event alone"). Once a connected peer holds the
-    /// removals, the device forgets the space as [`Space::forget`] does. A
-    /// device that is no longer a member forgets it as soon as what it
-    /// wrote is durable.
+    /// removals, the device forgets the space as [`Space::forget`] does,
+    /// with no entry on the forgotten list: the roster no longer reaches
+    /// this device, so the welcome it was admitted by brings nothing back,
+    /// and an administrator's new grant does. A device that is no longer a
+    /// member forgets it as soon as what it wrote is durable.
     ///
     /// Only an administering device signs roster events. With the
     /// `ext-guests` feature, a member that does not administer sends a
@@ -105,6 +116,57 @@ impl Space {
             }
         }
         self.flush().await?;
-        self.forget().await
+        engine.forget_space(&space).await?;
+        self.device().unpresent(&space);
+        Ok(())
+    }
+}
+
+impl super::Device {
+    /// The spaces this device [forgot](Space::forget) while their rosters
+    /// granted it, the one forgotten longest ago first: its forgotten list
+    /// (admission.md, 3.10 Welcomes, "The forgotten list"). A welcome that
+    /// rests on the grants the device forgot one of these under does not
+    /// bring it back; an administrator's new grant of this device or its
+    /// person does, and takes it off the list. The list holds at most
+    /// 4,096 spaces, the one forgotten longest ago out first.
+    pub async fn forgotten_spaces(&self) -> Vec<SpaceId> {
+        self.engine()
+            .forgotten_spaces()
+            .await
+            .into_iter()
+            .map(SpaceId::of)
+            .collect()
+    }
+
+    /// Takes `space` off the forgotten list, so that the next welcome of it
+    /// brings it back once its checks pass, as for any space. That welcome
+    /// is one still in this device's mailbox at a peer, or one the device
+    /// that granted it still keeps waiting, which it hands over on the next
+    /// member connection between the two. The granting device keeps its
+    /// welcome waiting until it sees an event this device signed in the
+    /// space after the grant, for at most `welcome_retention` (30 days),
+    /// so a space forgotten before this device signed there comes back on
+    /// the next member connection with the granting device; one it signed
+    /// in comes back only from a copy at a peer, or on a new grant
+    /// (admission.md, 3.10 Welcomes, "A welcome that waits" and "The
+    /// forgotten list"). When the space was on the list,
+    /// the device's next upkeep collects its mailbox at each connected peer
+    /// from the start again, as `Device::receive_welcomes_via_peer` does,
+    /// so a copy still there brings the space back with nothing more to
+    /// do. Returns whether the space was on the list.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn unblock_forgotten(&self, space: SpaceId) -> Result<bool> {
+        let was = self.engine().unforget(&space.event()).await?;
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+        if was {
+            for peer in self.peers() {
+                peer.rewind_collected();
+            }
+        }
+        Ok(was)
     }
 }

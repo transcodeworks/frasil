@@ -134,13 +134,14 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | Code | Table | Scope | Item | Value |
 |---|---|---|---|---|
 | `0x00` | `head` | device | empty | section 2.5 |
-| `0x01` | `log` | device | log ID (32) | `u8(log kind) \|\| L (32)`: kind 1 a space, 2 a device list |
+| `0x01` | `log` | device | log ID (32) | `u8(log kind) \|\| L (32)`: kind 1 a space, 2 a device list, 3 a space this device follows only to check a welcome ([admission.md](admission.md), "Taking a welcome") |
 | `0x02` | `timeline` | device | empty | the last kept reading ([overview.md](overview.md), section 6.3) |
 | `0x03` | `epoch` | The device starts its next run at an epoch it already used, or one below it (section 3.3). A receiver that accepted a higher epoch of the device refuses everything it sends in this run as `Replayed`. One that accepted the same epoch refuses its ephemeral slot values, and its ephemeral messages but those within the 64-counter window it never accepted, until the device's counter passes the highest it accepted ([ext-ephemeral.md](ext-ephemeral.md), section 3.2). Each later start uses one more, so the loss ends once the device is past the highest epoch it used. Nonces stay random, so nothing is sealed twice under one nonce. | `Replayed` at receivers; nothing at the device |
 | `0x04` | `next_endpoint` | device | empty | 32 bytes: the seed of the member endpoint key this device announced as its next ([ext-next-endpoints.md](ext-next-endpoints.md)) |
 | `0x05` | `deposit_keys` | device | the peer's ID (32) | `{1: seen, 2: latest, 3: 1, 4: paused}`, keys 1 and 2 present: what the device keeps of a peer's deposit keys ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.2): the issuing keys it has seen there, each `[key ID (32), first sight]`, the first sight a timeline's `T`, oldest first, the newest 1 to 64; its latest key list, 1 or 2 entries `[key ID (32), public key (32), role]` with exactly one of role 1 and no key ID twice, as `TokenKeys` key 2 carries it; `1` once the peer is `KeyInconsistent`; the reading at which the peer answered a draw `allowance_exhausted` (3.11) |
 | `0x06` | `token` | device | the peer's ID (32) `\|\|` the token's nonce (32) | the token, 129 bytes, version 1, whose nonce is the item's: an unspent deposit token of that peer ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.5) |
 | `0x07` | `deposit` | device | a deposit ID: 16 random bytes | `{1: peer, 2: address, 3: item, 4: first, 5: attempts, 6: next, 7: token}`, keys 1 to 6 present: a deposit in a device mailbox that the peer has not accepted yet ([transport.md](transport.md), "A sender keeps what was refused"): the origin of the peer, a text of 1 to 512 bytes; the mailbox's address (32); the item, 1 to 262,144 bytes; the reading of the first attempt; the attempts refused or unanswered so far; the timeline's `T` before which the device does not try again; and, once the device sent it with one, the token, 129 bytes, that pays for it ([ext-deposit-tokens.md](ext-deposit-tokens.md), 3.6) |
+| `0x08` | `forgotten` | device | space ID (32) | `{1: grants, 2: since, 3: welcomed}`, keys 1 and 2 present: a space this device forgot by its own choice while its roster granted it, on its forgotten list ([admission.md](admission.md), "Welcomes", "The forgotten list"): the grants by which the roster reached the device then, the most senior grant in force of its device and of its person, 1 or 2 event IDs (32), strictly ascending; the timeline's `T` at which it forgot the space; the events named by welcomes found to rest on those grants, 1 to 16 event IDs (32), oldest first, none twice and none among key 1, absent when there are none |
 | `0x10` | `event` | log | event ID (32) | section 2.5 |
 | `0x11` | `object` | log | object ID (32) `\|\| u32be(part)` | part 0: the object's header; part `i` ≥ 1: chunk `i − 1`, as received, at most 1,048,576 bytes ([units.md](units.md)) |
 | `0x12` | `key` | log | `u8(key kind) \|\| name` | section 2.5 |
@@ -212,6 +213,49 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   deletes those past either bound, the oldest by key 3 first. A client
   that does not know the table leaves its records where they are, and they
   go with their log when it is forgotten.
+- A `forgotten` record names the space by its ID, under the store
+  secret, as a `log` record does. The device puts it in a commit before
+  the one that deletes the space's `log` record (section 3.4), and when
+  it opens it deletes a `forgotten` record of a space whose `log` record
+  it holds, as one a restart between the two commits leaves, once it has
+  forgotten each log of kind 3. It keeps at
+  most 4,096: one put past the bound deletes the oldest by key 2, then by
+  item, in the same commit. A welcome that rests on the grants of key 1
+  puts its event at the end of key 3, the oldest out past 16. The device
+  deletes the record when it keeps the space again, follows it by a route
+  of its own, or the application takes the space off the list. A space
+  kept in memory only (section 3.7) has no `forgotten` record: its entry
+  is kept in memory.
+- A **client without the `forgotten` table** never opens one of its
+  records: the table's code is unknown to it (section 3.2, step 1), it
+  uses no record it cannot open and deletes none on its own. It knows no
+  forgotten list, and follows a welcome for a space on the list as it
+  follows any other. When a client that knows the table opens the store
+  again, it deletes the record of a space whose `log` record it finds, as
+  one the other client took up again, and keeps the others.
+- A `log` record of kind 3 marks a log the device follows only to check
+  a welcome ([admission.md](admission.md), "Taking a welcome"): the
+  welcome's space, and each log along the grant path that the space's
+  snapshot carries while the check runs. The device puts it in a commit
+  of its own as it follows the log, before anything else of the log, and
+  puts the record again as kind 1, with the same log key, in the commit
+  that keeps the space; a log the snapshot carried is forgotten instead
+  when the space stays though its checks failed. A log of kind 3 when
+  the device opens is forgotten (section 3.4), and a `forgotten` record of
+  its space is kept: a check a restart cut short ends as one that failed,
+  and the welcome comes again. A space being restored after the device's
+  erasure, whose `log` record is its residue's, and one kept in memory
+  only, are never of kind 3.
+- A **client without kind 3** finds the `log` record of such a log
+  `Malformed` (section 3.2, step 7), reports it and treats it as missing:
+  it holds nothing of the log, opens none of its other records, which
+  need the log key, and deletes none on its own. A space under check is
+  therefore no space of its own. Should it follow the same space by a
+  route of its own, it puts the `log` record again as kind 1 under a new
+  log key, and the records the check left, sealed under the old one, no
+  longer open (`Decrypt`) and stay until the log is forgotten. When a
+  client that knows kind 3 opens the store again, a `log` record of kind 3
+  is forgotten as above, and one of kind 1 is a space as any.
 
 ### 2.5 The head, events and keys
 
@@ -520,7 +564,9 @@ record as missing.
   person removes it from this device, the device deletes the log's `log`
   record in one commit, then the log's other records by their scope prefix.
   From then on no record of the log that the medium still holds can be
-  opened, even with the unlock key. A store that can SHOULD then leave no
+  opened, even with the unlock key. A device that forgets a space by its
+  own choice while the roster still grants it first puts a `forgotten`
+  record of it ([admission.md](admission.md), "The forgotten list"). A store that can SHOULD then leave no
   copy of the deleted records in its file: overwrite them in place rather
   than free their pages, and empty any journal or write-ahead log that
   still holds them. A store that cannot, such as a browser's, leaves them
@@ -1130,29 +1176,37 @@ finds it held or not held; neither fails.
   forgotten past with its frozen capabilities, one name in both modes,
   and its attribution with labels (keys 6 and 7), one whose content its
   adapter refused, still attributed, and one the write rule voids, with
-  the events that void it (key 8); a `state` record with the
+  the events that void it (key 8); a `log` record of a space followed
+  only to check a welcome (kind 3); a `state` record with the
   incarnations expressed again (key 8), and one of an erasure's residue
   with its administering devices (key 9); `dropped` records
   of origin 1,
   with and without a height, and of origin 2; a `retention` record of each
   state, one of state 2 whose last read is no multiple of 3,600, and one
-  of state 3 with key 3; and a `welcome` record deposited nowhere and one
-  deposited at two peers, at one of them four times.
-  `record_refusals`: forty
+  of state 3 with key 3; a `welcome` record deposited nowhere and one
+  deposited at two peers, at one of them four times; and a `forgotten`
+  record naming the grants of a device and of its person, and one that
+  remembers the events of two welcomes.
+  `record_refusals`: fifty-two
   records refused by section 3.2, each with the log key it is opened
   under, among them a moved record, another log's key or scope, an item
   that is not the address's, a claim naming another space, `dropped`
   records with a height beside origin 2 and of height 0, `state`
   records whose key 8 is empty or out of order, and `event` records with
   both keys 7 and 8, an attribution out of order, and an empty label,
-  a `state` record whose key 9 is not alone, and `retention` records of
+  a `state` record whose key 9 is not alone, a `log` record of kind 4,
+  and `retention` records of
   an unknown state, of state 1 with a last read, of state 2 without one,
   of state 3 with a last read, of state 1 and of state 2 with key 3, of
   state 3 with a key 3 of 0 and of 2,
   with no state, and with an item that is not 32 bytes, and `welcome`
   records with no key 3, an empty welcome, an empty key 4, peers out of
   order or named twice, a peer with no `T`, a peer with no count, counts
-  of 0 and of 5, and a peer named by bytes rather than text.
+  of 0 and of 5, and a peer named by bytes rather than text, and
+  `forgotten` records with no grant, three grants, grants out of order, a
+  grant that is not 32 bytes, no key 2, an empty key 3, seventeen events
+  remembered, one event remembered twice, a grant remembered, an unknown
+  key, and an item that is not a space ID.
 - `mark`: a mark, and four refusals, each with the mark and the device ID
   it is opened with.
 - `continuity`: section 3.5's nine outcomes, from agreeing head and mark to

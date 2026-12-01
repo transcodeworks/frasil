@@ -458,7 +458,7 @@ impl Engine {
     }
 
     /// An unsolicited or older welcome cannot restart a fresh residue.
-    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    #[cfg(test)]
     pub(crate) async fn erasure_awaiting_welcome(&self, space: &EventId) -> bool {
         self.lock()
             .await

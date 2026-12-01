@@ -1226,6 +1226,95 @@ administrator who admits a few dozen people within `welcome_retention`
 would pass a bound of a few hundred, and the oldest welcomes, still
 waiting, would go without a word.
 
+On the receiving side, a welcome proves nothing about the space it names.
+It is sealed to the device, not signed by anyone, so the only fact it
+carries is that some device knew the receiver's public keys, which every
+member of a space the receiver shares can read in that roster. That the
+approver hands it over a member connection authenticates only who handed
+it, not that the approver may admit anyone to the space it names. So a
+welcome taken over a member connection gets the checks a welcome collected
+from a mailbox gets, by the device's own resolution of the space once it
+has fetched it, and the same clock: 60 seconds for the event to arrive,
+started again whenever more of the space arrives, and ten minutes at most
+from following the space, after which it is forgotten. A device that handed over a welcome that failed is
+not judged by it: a removal concurrent with the hand-over makes an honest
+welcome fail, and a device that wanted to cost the receiver work could
+just as well send nothing that ever fails. What bounds the cost is the
+number of checks one connection runs at once, eight, each one fetch of
+one space, and the queue behind them. The queue is bounded by count at
+the most welcomes an honest signer keeps waiting, 4,096; by bytes, since a
+welcome that opens can still be large: its key names are bounded only by
+the item, up to 256 KiB; and by the connection's attach numbers, 512 a
+side, since a welcome is checked over an attach of its own. What is
+dropped comes again on the next connection or from a peer.
+
+That a welcome comes again is what makes dropping it, or forgetting a
+space whose check timed out, safe. So an attach of the space by the
+newcomer does not end the signer's waiting welcome: an attach is only the
+check's fetch, which can still time out on a slow link, be cut short by a
+restart, or lose to the connection closing. The signer ends it once the
+newcomer signs in the space after the grant, which shows it holds the
+space, and a copy handed over meanwhile to a device that holds the space
+costs that device nothing, since it takes no welcome for a space it holds.
+The deadline starts again whenever more of the space arrives, events or
+the parts of a snapshot, so a large space on a slow link is not forgotten
+while it is still arriving. That alone would let a sender keep a check
+alive for ever by trickling events into a space it administers: a check
+from the mailbox outlives any connection, and one over a member
+connection outlives it too, holding one of its eight places. So a check
+also ends ten deadlines after it began, whatever arrived: ten minutes
+fetch a space of any size an honest signer hands over on a working link,
+and bound what one false welcome costs, one hidden space at rest and one
+place, to that. The checks of a mailbox collection are waited on apart
+from the collection itself, so that even a check at its limit holds up no
+later collection.
+
+A check settles its own space, whatever became of the connection, and
+only while it still decides it. Everything the check followed is marked
+at rest as followed only for it, so a restart in the middle cannot turn a
+space that was never checked into one the device holds, nor bring back a
+space on the forgotten list. That includes the logs along the grant path
+that the space's snapshot carries: a false welcome names a snapshot its
+forger serves, and what it lists is kept only when the checks keep the
+space. A space that stays though its checks failed, because its roster
+reaches the device anyway, keeps none of them: the welcome that brought
+them was not the one that admitted the device. A device that closes settles nothing more,
+for the same reason the other way round: a check of the run that ended
+must not forget a space the device, opened again on the same store, has
+since kept. The mark is the log's kind rather than a key of its `state`
+record, because a client without kind 3 treats a `log` record of an
+unknown kind as missing and so holds nothing of a space under check, where
+an unknown key would cost it the whole `state` record of a log it would
+then hold as a space. A route of the device's own that takes the
+space up meanwhile, which the user asked for, ends the check, so that a
+false welcome cannot forget a space the user is joining. Until its checks
+pass, the space is no space of the application's, and the device signs
+nothing in it: a false welcome must not make the device speak in a space
+that never admitted it.
+
+Forgetting a space is the application's choice, and a choice that a stale
+welcome undoes is no choice. The roster still grants the device, so its
+signer's waiting welcome, or a copy in its device mailbox, which the
+device collects from the start each time, would bring the space back at
+the next connection or restart. The device cannot tell a new admission
+from the old one by the event a welcome names alone: the welcome names the
+admitting event or any later delivery to the device, such as a key
+delivery after a rotation or the answer to a welcome request, so a new
+event name can carry the old admission. What tells them apart is the
+grant beneath the roster's state of the device and of its person, which a
+level change keeps and only a new grant replaces, and which a checkpoint
+keeps by name. The device records those grants when it forgets the space,
+judges a welcome that names an event it does not know only once it has
+fetched the space and resolved the roster, and keeps the space only when
+a grant that reaches it now is one it did not forget the space under. A
+welcome found to rest on the old grants is remembered by its event, so
+the same copy, met again at every collection, costs nothing more; one
+whose event never arrives is not remembered, so that a new admission whose
+first welcome came before its event could reach the device is not refused
+for good. A space the device left, or was removed from, needs no entry:
+the roster no longer reaches it, so check 4 refuses the old welcome, and
+only an administrator's new grant brings it back, which is the same rule.
+
 ## References
 
 - RFC 2104 (HMAC), RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (EdDSA),

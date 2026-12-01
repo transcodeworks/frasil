@@ -1153,6 +1153,35 @@ impl Device {
         Ok(run(async move { device.give_up_space(id).await }).await?)
     }
 
+    /// The IDs of the spaces this device forgot while their rosters
+    /// granted it, the one forgotten longest ago first: a welcome that
+    /// rests on the grants it forgot one under does not bring it back, and
+    /// an administrator's new grant does (admission.md, 3.10 Welcomes, "The
+    /// forgotten list").
+    pub async fn forgotten_spaces(&self) -> Vec<String> {
+        let device = self.inner.clone();
+        run(async move {
+            device
+                .forgotten_spaces()
+                .await
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+        .await
+    }
+
+    /// Takes a space off the forgotten list, so that the next welcome of
+    /// it brings it back once its checks pass: one still in the device's
+    /// mailbox at a peer, collected from the mailbox's start, or one its
+    /// granter hands over on their next member connection. Whether it was
+    /// on the list.
+    pub async fn unblock_forgotten(&self, id: String) -> Result<bool> {
+        let id = parse(&id)?;
+        let device = self.inner.clone();
+        Ok(run(async move { device.unblock_forgotten(id).await }).await?)
+    }
+
     /// The IDs of the spaces this device holds.
     pub async fn spaces(&self) -> Vec<String> {
         let device = self.inner.clone();
@@ -1389,6 +1418,18 @@ impl Space {
     pub async fn keeps_nothing_at_rest(&self) -> bool {
         let space = self.inner.clone();
         run(async move { space.keeps_nothing_at_rest().await }).await
+    }
+
+    /// Forgets the space on this device: its log, streams and keys at
+    /// rest go, and the device no longer lists it. The roster does not
+    /// change. While the roster still grants this device, the space goes
+    /// on the device's forgotten list, and stays forgotten until an
+    /// administrator grants the device again, or the application takes it
+    /// off the list (admission.md, 3.10 Welcomes, "The forgotten list").
+    /// Changes not yet durable at a peer are lost.
+    pub async fn forget(&self) -> Result<()> {
+        let space = self.inner.clone();
+        Ok(run(async move { space.forget().await }).await?)
     }
 
     /// Whether every change this device made in the space is durable.

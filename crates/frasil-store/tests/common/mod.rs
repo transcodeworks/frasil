@@ -159,6 +159,16 @@ pub fn opened_json(value: &TableValue) -> Json {
             }
             out
         }
+        TableValue::Forgotten(forgotten) => {
+            let mut out = json!({
+                "1": ids(&forgotten.grants),
+                "2": forgotten.since,
+            });
+            if !forgotten.welcomed.is_empty() {
+                out["3"] = ids(&forgotten.welcomed);
+            }
+            out
+        }
         TableValue::Announced(key) => hex(key),
         TableValue::Event(event) => {
             let mut out = json!({

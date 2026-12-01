@@ -18,56 +18,41 @@ use frasil_admission::{JoinerType, Offer};
 use frasil_base::errors::Class;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
-use frasil_keys::{KeyName, RotationSet};
 use frasil_space::{Status, Via};
-use zeroize::Zeroizing;
 
 impl Engine {
-    /// Follows the space a welcome admits this device to, and keeps the
-    /// state its wrap holds, which the device presents to peers until the
-    /// space's log arrives, and the snapshot it names, which the device
-    /// fetches and uses before the space's events. Returns the space.
+    /// Follows the space a welcome admits this device to, by a route the
+    /// device or its application chose, such as an exchange's Result, and
+    /// keeps the state its wrap holds, which the device presents to peers
+    /// until the space's log arrives, and the snapshot it names, which the
+    /// device fetches and uses before the space's events. The route takes
+    /// the space up ([`Self::take_up`]): a welcome being checked for it no
+    /// longer decides it, and it leaves the forgotten list (admission.md,
+    /// 3.10 Welcomes, "The forgotten list"). Returns the space.
     ///
     /// # Errors
     ///
-    /// `Malformed` for key names that do not read; the wrap's class.
+    /// `Malformed` for key names that do not read; the wrap's class; the
+    /// store's.
     pub async fn begin_welcomed(&self, welcome: &Welcome) -> Result<EventId> {
-        let whole = |bytes: &[u8]| match KeyName::read(bytes, true) {
-            Ok((name, [])) => Ok(name),
-            _ => Err(Error::Class("Malformed")),
-        };
-        let key = whole(&welcome.key_name)?;
-        let grant = if welcome.grant_name.is_empty() {
-            None
-        } else {
-            Some(whole(&welcome.grant_name)?)
-        };
-        let bundle = frasil_keys::wraps::open_bundle_wrap(
-            &welcome.wrap,
-            &welcome.space,
-            Some(&key),
-            grant.as_ref(),
-            &self.device_id(),
-            self.xwing_seed(),
-        )
-        .map_err(Error::class)?;
-        let content = *bundle.content().ok_or(Error::Class("Malformed"))?;
-        let state = match key {
-            KeyName::Set(set) => set,
-            KeyName::SelfRef(_) => RotationSet::single(welcome.event),
-        };
+        let (state, content) = self.open_wrap(welcome)?;
         let space = EventId(welcome.space);
+        let taking = self.take_up(space).await?;
         self.follow(space).await;
-        let mut held = self.lock().await;
-        held.ignored_erasure_welcomes.remove(&space);
-        if let Some(replica) = held.replicas.get_mut(&space) {
-            replica.keep_bootstrap_state(state, Zeroizing::new(content));
-            // Admitted "from now on": the snapshot comes first
-            // (admission.md, "The newcomer's snapshot").
-            if let Some(snapshot) = welcome.snapshot {
-                replica.await_snapshot(snapshot);
+        {
+            let mut held = self.lock().await;
+            held.ignored_erasure_welcomes.remove(&space);
+            if let Some(replica) = held.replicas.get_mut(&space) {
+                replica.keep_bootstrap_state(state, content);
+                // Admitted "from now on": the snapshot comes first
+                // (admission.md, "The newcomer's snapshot").
+                if let Some(snapshot) = welcome.snapshot {
+                    replica.await_snapshot(snapshot);
+                }
             }
         }
+        // Off the forgotten list only once the route has succeeded.
+        taking.followed().await?;
         Ok(space)
     }
 }

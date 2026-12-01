@@ -3081,6 +3081,15 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func depositTokens(peer: String) async  -> DepositTokens
 
     /**
+     * The IDs of the spaces this device forgot while their rosters
+     * granted it, the one forgotten longest ago first: a welcome that
+     * rests on the grants it forgot one under does not bring it back, and
+     * an administrator's new grant does (admission.md, 3.10 Welcomes, "The
+     * forgotten list").
+     */
+    func forgottenSpaces() async  -> [String]
+
+    /**
      * Hands the device a deposit grant for the peer at `peer`, the bytes
      * the library's issuer gave the application (ext-deposit-tokens.md,
      * 3.1.1). The device never reads, stores or shows it: within the hour,
@@ -3172,6 +3181,15 @@ public protocol DeviceProtocol: AnyObject, Sendable {
      * them anew. Call it only when a person decided so.
      */
     func trustDepositKeys(peer: String) async throws
+
+    /**
+     * Takes a space off the forgotten list, so that the next welcome of
+     * it brings it back once its checks pass: one still in the device's
+     * mailbox at a peer, collected from the mailbox's start, or one its
+     * granter hands over on their next member connection. Whether it was
+     * on the list.
+     */
+    func unblockForgotten(id: String) async throws  -> Bool
 
     /**
      * How many deposits in device mailboxes the device keeps to send
@@ -3416,6 +3434,31 @@ open func depositTokens(peer: String)async  -> DepositTokens  {
             completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeDepositTokens_lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
+     * The IDs of the spaces this device forgot while their rosters
+     * granted it, the one forgotten longest ago first: a welcome that
+     * rests on the grants it forgot one under does not bring it back, and
+     * an administrator's new grant does (admission.md, 3.10 Welcomes, "The
+     * forgotten list").
+     */
+open func forgottenSpaces()async  -> [String]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_forgotten_spaces(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceString.lift,
             errorHandler: nil
 
         )
@@ -3670,6 +3713,30 @@ open func trustDepositKeys(peer: String)async throws   {
             completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
             freeFunc: ffi_frasil_uniffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Takes a space off the forgotten list, so that the next welcome of
+     * it brings it back once its checks pass: one still in the device's
+     * mailbox at a peer, collected from the mailbox's start, or one its
+     * granter hands over on their next member connection. Whether it was
+     * on the list.
+     */
+open func unblockForgotten(id: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_unblock_forgotten(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
             errorHandler: FfiConverterTypeFrasilError_lift
         )
 }
@@ -4542,6 +4609,17 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func createBlobs() throws  -> Blobs
 
     /**
+     * Forgets the space on this device: its log, streams and keys at
+     * rest go, and the device no longer lists it. The roster does not
+     * change. While the roster still grants this device, the space goes
+     * on the device's forgotten list, and stays forgotten until an
+     * administrator grants the device again, or the application takes it
+     * off the list (admission.md, 3.10 Welcomes, "The forgotten list").
+     * Changes not yet durable at a peer are lost.
+     */
+    func forget() async throws
+
+    /**
      * The space's ID.
      */
     func id()  -> String
@@ -4847,6 +4925,32 @@ open func createBlobs()throws  -> Blobs  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+
+    /**
+     * Forgets the space on this device: its log, streams and keys at
+     * rest go, and the device no longer lists it. The roster does not
+     * change. While the roster still grants this device, the space goes
+     * on the device's forgotten list, and stays forgotten until an
+     * administrator grants the device again, or the application takes it
+     * off the list (admission.md, 3.10 Welcomes, "The forgotten list").
+     * Changes not yet durable at a peer are lost.
+     */
+open func forget()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_forget(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_void,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
 }
 
     /**
@@ -8931,6 +9035,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_deposit_tokens() != 48866) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces() != 3634) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant() != 12964) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8973,6 +9080,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_trust_deposit_keys() != 30680) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten() != 14792) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_waiting_deposits() != 11885) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9004,6 +9114,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_create_blobs() != 35730) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_forget() != 60920) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_id() != 51407) {

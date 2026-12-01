@@ -1,7 +1,9 @@
 /**
  * A member of another space (admission.md, 3.16): an administrator admits a device that a space
  * it holds grants directly, with no code. A browser has no member connection, so the welcome goes
- * to the device's mailbox at the peer, where its upkeep collects it.
+ * to the device's mailbox at the peer, where its upkeep collects it. Forgotten while the roster
+ * still grants the device, the space stays forgotten until the block is lifted (admission.md,
+ * 3.10, "The forgotten list").
  */
 import { expect, test } from "@playwright/test";
 import { devicePage, uniqueName } from "./harness.js";
@@ -54,5 +56,32 @@ test("a direct member of one space is admitted to another with no code", async (
     return undefined;
   }, other);
   expect(level).toBe("read");
+
+  // Forgotten while the roster grants bob: the welcome still in its mailbox
+  // at the peer brings nothing back, though bob's upkeep collects it again.
+  const listed = await bob.page.evaluate(async (other) => {
+    // @ts-expect-error the harness retains the public Device
+    const device = window.agent.device as import("../../src/index.js").Device;
+    await (await device.space(other)).forget();
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    const held = (await device.spaces()).some((space) => space.id === other);
+    return { held, forgotten: await device.forgottenSpaces() };
+  }, other);
+  expect(listed).toEqual({ held: false, forgotten: [other] });
+  // Lifted: bob's next upkeep collects its mailbox from the start, and the
+  // welcome brings the space back.
+  const lifted = await bob.page.evaluate(async (other) => {
+    // @ts-expect-error the harness retains the public Device
+    const device = window.agent.device as import("../../src/index.js").Device;
+    const was = await device.unblockForgotten(other);
+    const again = await device.unblockForgotten(other);
+    for (const started = Date.now(); Date.now() - started < 30_000; ) {
+      const level = await window.agent.level(other).catch(() => undefined);
+      if (level) return { was, again, level };
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return { was, again, level: undefined };
+  }, other);
+  expect(lifted).toEqual({ was: true, again: false, level: "read" });
   for (const page of [alice, bob]) await page.page.evaluate(() => window.agent.close());
 });

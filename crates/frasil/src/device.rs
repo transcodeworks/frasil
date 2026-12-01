@@ -157,6 +157,19 @@ pub(crate) struct State {
     pub(crate) welcomed_requests: BTreeSet<(DeviceId, [u8; 16])>,
     /// Erasures completed or given up in this run do not accept delayed welcomes.
     pub(crate) ignored_erasure_welcomes: BTreeSet<EventId>,
+    /// The spaces this device forgot by its own choice while their rosters
+    /// granted it (admission.md, 3.10 Welcomes, "The forgotten list").
+    pub(crate) forgotten: crate::forgotten::Forgotten,
+    /// The spaces this device follows only to check a welcome it received
+    /// with no exchange that named its approver, each with the check that
+    /// decides it (admission.md, 3.10 Welcomes, "Taking a welcome").
+    pub(crate) checking: BTreeMap<EventId, crate::received::Checking>,
+    /// The number the next such check gets.
+    pub(crate) next_check: u64,
+    /// Logs found at load that the device followed only to check a
+    /// welcome: forgotten as the device opens (at-rest.md, "Tables", `log`
+    /// kind 3).
+    pub(crate) checked_at_open: Vec<EventId>,
     /// Loro documents lent to the application, by space and stream: the
     /// incarnation each is written under, with its opening.
     #[cfg(feature = "adapter-loro")]
@@ -278,6 +291,25 @@ impl State {
 /// For each space, what each always-on peer reached holds, by its key.
 type PeerHoldings = BTreeMap<EventId, BTreeMap<[u8; 32], BTreeSet<EventId>>>;
 
+/// Counts of the welcomes a device receives with no exchange that named
+/// their approver, for tests.
+#[derive(Debug, Default)]
+#[cfg_attr(
+    not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+    allow(dead_code)
+)]
+pub(crate) struct WelcomeCounts {
+    /// Welcomes that opened, over a member connection from their approver.
+    pub(crate) received: std::sync::atomic::AtomicU64,
+    /// Welcomes whose space the device followed to check them, by either
+    /// route.
+    pub(crate) followed: std::sync::atomic::AtomicU64,
+    /// Welcomes being checked over member connections now.
+    pub(crate) checking: std::sync::atomic::AtomicUsize,
+    /// The most that were at once.
+    pub(crate) peak: std::sync::atomic::AtomicUsize,
+}
+
 struct Shared {
     platform: Platform,
     keys: Keys,
@@ -304,6 +336,24 @@ struct Shared {
     /// as a client that does not would: for tests of what replicas and
     /// peers judge.
     unchecked_ranks: std::sync::atomic::AtomicBool,
+    /// How many welcomes this device received with no exchange that named
+    /// their approver, followed to check, and checked at once over member
+    /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome").
+    pub(crate) welcome_counts: WelcomeCounts,
+    /// The spaces a route of the device's own is taking up, each with how
+    /// many are: no welcome is checked for one of them meanwhile
+    /// ([`Engine::take_up`]).
+    pub(crate) taking_up: std::sync::Mutex<BTreeMap<EventId, usize>>,
+    /// Spaces whose check of a welcome from the mailbox a route of the
+    /// device's own took over: presented to peers for that check, each is
+    /// attached afresh as the route presents it ([`Engine::take_up`]).
+    retaken: std::sync::Mutex<BTreeSet<EventId>>,
+    /// Set once the device is closed: a welcome's check settles nothing
+    /// from then on, and no further welcome is taken, so that a check of
+    /// this run never acts on a store the device opened again (at-rest.md,
+    /// "Tables", `log` kind 3, covers a check cut short).
+    closed: std::sync::atomic::AtomicBool,
     /// For each space, the always-on peers this device reaches, by their
     /// stable key, with the events each is known to hold: those it sent,
     /// listed as heads or acknowledged. A checkpoint is voted for only once
@@ -472,6 +522,7 @@ impl Engine {
         let device = Self::assemble(platform, &keys, public, vault, kept, registry).await?;
         device.lock().await.person = person;
         device.load().await?;
+        device.load_forgotten().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         device.load_welcomes().await?;
         device.find_personal_space().await;
@@ -521,6 +572,10 @@ impl Engine {
                 uses: Arc::default(),
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
+                welcome_counts: WelcomeCounts::default(),
+                taking_up: std::sync::Mutex::new(BTreeMap::new()),
+                closed: std::sync::atomic::AtomicBool::new(false),
+                retaken: std::sync::Mutex::new(BTreeSet::new()),
                 peer_holdings: std::sync::Mutex::default(),
                 erased_at_peer: std::sync::Mutex::default(),
                 checkpoint_policy: std::sync::Mutex::default(),
@@ -549,6 +604,10 @@ impl Engine {
                     erasing: BTreeMap::new(),
                     welcomed_requests: BTreeSet::new(),
                     ignored_erasure_welcomes: BTreeSet::new(),
+                    forgotten: crate::forgotten::Forgotten::default(),
+                    checking: BTreeMap::new(),
+                    next_check: 0,
+                    checked_at_open: Vec::new(),
                     #[cfg(feature = "adapter-loro")]
                     lent: BTreeMap::new(),
                     #[cfg(feature = "adapter-loro")]
@@ -985,13 +1044,7 @@ impl Engine {
             signs: true,
             ..Batch::default()
         };
-        put_own(
-            &state.vault,
-            &mut batch,
-            &space,
-            &event,
-            &pending_record(&event),
-        )?;
+        put_own(state, &mut batch, &space, &event, &pending_record(&event))?;
         state.vault.commit(batch).await?;
         let id = event.id();
         let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
@@ -1107,9 +1160,65 @@ impl Engine {
 
     /// Whether this device may sign in a space: always, unless it was
     /// restored and has not synced the space since (at-rest.md, "After a
-    /// restore").
+    /// restore"), or it follows the space only to check a welcome
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome").
     pub async fn may_sign(&self, space: &EventId) -> bool {
-        self.lock().await.vault.head().may_sign(&space.0)
+        Self::check_may_sign(&*self.lock().await, space).is_ok()
+    }
+
+    /// The counts of the welcomes this device received with no exchange
+    /// that named their approver.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn welcome_counts(&self) -> &WelcomeCounts {
+        &self.shared.welcome_counts
+    }
+
+    /// The spaces routes of the device's own are taking up, each with how
+    /// many are ([`Engine::take_up`]).
+    pub(crate) fn taking_up(&self) -> &std::sync::Mutex<BTreeMap<EventId, usize>> {
+        &self.shared.taking_up
+    }
+
+    /// Marks the device closed: from now on a welcome's check settles
+    /// nothing and no welcome is taken (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome"). The client's close calls this first.
+    pub(crate) fn close_checks(&self) {
+        self.shared
+            .closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Notes a space whose check of a welcome from the mailbox, presented
+    /// to peers, a route of the device's own took over.
+    pub(crate) fn note_retaken(&self, space: EventId) {
+        self.shared
+            .retaken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(space);
+    }
+
+    /// Whether `space` was noted by [`Self::note_retaken`] since it was last
+    /// presented, which this takes back: its peer connections then attach
+    /// it afresh, as for a space the device forgot and follows again.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn take_retaken(&self, space: &EventId) -> bool {
+        self.shared
+            .retaken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(space)
+    }
+
+    /// Whether [`Self::close_checks`] was called.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// What the device's member connections share.
@@ -1527,10 +1636,16 @@ impl Engine {
             }
         }
         for (log, kind) in logs {
+            let space = EventId(log);
+            // A log followed only to check a welcome: it is forgotten as
+            // the device opens (at-rest.md, "Tables", `log` kind 3).
+            if kind == LogKind::Checking {
+                state.checked_at_open.push(space);
+                continue;
+            }
             if kind != LogKind::Space {
                 continue;
             }
-            let space = EventId(log);
             let mut replica = Replica::new(space);
             let mut events = Vec::new();
             // Decoded, each signature checked again, at once where there
@@ -1972,7 +2087,13 @@ impl Engine {
 
     /// The spaces this device keeps.
     pub async fn spaces(&self) -> Vec<EventId> {
-        self.lock().await.replicas.keys().copied().collect()
+        let state = self.lock().await;
+        state
+            .replicas
+            .keys()
+            .filter(|space| !state.checking.contains_key(space))
+            .copied()
+            .collect()
     }
 
     /// Forgets the logs a claim began and never finished, found at load
@@ -2015,13 +2136,24 @@ impl Engine {
     /// it holds but one whose claim from a space file waits for the
     /// person's consent (ext-invite-links.md, "Records at rest"). A claim
     /// by link stays presented: its connections fetch the space with the
-    /// fetch key the drop gives ("Claiming", step 4).
+    /// fetch key the drop gives ("Claiming", step 4). Nor one it follows
+    /// only to check a welcome handed over a member connection, which goes
+    /// over that connection alone (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome"); one collected from a mailbox is fetched from peers.
     pub async fn presentable_spaces(&self) -> Vec<EventId> {
         let state = self.lock().await;
         state
             .replicas
             .keys()
             .copied()
+            // A space followed only to check a welcome over a member
+            // connection goes over that connection alone.
+            .filter(|space| {
+                state
+                    .checking
+                    .get(space)
+                    .is_none_or(crate::received::Checking::presented)
+            })
             .filter(|space| {
                 #[cfg(feature = "ext-invite-links")]
                 {
@@ -2240,7 +2372,29 @@ impl Engine {
             }
         }
         let mut state = self.lock().await;
+        self.forget_in(&mut state, space).await
+    }
+
+    /// [`Self::forget_space`] once the provider heard of each held object,
+    /// with the state locked. A welcome being checked for the space no
+    /// longer decides it, and the logs its snapshot carried under that
+    /// check go with it.
+    pub(crate) async fn forget_in(&self, state: &mut State, space: &EventId) -> Result<()> {
+        // A person's device list is never forgotten as a space, whatever
+        // names its ID as one.
+        if state.vault.log_kind(&space.0) == Some(LogKind::DeviceList) {
+            return Err(Error::UnknownSpace);
+        }
+        let carried = state
+            .checking
+            .get(space)
+            .map(|checking| crate::received::carried_by(&state.checking, checking))
+            .unwrap_or_default();
+        for log in &carried {
+            Box::pin(self.forget_in(state, log)).await?;
+        }
         state.vault.forget(&space.0).await?;
+        state.checking.remove(space);
         state.replicas.remove(space);
         state.outboxes.remove(space);
         state.pseudonyms.remove(space);
@@ -2386,13 +2540,7 @@ impl Engine {
             }),
         )?;
         for event in [&genesis, &root] {
-            put_own(
-                &state.vault,
-                &mut batch,
-                &space,
-                event,
-                &pending_record(event),
-            )?;
+            put_own(&state, &mut batch, &space, event, &pending_record(event))?;
         }
         // The device originates this space: `new_space` drew the genesis and
         // its fresh rotation here, so the device holds the only replica of
@@ -2883,6 +3031,14 @@ impl Engine {
                     withdrawn: Vec::new(),
                     wanted: Vec::new(),
                 });
+            }
+        }
+        // An ID followed only to check a welcome that named it as a space:
+        // that check ends, and its log goes, before the list's log is added
+        // (at-rest.md, "Tables", `log`).
+        for person in &touched {
+            if state.checking.contains_key(&EventId(*person)) {
+                self.end_check_in(state, &EventId(*person)).await?;
             }
         }
         let reading = self.read_timeline(state).await?;
@@ -3473,6 +3629,7 @@ impl Engine {
         state
             .replicas
             .iter()
+            .filter(|(space, _)| !state.checking.contains_key(space))
             .filter(|(_, replica)| {
                 matches!(
                     Self::standing_in(&state, replica, device),
@@ -3514,10 +3671,14 @@ impl Engine {
     #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     pub(crate) async fn candidate_states(&self) -> Vec<((EventId, RotationSet), Secret)> {
         let state = self.lock().await;
+        // A space followed only to check a welcome is offered on the
+        // connection the welcome came over, by this device, and answered on
+        // none (admission.md, 3.10 Welcomes, "Taking a welcome").
         state
             .replicas
-            .values()
-            .flat_map(|replica| member_states(replica, 256))
+            .iter()
+            .filter(|(space, _)| !state.checking.contains_key(space))
+            .flat_map(|(_, replica)| member_states(replica, 256))
             .collect()
     }
 
@@ -3536,6 +3697,8 @@ impl Engine {
         let keys: BTreeMap<EventId, [u8; 32]> = state
             .replicas
             .values()
+            // Nor one followed only to check a welcome.
+            .filter(|replica| !state.checking.contains_key(&replica.space()))
             .filter(|replica| Self::announces(replica))
             .filter(|replica| {
                 !matches!(
@@ -3564,6 +3727,8 @@ impl Engine {
         state
             .replicas
             .values()
+            // Not for a space followed only to check a welcome.
+            .filter(|replica| !state.checking.contains_key(&replica.space()))
             .map(|replica| {
                 let keys = member_states(replica, 4)
                     .into_iter()
@@ -4269,7 +4434,19 @@ impl Engine {
         }
     }
 
+    /// Whether this device may sign in a space now: not before it synced
+    /// a space after a restore (at-rest.md, "After a restore"), and not in
+    /// a space it follows only to check a welcome, which is no space of
+    /// its yet (admission.md, 3.10 Welcomes, "Taking a welcome").
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`] for a space being checked;
+    /// [`Error::SyncBeforeWriting`].
     pub(crate) fn check_may_sign(state: &State, space: &EventId) -> Result<()> {
+        if state.checking.contains_key(space) {
+            return Err(Error::UnknownSpace);
+        }
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
         }
@@ -4364,7 +4541,7 @@ impl Engine {
             first_sight: Some(reading),
             frozen: None,
         };
-        put_own(&state.vault, &mut batch, &space, &event, &foreseen)?;
+        put_own(state, &mut batch, &space, &event, &foreseen)?;
         for (table, item, value) in &records {
             match value {
                 Some(value) => state.vault.put(&mut batch, &space.0, *table, item, value)?,
@@ -5116,7 +5293,7 @@ impl Engine {
         state: &mut State,
         space: &EventId,
     ) -> Result<Option<EventId>> {
-        if !state.vault.head().may_sign(&space.0) {
+        if Self::check_may_sign(state, space).is_err() {
             return Ok(None);
         }
         let me = self.device_id();
@@ -5257,13 +5434,7 @@ impl Engine {
                 seeds: Some((StoredSecret::new(*ed), StoredSecret::new(*mldsa))),
             }),
         )?;
-        put_own(
-            &state.vault,
-            &mut batch,
-            space,
-            &event,
-            &pending_record(&event),
-        )?;
+        put_own(state, &mut batch, space, &event, &pending_record(&event))?;
         state.vault.commit(batch).await?;
         let id = event.id();
         let replica = state.replicas.get_mut(space).ok_or(Error::UnknownSpace)?;
@@ -6222,14 +6393,25 @@ pub(crate) fn put_rotation(
 }
 
 /// Puts an event a signing key of this device signed: its `event` record,
-/// its `outbox` record and its tip.
+/// its `outbox` record and its tip. Every event this device signs is
+/// committed through here, and none in a space it follows only to check a
+/// welcome, which is no space of its yet (admission.md, 3.10 Welcomes,
+/// "Taking a welcome").
+///
+/// # Errors
+///
+/// [`Error::UnknownSpace`] for a space being checked; the store's.
 fn put_own(
-    vault: &Vault,
+    state: &State,
     batch: &mut Batch,
     space: &EventId,
     event: &Event,
     record: &EventRecord,
 ) -> Result<()> {
+    if state.checking.contains_key(space) {
+        return Err(Error::UnknownSpace);
+    }
+    let vault = &state.vault;
     let id = event.id();
     vault.put(
         batch,

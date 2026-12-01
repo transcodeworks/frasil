@@ -238,6 +238,33 @@ impl Device {
         }))
     }
 
+    /// The IDs of the spaces this device forgot while their rosters
+    /// granted it, the one forgotten longest ago first (admission.md, 3.10
+    /// Welcomes, "The forgotten list").
+    #[wasm_bindgen(js_name = forgottenSpaces)]
+    pub fn forgotten_spaces(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            Ok(array(device.forgotten_spaces().await, |space| {
+                JsValue::from(space.to_string())
+            }))
+        })
+    }
+
+    /// Takes a space off the forgotten list, so that the next welcome of
+    /// it brings it back once its checks pass. Resolves to whether it was
+    /// on the list.
+    #[wasm_bindgen(js_name = unblockForgotten)]
+    pub fn unblock_forgotten(&self, space: String) -> Result<Promise, JsValue> {
+        let space = crate::convert::id::<frasil::SpaceId>(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            Ok(JsValue::from_bool(
+                device.unblock_forgotten(space).await.js()?,
+            ))
+        }))
+    }
+
     /// Creates a space that this device administers, and presents it to
     /// every peer the device is connected to.
     #[wasm_bindgen(js_name = createSpace)]
@@ -719,7 +746,9 @@ impl Device {
         let space = space_id(&space)?;
         let device = self.inner.clone();
         Ok(promise(async move {
+            let taking = device.engine().take_up(event(space)).await.js()?;
             device.engine().follow(event(space)).await;
+            taking.followed().await.js()?;
             Ok(Space::from(device.space(space).await.js()?).into())
         }))
     }

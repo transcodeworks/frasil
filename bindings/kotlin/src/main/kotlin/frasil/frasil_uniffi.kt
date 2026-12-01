@@ -916,6 +916,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_give_up_space(
@@ -944,6 +946,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_trust_deposit_keys(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_waiting_deposits(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_join(
@@ -965,6 +969,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_space_checkpoints(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_create_blobs(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_forget(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_id(
     ): Int
@@ -1175,6 +1181,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_deposit_reports(`ptr`: Long,`
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_tokens(`ptr`: Long,`peer`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_forgotten_spaces(`ptr`: Long,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_give_deposit_grant(`ptr`: Long,`peer`: RustBuffer.ByValue,`grant`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_device_give_up_space(`ptr`: Long,`id`: RustBuffer.ByValue,
@@ -1202,6 +1210,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_space(`ptr`: Long,`id`: RustB
 external fun uniffi_frasil_uniffi_fn_method_device_spaces(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_trust_deposit_keys(`ptr`: Long,`peer`: RustBuffer.ByValue,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_device_unblock_forgotten(`ptr`: Long,`id`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_waiting_deposits(`ptr`: Long,
 ): Long
@@ -1240,6 +1250,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_blobs(`ptr`: Long,`id`: RustBu
 external fun uniffi_frasil_uniffi_fn_method_space_checkpoints(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_create_blobs(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_forget(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -1552,6 +1564,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_deposit_tokens() != 48866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces() != 3634) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant() != 12964) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1594,6 +1609,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_trust_deposit_keys() != 30680) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten() != 14792) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_waiting_deposits() != 11885) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1625,6 +1643,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_create_blobs() != 35730) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_forget() != 60920) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_id() != 51407) {
@@ -5902,6 +5923,15 @@ public interface DeviceInterface {
     suspend fun `depositTokens`(`peer`: kotlin.String): DepositTokens
 
     /**
+     * The IDs of the spaces this device forgot while their rosters
+     * granted it, the one forgotten longest ago first: a welcome that
+     * rests on the grants it forgot one under does not bring it back, and
+     * an administrator's new grant does (admission.md, 3.10 Welcomes, "The
+     * forgotten list").
+     */
+    suspend fun `forgottenSpaces`(): List<kotlin.String>
+
+    /**
      * Hands the device a deposit grant for the peer at `peer`, the bytes
      * the library's issuer gave the application (ext-deposit-tokens.md,
      * 3.1.1). The device never reads, stores or shows it: within the hour,
@@ -5993,6 +6023,15 @@ public interface DeviceInterface {
      * them anew. Call it only when a person decided so.
      */
     suspend fun `trustDepositKeys`(`peer`: kotlin.String)
+
+    /**
+     * Takes a space off the forgotten list, so that the next welcome of
+     * it brings it back once its checks pass: one still in the device's
+     * mailbox at a peer, collected from the mailbox's start, or one its
+     * granter hands over on their next member connection. Whether it was
+     * on the list.
+     */
+    suspend fun `unblockForgotten`(`id`: kotlin.String): kotlin.Boolean
 
     /**
      * How many deposits in device mailboxes the device keeps to send
@@ -6269,6 +6308,33 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeDepositTokens.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * The IDs of the spaces this device forgot while their rosters
+     * granted it, the one forgotten longest ago first: a welcome that
+     * rests on the grants it forgot one under does not bring it back, and
+     * an administrator's new grant does (admission.md, 3.10 Welcomes, "The
+     * forgotten list").
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `forgottenSpaces`() : List<kotlin.String> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_forgotten_spaces(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceString.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
     )
@@ -6580,6 +6646,34 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         // lift function
         { Unit },
 
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Takes a space off the forgotten list, so that the next welcome of
+     * it brings it back once its checks pass: one still in the device's
+     * mailbox at a peer, collected from the mailbox's start, or one its
+     * granter hands over on their next member connection. Whether it was
+     * on the list.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `unblockForgotten`(`id`: kotlin.String) : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_unblock_forgotten(
+                uniffiHandle,
+                FfiConverterString.lower(`id`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
         // Error FFI converter
         FrasilException.ErrorHandler,
     )
@@ -7937,6 +8031,17 @@ public interface SpaceInterface {
     fun `createBlobs`(): Blobs
 
     /**
+     * Forgets the space on this device: its log, streams and keys at
+     * rest go, and the device no longer lists it. The roster does not
+     * change. While the roster still grants this device, the space goes
+     * on the device's forgotten list, and stays forgotten until an
+     * administrator grants the device again, or the application takes it
+     * off the list (admission.md, 3.10 Welcomes, "The forgotten list").
+     * Changes not yet durable at a peer are lost.
+     */
+    suspend fun `forget`()
+
+    /**
      * The space's ID.
      */
     fun `id`(): kotlin.String
@@ -8312,6 +8417,37 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
     )
     }
 
+
+
+    /**
+     * Forgets the space on this device: its log, streams and keys at
+     * rest go, and the device no longer lists it. The roster does not
+     * change. While the roster still grants this device, the space goes
+     * on the device's forgotten list, and stays forgotten until an
+     * administrator grants the device again, or the application takes it
+     * off the list (admission.md, 3.10 Welcomes, "The forgotten list").
+     * Changes not yet durable at a peer are lost.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `forget`() {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_forget(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
 
 
     /**

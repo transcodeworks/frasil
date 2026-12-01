@@ -65,6 +65,7 @@ pub use crate::device::{Engine, Ingested, Notice};
 pub use crate::fetch::{Cancel, Fetch, FetchEnd, FetchPriority};
 pub use crate::outbox::{Acknowledger, Outbox};
 pub use crate::platform::{Clock, ManualClock, OsRandom, Platform, Random, SystemClock};
+pub use crate::received::TakingUp;
 pub use crate::replica::Replica;
 pub use crate::tasks::Tasks;
 pub use frasil_store::{Continuity, DeviceBoundSlot, MemorySlot, MemoryStore, RestoreMode, Store};

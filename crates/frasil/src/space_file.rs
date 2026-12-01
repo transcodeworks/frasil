@@ -616,6 +616,9 @@ impl Engine {
                 return Err(Error::Class("KeyMismatch"));
             }
         }
+        // A route of the device's own (admission.md, 3.10 Welcomes, "Taking
+        // a welcome").
+        let taking = self.take_up(space).await?;
         self.follow(space).await;
         let keeping = self.keep_content_keys(space, secrets).await;
         let placed = match keeping {
@@ -627,6 +630,11 @@ impl Engine {
                 .frame_checks(space, &read.manifest.heads)
                 .await
                 .map(|()| placed),
+            Err(error) => Err(error),
+        };
+        // Off the forgotten list only once the space is kept.
+        let checked = match checked {
+            Ok(placed) => taking.followed().await.map(|()| placed),
             Err(error) => Err(error),
         };
         match checked {

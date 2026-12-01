@@ -167,6 +167,22 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
     try await device.shutdown()
 }
 
+@Test func aForgottenSpaceIsListedUntilTheBlockIsLifted() async throws {
+    let device = try await Device.openInMemory(
+        unlockKey: Data(repeating: 4, count: 32), options: DeviceOptions(blobCache: 1 << 20))
+    let space = try await device.createSpace()
+    #expect(await device.forgottenSpaces().isEmpty)
+    // The roster still grants the device, its founder: the space goes on
+    // the forgotten list.
+    try await space.forget()
+    #expect(await device.spaces().isEmpty)
+    #expect(await device.forgottenSpaces() == [space.id()])
+    #expect(try await device.unblockForgotten(id: space.id()))
+    #expect(await device.forgottenSpaces().isEmpty)
+    #expect(try await device.unblockForgotten(id: space.id()) == false)
+    try await device.shutdown()
+}
+
 @Test func aWrongUnlockKeyIsAnError() async throws {
     await #expect(throws: FrasilError.self) {
         _ = try await Device.openInMemory(unlockKey: Data())

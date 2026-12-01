@@ -516,6 +516,9 @@ pub async fn serve_setup(
         return Err(Error::Class("Malformed"));
     }
     let space = EventId(body.log);
+    // A route of the device's own (admission.md, 3.10 Welcomes, "Taking a
+    // welcome").
+    let taking = device.take_up(space).await?;
     crate::admitting::keep_as_offered(device, space, &body.offer).await?;
     let received = receive_snapshot(connection, space).await?;
     device.follow(space).await;
@@ -536,6 +539,8 @@ pub async fn serve_setup(
         display: body.display.clone(),
     };
     crate::admitting::accept_grant(device, &welcome, &host).await?;
+    // Off the forgotten list only once the route has succeeded.
+    taking.followed().await?;
     headless.provision();
     connection.close(Close::Done);
     Ok(Provisioned {
@@ -655,6 +660,9 @@ where
     if welcome.space != host.log {
         return Err(Error::Class("WrongSpace"));
     }
+    // A route of the device's own (admission.md, 3.10 Welcomes, "Taking a
+    // welcome").
+    let taking = device.take_up(space).await?;
     // A guest that keeps nothing at rest keeps the space in memory only
     // before anything of it is adopted (ext-guests.md, "Nothing at rest").
     crate::admitting::keep_as_offered(device, space, &host.offer).await?;
@@ -668,6 +676,8 @@ where
     }
     device.ingest(space, received.events).await?;
     crate::admitting::accept_grant(device, &welcome, &host).await?;
+    // Off the forgotten list only once the route has succeeded.
+    taking.followed().await?;
     connection.close(Close::Done);
     Ok(Joined {
         space,

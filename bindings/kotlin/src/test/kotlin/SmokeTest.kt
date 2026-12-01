@@ -161,6 +161,21 @@ class SmokeTest {
         device.close()
     }
 
+    @Test fun aForgottenSpaceIsListedUntilTheBlockIsLifted() = runBlocking {
+        val device = Device.openInMemory(ByteArray(32) { 4 }, DeviceOptions(blobCache = 1uL shl 20))
+        val space = device.createSpace()
+        assertTrue(device.forgottenSpaces().isEmpty())
+        // The roster still grants the device, its founder: the space goes
+        // on the forgotten list.
+        space.forget()
+        assertTrue(device.spaces().isEmpty())
+        assertEquals(listOf(space.id()), device.forgottenSpaces())
+        assertTrue(device.unblockForgotten(space.id()))
+        assertTrue(device.forgottenSpaces().isEmpty())
+        assertFalse(device.unblockForgotten(space.id()))
+        device.shutdown()
+    }
+
     @Test fun aWrongUnlockKeyIsAnError() = runBlocking {
         assertFailsWith<FrasilException> { Device.openInMemory(ByteArray(0)) }
         Unit
