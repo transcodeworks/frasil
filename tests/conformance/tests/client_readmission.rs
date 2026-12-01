@@ -83,39 +83,3 @@ async fn a_newcomer_that_answered_no_is_admitted_through_a_peer_when_it_asks_aga
     assert_eq!(now.len(), 1, "exactly one grant in force");
     assert!(now.is_disjoint(&first));
 }
-
-/// The newcomer's person answers no while the administrator's person is
-/// still deciding, at once or a while after the Reveal: the administrator,
-/// polling the mailbox meanwhile, stops at the newcomer's Cancel and signs
-/// nothing, though its person then confirms.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_newcomer_that_cancels_before_the_administrator_confirms_is_granted_nothing() {
-    let peer = spawn_loopback().await.unwrap();
-    let alice = device(1).await;
-    let space = alice.create_space().await.unwrap();
-    alice.connect(&peer.origin).await.unwrap();
-    for (key, after) in [(2, 0), (3, 2)] {
-        let bob = device(key).await;
-        let joining = within(
-            bob.join_via_peer(&peer.origin, "Bob", move |_, _| async move {
-                tokio::time::sleep(Duration::from_secs(after)).await;
-                false
-            }),
-        )
-        .await
-        .unwrap();
-        let admitted = within(
-            space.admit(joining.text(), Level::Write, "Alice", |_, _| async {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                true
-            }),
-        )
-        .await;
-        assert_eq!(admitted.unwrap_err(), Error::Class("Cancelled"), "{after}");
-        assert_eq!(
-            within(joining.joined()).await.unwrap_err(),
-            Error::Class("Mismatch")
-        );
-        assert!(grants(&alice, space.id(), bob.id()).await.is_none());
-    }
-}

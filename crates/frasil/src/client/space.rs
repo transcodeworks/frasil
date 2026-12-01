@@ -452,9 +452,7 @@ impl Space {
     /// offered other terms, is refused, and so is this device's own keys:
     /// [`Invitation::admitted`](super::Invitation::admitted) is then
     /// `AlreadyMember` or `SelfGrant`, and nothing is signed (admission.md,
-    /// 3.2 The approver, "A device in the roster already"). While the
-    /// person compares the codes, a Cancel from the newcomer ends the
-    /// exchange, and nothing is signed: `Cancelled`.
+    /// 3.2 The approver, "A device in the roster already").
     ///
     /// # Errors
     ///
@@ -625,11 +623,10 @@ impl Space {
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// the code's classes; `CommitmentMismatch` when the mailbox's Request
     /// is not the one the code names; `Mismatch` when this device's person
-    /// did not confirm the code; `Cancelled`, also when the newcomer
-    /// cancels while this device's person compares the codes; `Expired`;
-    /// `AlreadyMember` or `SelfGrant` for a device the space grants
-    /// already, as `Space::invite` says; [`Error::Connection`] when the
-    /// peer does not answer.
+    /// did not confirm the code; `Cancelled`, `Expired`; `AlreadyMember`
+    /// or `SelfGrant` for a device the space grants already, as
+    /// `Space::invite` says; [`Error::Connection`] when the peer does not
+    /// answer.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit<F>(
         &self,

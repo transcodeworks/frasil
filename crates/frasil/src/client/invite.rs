@@ -56,8 +56,7 @@ impl Invitation {
     ///
     /// # Errors
     ///
-    /// `Mismatch` when this device's person did not confirm the code;
-    /// `Cancelled` when the newcomer's did, or its device cancelled;
+    /// `Mismatch` when either person did not confirm the code;
     /// `AlreadyMember` or `SelfGrant` for a newcomer the space grants
     /// already ([`Space::invite`]); the connection's failure;
     /// [`Error::Connection`] when the device closed before a newcomer came.

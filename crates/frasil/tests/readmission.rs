@@ -5,8 +5,7 @@
 //! on the same terms, and the host removes it and grants it once more, so
 //! that it ends where a first admission that worked would have left it. A
 //! device that has acted in the space, an offer other than the earlier
-//! grant, and the host's own keys are refused, and nothing changes. While
-//! a person compares the codes, each side stops at the other's Cancel.
+//! grant, and the host's own keys are refused, and nothing changes.
 //! Everything runs over loopback, with no peer, and every wait has a
 //! deadline.
 #![cfg(all(feature = "iroh", feature = "adapter-loro"))]
@@ -545,61 +544,6 @@ async fn a_joiner_with_the_hosts_own_keys_is_refused_and_nothing_is_signed() {
     assert_eq!(joined.unwrap_err(), Error::Class("Cancelled"));
     assert_eq!(roster(&alice, space.id()).await, before, "no roster event");
     assert_eq!(space.level().await, Some(Level::Administer));
-}
-
-/// The host's person answers no while the newcomer's person is still
-/// looking at the code: the newcomer reads on, stops at the host's Cancel,
-/// and the host's wait for it to close is short.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cancel_from_the_host_reaches_a_newcomer_whose_person_is_still_deciding() {
-    let alice = memory(1).await;
-    let bob = memory(2).await;
-    let space = alice.create_space().await.unwrap();
-    let hosting = space
-        .invite(Level::Write, "Alice", |_, _| async { false })
-        .await
-        .unwrap();
-    let text = hosting.text().to_owned();
-    let (joined, admitted) = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::join!(
-            bob.join(&text, "newcomer", |_, _| std::future::pending()),
-            hosting.admitted()
-        )
-    })
-    .await
-    .expect("well before the pairing deadline");
-    assert_eq!(joined.unwrap_err(), Error::Class("Cancelled"));
-    assert_eq!(admitted.unwrap_err(), Error::Class("Mismatch"));
-    assert!(grants(&alice, space.id(), bob.id()).await.is_none());
-}
-
-/// The newcomer's person answers no while the host's person is still
-/// deciding: the host stops at the newcomer's Cancel, and signs nothing
-/// even though its person then confirms.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_newcomer_that_cancels_before_the_host_confirms_is_granted_nothing() {
-    let alice = memory(1).await;
-    let bob = memory(2).await;
-    let space = alice.create_space().await.unwrap();
-    let hosting = space
-        .invite(Level::Write, "Alice", |_, _| async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            true
-        })
-        .await
-        .unwrap();
-    let text = hosting.text().to_owned();
-    let (joined, admitted) = within(async {
-        tokio::join!(
-            bob.join(&text, "newcomer", |_, _| async { false }),
-            hosting.admitted()
-        )
-    })
-    .await;
-    assert_eq!(joined.unwrap_err(), Error::Class("Mismatch"));
-    assert_eq!(admitted.unwrap_err(), Error::Class("Cancelled"));
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(grants(&alice, space.id(), bob.id()).await.is_none());
 }
 
 /// A third member's replica takes the removal and the new grant, and ends

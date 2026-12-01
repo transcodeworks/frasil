@@ -415,15 +415,6 @@ After `CommitmentMismatch` or `Mismatch`, the approver SHOULD tell the
 person that the exchange may have been tampered with, and MUST NOT offer
 to retry it.
 
-**While the person compares.** While its person compares the codes
-(step 13), I keeps reading the exchange and stops at the joiner's Cancel,
-as section 3.4 says for a direct connection: an approver that receives it
-before step 15 signs nothing and ends the exchange (`Cancelled`), as does
-one whose nearby connection ends. Through an exchange mailbox it collects at the pace of
-section 3.6 while it waits, and once more after its person confirms. A
-Cancel that arrives after I has signed leaves a grant the joiner never
-took, which the next paragraph deals with.
-
 **A device in the roster already.** A device joiner can hold a grant of
 the space that it never took, as when an earlier exchange's approver
 signed it and the joiner's person then answered no, or the joiner stopped
@@ -664,13 +655,9 @@ They run the exchange in pairing frames, the newcomer as J. On a match the
 host signs the admission and sends the Result, the newcomer's snapshot and
 a member ticket. The newcomer checks the grant (section 3.3), closes the
 connection, and dials the ticket through the member handshake. Nothing on
-the nearby connection admits it to anything by itself. While a person
-compares the codes, each side keeps reading and stops at the other's
-Cancel, as section 3.4 says; a side that sends a Cancel waits a few
-seconds at most for the other to close, so that the Cancel arrives, and
-then ends the exchange with the error it had. A person's new device pairs
-the same way, with ctx `0x01`, and receives the person's spaces after the
-Result (section 3.4, "Over a direct connection").
+the nearby connection admits it to anything by itself. A person's new
+device pairs the same way, with ctx `0x01`, and receives the person's
+spaces after the Result (section 3.4, "Over a direct connection").
 
 ### 3.8 Setup
 

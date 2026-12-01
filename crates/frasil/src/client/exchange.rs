@@ -171,64 +171,6 @@ pub(super) async fn collect(
     Ok(items.into_iter().map(|(_, item)| item).collect())
 }
 
-/// Whether the items of the exchange mailbox after `after` hold a Cancel
-/// of `request`. A collect that fails shows none.
-async fn cancelled(
-    device: &Device,
-    peer: &Peer,
-    mailbox: [u8; 32],
-    after: &mut Option<[u8; 16]>,
-    request: &[u8; frasil_admission::params::REQUEST_BYTES],
-) -> bool {
-    holds_cancel(
-        &collect(device, peer, mailbox, after)
-            .await
-            .unwrap_or_default(),
-        request,
-    )
-}
-
-/// Whether `items` hold a Cancel of `request`.
-fn holds_cancel(
-    items: &[Vec<u8>],
-    request: &[u8; frasil_admission::params::REQUEST_BYTES],
-) -> bool {
-    items
-        .iter()
-        .filter_map(|item| read_message(item).ok())
-        .any(|message| message.kind == MessageType::Cancel && message.request == *request)
-}
-
-/// Waits for the approver's person to decide, polling the exchange mailbox
-/// meanwhile, and once more after: the joiner's Cancel ends the exchange
-/// before anything is signed (admission.md, 3.2 The approver, "While the
-/// person compares").
-async fn decided_unless_cancelled(
-    device: &Device,
-    peer: &Peer,
-    mailbox: [u8; 32],
-    after: &mut Option<[u8; 16]>,
-    request: &[u8; frasil_admission::params::REQUEST_BYTES],
-    decision: impl Future<Output = bool>,
-) -> Result<bool> {
-    let mut decision = std::pin::pin!(decision);
-    loop {
-        tokio::select! {
-            agreed = &mut decision => {
-                if agreed && cancelled(device, peer, mailbox, after, request).await {
-                    return Err(Error::Class("Cancelled"));
-                }
-                return Ok(agreed);
-            }
-            () = device.sleep(POLL_EVERY) => {
-                if cancelled(device, peer, mailbox, after, request).await {
-                    return Err(Error::Class("Cancelled"));
-                }
-            }
-        }
-    }
-}
-
 /// [`Device::join_via_peer`].
 pub(super) async fn join_via_peer<F>(
     device: &Device,
@@ -498,11 +440,7 @@ where
     let mut waited = Duration::ZERO;
     let mut confirm = Some(confirm);
     loop {
-        let items = collect(device, &peer, mailbox, &mut after).await?;
-        // A Cancel collected with the Reveal ends the exchange before the
-        // person is asked.
-        let cancelled_with = holds_cancel(&items, &qr.request);
-        for item in items {
+        for item in collect(device, &peer, mailbox, &mut after).await? {
             let Ok(message) = read_message(&item) else {
                 continue;
             };
@@ -534,23 +472,13 @@ where
                     else {
                         continue;
                     };
-                    if cancelled_with {
-                        return Err(Error::Class("Cancelled"));
-                    }
                     let agreed = match confirm.take() {
                         Some(confirm) => {
-                            decided_unless_cancelled(
-                                device,
-                                &peer,
-                                mailbox,
-                                &mut after,
-                                &qr.request,
-                                confirm(
-                                    approved.code.to_string(),
-                                    approved.reveal.display().to_owned(),
-                                ),
+                            confirm(
+                                approved.code.to_string(),
+                                approved.reveal.display().to_owned(),
                             )
-                            .await?
+                            .await
                         }
                         None => false,
                     };
