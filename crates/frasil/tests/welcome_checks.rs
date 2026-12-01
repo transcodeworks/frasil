@@ -78,6 +78,17 @@ async fn stored(dir: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
     .expect("a device")
 }
 
+/// A device whose store is `dir`, on the system clock.
+async fn on_system_clock(dir: &Path, key: u8) -> Device {
+    Device::open_with(
+        Storage::Directory(dir.to_owned()),
+        &[key; 32],
+        Options::new().loopback().never_restored(),
+    )
+    .await
+    .expect("a device")
+}
+
 /// Tasks that run nothing in the background: a device opened on them
 /// dials no member and keeps no upkeep.
 struct Idle;
@@ -158,16 +169,32 @@ async fn space_with_note(granter: &Device) -> Space {
 }
 
 /// A space whose history takes a while to fetch: 1,000 edits of a note,
-/// so that a grant signed after them arrives last.
+/// each of one small value, so that a grant signed after them arrives
+/// last.
 async fn slow_space(granter: &Device) -> Space {
     let space = granter.create_space().await.unwrap();
     let note = space.create_document().unwrap();
-    for n in 0..1_000 {
-        note.edit(|doc| doc.get_text("body").insert(0, &format!("{n} ")))
+    for n in 0..1_000_i64 {
+        note.edit(|doc| doc.get_map("note").insert("n", n))
             .await
             .unwrap();
     }
     space
+}
+
+/// [`slow_space`], when the new space's ID sorts after `after`.
+async fn slow_space_after(granter: &Device, after: EventId) -> Option<Space> {
+    let space = granter.create_space().await.unwrap();
+    if ev(space.id()) <= after {
+        return None;
+    }
+    let note = space.create_document().unwrap();
+    for n in 0..1_000_i64 {
+        note.edit(|doc| doc.get_map("note").insert("n", n))
+            .await
+            .unwrap();
+    }
+    Some(space)
 }
 
 fn ev(space: SpaceId) -> EventId {
@@ -827,15 +854,25 @@ async fn a_genuine_welcome_that_times_out_comes_again() {
     let granter_dir = dir("timeout-granter");
     let victim_dir = dir("timeout-victim");
     let clock = clock();
-    let granter = stored(&granter_dir, 122, &clock).await;
+    let granter = on_system_clock(&granter_dir, 122).await;
     let victim = stored(&victim_dir, 123, &clock).await;
     let known = known_space(&granter, &victim).await;
     let known_id = known.id();
     let id = victim.id();
     victim.close().await.unwrap();
     drop(victim);
-    // A space whose history takes a while to fetch, the grant last.
-    let space = slow_space(&granter).await;
+    // A space whose history takes a while to fetch, the grant last. Its ID
+    // sorts after the known space's: a dial that leads with a space the
+    // other side does not hold ends at its first attach, which finds no
+    // common state, and the granter, which keeps the newcomer's
+    // endpoint in both spaces once the check attached this one, dials
+    // with them in that order.
+    let space = loop {
+        let space = slow_space_after(&granter, ev(known_id)).await;
+        if let Some(space) = space {
+            break space;
+        }
+    };
     space.admit_member(known_id, id, Level::Read).await.unwrap();
     let space = space.id();
     drop(known);
@@ -854,9 +891,20 @@ async fn a_genuine_welcome_that_times_out_comes_again() {
     .await;
     assert!(!follows(&victim, space).await, "forgotten");
 
-    let granter = stored(&granter_dir, 122, &clock).await;
+    // The granter opens again and dials the newcomer, leading with the
+    // known space: the next member connection between the two hands the
+    // welcome over again. The newcomer's timeline moves on a second at a
+    // time, well within a check's deadline.
+    let granter = on_system_clock(&granter_dir, 122).await;
     assert_eq!(granter.waiting_welcomes().len(), 1, "still waiting");
-    until("the space held", async || holds(&victim, space).await).await;
+    let waited = tokio::time::timeout(DEADLINE, async {
+        while !holds(&victim, space).await {
+            clock.advance(1);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "not within the deadline: the space held");
     granter.close().await.unwrap();
     victim.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&granter_dir);
