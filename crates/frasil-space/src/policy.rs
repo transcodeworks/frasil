@@ -45,7 +45,8 @@ fn read_versioned(data: &[u8]) -> Result<Map, SpaceClass> {
 // ---------------------------------------------------------------------------
 // The space descriptor.
 
-/// A space's kind, descriptor key 2.
+/// A space's kind: descriptor key 2, and key 5 where it marks an ordinary
+/// space unhosted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DescriptorKind {
     /// Key 2 absent: an ordinary space.
@@ -57,6 +58,13 @@ pub enum DescriptorKind {
     /// 2: a carve-out (ext-restricted-spaces.md). A core implementation
     /// treats it as an ordinary space.
     CarveOut,
+    /// Key 2 absent and key 5, `unhosted`, of 1: an ordinary space that no
+    /// always-on peer hosts (ext-unhosted-spaces.md). It is read only with
+    /// the `ext-unhosted-spaces` feature: without it, key 5 is a later
+    /// document's and the descriptor reads as `Reserved(0)`. An edge of the
+    /// grant graph to it never counts (`GrantOfReserved`), at every
+    /// implementation.
+    Unhosted,
     /// A later document's descriptor: key 2 from
     /// [`RESERVED_DESCRIPTOR_KIND`], or any key from
     /// [`RESERVED_DESCRIPTOR_KEY`] (roster.md, "The space descriptor"),
@@ -70,15 +78,20 @@ pub enum DescriptorKind {
 
 /// The first descriptor kind reserved for later documents.
 pub const RESERVED_DESCRIPTOR_KIND: u64 = 3;
-/// The first descriptor key reserved for later documents.
+/// The first descriptor key reserved for later documents. Key 5 is
+/// ext-unhosted-spaces.md's: a later document's to a build without the
+/// `ext-unhosted-spaces` feature, and keys from 6 are to every build.
 pub const RESERVED_DESCRIPTOR_KEY: u64 = 5;
+/// Descriptor key 5, `unhosted` (ext-unhosted-spaces.md, "The descriptor
+/// key").
+pub const UNHOSTED_DESCRIPTOR_KEY: u64 = 5;
 
 impl DescriptorKind {
     /// The kind's code, `None` for an ordinary space, whose key 2 is absent,
     /// and for a later document's descriptor without key 2.
     pub const fn code(self) -> Option<u64> {
         match self {
-            Self::Space | Self::Reserved(0) => None,
+            Self::Space | Self::Unhosted | Self::Reserved(0) => None,
             Self::Restricted => Some(1),
             Self::CarveOut => Some(2),
             Self::Reserved(code) => Some(code),
@@ -91,6 +104,7 @@ impl DescriptorKind {
             Self::Space => "space",
             Self::Restricted => "restricted",
             Self::CarveOut => "carve-out",
+            Self::Unhosted => "unhosted",
             Self::Reserved(_) => "reserved",
         }
     }
@@ -99,6 +113,19 @@ impl DescriptorKind {
     /// implementation holds the space ([`DescriptorKind::Reserved`]).
     pub const fn is_reserved(self) -> bool {
         matches!(self, Self::Reserved(_))
+    }
+
+    /// Whether the space is unhosted (ext-unhosted-spaces.md).
+    pub const fn is_unhosted(self) -> bool {
+        matches!(self, Self::Unhosted)
+    }
+
+    /// Whether an edge of the grant graph to a space of this kind never
+    /// counts for being a later document's (`GrantOfReserved`, roster.md,
+    /// 3.3): a reserved kind, or an unhosted space, at every
+    /// implementation.
+    pub const fn never_granted(self) -> bool {
+        matches!(self, Self::Reserved(_) | Self::Unhosted)
     }
 }
 
@@ -148,15 +175,24 @@ impl Descriptor {
                 code => code,
             },
         };
-        if code >= RESERVED_DESCRIPTOR_KIND || map.keys().any(|&key| key >= RESERVED_DESCRIPTOR_KEY)
-        {
+        // Key 5 is ext-unhosted-spaces.md's, beside no key 2; keys from 6
+        // are later documents' (ext-unhosted-spaces.md, "The descriptor
+        // key", step 3').
+        let unhosted = map.contains_key(&UNHOSTED_DESCRIPTOR_KEY);
+        let later_key = map.keys().any(|&key| key > UNHOSTED_DESCRIPTOR_KEY)
+            || (unhosted && (!cfg!(feature = "ext-unhosted-spaces") || map.contains_key(&2)));
+        if code >= RESERVED_DESCRIPTOR_KIND || later_key {
             return Ok(Self {
                 kind: DescriptorKind::Reserved(code),
                 parent: None,
                 application: None,
             });
         }
+        if unhosted && map[&UNHOSTED_DESCRIPTOR_KEY].as_unsigned()? != 1 {
+            return Err(malformed());
+        }
         let kind = match code {
+            0 if unhosted => DescriptorKind::Unhosted,
             0 => DescriptorKind::Space,
             1 => DescriptorKind::Restricted,
             _ => DescriptorKind::CarveOut,
@@ -165,7 +201,8 @@ impl Descriptor {
             .get(&3)
             .map(|value| value.as_byte_array::<32>())
             .transpose()?;
-        if parent.is_some() != (kind != DescriptorKind::Space) {
+        if parent.is_some() != matches!(kind, DescriptorKind::Restricted | DescriptorKind::CarveOut)
+        {
             return Err(malformed());
         }
         let application = map
@@ -198,6 +235,9 @@ impl Descriptor {
         }
         if let Some(application) = &self.application {
             map.insert(4, Value::Text(application.clone()));
+        }
+        if self.kind == DescriptorKind::Unhosted {
+            map.insert(UNHOSTED_DESCRIPTOR_KEY, Value::Unsigned(1));
         }
         Value::Map(map).encode()
     }

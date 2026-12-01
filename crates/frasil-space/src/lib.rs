@@ -134,7 +134,7 @@ pub use member::{Capability, CapabilityMode, HistoryMode, Level, MemberRef, Memb
 pub use part::{CheckpointPart, Genesis, RosterPart, Update};
 pub use policy::{
     Descriptor, DescriptorKind, MAX_APPLICATION_BYTES, Policy, RESERVED_DESCRIPTOR_KEY,
-    RESERVED_DESCRIPTOR_KIND,
+    RESERVED_DESCRIPTOR_KIND, UNHOSTED_DESCRIPTOR_KEY,
 };
 pub use screen::{Body, Keyring, Opened, ScreenedLog, Signature};
 pub use space::{

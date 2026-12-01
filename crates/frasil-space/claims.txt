@@ -67,5 +67,12 @@ keys.json checkpoint_worlds
 [ext-restricted-spaces] ext-restricted-spaces.json carve_out
 # ext-guests.md: tests/ext_guests.rs. "Ending a session"
 [ext-guests] ext-guests.json session_expiry
+# ext-unhosted-spaces.md: tests/ext_unhosted_spaces.rs. "The descriptor
+# key" with the extension; without it, the space is held; and a grant of
+# an unhosted space never counts, at every implementation
+ext-unhosted-spaces.json parameters
+[ext-unhosted-spaces] ext-unhosted-spaces.json descriptors
+ext-unhosted-spaces.json lacking
+ext-unhosted-spaces.json grant
 # roster.md, "Checkpoints": the world after a checkpoint, and a replica that forgot
 roster.json checkpoints

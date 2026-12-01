@@ -28,6 +28,10 @@ ext-recovery-agent = ["frasil-identity/ext-recovery-agent"]
 # ext-guests.md: the guest preset, a session's expiry and its end, the
 # administering device's decision on a leave request. Off by default.
 ext-guests = []
+# ext-unhosted-spaces.md: descriptor key 5, an ordinary space that no
+# always-on peer hosts. Without it, key 5 is a later document's and the
+# space is held. Off by default.
+ext-unhosted-spaces = []
 
 [dependencies]
 frasil-base = { path = "../frasil-base", version = "0.1.0" }

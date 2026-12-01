@@ -583,7 +583,9 @@ attached for that space:
 - a device whose path now needs a log the verifier does not hold enters
   probation;
 - a device that learns that it was removed itself detaches every attach of
-  that space, with `membership_ended`.
+  that space, with `membership_ended`; in an unhosted space, a device that
+  removed itself first waits for a member to acknowledge that removal, as
+  [ext-unhosted-spaces.md](ext-unhosted-spaces.md), "Leaving", says.
 
 A device that loses its path into a granted space loses it in every space
 that grants that space too, at each space's own re-check.
@@ -773,6 +775,8 @@ Granted   = {0: 19, 1: request, 2: rights (array), 3: transfer token (32; server
 - A device MAY present credentials of several spaces on one connection;
   the peer then links those spaces. A device that wants them apart opens
   one connection per space.
+- A device that implements [ext-unhosted-spaces.md](ext-unhosted-spaces.md)
+  presents no credential of an unhosted space, on any connection.
 
 | Right | Code | Given by | Allows |
 |---|---|---|---|

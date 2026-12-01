@@ -1,10 +1,11 @@
 //! roster.json's `held_spaces` (roster.md, "The space descriptor" and 3.3
 //! Grants of spaces and effective membership): a genesis whose descriptor
-//! is of kind 3, and one with key 5, each with a grant and an anchor after
+//! is of kind 3, and one with key 6, each with a grant and an anchor after
 //! it, at an implementation that lacks the documents defining them: the
 //! genesis is valid and every later event is held `ExtensionRequired`; and
 //! edges of the grant graph to a space of kind 3 and to an ordinary space
-//! whose descriptor carries key 5, which never count (`GrantOfReserved`).
+//! whose descriptor carries key 6, which never count (`GrantOfReserved`).
+//! Key 5 is ext-unhosted-spaces.md's: tests/ext_unhosted_spaces.rs.
 
 mod common;
 
@@ -85,7 +86,7 @@ fn a_grant_of_a_later_documents_space_never_counts() {
         session: false,
         capabilities: Vec::new(),
     };
-    // At every implementation: with kind 3, and with a key from 5 on an
+    // At every implementation: with kind 3, and with a key from 6 on an
     // ordinary space or a carve-out.
     for kind in [
         DescriptorKind::Reserved(3),
@@ -113,7 +114,7 @@ fn a_grant_of_a_later_documents_space_never_counts() {
             Some("ExtensionRequired")
         );
     }
-    // A restricted space with a key from 5 stays a restricted space's edge.
+    // A restricted space with a key from 6 stays a restricted space's edge.
     let spaces = BTreeMap::from([
         (x, grants(DescriptorKind::Space, vec![edge_to])),
         (z, grants(DescriptorKind::Reserved(1), Vec::new())),
@@ -128,12 +129,12 @@ fn a_grant_of_a_later_documents_space_never_counts() {
     );
 }
 
-/// `grant_key_5`: an edge to an ordinary space whose descriptor carries key
-/// 5 never counts either (`GrantOfReserved`), beside one to a space of kind
+/// `grant_key_6`: an edge to an ordinary space whose descriptor carries key
+/// 6 never counts either (`GrantOfReserved`), beside one to a space of kind
 /// 3 from the same granting space. Such a descriptor reads as a later
 /// document's, with no kind of its own.
 #[test]
-fn a_grant_of_an_ordinary_space_with_descriptor_key_5_never_counts() {
+fn a_grant_of_an_ordinary_space_with_descriptor_key_6_never_counts() {
     use frasil_base::cbor::{Map, Value};
     let case = family("held_spaces");
     let (x, z, k) = (
@@ -141,10 +142,10 @@ fn a_grant_of_an_ordinary_space_with_descriptor_key_5_never_counts() {
         EventId(named("Z")),
         EventId(named("K")),
     );
-    // A descriptor of an ordinary space (no key 2) with key 5.
+    // A descriptor of an ordinary space (no key 2) with key 6.
     let mut map = Map::new();
     map.insert(1, Value::Unsigned(1));
-    map.insert(5, Value::Unsigned(1));
+    map.insert(6, Value::Unsigned(1));
     let kind = Descriptor::read(&Value::Map(map).encode())
         .expect("a later document's descriptor reads")
         .kind;
@@ -166,14 +167,14 @@ fn a_grant_of_an_ordinary_space_with_descriptor_key_5_never_counts() {
             x,
             grants(
                 DescriptorKind::Space,
-                vec![edge(&case["grant"], z), edge(&case["grant_key_5"], k)],
+                vec![edge(&case["grant"], z), edge(&case["grant_key_6"], k)],
             ),
         ),
         (z, grants(DescriptorKind::Reserved(3), Vec::new())),
         (k, grants(kind, Vec::new())),
     ]);
     let verdicts = edge_verdicts(&spaces);
-    for name in ["grant", "grant_key_5"] {
+    for name in ["grant", "grant_key_6"] {
         let id = EventId(array(&case[name], "edge"));
         let (_, verdict) = verdicts
             .iter()

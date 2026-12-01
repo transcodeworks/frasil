@@ -4,7 +4,7 @@
 use frasil_testkit::vectors::{self, FILES, VectorFile};
 
 /// Each file's families, in the file's order.
-const FAMILIES: [(&str, &[&str]); 26] = [
+const FAMILIES: [(&str, &[&str]); 27] = [
     (
         "overview.json",
         &[
@@ -398,6 +398,10 @@ const FAMILIES: [(&str, &[&str]); 26] = [
         ],
     ),
     (
+        "ext-unhosted-spaces.json",
+        &["parameters", "descriptors", "lacking", "grant"],
+    ),
+    (
         "adapter-loro.json",
         &[
             "parameters",
@@ -444,7 +448,7 @@ const FAMILIES: [(&str, &[&str]); 26] = [
 #[test]
 fn all_vector_files_load() {
     let files = vectors::load_all().unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(files.len(), 26);
+    assert_eq!(files.len(), 27);
     let on_disk: Vec<String> = std::fs::read_dir(frasil_testkit::vectors_dir())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

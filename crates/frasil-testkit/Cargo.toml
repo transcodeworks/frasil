@@ -17,6 +17,7 @@ ext-libraries = []
 ext-next-endpoints = []
 ext-recovery-agent = []
 ext-restricted-spaces = []
+ext-unhosted-spaces = []
 space-files = []
 # Devices for tests of applications built on `frasil` (`devices`): in
 # memory, on loopback, admitted to each other's spaces without a peer.

@@ -1133,7 +1133,9 @@ rule, as a unit.
   as its sender gave it.
 - **Durable.** A device counts its own event durable once an always-on peer
   of the space has acknowledged it, or, in a space with no always-on peer,
-  once another member has; an application MAY require more. Until then the
+  once another member has; an application MAY require more. An unhosted
+  space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md)) is one with no
+  always-on peer, from its descriptor. Until then the
   event stays in the device's outbox ([at-rest.md](at-rest.md)) and is
   offered again on every connection. Only an acknowledgement counts: heads
   or listings that show the event say nothing of its storage.

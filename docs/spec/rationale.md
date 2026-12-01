@@ -1053,6 +1053,19 @@ another replica would contradict.
   in use would show a relay future keys in advance, and one rotation of
   each side already covers a session that pauses and resumes. Ending a
   membership replaces the key, so a former member cannot use it.
+- **Unhosted spaces.** The mark is in the genesis's descriptor, so it
+  holds from the first event, every member reads it from the space itself,
+  and a restart, a new device or a peer cannot change it. A setting kept
+  per device would have to be repeated by each device and would be
+  missing on a new one, which then shows the space to its peers. A peer
+  cannot read the descriptor, so the rule is the clients', and a peer
+  learns nothing it could enforce. The descriptor key is a hook core
+  reserves, so a client that lacks the document holds the space and is
+  never admitted rather than syncing it to its peers as an ordinary one.
+  Durability counts a member's acknowledgement because nothing else can
+  hold a copy, and retention keeps what the device put until the
+  application drops it, because a member's copy is not a promise to keep
+  it.
 - **Device-signed requests** stop a token that also reached the operator's
   peer from serving without the device. Devices deliver their list to the
   verifier, since no server holds one in the clear. An HMAC would need a

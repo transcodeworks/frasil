@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// The 26 vector files, one per document of the specification, in the order
 /// of `docs/spec/vectors/README.md`.
-pub const FILES: [&str; 26] = [
+pub const FILES: [&str; 27] = [
     "overview.json",
     "crypto.json",
     "events.json",
@@ -38,6 +38,7 @@ pub const FILES: [&str; 26] = [
     "ext-space-files.json",
     "ext-file-versions.json",
     "ext-next-endpoints.json",
+    "ext-unhosted-spaces.json",
     "adapter-loro.json",
     "adapter-records.json",
     "adapter-blobs.json",
