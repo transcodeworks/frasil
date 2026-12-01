@@ -137,6 +137,7 @@ fn welcome() {
         approver: host,
         peers: vec!["iroh:host-member-endpoint".into()],
         snapshot: None,
+        unhosted: false,
     };
     assert_eq!(h(welcome.encode()), text(&w["welcome"]));
     let result = approver

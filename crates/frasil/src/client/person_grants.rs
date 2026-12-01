@@ -262,6 +262,7 @@ impl Device {
             approver: engine.device_id(),
             peers: engine.welcome_hints(&space, &[url.to_owned()]).await,
             snapshot: Some(snapshot),
+            unhosted: engine.is_unhosted(&space).await,
         };
         let sealed = welcome
             .seal_with(&keys, &*engine.platform().draw::<64>()?)
@@ -778,6 +779,7 @@ mod picking {
             approver: DeviceId([2; 32]),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         }
     }
 

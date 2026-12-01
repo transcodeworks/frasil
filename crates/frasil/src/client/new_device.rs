@@ -400,6 +400,12 @@ async fn welcomed(device: &Device, peer: &Peer, host: &ResponseBody) -> Result<V
     while !awaited.is_empty() {
         let mut still = BTreeMap::new();
         for (space, event) in awaited {
+            // Key 10 agrees with the genesis once it is read (admission.md,
+            // "The welcome").
+            let unhosted = welcomes
+                .iter()
+                .any(|welcome| welcome.space == space.0 && welcome.unhosted);
+            engine.check_mark(&space, unhosted).await?;
             let admitted = engine
                 .read(&space, |replica| {
                     matches!(replica.status(&event), Some(Status::Valid(_)))
@@ -623,6 +629,7 @@ where
                                     .welcome_hints(&space, std::slice::from_ref(&qr.location))
                                     .await,
                                 snapshot: None,
+                                unhosted: engine.is_unhosted(&space).await,
                             };
                             let sealed = welcome
                                 .seal_with(&device_keys, &*platform.draw::<64>()?)

@@ -192,3 +192,159 @@ mod leaving {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A person's new device on a direct connection is handed the welcomes of
+/// the person's unhosted spaces after every other's, whatever the spaces'
+/// IDs, so that a device that reads welcome keys 1 to 9 only takes every
+/// hosted space before it refuses the first unhosted one
+/// (ext-unhosted-spaces.md, "Admission and welcomes").
+#[cfg(all(feature = "iroh", feature = "adapter-loro"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_on_a_direct_connection_takes_unhosted_spaces_last() {
+    use crate::member::hooks;
+    use std::time::Duration;
+    let options = || Options::new().loopback().never_restored();
+    let desktop = Device::open_with(Storage::Memory, &[70; 32], options())
+        .await
+        .unwrap();
+    let person = desktop.make_person(&[70; 32]).await.unwrap();
+    let hosted = desktop.create_space().await.unwrap();
+    // An unhosted space whose ID sorts before the hosted one's, which the
+    // device's own order of spaces would hand over first.
+    let unhosted = loop {
+        let space = desktop.create_unhosted_space().await.unwrap();
+        if space.id().as_bytes() < hosted.id().as_bytes() {
+            break space;
+        }
+    };
+    let laptop = Device::open_with(Storage::Memory, &[71; 32], options())
+        .await
+        .unwrap();
+    let invitation = desktop
+        .invite_device("Desktop", |_, _| async { true })
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        laptop.join_person(
+            invitation.text(),
+            person,
+            "Laptop",
+            &[71; 32],
+            |_, _| async { true },
+        ),
+    )
+    .await
+    .expect("within the deadline")
+    .unwrap();
+    let me = desktop.engine().device_id();
+    let order: Vec<(EventId, bool, bool)> = hooks::WELCOMED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(by, ..)| *by == me)
+        .map(|(_, space, key_10, peers)| (*space, *key_10, *peers))
+        .collect();
+    let at = |space: &crate::Space| {
+        order
+            .iter()
+            .position(|(id, ..)| id.0 == *space.id().as_bytes())
+            .expect("welcomed")
+    };
+    assert!(at(&hosted) < at(&unhosted), "{order:?}");
+    // Key 10 on the unhosted space's welcome alone, which names no peer.
+    assert!(order[at(&unhosted)].1);
+    assert!(!order[at(&unhosted)].2);
+    assert!(!order[at(&hosted)].1);
+    desktop.close().await.unwrap();
+    laptop.close().await.unwrap();
+}
+
+/// Every writer of a welcome to an unhosted space sets key 10 and names no
+/// peer (admission.md, "The welcome"): the nearby code's Result, and the
+/// welcome a grant with no code keeps waiting for a member connection.
+/// The direct new-device route is checked beside its order above; the
+/// routes through a peer refuse an unhosted space before they write one.
+#[cfg(all(feature = "iroh", feature = "adapter-loro"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_welcome_to_an_unhosted_space_carries_key_10_and_names_no_peer() {
+    use crate::member::hooks;
+    use crate::{HistoryMode, Level};
+    use std::time::Duration;
+    let options = || Options::new().loopback().never_restored();
+    let alice = Device::open_with(Storage::Memory, &[72; 32], options())
+        .await
+        .unwrap();
+    let bob = Device::open_with(Storage::Memory, &[73; 32], options())
+        .await
+        .unwrap();
+    let carol = Device::open_with(Storage::Memory, &[74; 32], options())
+        .await
+        .unwrap();
+    let space = alice.create_unhosted_space().await.unwrap();
+    // A peer the device keeps for the space, which a welcome must not name.
+    let event = EventId(*space.id().as_bytes());
+    let _ = alice
+        .engine()
+        .keep_peer_hints(&event, &["https://peer.example".to_owned()])
+        .await;
+    let invitation = space
+        .invite_with(
+            Level::Write,
+            HistoryMode::WithHistory,
+            "host",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        bob.join(invitation.text(), "newcomer", |_, _| async { true }),
+    )
+    .await
+    .expect("within the deadline")
+    .unwrap();
+    let me = alice.engine().device_id();
+    let nearby: Vec<(bool, bool)> = hooks::WELCOMED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(by, at, ..)| *by == me && *at == event)
+        .map(|(_, _, key_10, peers)| (*key_10, *peers))
+        .collect();
+    assert_eq!(nearby, vec![(true, false)], "the nearby code's Result");
+
+    // A grant with no code, through a space Carol shares with Alice.
+    let known = alice.create_space().await.unwrap();
+    let invitation = known
+        .invite_with(
+            Level::Write,
+            HistoryMode::WithHistory,
+            "host",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        carol.join(invitation.text(), "newcomer", |_, _| async { true }),
+    )
+    .await
+    .expect("within the deadline")
+    .unwrap();
+    space
+        .admit_member(known.id(), carol.id(), Level::Write)
+        .await
+        .unwrap();
+    let carols = frasil_crypto::device::DeviceId(*carol.id().as_bytes());
+    let sealed = alice
+        .engine()
+        .waiting_sealed(&carols, &event)
+        .expect("the welcome waits");
+    let welcome = carol.engine().open_welcome(&sealed).unwrap();
+    assert!(welcome.unhosted, "the waiting welcome carries key 10");
+    assert!(welcome.peers.is_empty(), "and names no peer");
+    for device in [alice, bob, carol] {
+        device.close().await.unwrap();
+    }
+}

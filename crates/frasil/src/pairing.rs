@@ -18,8 +18,9 @@
 //!   space.
 //! - **The newcomer** ([`join_nearby`]) runs its `Joiner`, shows the code,
 //!   opens the welcome's wrap, and checks the admitting event, steps 1 to 6
-//!   of "Accepting a grant"; step 7 is its own resolution of the space,
-//!   which must find the event valid. Nothing on the nearby connection
+//!   of "Accepting a grant"; step 7 is the welcome's key 10 against the
+//!   genesis, and step 8 its own resolution of the space, which must find
+//!   the event valid. Nothing on the nearby connection
 //!   admits it to anything by itself: it then dials the member ticket.
 //!
 //! While its person compares the codes, each side reads on and stops at
@@ -657,7 +658,7 @@ async fn welcome_for(
         Option<frasil_adapter::Locator>,
     )>,
 ) -> Welcome {
-    Welcome {
+    let welcome = Welcome {
         space: space.0,
         event: admitting,
         key_name: wrap.key_name.encode(),
@@ -670,7 +671,11 @@ async fn welcome_for(
         approver: device.device_id(),
         peers: device.welcome_hints(&space, &[]).await,
         snapshot: snapshot.as_ref().and_then(|(_, locator)| *locator),
-    }
+        unhosted: device.is_unhosted(&space).await,
+    };
+    #[cfg(test)]
+    crate::member::hooks::welcomed(&welcome);
+    welcome
 }
 
 /// Hands the newcomer the space on an object stream: with history, the

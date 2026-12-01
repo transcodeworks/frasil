@@ -655,8 +655,13 @@ pub struct Replica {
     mark: std::sync::OnceLock<bool>,
     /// Whether the device may show the space to peers before it has read
     /// the mark: it follows the space by a route that fetches it from
-    /// peers (ext-unhosted-spaces.md, "Before the genesis").
+    /// peers, by a welcome that does not say it is unhosted
+    /// (ext-unhosted-spaces.md, "Before the genesis").
     fetches_from_peers: bool,
+    /// What the welcome this device followed the space by says of the
+    /// mark, its key 10, when it followed the space by one (admission.md,
+    /// "The welcome").
+    welcomed_unhosted: Option<bool>,
     /// The base a replica that started from a snapshot holds.
     base: Option<Base>,
     /// Objects held, by locator: the header and each chunk received.
@@ -1140,6 +1145,7 @@ impl Replica {
             application: None,
             mark: std::sync::OnceLock::new(),
             fetches_from_peers: false,
+            welcomed_unhosted: None,
             base: None,
             objects: BTreeMap::new(),
             unlocated: BTreeMap::new(),
@@ -5497,10 +5503,17 @@ impl Replica {
     /// Whether this device may show the space to an always-on peer: present
     /// a credential of it, store anything of it there, or deposit anything
     /// of it in a peer's mailbox (ext-unhosted-spaces.md, "The client's
-    /// rule"). Never once the genesis is read unhosted; while it is not
-    /// held, or held but unreadable, only on a route that fetches the space
-    /// from peers.
+    /// rule"). Never once the genesis is read unhosted, nor once the
+    /// welcome the device followed it by says it is unhosted or disagrees
+    /// with the genesis; while the genesis is not held, or held but
+    /// unreadable, only on a route that fetches the space from peers.
     pub fn shown_to_peers(&self) -> bool {
+        if self
+            .welcomed_unhosted
+            .is_some_and(|unhosted| unhosted || self.mark_disagrees(unhosted))
+        {
+            return false;
+        }
         match self.mark() {
             Mark::Hosted => true,
             Mark::Unknown | Mark::Unreadable => self.fetches_from_peers,
@@ -5508,10 +5521,27 @@ impl Replica {
         }
     }
 
-    /// Follows the space by a welcome, by a route that fetches the space
-    /// from peers before the genesis is held, or not.
-    pub(crate) fn note_welcome(&mut self, through_peers: bool) {
-        self.fetches_from_peers = through_peers;
+    /// Whether a welcome's key 10 disagrees with the genesis this replica
+    /// holds about the mark: present for a space whose genesis is not
+    /// unhosted, or absent for one whose genesis is (admission.md, "The
+    /// welcome"). False while the genesis is not read.
+    pub fn mark_disagrees(&self, welcome_unhosted: bool) -> bool {
+        match self.mark() {
+            Mark::Hosted | Mark::Unhosted => frasil_admission::welcome::check_mark(
+                welcome_unhosted,
+                self.mark() == Mark::Unhosted,
+            )
+            .is_err(),
+            Mark::Unknown | Mark::Unreadable => false,
+        }
+    }
+
+    /// Follows the space by a welcome: what it says of the mark, and
+    /// whether the route fetches the space from peers before the genesis
+    /// is held.
+    pub(crate) fn note_welcome(&mut self, unhosted: bool, through_peers: bool) {
+        self.welcomed_unhosted = Some(unhosted);
+        self.fetches_from_peers = through_peers && !unhosted;
     }
 
     /// Follows the space by a route that fetches it from peers with no

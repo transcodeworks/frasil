@@ -137,6 +137,7 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::NoRandomness`]; a welcome that does not seal.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn seal_welcomes(
         &self,
         space: EventId,
@@ -144,6 +145,7 @@ impl Engine {
         wraps: &BTreeMap<DeviceId, WrapOf>,
         recipients: &[DeviceKeys],
         hints: &[String],
+        unhosted: bool,
         since: u64,
     ) -> Result<Vec<Waiting>> {
         let me = self.device_id();
@@ -166,6 +168,7 @@ impl Engine {
                 approver: me,
                 peers: hints.to_vec(),
                 snapshot: None,
+                unhosted,
             };
             sealed.push(Waiting {
                 recipient: device,

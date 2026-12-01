@@ -399,7 +399,13 @@ const FAMILIES: [(&str, &[&str]); 27] = [
     ),
     (
         "ext-unhosted-spaces.json",
-        &["parameters", "descriptors", "lacking", "grant"],
+        &[
+            "parameters",
+            "descriptors",
+            "lacking",
+            "grant",
+            "welcome_key",
+        ],
     ),
     (
         "adapter-loro.json",

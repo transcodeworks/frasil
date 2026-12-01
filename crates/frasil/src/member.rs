@@ -472,6 +472,22 @@ pub(crate) mod hooks {
     pub(crate) static ACKS_TAKEN: Mutex<BTreeSet<(DeviceId, DeviceId, Vec<EventId>)>> =
         Mutex::new(BTreeSet::new());
 
+    /// The welcomes devices handed over nearby or on a direct connection,
+    /// in the order sent: by the approver, of which space, whether it
+    /// carries key 10, and whether it names a peer.
+    pub(crate) static WELCOMED: Mutex<Vec<(DeviceId, EventId, bool, bool)>> =
+        Mutex::new(Vec::new());
+
+    /// Notes a welcome handed over in [`WELCOMED`].
+    pub(crate) fn welcomed(welcome: &frasil_admission::welcome::Welcome) {
+        WELCOMED.lock().unwrap_or_else(|e| e.into_inner()).push((
+            welcome.approver,
+            EventId(welcome.space),
+            welcome.unhosted,
+            !welcome.peers.is_empty(),
+        ));
+    }
+
     pub(crate) fn has<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
         set.lock().unwrap_or_else(|e| e.into_inner()).contains(item)
     }
@@ -2545,6 +2561,7 @@ mod tests {
             approver: DeviceId([2; 32]),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         }
     }
 
@@ -2598,6 +2615,7 @@ mod tests {
             approver: engine.device_id(),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         };
         theirs
             .welcome_counts()

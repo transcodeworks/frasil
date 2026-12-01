@@ -165,9 +165,11 @@ sync, attach to a library, deposit or draw for the space, not only when a
 connection opens: a space whose mark it reads while a connection carries
 it leaves that connection at once, and nothing more of it is sent there.
 
-**Before the genesis.** Until it has read the genesis, a device presents
-a space it follows only on a route that fetches the space from peers,
-whose state it presents to them until it can read the genesis:
+**Before the genesis.** A welcome that carries key 10 tells the device
+that its space is unhosted before the genesis does: it presents nothing of
+the space, whatever the route. Otherwise, until it has read the genesis,
+a device presents a space it follows only on a route that fetches the
+space from peers:
 
 | Route | Where the genesis comes from | What the device presents before it |
 |---|---|---|
@@ -183,10 +185,11 @@ A route of the second kind reveals the space ID to the peers it fetches
 from before the device can read the mark. No such route leads to an
 unhosted space from a device that implements this document: it deposits
 no welcome to one at a peer and admits through no peer (sections 3.3 and
-3.8), makes no invite link of one, and registers no recovery entry for
-one. A device that reaches an unhosted space by such a route anyway, from
-a sender that broke this document, applies the rule from the moment it
-reads the genesis.
+3.8), sets key 10 in every welcome to one, makes no invite link of one,
+and registers no recovery entry for one. A device that reaches an
+unhosted space by such a route anyway, from a sender that broke this
+document, applies the rule from the moment it reads the genesis, and
+refuses the welcome that brought it (`MarkMismatch`).
 
 The space syncs on member connections as any space does
 ([transport.md](transport.md), "The member handshake", and
@@ -210,8 +213,16 @@ An unhosted space admits:
   handed over a member connection;
 - a guest in a session with no peer ([ext-guests.md](ext-guests.md)).
 
-**Welcomes.** A welcome to an unhosted space names no peer: key 8 is the
-empty array. Its signer keeps it as a waiting welcome
+**Welcomes.** A welcome to an unhosted space carries key 10, `unhosted`
+([admission.md](admission.md), "The welcome"), which its signer sets from
+the genesis's descriptor for every unhosted space, and names no peer: key
+8 is the empty array. A client that reads welcome keys 1 to 9 only, and
+so predates section 3.2, refuses the welcome and never follows the space.
+A person's new device on a direct connection takes the welcomes of
+unhosted spaces after all others, so that such a client takes every
+hosted space before it refuses the first unhosted one. A newcomer that
+reads the genesis and finds that key 10 disagrees with it refuses the
+welcome (`MarkMismatch`). Its signer keeps it as a waiting welcome
 ([admission.md](admission.md), "A welcome that waits") and hands it over a
 member connection only; it deposits it at no peer, so the waiting
 welcome's deposits never start. The newcomer of a code or setup exchange
@@ -362,10 +373,13 @@ does with such a file is section 4's.
 - **Clients that predate the rule.** A client that applies none of
   section 3.2, such as one that reads descriptor key 5 as a later
   document's and nothing more, is never admitted, since the grant that
-  admits it is held. It may still present a space it follows: one that
-  imports a space file of the space holds it and presents the state it
-  holds to its peers, and one that follows a space by a welcome handed
-  over a member connection presents
+  admits it is held. A welcome from a conforming signer carries key 10,
+  which such a client, reading welcome keys 1 to 9 only, refuses before
+  it follows the space. What stays uncovered: such a client that follows
+  the space by another way presents it. One that imports a space file of
+  the space, or takes a welcome from a signer that left key 10 out, holds
+  the space and presents the state it holds to its peers; one that
+  follows a space by a welcome handed over a member connection presents
   the state the wrap holds while it checks the welcome
   ([admission.md](admission.md), "Welcomes"), and one that keeps the
   space after the check fails presents it to every peer it connects to,
@@ -376,10 +390,10 @@ does with such a file is section 4's.
   space off every peer, so an application gives the mark its full meaning
   by admitting only devices that do.
 - **Senders that break this document.** A client that deposits a welcome
-  to an unhosted space at a peer, or admits to one through a peer, leads
-  the newcomer to fetch the space from that peer, which then learns its ID
-  before the newcomer can read the mark (section 3.2, "Before the
-  genesis").
+  to an unhosted space at a peer, or admits to one through a peer, and
+  leaves key 10 out, leads the newcomer to fetch the space from that peer,
+  which then learns its ID before the newcomer can read the mark and
+  refuse the welcome (section 3.2, "Before the genesis").
 - **Loss.** An event is durable once one other member holds it, and that
   member's storage is a device that may be lost too. With no peer, a
   space survives only on its members' devices.
@@ -412,3 +426,9 @@ family's space.
   recognised (`mark`), as roster.md asks of every client.
 - `grant`: an edge of the grant graph to an unhosted space, which never
   counts (`GrantOfReserved`) at every implementation.
+- `welcome_key`: admission.md's welcome key 10: a welcome to an unhosted
+  space, which a client that reads keys 1 to 9 only refuses (`Malformed`),
+  and one to a hosted space, which it reads; key 10 of 0, of 2 and as
+  text, refused; and key 10 against the genesis's mark, the welcome taken
+  when they agree and refused (`MarkMismatch`) when they do not. Every
+  client reads this family as the file says.

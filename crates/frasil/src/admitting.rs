@@ -47,7 +47,7 @@ impl Engine {
             let mut held = self.lock().await;
             held.ignored_erasure_welcomes.remove(&space);
             if let Some(replica) = held.replicas.get_mut(&space) {
-                replica.note_welcome(through_peers);
+                replica.note_welcome(welcome.unhosted, through_peers);
                 replica.keep_bootstrap_state(state, content);
                 // Admitted "from now on": the snapshot comes first
                 // (admission.md, "The newcomer's snapshot").
@@ -103,7 +103,7 @@ fn past_with_stubs(
     // of an author at `seq` s follows that author's every event before it.
     // A stub of the base is such an event when its author's chain in the past
     // reaches its `seq`. A fork that makes two events of one `seq` voids the
-    // author's events from there on (events.md, section 3.5), which step 7's
+    // author's events from there on (events.md, section 3.5), which step 8's
     // resolution of the space applies.
     let mut reached: std::collections::BTreeMap<DeviceId, u64> = std::collections::BTreeMap::new();
     let mut reach = |author: DeviceId, seq: u64| {
@@ -170,7 +170,10 @@ pub(crate) async fn accept_grant(
         Via::Code,
     )
     .map_err(Error::class)?;
-    // 7. Its own resolution of the space finds the event valid.
+    // 7. The welcome's key 10 agrees with the genesis (admission.md, "The
+    // welcome").
+    device.check_mark(&space, welcome.unhosted).await?;
+    // 8. Its own resolution of the space finds the event valid.
     match device
         .read(&space, |r| r.status(&welcome.event).copied())
         .await?

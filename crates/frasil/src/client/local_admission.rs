@@ -420,9 +420,12 @@ where
         }
     };
     send(&mut sender, result).await?;
-    // The person's spaces, each a Welcome and then its events, then the
-    // end of the stream. The new device closes the connection once it has
-    // read everything. One whose person answered no after the `add` was
+    // The person's spaces, each a Welcome and then its events, the
+    // unhosted ones last, then the end of the stream: a device that reads
+    // welcome keys 1 to 9 only refuses the first welcome with key 10 and
+    // ends the exchange there, after every other space (admission.md, 3.4
+    // A person's new device). The new device closes the connection once it
+    // has read everything. One whose person answered no after the `add` was
     // signed sends a Cancel instead, read while the spaces are handed over
     // and after, until the new device closes or the pairing's deadline:
     // it takes nothing of the person, and the `add` stands, which ends the
@@ -430,8 +433,13 @@ where
     // 3.2 The approver, "A Cancel after the Result", "The deadline after
     // I signs").
     let member = ticket.encode().map_err(Error::class)?;
+    let mut ordered = Vec::with_capacity(reached.len());
+    for (space, delivery, wrap) in reached {
+        ordered.push((engine.is_unhosted(&space).await, space, delivery, wrap));
+    }
+    ordered.sort_by_key(|(unhosted, ..)| *unhosted);
     let handing = async {
-        for (space, delivery, wrap) in reached {
+        for (unhosted, space, delivery, wrap) in ordered {
             let welcome = Welcome {
                 space: space.0,
                 event: delivery,
@@ -445,6 +453,7 @@ where
                 approver: engine.device_id(),
                 peers: engine.welcome_hints(&space, &[]).await,
                 snapshot: None,
+                unhosted,
             };
             let message = approver
                 .welcome_with(
@@ -454,6 +463,8 @@ where
                 )
                 .map_err(Error::class)?;
             send_frame(&mut sender, message, Some(member.clone())).await?;
+            #[cfg(test)]
+            crate::member::hooks::welcomed(&welcome);
             hand_over(engine, connection, space).await?;
         }
         sender.finish().map_err(failed)
@@ -624,6 +635,7 @@ async fn welcomed(engine: &Engine, connection: &Connection, welcome: &Welcome) -
             .await?;
     }
     engine.ingest(space, received.events).await?;
+    engine.check_mark(&space, welcome.unhosted).await?;
     let me = engine.device_id();
     let (status, level) = engine
         .read(&space, |replica| {

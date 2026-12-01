@@ -40,7 +40,8 @@ every peer: at connect, at each upkeep pass, after a restart, on a
 connection opened only to use a peer's mailbox, on the connections that
 store administrator changes, and before and after it joins. A device that
 joins over a member connection shows the space to no peer until it has
-read the mark. The application repeats nothing. A space cannot be turned into a hosted one, or
+read the mark, and a welcome to an unhosted space says so itself. The
+application repeats nothing. A space cannot be turned into a hosted one, or
 the reverse; to move its content, copy it into a new space.
 
 ## How members reach each other
@@ -169,9 +170,13 @@ creating unhosted spaces and taking part in them. A build without it reads
 the space as a later version's: it holds the space, signs nothing in it,
 reports `Event::NeedsLaterVersion`, and is never admitted.
 
-A client that predates the mark entirely can follow an unhosted space from
-a welcome handed over a member connection, or from a space file of it. It
-then shows the space's ID to its own peers, may spend a ticket it holds for creating spaces on it,
+A client that predates the mark entirely reads welcomes that carry it as
+malformed, and so never follows an unhosted space from a welcome; a person
+admitting a new device on a direct connection hands over the unhosted
+spaces last, so such a device takes every other space first. Such a client
+can still learn an unhosted space another way: from a space file of it, or
+from a welcome whose sender left the mark out. It then shows the space's
+ID to its own peers, may spend a ticket it holds for creating spaces on it,
 and may store the events it holds at a peer, sealed. Admit to an unhosted
 space only devices that run a build that recognises the mark.
 

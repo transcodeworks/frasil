@@ -727,6 +727,7 @@ where
                                 .welcome_hints(&id, std::slice::from_ref(&qr.location))
                                 .await,
                             snapshot,
+                            unhosted: engine.is_unhosted(&id).await,
                         };
                         let result = approver
                             .result_with(

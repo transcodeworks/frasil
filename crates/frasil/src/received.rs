@@ -48,6 +48,19 @@ pub(crate) enum Route {
     Member,
 }
 
+/// Whether a welcome taken by `route` is fetched from peers while it is
+/// checked: one collected from the mailbox, and one handed over a member
+/// connection that does not say its space is unhosted (key 10) and names
+/// peers (key 8). Any other is fetched over the member connection alone
+/// (admission.md, 3.10 Welcomes, "Taking a welcome"; ext-unhosted-spaces.md,
+/// "Before the genesis").
+pub(crate) fn fetched_from_peers(welcome: &Welcome, route: Route) -> bool {
+    match route {
+        Route::Mailbox => true,
+        Route::Member => !welcome.unhosted && !welcome.peers.is_empty(),
+    }
+}
+
 /// A space this device follows only to check a welcome: the check that
 /// decides it, and whether its log is marked at rest as followed only for
 /// it (at-rest.md, "Tables", `log` kind 3).
@@ -60,9 +73,13 @@ pub(crate) struct Checking {
     /// Whether the space is being restored after the device's erasure: its
     /// residue is not the check's to forget.
     restoring: bool,
-    /// The route the welcome came by: a space checked for a welcome from
-    /// the mailbox is presented to peers, to be fetched from them.
+    /// The route the welcome came by.
     route: Route,
+    /// Whether the space is fetched from peers while it is checked, and so
+    /// presented to them: for a welcome from the mailbox, and for one
+    /// handed over a member connection without key 10 that names peers
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome").
+    fetched: bool,
     /// For a log along the grant path that the snapshot of a space under
     /// check carried, that space: the log is followed under the same check.
     of: Option<EventId>,
@@ -73,10 +90,10 @@ pub(crate) struct Checking {
 
 impl Checking {
     /// Whether the space is presented to peers: only for a welcome
-    /// collected from a mailbox, which is fetched from them, and not a log
-    /// its snapshot carried, which the snapshot holds.
+    /// fetched from them ([`fetched_from_peers`]), and not a log its
+    /// snapshot carried, which the snapshot holds.
     pub(crate) fn presented(&self) -> bool {
-        self.route == Route::Mailbox && self.of.is_none()
+        self.fetched && self.of.is_none()
     }
 
     /// Whether a space's check is restoring it after the device's erasure.
@@ -104,6 +121,7 @@ impl Checking {
             at_rest,
             restoring: false,
             route: self.route,
+            fetched: self.fetched,
             of: Some(space),
             adopted: Vec::new(),
         }
@@ -425,7 +443,8 @@ impl Engine {
     /// Takes a welcome to be checked, unless it may not be taken
     /// ([`Self::may_take_in`]), all in one step: follows its space, keeps
     /// the state its wrap holds, which the device presents to peers until
-    /// the space's log arrives, and the snapshot it names, which the device
+    /// the space's log arrives when the welcome is fetched from them
+    /// ([`fetched_from_peers`]), and the snapshot it names, which the device
     /// fetches and uses before the space's events, and records the check
     /// that decides the space. The space's `log` record goes, of kind 3,
     /// in one commit before anything else of the log (at-rest.md,
@@ -473,10 +492,12 @@ impl Engine {
             replica.make_partial();
         }
         replica.keep_bootstrap_state(set, content);
-        // A welcome from the mailbox is fetched from peers; one handed over
-        // a member connection shows nothing to a peer before its genesis
-        // is read (ext-unhosted-spaces.md, "Before the genesis").
-        replica.note_welcome(route == Route::Mailbox);
+        // A welcome from the mailbox is fetched from peers, and so is one
+        // handed over a member connection without key 10 that names
+        // peers; any other shows nothing to a peer before its genesis is
+        // read (ext-unhosted-spaces.md, "Before the genesis").
+        let fetched = fetched_from_peers(welcome, route);
+        replica.note_welcome(welcome.unhosted, fetched);
         // Admitted "from now on": the snapshot comes first (admission.md,
         // "The newcomer's snapshot").
         if let Some(snapshot) = welcome.snapshot {
@@ -492,6 +513,7 @@ impl Engine {
                 at_rest,
                 restoring,
                 route,
+                fetched,
                 of: None,
                 adopted: Vec::new(),
             },
@@ -522,6 +544,7 @@ impl Engine {
                 at_rest: false,
                 restoring: false,
                 route: Route::Member,
+                fetched: false,
                 of: None,
                 adopted: Vec::new(),
             },
@@ -605,7 +628,7 @@ impl Engine {
         }
     }
 
-    /// admission.md, 3.10 Welcomes, "Taking a welcome": checks 1 to 4, in
+    /// admission.md, 3.10 Welcomes, "Taking a welcome": checks 1 to 5, in
     /// order, by this device's own resolution of the space. `Pending` until
     /// the event has arrived and resolved.
     ///
@@ -628,6 +651,11 @@ impl Engine {
                 Some(Status::Valid(_)) => {}
                 Some(Status::Void { class, .. }) => return Err(Error::Class(class.name())),
                 None => return Err(Error::Class("Pending")),
+            }
+            // Step 2: key 10 agrees with the genesis (admission.md, "The
+            // welcome").
+            if replica.mark_disagrees(welcome.unhosted) {
+                return Err(Error::Class("MarkMismatch"));
             }
             if *event.author() != welcome.approver
                 || !replica.authored_as_administrator(&welcome.event)
@@ -887,6 +915,7 @@ pub(crate) fn forged(to: &Engine, space: [u8; 32], approver: &Engine) -> Welcome
         approver: approver.device_id(),
         peers: Vec::new(),
         snapshot: None,
+        unhosted: false,
     }
 }
 
@@ -919,6 +948,7 @@ mod tests {
             approver: approver.device_id(),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         }
     }
 

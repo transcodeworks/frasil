@@ -2147,6 +2147,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Refuses a welcome whose key 10 disagrees with the space's genesis,
+    /// once the device holds and reads it (admission.md, "The welcome").
+    ///
+    /// # Errors
+    ///
+    /// `MarkMismatch`; [`Error::UnknownSpace`].
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn check_mark(&self, space: &EventId, welcome_unhosted: bool) -> Result<()> {
+        if self
+            .read(space, |replica| replica.mark_disagrees(welcome_unhosted))
+            .await?
+        {
+            return Err(Error::Class("MarkMismatch"));
+        }
+        Ok(())
+    }
+
     /// Notes that this device removed itself from an unhosted space by
     /// `removals`, or waits for a member to hold that removal: its member
     /// connections keep the space's attaches meanwhile

@@ -201,6 +201,7 @@ impl Device {
                         .welcome_hints(&id, &[url.trim_end_matches('/').to_owned()])
                         .await,
                     snapshot: None,
+                    unhosted: self.engine().is_unhosted(&id).await,
                 };
                 self.present(id);
                 let sealed = welcome
@@ -616,6 +617,7 @@ mod tests {
             approver: alice.engine().device_id(),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         };
         bob.engine().begin_welcomed(&welcome, true).await.unwrap();
         bob.engine()

@@ -103,6 +103,9 @@ frasil_base::error_classes! {
         /// admission it forgot the space under (admission.md, 3.10
         /// Welcomes, "The forgotten list").
         Forgotten = "forgotten", Decision;
+        /// A welcome whose key 10 disagrees with its space's genesis
+        /// (admission.md, "The welcome").
+        MarkMismatch = "mark_mismatch", Decision;
         /// A ctx 0x01 Result for another person.
         WrongPerson = "wrong_person", Decision;
         /// A ctx 0x01 Result whose `add` is not valid.

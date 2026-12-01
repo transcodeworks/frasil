@@ -81,12 +81,61 @@ def grant_vectors() -> dict:
             "edge": S.h(S._eid("X/U")), "verdict": edges[S._eid("X/U")]}
 
 
+def welcome_key_vectors() -> dict:
+    """admission.md, "The welcome", key 10: set exactly for an unhosted
+    space; a client that reads keys 1 to 9 only refuses it; refused values;
+    and a welcome that disagrees with the genesis, once read."""
+    import admission as A
+    wrap = (example("unhosted/welcome/wrap") * 39)[:kg.WRAP_BYTES]
+
+    def plain(unhosted: bool) -> bytes:
+        return A.welcome_plain(example("unhosted/welcome/space"),
+                               example("unhosted/welcome/event"), b"\x01" * 32, b"", wrap,
+                               example("unhosted/welcome/approver"), [], unhosted=unhosted)
+
+    marked, unmarked = plain(True), plain(False)
+    assert A.read_welcome(marked)["unhosted"] and not A.read_welcome(unmarked)["unhosted"]
+
+    def outcome(function, *args) -> str:
+        try:
+            function(*args)
+        except SpecError as error:
+            return error.error
+        return "read"
+
+    def with_key_10(value: bytes) -> bytes:
+        # Key 10 appended to the unmarked welcome's map: one more entry.
+        assert unmarked[0] == 0xa8
+        return bytes([0xa9]) + unmarked[1:] + kg.c_uint(10) + value
+
+    assert with_key_10(kg.c_uint(1)) == marked
+    refusals = [{"name": name, "welcome": S.h(data), "error": outcome(A.read_welcome, data)}
+                for name, data in [("key 10 of 0", with_key_10(kg.c_uint(0))),
+                                   ("key 10 of 2", with_key_10(kg.c_uint(2))),
+                                   ("key 10 as text", with_key_10(cbor_text("1")))]]
+    assert all(r["error"] == "Malformed" for r in refusals)
+    return {
+        "key": A.WELCOME_UNHOSTED_KEY,
+        "welcomes": [
+            {"name": "a welcome to an unhosted space", "welcome": S.h(marked),
+             "unhosted": True, "keys_1_to_9": outcome(A.read_welcome, marked, 9)},
+            {"name": "a welcome to a hosted space", "welcome": S.h(unmarked),
+             "unhosted": False, "keys_1_to_9": outcome(A.read_welcome, unmarked, 9)},
+        ],
+        "refusals": refusals,
+        "marks": [{"welcome_unhosted": w, "genesis_unhosted": g,
+                   "outcome": A.welcome_mark(w, g)}
+                  for w in (False, True) for g in (False, True)],
+    }
+
+
 def ext_unhosted_spaces_vectors() -> dict:
     return {
         "parameters": {"descriptor_key": S.UNHOSTED_KEY, "value": 1},
         "descriptors": descriptor_vectors(),
         "lacking": lacking_vectors(),
         "grant": grant_vectors(),
+        "welcome_key": welcome_key_vectors(),
     }
 
 

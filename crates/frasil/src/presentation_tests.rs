@@ -2,9 +2,10 @@
 //! "The client's rule" and "Before the genesis"), in every build, with or
 //! without the `ext-unhosted-spaces` feature: a space followed over a
 //! member connection is shown to no peer until its genesis is read; one
-//! followed through peers is; an unhosted genesis keeps it off every peer.
-//! A grant in an unhosted space needs the feature; the rest runs in every
-//! build.
+//! followed through peers is, unless its welcome says it is unhosted; an
+//! unhosted genesis keeps it off every peer, and a welcome whose key 10
+//! disagrees with the genesis is refused. A grant in an unhosted space
+//! needs the feature; the rest runs in every build.
 
 use crate::advanced::{AdapterRegistry, Engine, Platform};
 use crate::received::forged;
@@ -44,11 +45,14 @@ async fn space(founder: &Engine, unhosted: bool) -> EventId {
 /// `newcomer` follows `space` by a welcome of `founder`'s, by a member
 /// connection or through peers, and whether a peer is shown the space
 /// before and after its genesis arrives with the newcomer's grant.
-async fn shown(unhosted: bool, through_peers: bool) -> (bool, bool) {
+async fn shown(unhosted: bool, through_peers: bool, key_10: bool) -> (bool, bool, bool) {
     let founder = engine(1).await;
     let newcomer = engine(2).await;
     let space = space(&founder, unhosted).await;
-    let welcome = forged(&newcomer, space.0, &founder);
+    let welcome = frasil_admission::welcome::Welcome {
+        unhosted: key_10,
+        ..forged(&newcomer, space.0, &founder)
+    };
     newcomer
         .begin_welcomed(&welcome, through_peers)
         .await
@@ -70,32 +74,45 @@ async fn shown(unhosted: bool, through_peers: bool) -> (bool, bool) {
         .unwrap();
     let after = newcomer.spaces_for_peers().await.contains(&space);
     assert_eq!(after, newcomer.shown_to_peers(&space).await);
-    (before, after)
+    let refused = newcomer.check_mark(&space, key_10).await.is_err();
+    (before, after, refused)
 }
 
 #[tokio::test]
 async fn a_space_followed_over_a_member_connection_is_shown_once_its_genesis_reads_hosted() {
-    assert_eq!(shown(false, false).await, (false, true));
+    assert_eq!(shown(false, false, false).await, (false, true, false));
 }
 
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test]
 async fn an_unhosted_space_followed_over_a_member_connection_is_never_shown() {
-    assert_eq!(shown(true, false).await, (false, false));
+    assert_eq!(shown(true, false, true).await, (false, false, false));
 }
 
 #[tokio::test]
 async fn a_space_followed_through_peers_is_shown_before_its_genesis() {
-    assert_eq!(shown(false, true).await, (true, true));
+    assert_eq!(shown(false, true, false).await, (true, true, false));
 }
 
-/// A welcome to an unhosted space through peers, from a sender that broke
-/// the rule: the space is shown on that route until the genesis reads,
-/// then leaves the peers.
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test]
-async fn an_unhosted_space_followed_through_peers_leaves_them_once_the_genesis_reads() {
-    assert_eq!(shown(true, true).await, (true, false));
+async fn a_welcome_that_says_unhosted_keeps_the_space_off_peers_on_any_route() {
+    assert_eq!(shown(true, true, true).await, (false, false, false));
+}
+
+/// A sender that left key 10 out of a welcome to an unhosted space: the
+/// space is shown on a route through peers until the genesis reads, then
+/// leaves them, and the welcome is refused.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test]
+async fn a_welcome_without_key_10_to_an_unhosted_space_is_refused_once_the_genesis_reads() {
+    assert_eq!(shown(true, true, false).await, (true, false, true));
+}
+
+/// Key 10 on a welcome to a hosted space: never shown, and refused.
+#[tokio::test]
+async fn a_welcome_with_key_10_to_a_hosted_space_is_refused() {
+    assert_eq!(shown(false, true, true).await, (false, false, true));
 }
 
 /// A genesis this device holds but cannot open keeps the space off peers,

@@ -208,12 +208,20 @@ impl Engine {
         if history == HistoryMode::WithHistory {
             let recipients = self.person_welcome_keys(space, person, level).await;
             let hints = self.welcome_hints(&space, &[]).await;
+            let unhosted = self.is_unhosted(&space).await;
             let since = self.welcome_time().await;
             let mut waiting = Vec::new();
             let (event, _) = self
                 .sign_roster_keeping(space, vec![change], |event, wraps| {
-                    waiting =
-                        self.seal_welcomes(space, event, wraps, &recipients, &hints, since)?;
+                    waiting = self.seal_welcomes(
+                        space,
+                        event,
+                        wraps,
+                        &recipients,
+                        &hints,
+                        unhosted,
+                        since,
+                    )?;
                     Ok(waiting
                         .iter()
                         .map(crate::welcomes::welcome_record)
@@ -265,8 +273,10 @@ impl Engine {
     ) -> Result<()> {
         let recipients = self.person_welcome_keys(space, person, level).await;
         let hints = self.welcome_hints(&space, &[]).await;
+        let unhosted = self.is_unhosted(&space).await;
         let since = self.welcome_time().await;
-        let waiting = self.seal_welcomes(space, event, wraps, &recipients, &hints, since)?;
+        let waiting =
+            self.seal_welcomes(space, event, wraps, &recipients, &hints, unhosted, since)?;
         self.keep_welcomes(space, waiting).await
     }
 

@@ -108,6 +108,7 @@ impl Engine {
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         {
             let hints = self.welcome_hints(&space, &[]).await;
+            let unhosted = self.is_unhosted(&space).await;
             let since = self.welcome_time().await;
             let mut waiting = Vec::new();
             let (event, _) = self
@@ -118,6 +119,7 @@ impl Engine {
                         wraps,
                         std::slice::from_ref(&keys),
                         &hints,
+                        unhosted,
                         since,
                     )?;
                     Ok(waiting
