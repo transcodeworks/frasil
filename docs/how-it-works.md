@@ -228,11 +228,21 @@ space.admit_member_administrator(known.id(), device_id, rank).await?;
   for a space that never granted it; the device forgets such a space,
   and one whose event has not arrived after 60 seconds with nothing more
   of the space arriving, or after 10 minutes whatever arrived, and keeps
-  nothing of it, whether or not the connection is still open. A restart
-  or a close during the check forgets the space too, as the device next
-  opens. Until the checks pass, the space is not listed, cannot be
-  opened, is not signed in, and goes over the connection the welcome came
-  over only; one collected from a peer's mailbox is fetched from peers. A
+  nothing of it, whether or not the connection is still open. A space
+  whose grant takes longer than 10 minutes to arrive, such as a large
+  space on a slow link, is therefore not joined by a welcome: join it by
+  another route. A restart or a close during the check forgets the space
+  too, as the device next opens. Call `Device::close` before opening the
+  same store again in one process: a device that is only dropped goes on
+  running its checks. Until the checks pass, the space is not listed,
+  cannot be opened, is not signed in, and goes over the connection the
+  welcome came over only; one collected from a peer's mailbox is fetched
+  from peers. The other spaces its snapshot carries, along the grant
+  path, are held the same way, and kept or forgotten with it. A caller
+  that drops `receive_welcomes_via_peer` before it returns forgets every
+  space that call was checking; a welcome whose check timed out is
+  collected again on a fresh connection to the peer, after a restart,
+  when the sender deposits it again, or by another call. A
   space the
   application joins by another route meanwhile, such as a compared code
   or an invite link, is that route's, and the check no longer decides

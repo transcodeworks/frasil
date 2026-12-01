@@ -866,10 +866,18 @@ followed the space, whatever arrived meanwhile, unless the space's
 roster reaches the device all the same, as when a stale welcome names a delivery
 that another grant has replaced; a space on its forgotten list it forgets
 whatever its roster says, when any check fails. Forgetting it leaves nothing of the welcome
-behind: the replica, the state the wrap holds and what the device stored
-of the space go ([at-rest.md](at-rest.md), "Forgetting a log, and
-re-keying"), and an attach of the space on the member connection the
-welcome came over ends (`done`). A welcome that fails ends nothing else:
+behind: the replica, the state the wrap holds, what the device stored
+of the space, and the logs along the grant path that the space's snapshot
+carried while the check ran (below) go ([at-rest.md](at-rest.md),
+"Forgetting a log, and re-keying"), and an attach of the space on the
+member connection the welcome came over ends (`done`). The device lists
+the snapshot carried stay, as any list the device learns: each is
+verified from its first event and signed by its person
+([identity.md](identity.md)). A space whose event takes longer than
+`welcome_check_limit` to arrive and resolve, such as a large space on a
+slow link, is not joined by a welcome: each time the welcome comes again,
+its check starts from nothing, since the space was forgotten, and the
+device joins such a space only by a route of its own. A welcome that fails ends nothing else:
 the device judges no member connection, and no peer, by it, since an
 honest welcome fails too, as when a removal crosses its hand-over. A
 device takes no welcome for a space it holds, nor for one it is checking
@@ -889,13 +897,24 @@ announcements"), and presents it to peers only to fetch a welcome
 collected from a peer. It puts the space's `log` record as kind 3, a log
 followed only for the check, in one commit as it follows the space, and
 puts it again as kind 1, a space, in the commit that keeps it
-([at-rest.md](at-rest.md), "Tables", `log`). A device that opens and
+([at-rest.md](at-rest.md), "Tables", `log`). Each log along the grant
+path that the space's snapshot carries ("The newcomer's snapshot") while
+the check runs, and that the device did not hold, it follows under the
+same check, by the same rules: its `log` record goes as kind 3 in a
+commit of its own before anything else of it, the device lists it
+nowhere and presents it to no peer, and it is kept with the space, in the
+same commit, or forgotten with it. A check that restores a space after
+the device's erasure follows those logs as any snapshot's. A device that opens and
 finds a log of kind 3 forgets it, as for a check that failed, and keeps
 its space on the forgotten list (below) if it was there: a check a
 restart cuts short ends nothing else, and the welcome comes again. A
 device that closes settles no check from then on, so that a check of a
 run that ended never acts on the store the device opens again: such a
-check ends as one a restart cuts short. Only the check that followed a
+check ends as one a restart cuts short. This holds only for a device that
+closed: an application that opens a store again in the same process
+closes the device that held it first, since a device it merely stopped
+using goes on running its checks, which may then act on the store opened
+again. Only the check that followed a
 space settles it: a route of the device's own that takes the space up
 while the check runs, such as an exchange's Result, a compared code, an
 invite link, a space file, a recovery or a batch admission, ends that
@@ -917,7 +936,14 @@ know, and collects the mailbox again from its start when it retries, so
 that a welcome it collected before is not lost. It collects the mailbox
 at one peer at a time, from collecting to taking the welcomes, and waits
 on the checks it took apart from that, so that no check holds up a later
-collection; a check it took settles however the collection ends. When that welcome rests
+collection; a check it took settles however the collection ends, and
+one that ends before its checks have settled, as when the application
+stops waiting on it, settles each as one that timed out, so the device
+forgets every space it was checking for that collection. A welcome whose
+check timed out stays in the mailbox and is taken again when the device
+next collects it: over a fresh connection to the peer, after a restart,
+when the signer deposits it again, or when the application collects the
+mailbox. When that welcome rests
 on the grants the space was forgotten under, it takes the latest before
 it of another event, and so on, so that an old copy deposited late does
 not hide a new admission. Over a

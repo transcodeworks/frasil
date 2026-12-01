@@ -1234,8 +1234,9 @@ approver hands it over a member connection authenticates only who handed
 it, not that the approver may admit anyone to the space it names. So a
 welcome taken over a member connection gets the checks a welcome collected
 from a mailbox gets, by the device's own resolution of the space once it
-has fetched it, and the same 60 seconds for the event to arrive, after
-which it is forgotten. A device that handed over a welcome that failed is
+has fetched it, and the same clock: 60 seconds for the event to arrive,
+started again whenever more of the space arrives, and ten minutes at most
+from following the space, after which it is forgotten. A device that handed over a welcome that failed is
 not judged by it: a removal concurrent with the hand-over makes an honest
 welcome fail, and a device that wanted to cost the receiver work could
 just as well send nothing that ever fails. What bounds the cost is the
@@ -1272,11 +1273,13 @@ A check settles its own space, whatever became of the connection, and
 only while it still decides it. Everything the check followed is marked
 at rest as followed only for it, so a restart in the middle cannot turn a
 space that was never checked into one the device holds, nor bring back a
-space on the forgotten list. A device that closes settles nothing more,
+space on the forgotten list. That includes the logs along the grant path
+that the space's snapshot carries: a false welcome names a snapshot its
+forger serves, and what it lists must go with the space. A device that closes settles nothing more,
 for the same reason the other way round: a check of the run that ended
 must not forget a space the device, opened again on the same store, has
 since kept. The mark is the log's kind rather than a key of its `state`
-record, because a client that predates it treats a `log` record of an
+record, because a client without kind 3 treats a `log` record of an
 unknown kind as missing and so holds nothing of a space under check, where
 an unknown key would cost it the whole `state` record of a log it would
 then hold as a space. A route of the device's own that takes the

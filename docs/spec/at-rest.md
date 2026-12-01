@@ -234,10 +234,12 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   again, it deletes the record of a space whose `log` record it finds, as
   one the other client took up again, and keeps the others.
 - A `log` record of kind 3 marks a log the device follows only to check
-  a welcome ([admission.md](admission.md), "Taking a welcome"). The
-  device puts it in a commit of its own as it follows the space, before
-  anything else of the log, and puts the record again as kind 1, with the
-  same log key, in the commit that keeps the space. A log of kind 3 when
+  a welcome ([admission.md](admission.md), "Taking a welcome"): the
+  welcome's space, and each log along the grant path that the space's
+  snapshot carries while the check runs. The device puts it in a commit
+  of its own as it follows the log, before anything else of the log, and
+  puts the record again as kind 1, with the same log key, in the commit
+  that keeps the space. A log of kind 3 when
   the device opens is forgotten (section 3.4), and a `forgotten` record of
   its space is kept: a check a restart cut short ends as one that failed,
   and the welcome comes again. A space being restored after the device's
