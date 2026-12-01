@@ -746,6 +746,360 @@
       "a reason it does not know": "Malformed"
     }
   },
+  "readmission": {
+    "approver": "a939d2c2ce94e0f85ea31a50de36507d91b30e675b7710d42ff1b370f32d6279",
+    "cases": [
+      {
+        "name": "the approver's own keys",
+        "joiner": "a939d2c2ce94e0f85ea31a50de36507d91b30e675b7710d42ff1b370f32d6279",
+        "state": {
+          "level": 2,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 3,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "SelfGrant"
+      },
+      {
+        "name": "not granted directly",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": null,
+        "offer": "a202010501",
+        "verdict": "grant"
+      },
+      {
+        "name": "one grant by code, the same offer",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "evidence",
+        "grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+      },
+      {
+        "name": "the same capabilities and label",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [
+            [
+              "comment",
+              0
+            ],
+            [
+              "export",
+              1
+            ]
+          ],
+          "label": "Kitchen",
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a4020103828267636f6d6d656e740082666578706f72740104674b69746368656e0501",
+        "verdict": "evidence",
+        "grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+      },
+      {
+        "name": "another level",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202000501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "another history",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010500",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "other capabilities",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [
+            [
+              "comment",
+              0
+            ],
+            [
+              "export",
+              1
+            ]
+          ],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a3020103818267636f6d6d656e74000501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "another label",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": "Kitchen",
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a30201046448616c6c0501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "a guest offered a member's grant",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": "d28f9fa9f3dce1ecad14e0693e1ccbea",
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "a member offered a guest's grant",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a3020105010750d28f9fa9f3dce1ecad14e0693e1ccbea",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "a guest, under another session",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": "1351612c85feea6e561fc95207ef3fdb",
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a3020105010750d28f9fa9f3dce1ecad14e0693e1ccbea",
+        "verdict": "evidence",
+        "grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+      },
+      {
+        "name": "two grants in force",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "ae813af86516642527d5140be8f7797122bec4a0577df54321129dadf7767251",
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "a change after the grant",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "704226c3942c768e516c2f83c576f1256a61e4450642a82eaf495473cd7b1f87",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "a checkpoint record's entry",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "30ea9e2ca0f39390abd0ce45cd16a5abbc377b6b4d14027c03e320f9a25f2f9b"
+          ],
+          "source": "30ea9e2ca0f39390abd0ce45cd16a5abbc377b6b4d14027c03e320f9a25f2f9b",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "via lookup",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 2,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "via none",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 1,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 3,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202010501",
+        "verdict": "AlreadyMember"
+      },
+      {
+        "name": "administer",
+        "joiner": "6dc5cd3cd235154906e0eb772a63f57fca85cb5facb913c5d5a706442756ae7f",
+        "state": {
+          "level": 2,
+          "history": 1,
+          "capabilities": [],
+          "label": null,
+          "via": 0,
+          "session": null,
+          "expires_at": null,
+          "grants": [
+            "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+          ],
+          "source": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9",
+          "seniority_grant": "b844ac1e6c8481ce84592da9995777af5437f4b1a2b14db6505839b03e5c2ee9"
+        },
+        "offer": "a202020501",
+        "verdict": "AlreadyMember"
+      }
+    ]
+  },
   "blobs": [
     "7zSB0WxXHzBo9Cs2bzFK/Phmh1sLsjOz9Xoc34uGJbmyrXSENEQHA9gOBuGJQKRm4oIJ7cV8AUwTgze/mvdagTqUnFVEH7Unf9G/OYd5vSnEfhBi/GtjovGAeCZ4sZF5nNwPrcY3+otnv0azXER6ybSvTpxweiMCZ/ojb3MDlhXABdCd7ahkO0qvbaAzRcSLhMo0Rqh+qPOqzcxVqByh4Ndqg5XKX/AwE1UGLGk5SXoJuwKXZDKx4vNdB4Ftr0cdCRKC6iUIsldH9jcsocRTv/NvUCxweXE+04QXcYEA7DlFd0OQ14x2W/spMcvI8yKSG5bBL7Z9qsZhR0OQ+bMjP2NzzIMo5IcinyNMJ7fEEZUvp2EfT3xF7aJjyiNQOhGqI0rEe0orrRbKSqnLd1fJEHqM/hyUGhGF2ipXemqqpVy/J6yVM5d89nqvOHY6JSW6ZpwDCHkz2fwqhtVGpNi2BcA5c1ajvXiTJNhT8KNai3s/udWTJWxU4TerKSBMOfwGYnOBmCtVIEU4sAIwa8Nfc6qKGmNhcMbOqLCPcyqPdFg206Fa+9BbmJBAYGJIvmC20+ki+1dYN/t0/RJ7oKhWUlNbViwsuywTrimNyGatCOtDShdQ6rFgDpJnRKlBnMMXjiYZZrAiKGVs4hs63feCfIbBK5yB9iA03Nd6wgJrR+lvjoPGwVqZu/glBlm4cBJFZLoeh+AVQZMXxgrIKRPAevRgR1PJR4Or5WbI+xknQ2qbFpqZhuNAORjOptLJ2IJnTgMHghB7hFu3xvirP/XOAhCCNPuRI0UlRncKTHY9Bsa5sTw8sOTMfyO3wpMf+BtC//YdHcWLFOA4IreUq0NWuqoHcYLAcohaYywxdMhRNiJk+0gwPWsudYZGAxOkV1PK/iIfPrQ1UbZsEYWuc7EMD5iGAeYIhRq4uwcmMsjPv/lYFAw68OZRH9xNQMqJZOwHgHASBkdOV9RtrNVq09cDwSUBLOR4tAhty/GLFMMCZwmoq9uROHRek5QT+6R/R3uTwwYDz+AzkdIjgVyUXpqjLgPEjAJj9xAYFoMU4lQd0nJAjuCn9XKvjsMHoPI7tdpudwd+0+slknKx8lTBLCaKn1QdGmzBxGF3aBRDlRAZSFVrXKwWaaST5nYqwGl3p+YrZ5JafShfPbaOxJqQ1/gzZKMiI5WOqZZbN1GJBgVOoVTNG0Z/37AMeap6Xht+r9Bcd6OJiFt37IANo5RuGgpdNPcBk3dmsOVNILi1TSgRLJwhWbtvwtlqUQhKhllQtNK4FjEkVehPPxO3OttHvRacFrcRpaYjruQVFYOtZGyRl4AM8SdkgZlQ50SNUbQfrGoJPzMRuuUsHluGIgRgbXQY38ww5iNo0kmGqGlFjhEqXkx7Y4lPRtp//0JQuxYP+6mLK2VCo1a4nbK8AcomgWjMn4AZUIVz9ROXO5PCxZwxrPzKERsSy4OyWWkWh/h/xiuohmZ0P3Mx1hI6KbaMpROv9Emww8wYxGJ9+mM1erxDNnYSiorL7QIGdkqe9Rc1vdWTkJOZj5BHKd8VO7G0RPJ3NKSsH7E/oAWbbvv5O3A6PeGp4IEp9KDIisP5iHiT+jRoCZBrcL2H1VT4aAsccKSdNg==",
     "pTNwXFxffgSm7ZajTXopeFKjPCM/REjIrPiSY1NSoXWDRvsKYIFgbRBgdalDM0FqjRgksiB7BufMK2C9qLS/+9bPW3iZUCAhbgaZIYRmKIkKqnwmZqRDbTtijYm37rcORUmEMDx7T0AoRGCF7uFvgAIDhnlgV3FOMjNhh4MRElLP7XF51wOK06ZbCqNAdWStO/WGu8C/OMWCzSQMv6tilWSV38C98SOU4gBrKsi6LsIVKGi6V0ZChgGcAJYE4esiBRAabewNAeFrb3hivNwQ16g71UoS+yQWM8VZAVtjQ+WNiigO7Rwz7sSMLnJWF9sKtThs9csIGUeGTkBPmZo/lVeUWkIG3Csyz6CSnrlEeASQTaqTfVfIRBGo8TeTpzZFfJso26AHNsDOECQYUpCjtkxhNMYFVGoxJ9UC1Uy/uDMyyakRVWpfpSRntKA42WA/4iJvA+Oo0Alm1VlyzQVfYkJfRFF7HVeR82tHHFm3QxMqmUt1uoFfIlTJNTJo/jAOr2bE/TN4+KkqG0hO0wkWAfYKsFAbglsrEuKoUTC5fQyCYWtWsYWCjuUPZ5hvFmk7nTaAdKyLVjWV2Xq+qiCE5/J6NOyh6kkllhZvbcI+K0amE9gG67E/dkeNc7NRqMRNV6KjMQpS5Hx1orJBLtUd72gL63li6LSGD2K217qSbhkJ5XA1DYuMD4wO/+mYsetoUTxeUBWiwlB50GDA0IEydJchsbSimgg+NrNBl2mM5wI8wCLJBVKoNHihU2p8F4NvzmIZv0dJqAgB7ReyPwdV3sg0wMpbQqdxBUXBlVBMxPN8+3JHKoBo5+s1AiET85K33mkmJtOYgPgGJ1u/V/micVpavqc8LcS45empT8c8P+KW33kLxpAPQ2iZrFrFkPCqG1TGN6TKJ8ZtQvBLX3OidZx4UIp6XdQ32PltsrpGB2SCYouLs7hSugGAhEmTGLS3asu7nrAH6AyvgOTJ21Gs4cKjv9yIadV3IPuUqlWRNYcnUzJ7YOcCPmok83kZ5uSSr7S9EnCqLRQOmsBfokTN6ptnpTmNG3QnX8hrObgCI+M0IhOh2Vmvhwmjz0kHKajHMcA6MdKBb/jJ+aScjciqgUZ6mAvGjfi65kWzFNaJsqduQqBSOSSPPyBR9ZAoG2KvXhAvM4GjU8ljszproRxHHdgeS6EmuPM1ViyeJtxvdJXFS7QD0RKrBMoILsKBZoALNOCXjRIikpWzQ1laG4GaiTK4GyRbMRMdZvBUxpNQwrRVDrUA4PSRE9SljBOIyWZX33XPoImyJHCtuMx3d6iQZeePNBrBlvpGRGOeGkaWqqUI5xs9iTyLiqW5XCqBZdQrusWuAwUX9CKu5IfOzIXObqEGwoo1kFoWd9xY1kwPcwe1sju2j2B1M7pUyjsqfJpeQXoSU4kfXWGXwFcmXfZX91QKvRFaCrY/3CIU0CtZmSEVnYV00fs6Mjk13EkW6aGofkJ7cgRpWgAeO9S6BHg81SgJuWq+REa+xdhRX4BvSbyIsSWenNaaVSVoPKEdxzjBctayhvBqgcT4dRwmNBd7wbEtiZxAF2vHSo+jXWSSn/b+TFq0bKXFonlqpWh5s+U4OAN0hdWBqk2GfoXJH32pFw==",

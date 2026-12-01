@@ -3,6 +3,9 @@ admission.json parameters
 admission.json transcript
 admission.json negative
 admission.json exchange_mailbox
+# admission.md, section 3.2, "A device in the roster already", steps 1 to
+# 4: tests/readmission.rs
+admission.json readmission
 # admission.md, section 3.4: tests/new_device.rs
 admission.json new_device
 # admission.md, sections 2.9 and 3.8: tests/setup.rs

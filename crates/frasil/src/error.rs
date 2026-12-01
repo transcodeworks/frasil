@@ -112,6 +112,9 @@ impl Error {
             Self::Class("AlreadyMember") => {
                 "check whether the device holds the space already; if it does not, an administrator removes the device from the space and invites it again"
             }
+            Self::Class("SelfGrant") => {
+                "the joining device showed this device's own keys, and a device cannot admit itself: run the exchange on the device that is to join, and do not admit a device that shows these keys"
+            }
             Self::Class("Mismatch" | "CommitmentMismatch") => {
                 "the codes were not confirmed as the same, and the exchange may have been tampered with: start a new exchange rather than retrying this one; if it keeps failing, an administrator removes the device and invites it again"
             }
@@ -247,6 +250,7 @@ mod tests {
         let generic = Error::Class("Malformed").what_to_do();
         for class in [
             "AlreadyMember",
+            "SelfGrant",
             "Mismatch",
             "CommitmentMismatch",
             "Cancelled",

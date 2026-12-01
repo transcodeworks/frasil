@@ -582,11 +582,12 @@ async fn a_third_replica_converges_on_the_removal_and_the_new_grant() {
     drop(carols);
 }
 
-/// Setup refuses a device the roster grants on other terms: the
-/// administrator signs nothing and closes the connection, and the device
-/// is not provisioned.
+/// Setup refuses a device the roster grants on other terms before it sends
+/// the Offer: the administrator signs nothing and closes the connection,
+/// and the device, bound to nothing, waits for the next administrator, who
+/// sets it up on the terms of its grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_device_set_up_on_other_terms_than_its_grant_is_refused() {
+async fn a_device_set_up_on_other_terms_than_its_grant_is_refused_and_stays_unbound() {
     let engine = |key: u8| async move {
         Engine::create(
             Platform::memory(),
@@ -600,7 +601,7 @@ async fn a_device_set_up_on_other_terms_than_its_grant_is_refused() {
     let alice = engine(1).await;
     let dave = engine(9).await;
     let space = alice.create_space().await.unwrap();
-    alice
+    let earlier = alice
         .sign_roster(
             space,
             vec![Change::grant_device(
@@ -628,13 +629,29 @@ async fn a_device_set_up_on_other_terms_than_its_grant_is_refused() {
     ))
     .await;
     assert_eq!(refused.unwrap_err(), Error::Class("AlreadyMember"));
-    // Bound to the Offer, the device fails; one the Offer never reached
-    // waits for the next administrator. Neither is provisioned.
-    let waited = tokio::time::timeout(Duration::from_secs(5), provisioned).await;
-    assert!(!matches!(waited, Ok(Ok(Ok(_)))), "{waited:?}");
     let after = alice
         .read(&space, |replica| replica.roster().clone())
         .await
         .unwrap();
     assert_eq!(after, before, "no roster event");
+
+    // Bound to no Offer, the device takes the next administrator's.
+    let admitting = within(alice_node.set_up(
+        &dave_node.ticket(TicketKind::Nearby),
+        &code,
+        space,
+        frasil::advanced::pairing::default_offer(Level::Read),
+        "Alice's laptop",
+    ))
+    .await
+    .unwrap();
+    assert_ne!(admitting, earlier);
+    let provisioned = within(provisioned).await.unwrap().unwrap();
+    assert_eq!(provisioned.admitting, admitting);
+    assert_eq!(
+        dave.read(&space, |r| r.level_of(&dave.device_id()))
+            .await
+            .unwrap(),
+        Some(Level::Read)
+    );
 }

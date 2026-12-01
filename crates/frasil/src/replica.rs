@@ -1365,38 +1365,76 @@ impl Replica {
     }
 
     /// Whether the replica holds something of an event `author` signed
-    /// that it has not placed: an event pending on a parent, waiting for
-    /// the genesis or for the system stream, a witnessed one, or a stub.
+    /// that it has not placed and that may lie above `height`: an event
+    /// pending on a parent, waiting for the genesis or for the system
+    /// stream, or witnessed, whose height it does not know, or a stub of
+    /// one above `height`.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-    pub(crate) fn holds_unplaced_by(&self, author: &DeviceId) -> bool {
+    pub(crate) fn holds_unplaced_by(&self, author: &DeviceId, height: u64) -> bool {
         self.staged.values().any(|event| event.author() == author)
             || self.undecided.iter().any(|event| event.author() == author)
-            || self
-                .base
-                .as_ref()
-                .is_some_and(|base| base.stubs.values().any(|stub| stub.author == *author))
+            || self.base.as_ref().is_some_and(|base| {
+                base.stubs
+                    .values()
+                    .any(|stub| stub.author == *author && stub.height > height)
+            })
             || self.log.as_ref().is_some_and(|log| {
                 log.pending().any(|event| event.author() == author)
                     || log.witnesses().any(|event| event.author() == author)
-                    || log.stubs().any(|stub| stub.author == *author)
+                    || log
+                        .stubs()
+                        .any(|stub| stub.author == *author && stub.height > height)
             })
     }
 
-    /// Whether the log holds a stub of an event above `height`, or dropped
-    /// an event above it or at a height it did not keep: a walk of an
-    /// event's past stops there ([`Log::precedes`]), so whether an event
-    /// above `height` has one at `height` in its past is not known.
+    /// Whether a walk of the past of `events`, placed events above
+    /// `height`, shows that none of them has `earlier`, the placed event at
+    /// `height`, in it. The walk follows each placed parent above `height`;
+    /// a parent at or below it cannot have `earlier` in its past. A parent
+    /// the log does not hold placed (a stub, an event of a snapshot's base,
+    /// a dropped event; roster.md, 3.15.6 Forgetting, and starting from a
+    /// checkpoint) ends the walk there: when its height is unknown or above
+    /// `height`, what lies before it is not known, and nothing is shown.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-    pub(crate) fn past_cut_above(&self, height: u64) -> bool {
-        self.base
-            .as_ref()
-            .is_some_and(|base| base.stubs.values().any(|stub| stub.height > height))
-            || self.log.as_ref().is_some_and(|log| {
-                log.stubs().any(|stub| stub.height > height)
-                    || log
-                        .dropped_ids()
-                        .any(|id| log.dropped_height(id).is_none_or(|kept| kept > height))
-            })
+    pub(crate) fn past_avoids(&self, events: Vec<EventId>, earlier: EventId, height: u64) -> bool {
+        let Some(log) = self.log.as_ref() else {
+            return false;
+        };
+        let mut seen = BTreeSet::new();
+        let mut stack = events;
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            let Some(event) = log.event(current) else {
+                return false;
+            };
+            for &parent in event.parents() {
+                if parent == earlier {
+                    return false;
+                }
+                if log.contains(parent) {
+                    if log.height(parent).is_some_and(|kept| kept > height) {
+                        stack.push(parent);
+                    }
+                    continue;
+                }
+                let kept = log
+                    .stub(parent)
+                    .map(|stub| stub.height)
+                    .or_else(|| {
+                        self.base
+                            .as_ref()
+                            .and_then(|base| base.stubs.get(&parent))
+                            .map(|stub| stub.height)
+                    })
+                    .or_else(|| log.dropped_height(parent));
+                if kept.is_none_or(|kept| kept > height) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Whether some record of the view names a device as an author: a

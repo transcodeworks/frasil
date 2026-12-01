@@ -404,6 +404,25 @@ pub async fn administer_setup(
     // (admission.md, "Setup").
     let keys = check_hello(scanned, &hello).map_err(Error::class)?;
     device.learn_keys(keys.clone()).await?;
+    // A device grant with the offer's fields and `via` = code, carrying the
+    // device's three keys (roster.md, "A device's keys").
+    let joiner = keys.device_id();
+    let mut change = frasil_space::Change::grant_device(
+        keys,
+        offer.level,
+        offer.history,
+        frasil_space::Via::Code,
+    );
+    change.capabilities = offer.capabilities.clone();
+    change.label = offer.label.clone();
+    change.session = offer.session;
+    change.replaces = offer.replaces;
+    change.expires_at = offer.expires_at();
+    // A device the roster grants already, as one whose earlier Result never
+    // arrived, is decided before the Offer (admission.md, 3.2 The approver,
+    // "A device in the roster already"; 3.8 Setup): setup has no Cancel,
+    // so a refusal closes the connection with the device bound to nothing.
+    device.check_code_grant(space, &change).await?;
     let heads = device
         .read(&space, |replica| {
             let mut heads = replica.citable_heads();
@@ -430,23 +449,8 @@ pub async fn administer_setup(
     )
     .map_err(Error::class)?;
     send_pairing(&mut sender, offer_message).await?;
-    // A device grant with the offer's fields and `via` = code, carrying the
-    // device's three keys (roster.md, "A device's keys").
-    let joiner = keys.device_id();
-    let mut change = frasil_space::Change::grant_device(
-        keys,
-        offer.level,
-        offer.history,
-        frasil_space::Via::Code,
-    );
-    change.capabilities = offer.capabilities.clone();
-    change.label = offer.label.clone();
-    change.session = offer.session;
-    change.replaces = offer.replaces;
-    change.expires_at = offer.expires_at();
-    // A device the roster grants already, as one whose earlier Result never
-    // arrived (admission.md, 3.2 The approver, "A device in the roster
-    // already").
+    // Decided again under the lock the signing holds; a view that changed
+    // since refuses here, with the device bound to the Offer.
     let (admitting, wraps) = device.sign_code_grant(space, change).await?;
     let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
         "the grant delivered nothing to the device",
