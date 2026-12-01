@@ -634,6 +634,92 @@ impl PeerClient {
         .unwrap_or_default()
     }
 
+    /// Stores events as a device does through a peer that is busy: sends
+    /// them, and sends those not acknowledged again after each
+    /// `EventRefused` with the code `busy` and after each second with no
+    /// answer, for `wait` at most. Returns the IDs acknowledged. A peer
+    /// whose space is changing owner refuses `busy` once it has waited as
+    /// long as it waits, so that the device sends the event again.
+    pub async fn store_again(
+        &mut self,
+        space: EventId,
+        events: Vec<Vec<u8>>,
+        wait: Duration,
+    ) -> Vec<EventId> {
+        /// What ends one wait.
+        enum Answer {
+            Acked(Vec<EventId>),
+            Busy,
+        }
+        let mut left: Vec<(EventId, Vec<u8>)> = events
+            .into_iter()
+            .filter_map(|signed| {
+                let id = frasil_events::decode(&signed).ok()?.id();
+                Some((id, signed))
+            })
+            .collect();
+        let mut acked = Vec::new();
+        let began = tokio::time::Instant::now();
+        let mut sends = 0_u32;
+        let mut busy = 0_u32;
+        while !left.is_empty() && began.elapsed() < wait {
+            let events = left.iter().map(|(_, signed)| signed.clone()).collect();
+            self.send_sync(space, UnitMessage::Events { events }).await;
+            sends += 1;
+            // Answers to this send, until one says to send again.
+            loop {
+                let ids: Vec<EventId> = left.iter().map(|(id, _)| *id).collect();
+                if ids.is_empty() {
+                    break;
+                }
+                let round = wait
+                    .saturating_sub(began.elapsed())
+                    .min(Duration::from_secs(1));
+                let answer = self
+                    .wait_for(round, |message| {
+                        if message.kind == MessageType::EventRefused {
+                            let refused = EventRefused::read(message).ok()?;
+                            return (refused.space == *space.as_bytes()
+                                && refused.code == "busy"
+                                && ids.iter().any(|id| refused.event == *id.as_bytes()))
+                            .then_some(Answer::Busy);
+                        }
+                        match Self::unit_message(message, space) {
+                            Some(UnitMessage::Ack { heads })
+                                if heads.iter().any(|id| ids.contains(id)) =>
+                            {
+                                Some(Answer::Acked(
+                                    heads.into_iter().filter(|id| ids.contains(id)).collect(),
+                                ))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .await;
+                match answer {
+                    Some(Answer::Acked(stored)) => {
+                        left.retain(|(id, _)| !stored.contains(id));
+                        acked.extend(stored);
+                    }
+                    Some(Answer::Busy) => {
+                        busy += 1;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+        if !left.is_empty() {
+            eprintln!(
+                "store_again: {} of {} events not acknowledged after {:?}, {sends} sends, {busy} refused busy",
+                left.len(),
+                left.len() + acked.len(),
+                began.elapsed(),
+            );
+        }
+        acked
+    }
+
     /// Stores one event and waits `wait` at most for the peer's answer:
     /// `Ok` for its `Ack`, `Err` with the code of its `EventRefused`
     /// (transport.md, section 3.10), `None` for neither, as for an event
