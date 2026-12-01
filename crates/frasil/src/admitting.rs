@@ -28,13 +28,17 @@ impl Engine {
     /// device fetches and uses before the space's events. The route takes
     /// the space up ([`Self::take_up`]): a welcome being checked for it no
     /// longer decides it, and it leaves the forgotten list (admission.md,
-    /// 3.10 Welcomes, "The forgotten list"). Returns the space.
+    /// 3.10 Welcomes, "The forgotten list"). `through_peers` says whether
+    /// the route fetches the space from peers, whose state the device then
+    /// presents before the genesis arrives; by a member connection it
+    /// presents nothing of it until it has read the genesis
+    /// (ext-unhosted-spaces.md, "Before the genesis"). Returns the space.
     ///
     /// # Errors
     ///
     /// `Malformed` for key names that do not read; the wrap's class; the
     /// store's.
-    pub async fn begin_welcomed(&self, welcome: &Welcome) -> Result<EventId> {
+    pub async fn begin_welcomed(&self, welcome: &Welcome, through_peers: bool) -> Result<EventId> {
         let (state, content) = self.open_wrap(welcome)?;
         let space = EventId(welcome.space);
         let taking = self.take_up(space).await?;
@@ -43,6 +47,7 @@ impl Engine {
             let mut held = self.lock().await;
             held.ignored_erasure_welcomes.remove(&space);
             if let Some(replica) = held.replicas.get_mut(&space) {
+                replica.note_welcome(through_peers);
                 replica.keep_bootstrap_state(state, content);
                 // Admitted "from now on": the snapshot comes first
                 // (admission.md, "The newcomer's snapshot").

@@ -137,6 +137,10 @@ pub(crate) struct State {
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
     pub(crate) pseudonyms: BTreeMap<EventId, Vec<(SlotId, Signer)>>,
+    /// Unhosted spaces this device removed itself from in this run, with
+    /// the removals it signed, whose member connections stay for a member
+    /// to hold them (ext-unhosted-spaces.md, "Leaving").
+    pub(crate) leaving: BTreeMap<EventId, BTreeSet<EventId>>,
     /// Spaces in which an always-on peer has acknowledged events: there a
     /// member's acknowledgement no longer makes an event durable.
     pub(crate) peered: BTreeSet<EventId>,
@@ -598,6 +602,7 @@ impl Engine {
                     replicas: BTreeMap::new(),
                     outboxes: BTreeMap::new(),
                     pseudonyms: BTreeMap::new(),
+                    leaving: BTreeMap::new(),
                     peered: BTreeSet::new(),
                     lists: BTreeMap::new(),
                     stale_claims: Vec::new(),
@@ -704,7 +709,10 @@ impl Engine {
     /// device ID, which credential 3 presents, its `Present` proof over
     /// `presented`, made with its Ed25519 seed, and the events
     /// its pseudonyms signed that no peer has acknowledged yet. `None`
-    /// while the device holds no pseudonym there.
+    /// while the device holds no pseudonym there, and for a space it shows
+    /// no peer, such as an unhosted one, whose pseudonym and ID no
+    /// administration connection presents (ext-unhosted-spaces.md, "The
+    /// client's rule").
     #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
     pub(crate) async fn administration(
         &self,
@@ -712,6 +720,9 @@ impl Engine {
         presented: impl FnOnce(&[u8; 32]) -> Vec<u8>,
     ) -> Option<([u8; 32], [u8; 64], Vec<Vec<u8>>)> {
         let state = self.lock().await;
+        if !Self::shown_in(&state, space) {
+            return None;
+        }
         let held = state.pseudonyms.get(space)?;
         let erasing = state
             .erasing
@@ -754,7 +765,11 @@ impl Engine {
     #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
     pub(crate) async fn skeleton_pending(&self, space: &EventId) -> bool {
         let state = self.lock().await;
-        !Self::own_skeleton_pending(&state, space).is_empty() || Self::cut_vote_owed(&state, space)
+        // Skeleton events of a space shown to no peer go to members only
+        // (ext-unhosted-spaces.md, "The client's rule").
+        Self::shown_in(&state, space)
+            && (!Self::own_skeleton_pending(&state, space).is_empty()
+                || Self::cut_vote_owed(&state, space))
     }
 
     /// Whether this device's pseudonym owes the skeleton cut of a checkpoint
@@ -2132,21 +2147,103 @@ impl Engine {
         Ok(())
     }
 
+    /// Notes that this device removed itself from an unhosted space by
+    /// `removals`, or waits for a member to hold that removal: its member
+    /// connections keep the space's attaches meanwhile
+    /// (ext-unhosted-spaces.md, "Leaving").
+    pub(crate) async fn note_leaving(&self, space: EventId, removals: &[EventId]) {
+        self.lock()
+            .await
+            .leaving
+            .entry(space)
+            .or_default()
+            .extend(removals.iter().copied());
+    }
+
+    /// Whether this device removed itself from the space in this run
+    /// ([`Engine::note_leaving`]).
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
+    pub(crate) async fn is_leaving(&self, space: &EventId) -> bool {
+        self.lock().await.leaving.contains_key(space)
+    }
+
+    /// Whether a device that the space still grants, other than this one,
+    /// has acknowledged this device's removal of itself: in an unhosted
+    /// space only such a member holds it (ext-unhosted-spaces.md,
+    /// "Leaving"). The removal is the one [`Engine::note_leaving`] noted,
+    /// or else this device's own events that its standing names as having
+    /// removed it. A device whose membership the removal ended too, such
+    /// as another device of a person the leave removed, does not count.
+    pub(crate) async fn removal_held(&self, space: &EventId) -> bool {
+        let me = self.device_id();
+        let state = self.lock().await;
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        let Some(log) = replica.log() else {
+            return false;
+        };
+        let mut removals: Vec<EventId> = state
+            .leaving
+            .get(space)
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_default();
+        if removals.is_empty()
+            && let Some(frasil_space::Standing::Out { removed_by }) =
+                replica.roster().standing(&MemberRef::device(me))
+        {
+            removals = removed_by
+                .iter()
+                .copied()
+                .filter(|id| log.event(*id).is_some_and(|event| *event.author() == me))
+                .collect();
+        }
+        if removals.is_empty() {
+            return false;
+        }
+        let Some(outbox) = state.outboxes.get(space) else {
+            return false;
+        };
+        outbox.member_acks().any(|(device, heads)| {
+            device != me.0
+                && replica.level_of(&DeviceId(device)).is_some()
+                && removals.iter().all(|removal| {
+                    heads
+                        .iter()
+                        .any(|head| head == removal || log.precedes(*removal, *head))
+                })
+        })
+    }
+
     /// The spaces the device presents to peers: those of
-    /// [`Engine::presentable_spaces`] but an unhosted one, which no peer is
-    /// shown (ext-unhosted-spaces.md, "The client's rule").
+    /// [`Engine::presentable_spaces`] that it may show to one
+    /// ([`Engine::shown_to_peers`]).
     pub async fn spaces_for_peers(&self) -> Vec<EventId> {
         let spaces = self.presentable_spaces().await;
         let state = self.lock().await;
         spaces
             .into_iter()
-            .filter(|space| {
-                state
-                    .replicas
-                    .get(space)
-                    .is_none_or(|replica| !replica.is_unhosted())
-            })
+            .filter(|space| Self::shown_in(&state, space))
             .collect()
+    }
+
+    /// Whether this device may show a space to an always-on peer: present
+    /// a credential of it, store, attach or register anything of it there,
+    /// or deposit anything of it in a peer's mailbox. Never an unhosted
+    /// one, one whose genesis it holds but cannot read, or one it follows
+    /// by a member connection until it has read the genesis
+    /// (ext-unhosted-spaces.md, "The client's rule"), in every build. A
+    /// space it no longer holds is shown only for its erasure residue.
+    pub async fn shown_to_peers(&self, space: &EventId) -> bool {
+        let state = self.lock().await;
+        Self::shown_in(&state, space)
+    }
+
+    fn shown_in(state: &State, space: &EventId) -> bool {
+        match state.replicas.get(space) {
+            Some(replica) => replica.shown_to_peers(),
+            None => state.erasing.contains_key(space),
+        }
     }
 
     /// Whether this device knows the space to be unhosted: it holds the
@@ -2227,6 +2324,17 @@ impl Engine {
             replica.make_partial();
         }
         state.outboxes.entry(space).or_default();
+    }
+
+    /// [`Engine::follow`], for a route that fetches the space from peers
+    /// before it holds the genesis, such as recovery: the device presents
+    /// it to them meanwhile (ext-unhosted-spaces.md, "Before the
+    /// genesis").
+    pub(crate) async fn follow_from_peers(&self, space: EventId) {
+        self.follow(space).await;
+        if let Some(replica) = self.lock().await.replicas.get_mut(&space) {
+            replica.fetch_from_peers();
+        }
     }
 
     // -- Partial replicas (units.md, "Partial replicas")
@@ -2521,6 +2629,16 @@ impl Engine {
         policy: Policy,
         descriptor: frasil_space::Descriptor,
     ) -> Result<EventId> {
+        // A restricted space or carve-out under an unhosted space is not
+        // made, by any route of this crate, `frasil::advanced` included
+        // (ext-unhosted-spaces.md, "Creating").
+        if let Some(parent) = descriptor.parent
+            && self.is_unhosted(&EventId(parent)).await
+        {
+            return Err(Error::Unhosted(
+                "a restricted space or carve-out of an unhosted space is not made",
+            ));
+        }
         // Keep creation temporaries out of the caller's future.
         Box::pin(self.create_space_as_inner(policy, descriptor)).await
     }

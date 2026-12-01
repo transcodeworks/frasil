@@ -1,4 +1,4 @@
-//! Smoke test: all 26 vector files load, and each holds exactly the families
+//! Smoke test: all 27 vector files load, and each holds exactly the families
 //! its document's "Test vectors" section lists.
 
 use frasil_testkit::vectors::{self, FILES, VectorFile};

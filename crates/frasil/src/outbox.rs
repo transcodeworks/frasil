@@ -237,6 +237,15 @@ impl Outbox {
             .map(Vec::as_slice)
     }
 
+    /// Each member's device that acknowledged something, with the heads it
+    /// last acknowledged.
+    pub fn member_acks(&self) -> impl Iterator<Item = ([u8; 32], &[EventId])> {
+        self.acks.iter().filter_map(|(by, heads)| match by {
+            Acknowledger::Member(device) => Some((*device, heads.as_slice())),
+            Acknowledger::Peer(_) => None,
+        })
+    }
+
     /// Every event an acknowledger acknowledged that the log holds: its
     /// heads and their past.
     pub fn acknowledged_past(&self, log: &Log, by: &Acknowledger) -> BTreeSet<EventId> {

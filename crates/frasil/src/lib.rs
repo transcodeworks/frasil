@@ -329,6 +329,8 @@ mod parallel;
 mod peer;
 mod persons;
 mod platform;
+#[cfg(test)]
+mod presentation_tests;
 mod public_keys;
 mod reading;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]

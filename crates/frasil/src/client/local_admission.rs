@@ -616,7 +616,7 @@ where
 /// stream, and this device's own resolution, which must find the delivery
 /// valid and the person's grant reaching this device.
 async fn welcomed(engine: &Engine, connection: &Connection, welcome: &Welcome) -> Result<EventId> {
-    let space = engine.begin_welcomed(welcome).await?;
+    let space = engine.begin_welcomed(welcome, false).await?;
     let received = receive_snapshot(connection, space).await?;
     if let Some(snapshot) = &received.snapshot {
         engine

@@ -37,9 +37,11 @@ note.edit(|doc| doc.get_text("body").insert(0, "draft")).await?;
 The mark is in the space's first event. It never changes, every member's
 device reads it from the space itself, and each one keeps the space off
 every peer: at connect, at each upkeep pass, after a restart, on a
-connection opened only to use a peer's mailbox, and before and after it
-joins. The application repeats nothing. A space cannot be turned into a
-hosted one, or the reverse; to move its content, copy it into a new space.
+connection opened only to use a peer's mailbox, on the connections that
+store administrator changes, and before and after it joins. A device that
+joins over a member connection shows the space to no peer until it has
+read the mark. The application repeats nothing. A space cannot be turned into a hosted one, or
+the reverse; to move its content, copy it into a new space.
 
 ## How members reach each other
 
@@ -89,7 +91,7 @@ sends or keeps anything, and without waiting on a peer:
 | a put with `PutVersion::published`, `Blobs::put_from_published` | it waits for a peer to hold the bytes |
 | `Blobs::reference_from` from or into an unhosted space | a reference rests on a hold at peers |
 | `Space::create_restricted`, `Document::carve_out` | restricted spaces and carve-outs of an unhosted space are not made |
-| `Space::leave` by an administrator with no other member connected | only a member can hold its removal |
+| `Space::leave` by an administrator with no other member connected (another device of its own person does not count when the leave removes the person) | only a member can hold its removal |
 | `Space::leave` by a member that does not administer, with no administrator connected | its request reaches only an administrator connected now |
 | `Space::admit_member`, `admit_member_administrator`, `grant_person` in a build without member connections, such as a browser's | no welcome can reach the newcomer |
 
@@ -118,19 +120,37 @@ it pauses sync with peers, which an unhosted space never has.
   device relies on; drop a blob only once the application knows where its
   bytes are.
 - **Leaving.** An administrator's `Space::leave` needs another member's
-  device connected: it signs its removal, waits up to 30 seconds for a
-  member to hold it, and then forgets the space. With none connected it
-  returns `Error::Unhosted` and signs nothing; if no member acknowledges in
-  time it returns an error and keeps the space, and a later call finishes.
+  device connected, one that stays a member after the leave: another
+  device of the same person does not count when the leave removes the
+  person. With none it returns `Error::Unhosted` and signs nothing.
+  Otherwise it signs its removal, and from that moment the device is no
+  member: the space is read-only on it. It waits up to 30 seconds for that
+  member to hold the removal, and then forgets the space; if none does in
+  time, it returns an error and keeps the space, still read-only, and
+  calling `Space::leave` again finishes once a member holds the removal.
   A member that does not administer (with the `ext-guests` and `ephemeral`
-  features) sends its leave request to the administrators connected at that
-  moment; with none connected the call returns `Error::Unhosted`, nothing
-  is recorded, and the member can still write, or forget the space with
-  `Space::forget`.
-- **Erasure.** `Space::erase` signs the erasure and drops the space at
-  once, keeping nothing of it: no peer ever held it, so none is asked. The
-  erasure reaches the members it can as any change does; a member it never
-  reaches keeps the space.
+  features) sends its leave request to the administrators connected at
+  that moment; with none connected the call returns `Error::Unhosted`,
+  nothing is recorded, and the member can still write, or forget the space
+  with `Space::forget`. The request travels on the ephemeral channel, as a
+  datagram that may be lost, and no one carries it later: it reaches an
+  administrator only if it arrives then. The call's success says it was
+  sent, not that it arrived. From then on the device writes nothing in the
+  space; if no administrator removes it, forget the space.
+- **Erasure.** `Space::erase` signs the erasure, hands it to the members
+  connected at that moment, waiting up to 5 seconds for one to acknowledge
+  it, and then drops the space, keeping nothing of it: no peer ever held
+  it, so none is asked. A member the erasure reaches drops the space's
+  content as it does for any erasure, once the erasure is stable in its
+  view or after the gap key timeout, and passes the erasure on; a member
+  it never reaches keeps the space.
+
+## Space files
+
+With the `space-files` feature, an unhosted space exports as any space
+does, and the file carries it sealed by whatever route the application
+chooses. A device that imports the file reads the mark from it and shows
+the space to no peer.
 
 ## In the browser
 
@@ -141,23 +161,27 @@ it from the browser, `admitMember` and `grantPerson` reject with `unhosted`,
 and so does every call that needs a peer. Use it for data that must stay in
 that browser.
 
-## Devices without this feature
+## Builds without this feature
 
-A build without `ext-unhosted-spaces`, the released 0.1.0 among them, reads
-the mark as a later version's: it holds the space, signs nothing in it,
-reports `Event::NeedsLaterVersion`, and is never admitted. It does not
-apply the rule above, though. Such a build that is handed a welcome over a
-member connection keeps the space's state while it checks it, and may
-present the space's ID to its own peers, spend a ticket it holds for
-creating spaces on it, and store its first event at a peer that hosts new
-spaces. The rest of the space stays sealed and stays off the peer. Admit
-to an unhosted space only devices that run a build with the feature.
+Every build of this crate recognises the mark and keeps such a space off
+every peer, with or without `ext-unhosted-spaces`: the feature adds only
+creating unhosted spaces and taking part in them. A build without it reads
+the space as a later version's: it holds the space, signs nothing in it,
+reports `Event::NeedsLaterVersion`, and is never admitted.
+
+A client that predates the mark entirely can follow an unhosted space from
+a welcome handed over a member connection, or from a space file of it. It
+then shows the space's ID to its own peers, may spend a ticket it holds for creating spaces on it,
+and may store the events it holds at a peer, sealed. Admit to an unhosted
+space only devices that run a build that recognises the mark.
 
 ## Limits
 
 - An unhosted space is never a member of another space: a grant of it
   never counts. It may grant other spaces itself.
-- Restricted spaces and carve-outs of an unhosted space are not made.
+- Restricted spaces and carve-outs of an unhosted space are not made by
+  this crate, `frasil::advanced` included. A client that does not follow
+  the specification could make one; it would be an ordinary hosted space.
 - A member's device is not bound by the mark the way a server is bound by
   code it does not run: a hostile member can upload what it holds to a
   peer, which stores it sealed. The mark keeps conforming devices honest; it

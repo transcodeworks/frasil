@@ -480,7 +480,7 @@ async fn welcomed(device: &Device, welcome: &Welcome, host: &ResponseBody) -> Re
     let engine = device.engine();
     crate::admitting::keep_as_offered(engine, frasil_events::EventId(welcome.space), &host.offer)
         .await?;
-    let space = engine.begin_welcomed(welcome).await?;
+    let space = engine.begin_welcomed(welcome, true).await?;
     device.present(space);
     let mut waited = Duration::ZERO;
     let tick = Duration::from_millis(250);

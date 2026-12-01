@@ -523,6 +523,8 @@ impl Engine {
             .entry(space)
             .or_insert_with(|| Replica::new(space));
         replica.keep_bootstrap_state(named, Zeroizing::new(content));
+        // Fetched from the peers that keep the drop.
+        replica.fetch_from_peers();
         // An invite "from now on": the snapshot for K comes first
         // ("Claiming", step 4).
         if let Some(snapshot) = plain.snapshot {

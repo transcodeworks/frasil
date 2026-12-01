@@ -67,8 +67,9 @@ pub enum DescriptorKind {
     Unhosted,
     /// A later document's descriptor: key 2 from
     /// [`RESERVED_DESCRIPTOR_KIND`], or any key from
-    /// [`RESERVED_DESCRIPTOR_KEY`] (roster.md, "The space descriptor"),
-    /// with key 2, or 0 when it is absent. This implementation defines
+    /// [`RESERVED_DESCRIPTOR_KEY`] (roster.md, "The space descriptor"), or
+    /// key 5 beside key 2, or key 5 in a build without the
+    /// `ext-unhosted-spaces` feature: with key 2, or 0 when it is absent. This implementation defines
     /// none: it reads nothing more of the descriptor, holds every event of
     /// the space after the genesis as `ExtensionRequired`, signs nothing in
     /// the space, and an edge of the grant graph to the space never counts
@@ -78,10 +79,11 @@ pub enum DescriptorKind {
 
 /// The first descriptor kind reserved for later documents.
 pub const RESERVED_DESCRIPTOR_KIND: u64 = 3;
-/// The first descriptor key reserved for later documents. Key 5 is
-/// ext-unhosted-spaces.md's: a later document's to a build without the
-/// `ext-unhosted-spaces` feature, and keys from 6 are to every build.
-pub const RESERVED_DESCRIPTOR_KEY: u64 = 5;
+/// The first descriptor key reserved for later documents: keys from 6.
+/// Key 5 is ext-unhosted-spaces.md's ([`UNHOSTED_DESCRIPTOR_KEY`]), which a
+/// build without the `ext-unhosted-spaces` feature reads as a later
+/// document's too, and still recognises as the mark.
+pub const RESERVED_DESCRIPTOR_KEY: u64 = 6;
 /// Descriptor key 5, `unhosted` (ext-unhosted-spaces.md, "The descriptor
 /// key").
 pub const UNHOSTED_DESCRIPTOR_KEY: u64 = 5;
@@ -127,6 +129,34 @@ impl DescriptorKind {
     pub const fn never_granted(self) -> bool {
         matches!(self, Self::Reserved(_) | Self::Unhosted)
     }
+}
+
+std::thread_local! {
+    /// Set while [`as_lacking_unhosted`] runs on this thread.
+    static LACKING_UNHOSTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Whether descriptors read here implement ext-unhosted-spaces.md: with
+/// the `ext-unhosted-spaces` feature, outside [`as_lacking_unhosted`].
+fn implements_unhosted() -> bool {
+    cfg!(feature = "ext-unhosted-spaces") && !LACKING_UNHOSTED.with(core::cell::Cell::get)
+}
+
+/// Runs `f` with descriptors read, on this thread, as an implementation
+/// that lacks ext-unhosted-spaces.md reads them, whatever this build's
+/// features: key 5 is a later document's. It lets the `lacking` vectors
+/// of ext-unhosted-spaces.json be proven in every build; an implementation
+/// has no other use for it.
+#[doc(hidden)]
+pub fn as_lacking_unhosted<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LACKING_UNHOSTED.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(LACKING_UNHOSTED.with(|cell| cell.replace(true)));
+    f()
 }
 
 /// The space descriptor, key 4 of the genesis's roster part. It never
@@ -179,8 +209,8 @@ impl Descriptor {
         // are later documents' (ext-unhosted-spaces.md, "The descriptor
         // key", step 3').
         let unhosted = map.contains_key(&UNHOSTED_DESCRIPTOR_KEY);
-        let later_key = map.keys().any(|&key| key > UNHOSTED_DESCRIPTOR_KEY)
-            || (unhosted && (!cfg!(feature = "ext-unhosted-spaces") || map.contains_key(&2)));
+        let later_key = map.keys().any(|&key| key >= RESERVED_DESCRIPTOR_KEY)
+            || (unhosted && (!implements_unhosted() || map.contains_key(&2)));
         if code >= RESERVED_DESCRIPTOR_KIND || later_key {
             return Ok(Self {
                 kind: DescriptorKind::Reserved(code),
@@ -220,6 +250,15 @@ impl Descriptor {
             parent,
             application,
         })
+    }
+
+    /// Whether a descriptor carries key 5, the mark of an unhosted space
+    /// (ext-unhosted-spaces.md, "The descriptor key"), whatever its value
+    /// and whatever else it carries: every build reads it, so that a build
+    /// that holds such a space as a later document's still presents
+    /// nothing of it to a peer ("The client's rule").
+    pub fn marks_unhosted(data: &[u8]) -> bool {
+        read_versioned(data).is_ok_and(|map| map.contains_key(&UNHOSTED_DESCRIPTOR_KEY))
     }
 
     /// The descriptor's one encoding. A later document's descriptor read

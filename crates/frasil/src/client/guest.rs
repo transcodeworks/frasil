@@ -210,6 +210,13 @@ impl Space {
             }
         }
         let leaving = self.device.engine().leave(self.id().event()).await?;
+        // Sent on the ephemeral channel is all this device can know: a
+        // frame may be lost, and no one carries it later.
+        if unhosted && !leaving.sent {
+            return Err(Error::Connection(
+                "the leave request could not be sent to a connected administering device; this device writes nothing more there, and may forget the space".into(),
+            ));
+        }
         // The request, sealed to each administering device, in its device
         // mailbox at every peer the device is connected to.
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]

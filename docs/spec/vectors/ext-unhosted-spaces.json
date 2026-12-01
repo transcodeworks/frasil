@@ -68,7 +68,8 @@
       "name": "an unhosted space",
       "descriptor": "a201010501",
       "kind": 0,
-      "outcome": "ExtensionRequired"
+      "outcome": "ExtensionRequired",
+      "mark": true
     },
     "genesis": {
       "name": "descriptor key 5",

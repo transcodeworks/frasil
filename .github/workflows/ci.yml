@@ -224,6 +224,12 @@ jobs:
           cargo nextest run --workspace --exclude frasil-relay --exclude frasil-conformance --locked
           cargo nextest run --locked -p frasil-relay -p frasil-conformance
           cargo test --workspace --locked --doc
+      # The binding crates turn extensions of frasil on for the whole
+      # workspace build, so frasil's own tests run once more alone, with
+      # none of its extensions.
+      - name: Test frasil alone, default features
+        if: matrix.features == 'default features'
+        run: cargo nextest run --locked -p frasil
       - name: Test, every feature
         if: matrix.features == 'every feature'
         run: |

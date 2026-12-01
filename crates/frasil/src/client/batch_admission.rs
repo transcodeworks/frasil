@@ -353,7 +353,7 @@ impl Device {
                     continue;
                 }
                 let started = pending.get(&space).map_or(waited, |(_, started)| *started);
-                match self.engine().begin_welcomed(&welcome).await {
+                match self.engine().begin_welcomed(&welcome, true).await {
                     Ok(id) => {
                         fetching.push(id);
                         pending.insert(space, (welcome, started));
@@ -617,7 +617,7 @@ mod tests {
             peers: Vec::new(),
             snapshot: None,
         };
-        bob.engine().begin_welcomed(&welcome).await.unwrap();
+        bob.engine().begin_welcomed(&welcome, true).await.unwrap();
         bob.engine()
             .ingest(id, alice.engine().events(&id).await)
             .await

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-/// The 26 vector files, one per document of the specification, in the order
+/// The 27 vector files, one per document of the specification, in the order
 /// of `docs/spec/vectors/README.md`.
 pub const FILES: [&str; 27] = [
     "overview.json",

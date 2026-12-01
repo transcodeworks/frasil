@@ -473,6 +473,10 @@ impl Engine {
             replica.make_partial();
         }
         replica.keep_bootstrap_state(set, content);
+        // A welcome from the mailbox is fetched from peers; one handed over
+        // a member connection shows nothing to a peer before its genesis
+        // is read (ext-unhosted-spaces.md, "Before the genesis").
+        replica.note_welcome(route == Route::Mailbox);
         // Admitted "from now on": the snapshot comes first (admission.md,
         // "The newcomer's snapshot").
         if let Some(snapshot) = welcome.snapshot {

@@ -288,6 +288,12 @@ impl Device {
                     return;
                 };
                 let device = Device { inner };
+                // A space shown to no peer is looked for at none
+                // (ext-unhosted-spaces.md, "The client's rule").
+                if !device.engine().shown_to_peers(&space).await {
+                    lock(&device.inner.moves.following).remove(&space);
+                    return;
+                }
                 let report = match device.find_moved(space).await {
                     Looked::Found => false,
                     Looked::Report => true,

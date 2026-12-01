@@ -969,6 +969,11 @@ const ADMINISTRATION_DEADLINE: Duration = Duration::from_secs(20);
 /// [`Error::Connection`] when the connection or the present fails.
 #[cfg(feature = "server")]
 pub async fn administer_server(device: &Engine, origin: &str, space: EventId) -> Result<bool> {
+    // An administration connection of a space shown to no peer is never
+    // opened (ext-unhosted-spaces.md, "The client's rule").
+    if !device.shown_to_peers(&space).await {
+        return Ok(false);
+    }
     let (sink, http, incoming_tx, incoming_rx, _) = server::open(origin).await?;
     let channel = frasil_transport::peer::server_channel(origin);
     let by = origin_acknowledger(origin);
@@ -1002,6 +1007,9 @@ pub async fn administer_iroh(
     config: impl FnOnce(frasil_iroh::Config) -> frasil_iroh::Config,
     space: EventId,
 ) -> Result<bool> {
+    if !device.shown_to_peers(&space).await {
+        return Ok(false);
+    }
     let (iroh_wire, channel, incoming_tx, incoming_rx, _) =
         iroh::open(peer, addresses, relays, config).await?;
     let mut wire = Wire::Iroh(iroh_wire);
@@ -1062,6 +1070,12 @@ async fn pending_ids(device: &Engine, space: &EventId) -> Vec<EventId> {
         })
         .unwrap_or_default()
 }
+
+/// What a mailbox ask of a space this device shows no peer is answered,
+/// before anything reaches the peer (ext-unhosted-spaces.md, "The client's
+/// rule").
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+const UNHOSTED_CODE: &str = "unhosted";
 
 /// The start of the error of an administration connection whose present
 /// the peer refused; the peer's reason code follows it.
@@ -1367,6 +1381,11 @@ impl Bare {
     /// As [`ask`](Self::ask).
     #[cfg(feature = "ext-deposit-tokens")]
     pub(crate) async fn present_upload(&mut self, device: &Engine, space: EventId) -> Result<bool> {
+        // A space this device shows no peer draws nothing from one
+        // (ext-unhosted-spaces.md, "The client's rule").
+        if !device.shown_to_peers(&space).await {
+            return Ok(false);
+        }
         let me = device.device_id();
         let upload = device
             .read(&space, |replica| {
@@ -2453,6 +2472,28 @@ impl Driver {
         self.requested.clear();
     }
 
+    /// Whether this connection may show `space` to the peer
+    /// ([`Engine::shown_to_peers`]). When it may not, the space's attach
+    /// goes, if it has one, and nothing of it is sent here again until it
+    /// may (ext-unhosted-spaces.md, "The client's rule").
+    async fn shows(&mut self, space: EventId) -> bool {
+        if self.device.shown_to_peers(&space).await {
+            return true;
+        }
+        self.seeking.remove(&space);
+        if self.spaces.remove(&space).is_some() {
+            self.status().granted.remove(&space);
+        }
+        let (gone, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mailboxes.waiting)
+            .into_iter()
+            .partition(|(s, ..)| *s == space);
+        self.mailboxes.waiting = waiting;
+        for (_, _, reply) in gone {
+            let _ = reply.send(Err(UNHOSTED_CODE.to_owned()));
+        }
+        false
+    }
+
     /// The peer handed the space over (peers.md, "Hosting a space"): it is
     /// reported `moved`, as other refusals are, and never presented on this
     /// connection again. What waited for it there is answered `moved`.
@@ -2545,11 +2586,12 @@ impl Driver {
         if self.spaces.contains_key(&space) || self.moved.contains(&space) {
             return Ok(());
         }
-        // An unhosted space is never shown to a peer: no credential of it
-        // is presented, so nothing of it is stored, attached to a library
-        // or registered here (ext-unhosted-spaces.md, "The client's rule").
-        if self.device.is_unhosted(&space).await {
-            self.seeking.remove(&space);
+        // An unhosted space is never shown to a peer, nor one whose mark
+        // the device has yet to read on a route that does not fetch it
+        // from peers: no credential of it is presented, so nothing of it
+        // is stored, attached to a library or registered here
+        // (ext-unhosted-spaces.md, "The client's rule").
+        if !self.shows(space).await {
             return Ok(());
         }
         let mut session = SyncSession::new(space);
@@ -2607,9 +2649,12 @@ impl Driver {
     }
 
     /// Sends this device's ephemeral frame of a space whose `live` right the
-    /// connection holds (ext-ephemeral.md, "Sending").
-    #[cfg_attr(not(feature = "ephemeral"), allow(clippy::unused_async))]
+    /// connection holds (ext-ephemeral.md, "Sending"), and that it may show
+    /// the peer (ext-unhosted-spaces.md, "The client's rule").
     async fn send_ephemeral(&mut self, space: EventId, outer: Vec<u8>) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let live = self
             .spaces
             .get(&space)
@@ -2630,6 +2675,13 @@ impl Driver {
     /// right it needs.
     async fn mailbox(&mut self, ask: MailboxAsk, reply: MailboxReply) -> Result<()> {
         if let Some(space) = ask.needs_store() {
+            // Nothing of a space this device may not show a peer is
+            // deposited there (ext-unhosted-spaces.md, "The client's
+            // rule"): the ask is answered at once.
+            if !self.shows(space).await {
+                let _ = reply.send(Err(UNHOSTED_CODE.to_owned()));
+                return Ok(());
+            }
             if self.moved.contains(&space) {
                 let _ = reply.send(Err(moved_code().to_owned()));
                 return Ok(());
@@ -2751,6 +2803,9 @@ impl Driver {
         let Some(seed) = self.device.fetch_seed(&space).await else {
             return Ok(());
         };
+        if !self.shows(space).await {
+            return Ok(());
+        }
         if let Some(attached) = self.spaces.get_mut(&space) {
             attached.fetch_key = true;
             attached
@@ -2967,6 +3022,9 @@ impl Driver {
         state: RotationSet,
         seed: &[u8; 32],
     ) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let number = self.request(Request::Present {
             space,
             credential,
@@ -3535,6 +3593,9 @@ impl Driver {
     /// The peer does not host the space: store its genesis, which creates
     /// it (peers.md, "Hosting a space"), then present again.
     async fn create(&mut self, space: EventId) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
@@ -3553,6 +3614,9 @@ impl Driver {
 
     /// Stores the space's genesis at the peer, which creates it there.
     async fn send_genesis(&mut self, space: EventId) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let genesis = self
             .device
             .read(&space, |replica| {
@@ -3577,13 +3641,17 @@ impl Driver {
     /// A merged state the peer holds no entry for: a writer that holds
     /// every input's upload seed tells it the merged credentials; otherwise
     /// the device presents its inputs' credentials (peers.md, "Merge
-    /// statements").
+    /// statements"). Nothing goes for a space it may not show the peer
+    /// (ext-unhosted-spaces.md, "The client's rule").
     async fn merged_refused(
         &mut self,
         space: EventId,
         credential: Credential,
         state: RotationSet,
     ) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
@@ -3611,8 +3679,11 @@ impl Driver {
     }
 
     /// Presents the credentials of each input of a merged state the device
-    /// holds.
+    /// holds, of a space it may show the peer.
     async fn present_inputs(&mut self, space: EventId, state: RotationSet) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
@@ -3844,6 +3915,10 @@ impl Driver {
     }
 
     async fn on_placed(&mut self, space: EventId, placed: &[EventId]) -> Result<()> {
+        // The genesis placed may show the space unhosted: its attach goes.
+        if self.spaces.contains_key(&space) && !self.shows(space).await {
+            return Ok(());
+        }
         self.follow_streams(space).await?;
         let own = self.device.own_skeleton(&space).await;
         let Some(attached) = self.spaces.get_mut(&space) else {
@@ -3974,8 +4049,9 @@ impl Driver {
     }
 
     async fn send_raw(&mut self, space: EventId, messages: Vec<SyncMessage>) -> Result<()> {
-        // A paused space sends nothing: no store, no fetch.
-        if self.paused(&space) {
+        // A paused space sends nothing: no store, no fetch. Nor one this
+        // device may not show to a peer.
+        if self.paused(&space) || !self.shows(space).await {
             return Ok(());
         }
         for message in messages {
@@ -5355,6 +5431,9 @@ impl Driver {
     /// it: a space the peer does not host yet is created (or imported)
     /// with it; one it hosts is moved.
     async fn library(&mut self, space: EventId) -> Result<()> {
+        if !self.shows(space).await {
+            return Ok(());
+        }
         let Some(attached) = self.spaces.get_mut(&space) else {
             return self.attach(space).await;
         };
@@ -6152,6 +6231,12 @@ pub mod socket {
         let channel = frasil_transport::peer::server_channel(&origin);
         let by = origin_acknowledger(&origin);
         let mut wire = Wire::Socket(socket, origin);
+        // Nothing of a space shown to no peer goes on it
+        // (ext-unhosted-spaces.md, "The client's rule").
+        if !device.shown_to_peers(&space).await {
+            wire.close();
+            return Ok(false);
+        }
         let done = administer(device, &mut wire, &runtime, &channel, by, tx, rx, space).await;
         wire.close();
         done

@@ -5,9 +5,11 @@
 //!   as [`DescriptorKind::Unhosted`] and encodes to the same bytes; key 5 of
 //!   another value is `Malformed`; key 5 beside key 2, or beside a key from
 //!   6, is a later document's, and holds the space;
-//! - `lacking`: without the extension, the same descriptor is a later
-//!   document's, the genesis is valid and every later event is held
-//!   `ExtensionRequired`;
+//! - `lacking`: read as an implementation that lacks the extension reads
+//!   it ([`frasil_space::as_lacking_unhosted`], in every build), the same
+//!   descriptor is a later document's, the genesis is valid and every later
+//!   event is held `ExtensionRequired`, and the genesis still carries the
+//!   mark, which every client recognises;
 //! - `grant`: an edge of the grant graph to an unhosted space never counts
 //!   (`GrantOfReserved`), with or without the extension.
 
@@ -69,9 +71,12 @@ fn an_unhosted_descriptor_reads_and_encodes_and_others_are_refused_or_held() {
     }
 }
 
-#[cfg(not(feature = "ext-unhosted-spaces"))]
 #[test]
 fn without_the_extension_an_unhosted_space_is_held() {
+    frasil_space::as_lacking_unhosted(held_as_lacking);
+}
+
+fn held_as_lacking() {
     use common::space::{Fixture, StandIn};
     use frasil_space::{KeyEventChecks, Limits, Options, OtherLogs, Space, Twins};
     let f = family("lacking");
@@ -82,6 +87,10 @@ fn without_the_extension_an_unhosted_space_is_held() {
         DescriptorKind::Reserved(case["kind"].as_u64().unwrap())
     );
     assert_eq!(text(case, "outcome"), "ExtensionRequired");
+    assert_eq!(
+        case["mark"].as_bool(),
+        Some(Descriptor::marks_unhosted(&bytes(case, "descriptor")))
+    );
 
     let case = &f["genesis"];
     let others = OtherLogs::none();
@@ -97,6 +106,10 @@ fn without_the_extension_an_unhosted_space_is_held() {
     };
     let space = Space::resolve(&fixture.log, None, options).unwrap();
     assert!(space.screened().genesis().descriptor.kind.is_reserved());
+    assert!(
+        space.screened().genesis().unhosted,
+        "the mark is recognised"
+    );
     for (event, want) in case["verdicts"].as_object().unwrap() {
         let got = fixture.show(space.status(fixture.id(event)).unwrap());
         assert_eq!(got, want.as_str().unwrap(), "{event}");

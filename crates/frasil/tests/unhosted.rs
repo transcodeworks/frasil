@@ -361,3 +361,109 @@ async fn a_leave_request_needs_a_connected_administrator() {
     bobs.forget().await.unwrap();
     bob.close().await.unwrap();
 }
+
+/// A member that does not administer leaves while an administrator is
+/// connected: its request reaches the administrator, which removes it.
+#[cfg(all(feature = "ext-guests", feature = "ephemeral"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_request_reaches_a_connected_administrator() {
+    let alice = device(14).await;
+    let bob = device(15).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    within(bobs.leave()).await.unwrap();
+    until(|| async {
+        space
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|member| member.id != bob.id())
+    })
+    .await;
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// An erasure of an unhosted space reaches the member connected when it is
+/// signed, before the erasing device drops the space; the member then
+/// takes it as any replica does (peers.md, "At replicas").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_erasure_reaches_a_connected_member() {
+    let alice = device(16).await;
+    let bob = device(17).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "gone"))
+        .await
+        .unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    until(|| async { text(&bobs, note.id()).await.as_deref() == Some("gone") }).await;
+    let started = Instant::now();
+    within(space.erase()).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(alice.space(space.id()).await.is_err());
+    let event = frasil_events::EventId(*space.id().as_bytes());
+    let erased = |replica: &frasil::advanced::Replica| {
+        replica.log().is_some_and(|log| {
+            log.events().any(|e| {
+                e.kind() == frasil_events::kind::STORAGE
+                    && frasil_peers::body::StorageBody::read(e.unverified_body())
+                        .is_ok_and(|body| matches!(body, frasil_peers::body::StorageBody::Erase))
+            })
+        })
+    };
+    assert!(
+        bob.engine().read(&event, erased).await.unwrap(),
+        "the member holds the erasure"
+    );
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// An administrator whose leave removes its person, with only another
+/// device of that person connected, is refused: that device's membership
+/// ends too, so it holds nothing (ext-unhosted-spaces.md, "Leaving").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_of_the_leaving_person_holds_no_removal() {
+    let laptop = device(18).await;
+    let person = laptop.make_person(&[18; 32]).await.unwrap();
+    let alice = device(19).await;
+    let space = laptop.create_unhosted_space().await.unwrap();
+    let alices = joined(&space, &alice, Level::Write).await;
+    space.raise(alice.id(), 1).await.unwrap();
+    until(|| async { alices.level().await == Some(Level::Administer) }).await;
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    alice.close().await.unwrap();
+
+    // The person's second device, admitted over a direct connection.
+    let invitation = within(laptop.invite_device("Laptop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let phone = device(20).await;
+    within(phone.join_person(
+        invitation.text(),
+        person,
+        "Phone",
+        &[20; 32],
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    until(|| async { space.connected_members().contains(&phone.id()) }).await;
+
+    let pending = space.pending_authored_changes().await;
+    let started = Instant::now();
+    let refused = space.leave().await;
+    assert!(matches!(refused, Err(Error::Unhosted(_))), "{refused:?}");
+    assert!(started.elapsed() < AT_ONCE);
+    assert_eq!(space.level().await, Some(Level::Administer));
+    assert_eq!(
+        space.pending_authored_changes().await,
+        pending,
+        "nothing signed"
+    );
+    laptop.close().await.unwrap();
+    phone.close().await.unwrap();
+}

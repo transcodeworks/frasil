@@ -570,7 +570,7 @@ impl Engine {
         }
         let space = member.personal_space;
         let taking = self.take_up(space).await?;
-        self.follow(space).await;
+        self.follow_from_peers(space).await;
         self.lock().await.recovering = Some(Recovering {
             member,
             seeds: BTreeMap::new(),
@@ -685,7 +685,7 @@ impl Engine {
         let mut takings = Vec::new();
         for (space, seed) in others {
             let taking = self.take_up(space).await?;
-            self.follow(space).await;
+            self.follow_from_peers(space).await;
             if let Some(recovering) = self.lock().await.recovering.as_mut() {
                 recovering.seeds.insert(space, seed);
             }

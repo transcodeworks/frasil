@@ -65,7 +65,8 @@ def lacking_vectors() -> dict:
     read = S.read_descriptor(data)
     assert read["reserved"]
     return {"descriptor": {"name": "an unhosted space", "descriptor": S.h(data),
-                           "kind": read["kind"], "outcome": "ExtensionRequired"},
+                           "kind": read["kind"], "outcome": "ExtensionRequired",
+                           "mark": S.marks_unhosted(data)},
             "genesis": S.held_genesis("descriptor key 5", data)}
 
 
@@ -95,3 +96,4 @@ def self_test() -> None:
     marked = S.encode_descriptor(S.KIND_SPACE, unhosted=True)
     assert marked == bytes.fromhex("a201010501")
     assert S.read_descriptor(marked, unhosted_spaces=True)["unhosted"]
+    assert S.marks_unhosted(marked) and not S.marks_unhosted(plain)

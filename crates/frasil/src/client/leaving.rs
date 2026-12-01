@@ -55,10 +55,17 @@ impl Space {
     /// member forgets it as soon as what it wrote is durable.
     ///
     /// In an unhosted space only another member's device can hold the
-    /// removals: an administering device leaves only while one is connected,
-    /// and forgets the space once a member acknowledged them; a member that
-    /// does not administer sends its leave request only to administering
-    /// devices connected now (ext-unhosted-spaces.md, "Leaving").
+    /// removals: an administering device leaves only while a device the
+    /// space still grants after them is connected (another device of its
+    /// own person does not count when the leave removes the person), and
+    /// forgets the space once such a device acknowledged them. From the
+    /// moment the removals are signed this device is no member: the space
+    /// is read-only here. If none acknowledges them within 30 seconds, the
+    /// call fails and the space stays, read-only; calling `leave` again
+    /// finishes once a member holds them. A member that does not
+    /// administer sends its leave request only to administering devices
+    /// connected now, which take it only if it reaches them then
+    /// (ext-unhosted-spaces.md, "Leaving").
     ///
     /// Only an administering device signs roster events. With the
     /// `ext-guests` feature, a member that does not administer sends a
@@ -75,9 +82,11 @@ impl Space {
     /// device first; [`Error::Connection`] when no connected peer holds the
     /// removals within 30 seconds: the space stays on this device, and a
     /// later call finishes leaving; the store's.
-    /// [`Error::Unhosted`] in an unhosted space with no other member's
-    /// device connected (no administering one, for a member that does not
-    /// administer): nothing is signed, and the space stays.
+    /// [`Error::Unhosted`] in an unhosted space with no device connected
+    /// that the space grants after the removals (no administering one, for
+    /// a member that does not administer): nothing is signed, and the space
+    /// stays; [`Error::Connection`] in an unhosted space when no such
+    /// member acknowledged the removals within 30 seconds.
     pub async fn leave(&self) -> Result<()> {
         let engine = self.device().engine();
         let space = self.id().event();
@@ -108,18 +117,45 @@ impl Space {
                     ));
                 }
                 // In an unhosted space only a member holds the removal, so
-                // one must be connected before it is signed
-                // (ext-unhosted-spaces.md, "Leaving").
-                if engine.is_unhosted(&space).await && engine.links().connected(&space).is_empty() {
-                    return Err(Error::Unhosted(
-                        "no other member's device is connected to hold this device's removal; the space stays",
-                    ));
+                // one that stays a member must be connected before it is
+                // signed (ext-unhosted-spaces.md, "Leaving").
+                if engine.is_unhosted(&space).await {
+                    let leaving = match (person, person_in) {
+                        (Some(person), true) => engine.person_devices(&person).await,
+                        _ => Vec::new(),
+                    };
+                    let connected = engine.links().connected(&space);
+                    let holders = engine
+                        .read(&space, |replica| {
+                            let roster = replica.roster();
+                            connected
+                                .iter()
+                                .filter(|device| **device != me)
+                                .any(|device| {
+                                    roster.is_in(&MemberRef::device(*device))
+                                        || (!leaving.contains(device)
+                                            && replica.level_of(device).is_some())
+                                })
+                        })
+                        .await?;
+                    if !holders {
+                        return Err(Error::Unhosted(
+                            "no other member's device is connected to hold this device's removal; the space stays",
+                        ));
+                    }
+                    // Before the removal is signed, so that no member
+                    // connection detaches before a member holds it.
+                    engine.note_leaving(space, &[]).await;
                 }
+                let mut removals = Vec::new();
                 if let (Some(person), true) = (person, person_in) {
-                    engine.remove(space, MemberRef::person(person)).await?;
+                    removals.push(engine.remove(space, MemberRef::person(person)).await?);
                 }
                 if device_in {
-                    engine.remove(space, MemberRef::device(me)).await?;
+                    removals.push(engine.remove(space, MemberRef::device(me)).await?);
+                }
+                if engine.is_unhosted(&space).await {
+                    engine.note_leaving(space, &removals).await;
                 }
                 self.device().present(space);
             }
@@ -132,9 +168,36 @@ impl Space {
                 ));
             }
         }
-        self.flush().await?;
+        if engine.is_unhosted(&space).await {
+            self.removal_held().await?;
+        } else {
+            self.flush().await?;
+        }
         engine.forget_space(&space).await?;
         self.device().unpresent(&space);
+        Ok(())
+    }
+
+    /// Waits, for at most 30 seconds, until a device the unhosted space
+    /// still grants has acknowledged this device's removal
+    /// (ext-unhosted-spaces.md, "Leaving").
+    async fn removal_held(&self) -> Result<()> {
+        const HELD_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+        const STEP: std::time::Duration = std::time::Duration::from_millis(50);
+        let engine = self.device().engine();
+        let space = self.id().event();
+        engine.note_leaving(space, &[]).await;
+        let mut waited = std::time::Duration::ZERO;
+        while !engine.removal_held(&space).await {
+            if waited >= HELD_WITHIN {
+                return Err(Error::Connection(
+                    "no other member's device holds this device's removal yet; the space stays, read-only, and leaving again finishes once one does"
+                        .into(),
+                ));
+            }
+            self.device().sleep(STEP).await;
+            waited += STEP;
+        }
         Ok(())
     }
 }

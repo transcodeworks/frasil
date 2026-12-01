@@ -389,7 +389,7 @@ async fn welcomed(device: &Device, peer: &Peer, host: &ResponseBody) -> Result<V
         if awaited.contains_key(&EventId(welcome.space)) {
             continue;
         }
-        let space = engine.begin_welcomed(welcome).await?;
+        let space = engine.begin_welcomed(welcome, true).await?;
         device.present(space);
         awaited.insert(space, welcome.event);
         hints.push((space, welcome.peers.clone()));

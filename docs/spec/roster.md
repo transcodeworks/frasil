@@ -279,7 +279,10 @@ Kinds 1 and 2 are [ext-restricted-spaces.md](ext-restricted-spaces.md)'s,
 and key 5 is [ext-unhosted-spaces.md](ext-unhosted-spaces.md)'s.
 Descriptor kinds from 3, and descriptor keys from 6, are reserved for later
 documents; to a replica that does not implement ext-unhosted-spaces.md,
-key 5 is a later document's too. A replica that does not implement the
+key 5 is a later document's too. Every client recognises key 5 all the
+same, whatever its value and whatever else the descriptor carries, and
+applies ext-unhosted-spaces.md's section 3.2 to the space: it presents
+nothing of it to an always-on peer. A replica that does not implement the
 document that defines one,
 once it has read the descriptor, checks nothing more of it, holds every
 event of the space after the genesis as `ExtensionRequired`, signs nothing

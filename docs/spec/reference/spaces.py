@@ -57,6 +57,14 @@ RESERVED_KIND, RESERVED_KEY = 3, 5
 UNHOSTED_KEY = 5
 
 
+def marks_unhosted(data: bytes) -> bool:
+    """roster.md, "The space descriptor": every client recognises key 5,
+    whatever its value and whatever else the descriptor carries, and keeps
+    the space off every peer (ext-unhosted-spaces.md, section 3.2)."""
+    value = kg.decode_cbor(data, text=True)
+    return isinstance(value, dict) and value.get(1) == VERSION and UNHOSTED_KEY in value
+
+
 def read_descriptor(data: bytes, unhosted_spaces: bool = False) -> dict:
     """roster.md, "The space descriptor": reading a descriptor, in order.
     With `unhosted_spaces`, as an implementation of ext-unhosted-spaces.md

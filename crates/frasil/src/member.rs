@@ -301,6 +301,11 @@ const EARLY_BYTES: usize = 64 * 1024;
 /// "Leaving"): as long as a leave waits for it.
 const LEAVING_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a connection whose last attach this side detached for a
+/// membership of an unhosted space that ended stays open for the other
+/// side to close it, after the `Ack` of the removal.
+const LEAVING_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// One attach of the connection.
 struct Attach {
     space: EventId,
@@ -380,6 +385,16 @@ impl Attach {
 struct Driver {
     device: Engine,
     connection: Arc<Connection>,
+    /// Set once this side detached a device whose membership of an
+    /// unhosted space ended: the connection, once nothing else is
+    /// attached, waits for the other side to close it, for at most
+    /// [`LEAVING_LINGER`], so that the `Ack` of the removal sent just
+    /// before reaches it (ext-unhosted-spaces.md, "Leaving").
+    linger: bool,
+    /// The close the session asked for while an attach this device keeps
+    /// for its own removal still waits for the other side's `Ack`: made
+    /// once none waits.
+    close_after: Option<Code>,
     session: MemberSession<Attached>,
     control: FrameSender,
     attaches: BTreeMap<u32, Attach>,
@@ -646,6 +661,8 @@ pub(crate) async fn run_member_led(
     let mut driver = Driver {
         device: device.clone(),
         connection,
+        linger: false,
+        close_after: None,
         session,
         control,
         attaches: BTreeMap::new(),
@@ -1094,11 +1111,16 @@ impl Driver {
                     }
                     Event::Detached { attach, .. } => {
                         // Leaving an unhosted space: the member's `Ack` of
-                        // the removal may still be on the sync stream.
-                        if let Some(state) = self.attaches.get_mut(&attach)
-                            && state.leaving.is_some()
+                        // the removal may still be on the sync stream, read
+                        // after its `Detach`, though this side has yet to
+                        // see its own removal on this attach.
+                        if let Some(space) = self.attaches.get(&attach).map(|state| state.space)
+                            && self.device.is_leaving(&space).await
+                            && !self.device.removal_held(&space).await
+                            && let Some(state) = self.attaches.get_mut(&attach)
                         {
                             state.remote_detached = true;
+                            state.leaving.get_or_insert_with(Instant::now);
                             continue;
                         }
                         let space = self.attaches.get(&attach).map(|state| state.space);
@@ -1109,6 +1131,21 @@ impl Driver {
                         {
                             self.declined.insert(space);
                         }
+                    }
+                    // Leaving: the `Ack` of the removal may still be on an
+                    // attach's sync stream; the close waits for it.
+                    Event::Close(code) if self.attaches.values().any(|a| a.remote_detached) => {
+                        self.close_after = Some(code);
+                    }
+                    Event::Close(code) if self.linger => {
+                        // The removed device reads the `Ack` sent before
+                        // the `Detach`, then closes.
+                        let connection = Arc::clone(&self.connection);
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(LEAVING_LINGER, connection.closed()).await;
+                            connection.close(code);
+                        });
+                        return Ok(false);
                     }
                     Event::Close(code) => {
                         self.connection.close(code);
@@ -1314,6 +1351,10 @@ impl Driver {
                 }
                 #[cfg(not(feature = "ext-next-endpoints"))]
                 let _ = code;
+                let space = state.space;
+                if code == Code::MembershipEnded && self.device.is_unhosted(&space).await {
+                    self.linger = true;
+                }
                 self.remove_attach(attach);
                 return Ok(events);
             }
@@ -2222,12 +2263,16 @@ impl Driver {
     }
 
     /// Whether an attach of an unhosted space stays although this device
-    /// was removed: it removed itself, and the removal is not yet durable,
-    /// so a member must still hold it. The attach stays until a member's
-    /// acknowledgement empties the outbox, and for at most
-    /// [`LEAVING_HOLD`] (ext-unhosted-spaces.md, "Leaving").
+    /// was removed: it removed itself, and no member the space still
+    /// grants holds the removal yet. The attach stays until one has
+    /// acknowledged it, and for at most [`LEAVING_HOLD`]
+    /// (ext-unhosted-spaces.md, "Leaving"). A removal by another device
+    /// detaches at once, as in any space.
     async fn stays_for_removal(&mut self, attach: u32, space: &EventId) -> bool {
-        if !self.device.is_unhosted(space).await || self.device.outbox(space).await.is_empty() {
+        if !self.device.is_unhosted(space).await
+            || !self.device.is_leaving(space).await
+            || self.device.removal_held(space).await
+        {
             return false;
         }
         let Some(state) = self.attaches.get_mut(&attach) else {
@@ -2308,7 +2353,7 @@ impl Driver {
             };
             if state.remote_detached {
                 let (space, since) = (state.space, state.leaving);
-                if self.device.outbox(&space).await.is_empty()
+                if self.device.removal_held(&space).await
                     || since.is_none_or(|since| since.elapsed() >= LEAVING_HOLD)
                 {
                     self.remove_attach(attach);
@@ -2316,6 +2361,12 @@ impl Driver {
                 continue;
             }
             self.recheck(attach).await?;
+        }
+        if let Some(code) = self.close_after
+            && !self.attaches.values().any(|a| a.remote_detached)
+        {
+            self.connection.close(code);
+            return Ok(false);
         }
         let admitted: Vec<u32> = self.attaches.keys().copied().collect();
         for attach in admitted {

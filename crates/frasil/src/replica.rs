@@ -574,6 +574,30 @@ struct Handed {
     capabilities: Capabilities,
 }
 
+/// What a replica knows of whether its space is unhosted
+/// (ext-unhosted-spaces.md, "The client's rule").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// The genesis is not held.
+    Unknown,
+    /// The genesis's descriptor carries no key 5.
+    Hosted,
+    /// The genesis's descriptor carries key 5.
+    Unhosted,
+    /// The genesis is held, and does not open with the keys held.
+    Unreadable,
+}
+
+impl Mark {
+    const fn read(unhosted: bool) -> Self {
+        if unhosted {
+            Self::Unhosted
+        } else {
+            Self::Hosted
+        }
+    }
+}
+
 /// One space's replica at this device.
 pub struct Replica {
     space: EventId,
@@ -624,10 +648,15 @@ pub struct Replica {
     /// The application kind the genesis's descriptor names, once read
     /// (roster.md, "The space descriptor").
     application: Option<String>,
-    /// Whether the genesis's descriptor marks the space unhosted, once
-    /// read (ext-unhosted-spaces.md). The descriptor never changes, so the
-    /// mark, once set, stays.
-    unhosted: bool,
+    /// Whether the genesis's descriptor carries key 5, the mark of an
+    /// unhosted space, once read, in every build (ext-unhosted-spaces.md,
+    /// "The client's rule"). The descriptor never changes, so the mark,
+    /// once read, stays.
+    mark: std::sync::OnceLock<bool>,
+    /// Whether the device may show the space to peers before it has read
+    /// the mark: it follows the space by a route that fetches it from
+    /// peers (ext-unhosted-spaces.md, "Before the genesis").
+    fetches_from_peers: bool,
     /// The base a replica that started from a snapshot holds.
     base: Option<Base>,
     /// Objects held, by locator: the header and each chunk received.
@@ -1109,7 +1138,8 @@ impl Replica {
             space_wraps_tried: SpaceWrapsTried::new(),
             was_member: false,
             application: None,
-            unhosted: false,
+            mark: std::sync::OnceLock::new(),
+            fetches_from_peers: false,
             base: None,
             objects: BTreeMap::new(),
             unlocated: BTreeMap::new(),
@@ -3958,7 +3988,7 @@ impl Replica {
             let skeleton_view = whole.as_ref().unwrap_or(&space);
             self.application
                 .clone_from(&space.screened().genesis().descriptor.application);
-            self.unhosted |= space.screened().genesis().descriptor.kind.is_unhosted();
+            let _ = self.mark.set(space.screened().genesis().unhosted);
             self.checkpoints.later_descriptor =
                 space.screened().genesis().descriptor.kind.is_reserved();
             // The descriptor decides how units read: a restricted space
@@ -5404,12 +5434,91 @@ impl Replica {
         self.application.as_deref()
     }
 
+    /// What the replica knows of the space's mark (ext-unhosted-spaces.md,
+    /// "The client's rule"), read straight from the genesis it holds, not
+    /// from a resolution, so that it is known from the moment the genesis
+    /// is, after a restart too.
+    pub fn mark(&self) -> Mark {
+        if let Some(unhosted) = self.mark.get() {
+            return Mark::read(*unhosted);
+        }
+        let Some(genesis) = self.log.as_ref().and_then(|log| log.event(self.space)) else {
+            return Mark::Unknown;
+        };
+        match self.genesis_mark(genesis) {
+            Some(unhosted) => {
+                let _ = self.mark.set(unhosted);
+                Mark::read(unhosted)
+            }
+            None => Mark::Unreadable,
+        }
+    }
+
+    /// Opens the genesis's roster part with the keys held for it alone,
+    /// and reads whether its descriptor carries key 5. `None` when it does
+    /// not open.
+    fn genesis_mark(&self, genesis: &Event) -> Option<bool> {
+        let mut keys = Keyring::default();
+        if let Some(content) = self
+            .secrets
+            .get(&self.space)
+            .and_then(|secrets| secrets.content.clone())
+        {
+            keys.rotations.insert(self.space, content);
+        }
+        for (state, key) in &self.states {
+            if state.ids().contains(&self.space) {
+                keys.states.insert(state.clone(), key.clone());
+            }
+        }
+        if let Some(bodies) = self.bodies.get(&self.space) {
+            keys.bodies.insert(self.space, bodies.clone());
+        }
+        let in_past = |_: EventId| false;
+        let context = frasil_space::screen::ScreenContext {
+            space: self.space,
+            limits: &Limits::PROTOCOL,
+            in_past: &in_past,
+        };
+        frasil_space::screen::screen_body(genesis, &context, &keys)
+            .opened()
+            .and_then(frasil_space::Opened::genesis)
+            .map(|part| part.unhosted)
+    }
+
     /// Whether the space is unhosted, as its genesis's descriptor says
     /// (ext-unhosted-spaces.md): no always-on peer hosts it, and this
     /// device presents nothing of it to one. False until the replica has
     /// read the genesis.
     pub fn is_unhosted(&self) -> bool {
-        self.unhosted
+        self.mark() == Mark::Unhosted
+    }
+
+    /// Whether this device may show the space to an always-on peer: present
+    /// a credential of it, store anything of it there, or deposit anything
+    /// of it in a peer's mailbox (ext-unhosted-spaces.md, "The client's
+    /// rule"). Never once the genesis is read unhosted; while it is not
+    /// held, or held but unreadable, only on a route that fetches the space
+    /// from peers.
+    pub fn shown_to_peers(&self) -> bool {
+        match self.mark() {
+            Mark::Hosted => true,
+            Mark::Unknown | Mark::Unreadable => self.fetches_from_peers,
+            Mark::Unhosted => false,
+        }
+    }
+
+    /// Follows the space by a welcome, by a route that fetches the space
+    /// from peers before the genesis is held, or not.
+    pub(crate) fn note_welcome(&mut self, through_peers: bool) {
+        self.fetches_from_peers = through_peers;
+    }
+
+    /// Follows the space by a route that fetches it from peers with no
+    /// welcome, such as recovery or an invite link's drop: it may be shown
+    /// to them before the genesis is read.
+    pub(crate) fn fetch_from_peers(&mut self) {
+        self.fetches_from_peers = true;
     }
 
     /// Whether this device has been a member of the space since the
@@ -8038,3 +8147,6 @@ mod base_tests;
 
 #[cfg(test)]
 mod held_ack_tests;
+
+#[cfg(test)]
+mod mark_tests;

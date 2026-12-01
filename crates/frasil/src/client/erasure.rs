@@ -31,11 +31,11 @@ impl Space {
     /// erasure is acknowledged.
     ///
     /// An unhosted space has no peer to hand the erasure to: the device
-    /// signs it and drops the space at once, keeping nothing of it and
-    /// waiting for no one (ext-unhosted-spaces.md, "Erasure"). The erasure
-    /// goes to connected members as any event does, but the device does
-    /// not wait for it to arrive: a member it has not reached keeps the
-    /// space until the erasure reaches it from another member.
+    /// signs it, hands it to the members connected at that moment, waiting
+    /// at most 5 seconds for one to acknowledge it, and then drops the
+    /// space, keeping nothing of it and asking no peer
+    /// (ext-unhosted-spaces.md, "Erasure"). A member the erasure reaches
+    /// takes it as any replica does; one it never reaches keeps the space.
     ///
     /// Dropping the space removes its content from this device at once.
     /// The device keeps its erasure residue, including its pseudonyms,
@@ -79,7 +79,12 @@ impl Space {
             const ACKNOWLEDGED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
             const STEP: std::time::Duration = std::time::Duration::from_millis(50);
             const AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
-            let peers = self.device.peers_of(&space);
+            // An unhosted space waits on no peer: none ever held it.
+            let peers = if unhosted {
+                Vec::new()
+            } else {
+                self.device.peers_of(&space)
+            };
             if !peers.is_empty() {
                 let mut waited = std::time::Duration::ZERO;
                 let mut since = AGAIN;
@@ -128,6 +133,13 @@ impl Space {
         }
         #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
         let _ = erasure;
+        // An unhosted space's erasure goes to the members connected now,
+        // as any event does, before the space goes: the device waits for
+        // one of them to acknowledge it, for a few seconds at most
+        // (ext-unhosted-spaces.md, "Erasure").
+        if unhosted {
+            self.hand_to_members(erasure).await;
+        }
         // Its content goes now, unless a checkpoint that can still take
         // effect is concurrent with the erasure: the device then keeps the
         // space, signs the erasure again if the checkpoint makes it late,
@@ -144,6 +156,29 @@ impl Space {
         Ok(())
     }
 }
+
+impl Space {
+    /// Waits, for at most [`ERASURE_TO_MEMBERS`], until a connected member
+    /// has acknowledged `erasure`; at once when none is connected.
+    async fn hand_to_members(&self, erasure: frasil_events::EventId) {
+        const STEP: std::time::Duration = std::time::Duration::from_millis(25);
+        let engine = self.device.engine();
+        let space = self.id().event();
+        let mut waited = std::time::Duration::ZERO;
+        while waited < ERASURE_TO_MEMBERS
+            && !engine.links().connected(&space).is_empty()
+            && engine.outbox(&space).await.contains(&erasure)
+        {
+            self.device.sleep(STEP).await;
+            waited += STEP;
+        }
+    }
+}
+
+/// How long the erasure of an unhosted space waits for a connected member
+/// to acknowledge it before the space goes (ext-unhosted-spaces.md,
+/// "Erasure").
+const ERASURE_TO_MEMBERS: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl super::Device {
     /// Presents, at each of the space's peers, the erasure of a space this

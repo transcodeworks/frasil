@@ -154,6 +154,16 @@ impl Engine {
         if !state.vault.has_log(&space.0) {
             return Ok(false);
         }
+        // No peer is kept for an unhosted space (ext-unhosted-spaces.md,
+        // "Retention"): a welcome to one names none, and a hint from a
+        // sender that named one anyway is not kept.
+        if state
+            .replicas
+            .get(space)
+            .is_some_and(crate::replica::Replica::is_unhosted)
+        {
+            return Ok(false);
+        }
         let mut kept = read_kept(&state.vault, space).await?;
         let before = kept.clone();
         match change {

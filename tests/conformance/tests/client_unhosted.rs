@@ -328,3 +328,187 @@ async fn an_unhosted_space_spends_no_library_ticket() {
     alice.close().await.unwrap();
     peer.shutdown().await;
 }
+
+/// `newcomer` joins `space` nearby at `write`, with history, and stays
+/// connected to its host.
+async fn joined(space: &Space, newcomer: &Device) -> Space {
+    let invitation = space
+        .invite_with(
+            Level::Write,
+            HistoryMode::WithHistory,
+            "host",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    let theirs = within(newcomer.join(invitation.text(), "newcomer", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    until(|| async { space.connected_members().contains(&newcomer.id()) }).await;
+    theirs
+}
+
+/// Administration in an unhosted space, with every device connected to a
+/// peer for a hosted space: raising an administrator, removing one, an
+/// administrator's leave and an erasure open no administration connection
+/// for it, so the peer never sees its ID or a pseudonym of it, and the
+/// erasure waits on no peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn administering_an_unhosted_space_shows_the_peer_nothing() {
+    let peer = spawn_loopback().await.unwrap();
+    let watch = peer.peer.watch();
+    let alice = device(21).await;
+    let bob = device(22).await;
+    let carol = device(23).await;
+    for device in [&alice, &bob, &carol] {
+        device.connect(&peer.origin).await.unwrap();
+    }
+    let hosted = alice.create_space().await.unwrap();
+    write(&hosted, "hosted").await;
+    let unhosted = alice.create_unhosted_space().await.unwrap();
+    write(&unhosted, "unhosted").await;
+    let bobs = joined(&unhosted, &bob).await;
+    let carols = joined(&unhosted, &carol).await;
+
+    // Two administrators raised, one removed: durable by a member.
+    unhosted.raise(bob.id(), 1).await.unwrap();
+    unhosted.raise(carol.id(), 1).await.unwrap();
+    until(|| async {
+        bobs.level().await == Some(Level::Administer)
+            && carols.level().await == Some(Level::Administer)
+    })
+    .await;
+    within(unhosted.flush()).await.unwrap();
+    unhosted.remove(carol.id()).await.unwrap();
+    within(unhosted.flush()).await.unwrap();
+
+    // An administrator leaves, held by Alice.
+    within(bobs.leave()).await.unwrap();
+
+    // The erasure, with no member left connected: at once.
+    let started = Instant::now();
+    within(unhosted.erase()).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+
+    hosted_at(&watch, &hosted).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    for device in [alice, bob, carol] {
+        device.close().await.unwrap();
+    }
+    peer.shutdown().await;
+}
+
+/// A person's new device, admitted over a direct connection while both
+/// devices are connected to a peer and their upkeep runs, takes the
+/// person's hosted and unhosted spaces; the peer is shown the hosted one
+/// alone, by either device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_of_a_person_shows_the_peer_none_of_its_unhosted_spaces() {
+    let peer = spawn_loopback().await.unwrap();
+    let watch = peer.peer.watch();
+    let desktop = device(24).await;
+    let person = desktop.make_person(&[24; 32]).await.unwrap();
+    desktop.connect(&peer.origin).await.unwrap();
+    let hosted = desktop.create_space().await.unwrap();
+    write(&hosted, "hosted").await;
+    let unhosted = desktop.create_unhosted_space().await.unwrap();
+    let note = write(&unhosted, "unhosted").await;
+    hosted_at(&watch, &hosted).await;
+
+    let laptop = device(25).await;
+    laptop.connect(&peer.origin).await.unwrap();
+    // The laptop reconnects to the peer throughout the join, as an upkeep
+    // pass or the application would, presenting what it holds each time.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reconnecting = {
+        let (laptop, stop, origin) = (laptop.clone(), stop.clone(), peer.origin.clone());
+        tokio::spawn(async move {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = laptop.connect(&origin).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    let invitation = within(desktop.invite_device("Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let spaces = within(laptop.join_person(
+        invitation.text(),
+        person,
+        "Laptop",
+        &[25; 32],
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    reconnecting.await.unwrap();
+    assert!(spaces.iter().any(|space| space.id() == unhosted.id()));
+    let laptops = laptop.space(unhosted.id()).await.unwrap();
+    assert!(laptops.is_unhosted().await);
+    until(|| async { text(&laptops, note.id()).await.as_deref() == Some("unhosted") }).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    desktop.close().await.unwrap();
+    laptop.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A space file of an unhosted space, imported by a device connected to a
+/// peer: the device reads the space from the file and shows the peer
+/// nothing of it (ext-unhosted-spaces.md, "Space files").
+#[cfg(feature = "space-files")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_space_file_of_an_unhosted_space_is_imported_off_the_peer() {
+    use frasil::space_files::{Export, Opened};
+    use frasil::{SpaceFile, SpaceFileFormat, StreamKind};
+
+    struct Notes;
+    impl SpaceFileFormat for Notes {
+        const KIND: &'static str = "example.notes";
+        type Opened = Space;
+        async fn open(space: Space) -> frasil::Result<Space> {
+            let streams = space.streams().await?;
+            if streams.iter().any(|s| s.kind == StreamKind::Document) {
+                Ok(space)
+            } else {
+                Err(Error::Class("WrongKind"))
+            }
+        }
+    }
+
+    let peer = spawn_loopback().await.unwrap();
+    let watch = peer.peer.watch();
+    let alice = device(26).await;
+    alice.connect(&peer.origin).await.unwrap();
+    let unhosted = alice.create_unhosted_space().await.unwrap();
+    let note = write(&unhosted, "carried").await;
+    let file = SpaceFile::<Notes>::export(&unhosted, Export::default())
+        .await
+        .unwrap();
+
+    let dan = device(27).await;
+    dan.connect(&peer.origin).await.unwrap();
+    let Opened::Reading(dans) = SpaceFile::<Notes>::import_bytes(&dan, file.bytes(), None)
+        .await
+        .unwrap()
+    else {
+        panic!("a reader by keys");
+    };
+    assert!(dans.is_unhosted().await);
+    assert_eq!(text(&dans, note.id()).await.as_deref(), Some("carried"));
+    let again = dan.connect(&peer.origin).await;
+    assert!(again.is_ok());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    alice.close().await.unwrap();
+    dan.close().await.unwrap();
+    peer.shutdown().await;
+}

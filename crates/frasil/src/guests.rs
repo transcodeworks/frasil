@@ -162,6 +162,10 @@ pub struct Leaving {
     /// One item for each administering device: its device mailbox's
     /// address and the request sealed to it.
     pub deposits: Vec<([u8; 32], Vec<u8>)>,
+    /// Whether the request went out on the ephemeral channel, on the
+    /// member connections to administering devices open then
+    /// (ext-ephemeral.md): sent, not known to have arrived.
+    pub sent: bool,
 }
 
 /// The space a signed leave request names, if its request reads.
@@ -419,22 +423,28 @@ impl Engine {
             (signed, admins, deposits, forget)
         };
         #[cfg(feature = "ephemeral")]
-        {
-            let _ = self
-                .send_targeted(
-                    space,
-                    frasil_ephemeral::names::LEAVE_REQUEST,
-                    &admins,
-                    &signed,
-                )
-                .await;
-        }
+        let sent = self
+            .send_targeted(
+                space,
+                frasil_ephemeral::names::LEAVE_REQUEST,
+                &admins,
+                &signed,
+            )
+            .await
+            .is_ok();
         #[cfg(not(feature = "ephemeral"))]
-        let _ = admins;
+        let sent = {
+            let _ = admins;
+            false
+        };
         if forget {
             self.forget_with_grant_path(&space).await?;
         }
-        Ok(Leaving { signed, deposits })
+        Ok(Leaving {
+            signed,
+            deposits,
+            sent,
+        })
     }
 
     /// Takes an item collected from this device's own device mailbox
