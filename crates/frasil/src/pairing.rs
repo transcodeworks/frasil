@@ -35,6 +35,10 @@ use frasil_transport::frame::{ConnectionKind, MessageType};
 use frasil_transport::messages::{Pairing, Scope, Sync};
 use frasil_transport::ticket::{Ticket, TicketKind};
 use frasil_units::messages::{Message as UnitsMessage, SyncMessage};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::time::Duration;
+use tokio::sync::mpsc;
 
 /// What a newcomer holds once admitted.
 #[derive(Debug, Clone)]
@@ -87,17 +91,136 @@ async fn send_pairing(sender: &mut FrameSender, message: Vec<u8>) -> Result<()> 
     send_frame(sender, message, None).await
 }
 
-/// Sends the host's Cancel, then waits for the newcomer to close the
-/// connection, so that closing it here does not drop the Cancel before the
-/// newcomer reads it.
-async fn cancel_then_wait(
-    sender: &mut FrameSender,
-    receiver: &mut FrameReceiver,
-    cancel: Vec<u8>,
-) -> Result<()> {
-    send_pairing(sender, cancel).await?;
-    while let Ok(Some(_)) = receiver.receive().await {}
-    Ok(())
+/// How long a side that sent a Cancel, or finished its stream, waits for
+/// the other to close the connection, so that what it sent arrives.
+pub(crate) const CLOSE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Frames read ahead of the exchange, or held while a person decides, at
+/// most; the exchange needs a few, so a side that sends more is refused.
+const FRAMES_AHEAD: usize = 8;
+
+/// The nearby stream's frames, read as they come by a task of their own,
+/// so that a side waiting for its person still sees the other's Cancel.
+pub(crate) struct Incoming {
+    frames: mpsc::Receiver<Result<Pairing>>,
+    held: VecDeque<Pairing>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl Incoming {
+    pub(crate) fn new(mut receiver: FrameReceiver) -> Self {
+        let (sender, frames) = mpsc::channel(FRAMES_AHEAD);
+        let reader = tokio::spawn(async move {
+            loop {
+                let frame = match receiver.receive().await {
+                    Ok(Some(message)) if message.kind == MessageType::Pairing => {
+                        Pairing::read(&message).map_err(Error::class)
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => return,
+                    Err(error) => Err(failed(error)),
+                };
+                let ended = frame.is_err();
+                if sender.send(frame).await.is_err() || ended {
+                    return;
+                }
+            }
+        });
+        Self {
+            frames,
+            held: VecDeque::new(),
+            reader,
+        }
+    }
+
+    /// The next frame, or `None` once the other side finished the stream.
+    pub(crate) async fn next_or_end(&mut self) -> Result<Option<Pairing>> {
+        if let Some(frame) = self.held.pop_front() {
+            return Ok(Some(frame));
+        }
+        self.frames.recv().await.transpose()
+    }
+
+    /// The next frame; the other's Cancel ends the exchange.
+    pub(crate) async fn next(&mut self) -> Result<Pairing> {
+        let frame = self
+            .next_or_end()
+            .await?
+            .ok_or_else(|| Error::Connection("the nearby connection ended".into()))?;
+        if is_cancel(&frame) {
+            return Err(Error::Class("Cancelled"));
+        }
+        Ok(frame)
+    }
+
+    /// Waits for the person's decision while reading on: a Cancel ends the
+    /// exchange; any other frame is held for later.
+    pub(crate) async fn decided(&mut self, decision: impl Future<Output = bool>) -> Result<bool> {
+        let mut decision = std::pin::pin!(decision);
+        let agreed = loop {
+            tokio::select! {
+                agreed = &mut decision => break agreed,
+                frame = self.frames.recv() => match frame {
+                    Some(Ok(frame)) if is_cancel(&frame) => {
+                        return Err(Error::Class("Cancelled"));
+                    }
+                    Some(Ok(frame)) => self.hold(frame)?,
+                    Some(Err(error)) => return Err(error),
+                    None => return Err(Error::Connection("the nearby connection ended".into())),
+                },
+            }
+        };
+        // A Cancel that came while the decision resolved.
+        while let Ok(frame) = self.frames.try_recv() {
+            let frame = frame?;
+            if is_cancel(&frame) {
+                return Err(Error::Class("Cancelled"));
+            }
+            self.hold(frame)?;
+        }
+        Ok(agreed)
+    }
+
+    /// Holds a frame for later: `Malformed` past [`FRAMES_AHEAD`].
+    fn hold(&mut self, frame: Pairing) -> Result<()> {
+        if self.held.len() >= FRAMES_AHEAD {
+            return Err(Error::Class("Malformed"));
+        }
+        self.held.push_back(frame);
+        Ok(())
+    }
+
+    /// Waits for the other side to close or finish, for as long as it
+    /// takes.
+    pub(crate) async fn ended(&mut self) {
+        while let Some(Ok(_)) = self.frames.recv().await {}
+    }
+
+    /// Waits, a little, for the other side to close or finish.
+    pub(crate) async fn closed(&mut self) {
+        let _ = tokio::time::timeout(CLOSE_DEADLINE, async {
+            while let Some(Ok(_)) = self.frames.recv().await {}
+        })
+        .await;
+    }
+}
+
+pub(crate) fn is_cancel(frame: &Pairing) -> bool {
+    frasil_admission::message::read_message(&frame.message)
+        .is_ok_and(|read| read.kind == frasil_admission::MessageType::Cancel)
+}
+
+/// Sends the Cancel, and waits for the other side to close.
+pub(crate) async fn cancel(sender: &mut FrameSender, incoming: &mut Incoming, message: Vec<u8>) {
+    if send_pairing(sender, message).await.is_ok() {
+        incoming.closed().await;
+    }
 }
 
 /// Hosts one admission exchange on a nearby connection the newcomer
@@ -129,7 +252,8 @@ where
             "nearby admission grants at most write; raise the member at a rank after",
         ));
     }
-    let (mut sender, mut receiver) = connection.control().await.map_err(failed)?;
+    let (mut sender, receiver) = connection.control().await.map_err(failed)?;
+    let mut incoming = Incoming::new(receiver);
     let heads = device
         .read(&space, |replica| {
             let mut heads = replica.citable_heads();
@@ -148,7 +272,7 @@ where
         channel: connection.channel().to_vec(),
     })
     .map_err(Error::class)?;
-    let request = next_pairing(&mut receiver).await?;
+    let request = incoming.next().await?.message;
     let platform = device.platform();
     let response = approver
         .on_request_with(
@@ -162,19 +286,23 @@ where
         )
         .map_err(Error::class)?;
     send_pairing(&mut sender, response).await?;
-    let reveal = next_pairing(&mut receiver).await?;
+    let reveal = incoming.next().await?.message;
     let approved = approver
         .on_reveal(&reveal, wall(device))
         .map_err(Error::class)?
         .ok_or(Error::Class("Replayed"))?;
-    if !confirm(
-        approved.code.to_string(),
-        approved.reveal.display().to_owned(),
-    )
-    .await
-    {
-        let cancel = approver.cancel(&approved.request);
-        cancel_then_wait(&mut sender, &mut receiver, cancel).await?;
+    // While the person compares, the newcomer's Cancel, or its close, ends
+    // the exchange before anything is signed (admission.md, 3.7 Nearby
+    // pairing).
+    let agreed = incoming
+        .decided(confirm(
+            approved.code.to_string(),
+            approved.reveal.display().to_owned(),
+        ))
+        .await?;
+    if !agreed {
+        let message = approver.cancel(&approved.request);
+        cancel(&mut sender, &mut incoming, message).await;
         return Err(Error::Class("Mismatch"));
     }
     let change = grant_change(&offer, &approved.reveal).map_err(Error::class)?;
@@ -188,21 +316,22 @@ where
         device.learn_keys(keys.clone()).await?;
     }
     if !device.reaches_parent_of(&space, &joiner).await {
-        let cancel = approver.cancel(&approved.request);
-        cancel_then_wait(&mut sender, &mut receiver, cancel).await?;
+        let message = approver.cancel(&approved.request);
+        cancel(&mut sender, &mut incoming, message).await;
         return Err(Error::NotAllowed(
             "the newcomer does not reach the restricted space's parent",
         ));
     }
-    // A newcomer the roster grants already is removed and granted again,
-    // or refused when it holds the space (admission.md, 3.2 The approver,
-    // "A device in the roster already"); a refusal ends the exchange with
-    // a Cancel, so the newcomer stops at once.
+    // A newcomer the roster grants already is removed and granted again
+    // when it took nothing of an earlier grant alike, and refused
+    // otherwise (admission.md, 3.2 The approver, "A device in the roster
+    // already"); a refusal ends the exchange with a Cancel, so the
+    // newcomer stops at once.
     let (admitting, wraps) = match device.sign_code_grant(space, change).await {
         Ok(signed) => signed,
         Err(error) => {
-            let cancel = approver.cancel(&approved.request);
-            let _ = cancel_then_wait(&mut sender, &mut receiver, cancel).await;
+            let message = approver.cancel(&approved.request);
+            cancel(&mut sender, &mut incoming, message).await;
             return Err(error);
         }
     };
@@ -222,7 +351,7 @@ where
     // The member ticket travels beside the welcome, in its frame.
     let ticket = ticket.encode().map_err(Error::class)?;
     send_frame(&mut sender, result, Some(ticket)).await?;
-    hand_over(device, connection, &mut receiver, space, snapshot).await?;
+    hand_over(device, connection, incoming.ended(), space, snapshot).await?;
     Ok(admitting)
 }
 
@@ -288,11 +417,11 @@ async fn welcome_for(
 /// Hands the newcomer the space on an object stream: with history, the
 /// space's events; from now on, the space snapshot, the objects it names,
 /// and the events the newcomer holds in full, every one but the units
-/// before its base. Waits for the newcomer to close.
+/// before its base. Then waits for `closed`, the newcomer's close.
 async fn hand_over(
     device: &Engine,
     connection: &Connection,
-    receiver: &mut FrameReceiver,
+    closed: impl Future<Output = ()>,
     space: EventId,
     snapshot: Option<(
         crate::snapshots::NewcomerSnapshot,
@@ -342,7 +471,7 @@ async fn hand_over(
     }
     object.finish().map_err(failed)?;
     // The newcomer closes the connection once it has read everything.
-    let _ = receiver.receive().await;
+    closed.await;
     Ok(())
 }
 
@@ -436,7 +565,8 @@ pub async fn administer_setup(
     change.expires_at = offer.expires_at();
     // A device the roster grants already, as one whose earlier Result never
     // arrived (admission.md, 3.2 The approver, "A device in the roster
-    // already").
+    // already"). Setup has no Cancel: a refusal closes the connection, and
+    // the device stays bound to the Offer until it is reset (3.8 Setup).
     let (admitting, wraps) = device.sign_code_grant(space, change).await?;
     let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
         "the grant delivered nothing to the device",
@@ -453,7 +583,10 @@ pub async fn administer_setup(
     .map_err(Error::class)?;
     let ticket = ticket.encode().map_err(Error::class)?;
     send_frame(&mut sender, result, Some(ticket)).await?;
-    hand_over(device, connection, &mut receiver, space, snapshot).await?;
+    let closed = async {
+        let _ = receiver.receive().await;
+    };
+    hand_over(device, connection, closed, space, snapshot).await?;
     Ok(admitting)
 }
 
@@ -579,7 +712,8 @@ pub async fn join_nearby<F>(
 where
     F: std::future::Future<Output = bool>,
 {
-    let (mut sender, mut receiver) = connection.control().await.map_err(failed)?;
+    let (mut sender, receiver) = connection.control().await.map_err(failed)?;
+    let mut incoming = Incoming::new(receiver);
     let platform = device.platform();
     let now = wall(device).ok_or(Error::Class("Expired"))?;
     let (mut joiner, request) = Joiner::start_with(
@@ -598,7 +732,7 @@ where
     )
     .map_err(Error::class)?;
     send_pairing(&mut sender, request).await?;
-    let response = next_pairing(&mut receiver).await?;
+    let response = incoming.next().await?.message;
     let revealed = joiner
         .on_response_with(
             &response,
@@ -611,18 +745,17 @@ where
         .response()
         .cloned()
         .ok_or(Error::Class("Malformed"))?;
-    if !confirm(revealed.code.to_string(), host.display.clone()).await {
-        send_pairing(&mut sender, joiner.cancel()).await?;
+    // While the person compares, the host's Cancel ends the exchange
+    // (admission.md, 3.7 Nearby pairing); so it does after, when the host
+    // signs nothing.
+    let agreed = incoming
+        .decided(confirm(revealed.code.to_string(), host.display.clone()))
+        .await?;
+    if !agreed {
+        cancel(&mut sender, &mut incoming, joiner.cancel()).await;
         return Err(Error::Class("Mismatch"));
     }
-    let frame = next_frame(&mut receiver).await?;
-    // The host stops the exchange with a Cancel when it signs nothing.
-    if frasil_admission::message::read_message(&frame.message).is_ok_and(|message| {
-        message.kind == frasil_admission::MessageType::Cancel
-            && message.request == *joiner.request()
-    }) {
-        return Err(Error::Class("Cancelled"));
-    }
+    let frame = incoming.next().await?;
     let plaintext = joiner.open_result(&frame.message).map_err(Error::class)?;
     let welcome = Welcome::read(&plaintext).map_err(Error::class)?;
     // The member ticket beside the welcome: a member ticket, never another

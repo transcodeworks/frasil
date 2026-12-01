@@ -1198,7 +1198,8 @@ impl Device {
     ///
     /// [`Error::Invalid`] for text that is no invitation; `Mismatch` when a
     /// person did not confirm the code; `Cancelled` when the inviting
-    /// device ended the exchange, as when this device holds the space
+    /// device ended the exchange, as when its person answered no while
+    /// this device's was still comparing, or the space grants this device
     /// already (`Space::invite`); [`Error::Connection`] when the
     /// other device is not reachable. For a link, also `Declined`;
     /// `NotFound` when no peer holds its drop; `InviteUsed`,

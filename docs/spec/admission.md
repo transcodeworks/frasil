@@ -415,6 +415,15 @@ After `CommitmentMismatch` or `Mismatch`, the approver SHOULD tell the
 person that the exchange may have been tampered with, and MUST NOT offer
 to retry it.
 
+**While the person compares.** While its person compares the codes
+(step 13), I keeps reading the exchange and stops at the joiner's Cancel,
+as section 3.4 says for a direct connection: an approver that receives it
+before step 15 signs nothing and ends the exchange (`Cancelled`), as does
+one whose nearby connection ends. Through an exchange mailbox it collects at the pace of
+section 3.6 while it waits, and once more after its person confirms. A
+Cancel that arrives after I has signed leaves a grant the joiner never
+took, which the next paragraph deals with.
+
 **A device in the roster already.** A device joiner can hold a grant of
 the space that it never took, as when an earlier exchange's approver
 signed it and the joiner's person then answered no, or the joiner stopped
@@ -422,17 +431,47 @@ before it read the Result. The roster refuses a second grant of it
 (`AlreadyMember`, [roster.md](roster.md), 3.6 Authority at the place),
 and the earlier grant's event cannot be this exchange's Result: the
 Response's heads hold that event or events that follow it, so they are
-not in its past (section 3.3, step 3). So at step 15, for a device joiner
-that the roster in I's current view grants directly, I decides, in order:
+not in its past (section 3.3, step 3). Such a device is admitted again by
+an administrator, who removes it from the space and grants it once more
+(section 3.10). I does so itself, at step 15, only where its own log
+shows that the device took nothing of a grant like the offer. For a
+device joiner, I checks, in order, at its current view:
 
 ```text
-1. The device has acted in the space since a grant of it in force:
-   the newest event of its chain that I holds accepted in full
-   (events.md, "Accepted in full, and what is cited") has such a
-   grant in its past.                                       else remove, then grant
-2. The grant in force carries no session, or the offer's.  else remove, then grant
-3. Send Cancel, and sign nothing.                           AlreadyMember
+1. The device is not I itself.                                       else SelfGrant
+2. The roster grants the device directly. If it does not, I signs
+   the grant of step 15, and the checks end here.
+3. The device's state in force is one grant of it alone, with no
+   change of it after; that grant's via is code, and its level is
+   below administer.                                                 else AlreadyMember
+4. The offer gives what that grant gives: the same level, history,
+   capabilities, label and kind, member or guest. A guest's session,
+   and the expires_at that comes with it, may differ.               else AlreadyMember
+5. The device took nothing of that grant, as I's log shows.          else AlreadyMember
+6. Remove, then grant.
 ```
+
+At each refusal I sends Cancel and signs nothing. Setup has no Cancel
+(section 3.8): an administrator that refuses there closes the connection,
+and the device stays bound to the Offer until it is reset. A level or a
+kind is changed by a roster change ([roster.md](roster.md), 2.3 Changes),
+never by an exchange.
+
+I's log **shows that the device took nothing** of the grant only when all
+of these hold: I holds the grant's event placed; I's replica of the space
+is not partial ([units.md](units.md), 3.15 Partial replicas); it holds no
+event the device signed that it has not placed, whether pending,
+witnessed or a stub; it holds no stub of an event above the grant's
+height, and has dropped no event above it or at a height it did not keep
+([roster.md](roster.md), 3.15.6 Forgetting, and starting from a
+checkpoint), since a walk of an event's past stops at either; and the
+device's chain in I's log holds at most 64 events, each accepted in full
+([events.md](events.md), "Accepted in full, and what is cited"), none
+with the grant in its past. A chain with no event shows it too. Anything
+else leaves it unshown, and I refuses: a device that has acted in the
+space keeps its grant, since a removal would refuse what it signed
+concurrently with it. I decides against the view it signs the removal
+in: if that view changed since it decided, it decides again.
 
 To **remove, then grant**, I signs a roster event that removes the
 device, which rotates as any removal does ([keys.md](keys.md)), then the
@@ -440,20 +479,10 @@ grant of step 15 in a roster event that has the removal in its past, and
 sends the Result naming the grant. The joiner checks it as section 3.3
 says, and ends where a first admission would have left it: the welcome
 names the grant and its wrap, and, from now on, the snapshot that follows
-it. The removal takes away whatever the earlier grant gave, and the grant
-gives the offer the person confirmed, nothing beyond it.
-
-I MAY look at one event of the device's chain only, as for a waiting
-welcome (section 3.10): the newest event accepted in full that `prev`
-leads to, in at most 64 steps, from the chain's latest event in I's view.
-A device that holds the space and has signed nothing there, as a device
-at `read` may never do, shows no sign of it, and is removed and granted
-again on the offer; it loses nothing it holds. A device that has acted
-keeps its grant: a change of its level, capabilities or label is a roster
-change ([roster.md](roster.md), 2.3 Changes), and a removal would refuse
-what it signed concurrently with it. A guest of another session is
-removed and granted whether it has acted or not, which ends its earlier
-session for it ([ext-guests.md](ext-guests.md), 3.2 Ending a session).
+it. The removal takes away the earlier grant, and the grant gives the
+offer the person confirmed, which is what the earlier one gave; for a
+guest, under the offer's session. Section 4, "No proof of possession for
+a space", says what this leaves open.
 
 ### 3.3 Accepting a grant
 
@@ -635,9 +664,13 @@ They run the exchange in pairing frames, the newcomer as J. On a match the
 host signs the admission and sends the Result, the newcomer's snapshot and
 a member ticket. The newcomer checks the grant (section 3.3), closes the
 connection, and dials the ticket through the member handshake. Nothing on
-the nearby connection admits it to anything by itself. A person's new
-device pairs the same way, with ctx `0x01`, and receives the person's
-spaces after the Result (section 3.4, "Over a direct connection").
+the nearby connection admits it to anything by itself. While a person
+compares the codes, each side keeps reading and stops at the other's
+Cancel, as section 3.4 says; a side that sends a Cancel waits a few
+seconds at most for the other to close, so that the Cancel arrives, and
+then ends the exchange with the error it had. A person's new device pairs
+the same way, with ctx `0x01`, and receives the person's spaces after the
+Result (section 3.4, "Over a direct connection").
 
 ### 3.8 Setup
 
@@ -671,6 +704,11 @@ The device checks, in order:
    Response. A match provisions the device; it forgets the setup
    secret and stops announcing.
 ```
+
+At step 4, a device the roster grants already is granted as section 3.2,
+"A device in the roster already", says. A refusal there sends nothing,
+since setup has no Cancel: the administrator closes the connection, and
+the device, bound to the Offer, waits for a reset.
 
 There is no commitment and no code: the scanned device ID authenticates
 the device's keys, and the MAC the administrator and this connection.
@@ -1123,6 +1161,25 @@ the device in this one until an administrator removes it here.
   it gets a grant for a device ID that it cannot sign as, and whose wraps
   it cannot open, and the device that does hold them gains a grant it never
   asked for, which the approver could have made from any roster it reads.
+  So it is for a device the roster grants already whose grant, as the
+  approver's log shows, it took nothing of (section 3.2, "A device in the
+  roster already"): a person who confirms a code for keys that are not
+  the device in front of them re-admits that other device on the same
+  terms, by its removal and a grant equal to the one it held (for a
+  guest, under the current session), at the cost of a rotation. That
+  device takes no part in the exchange, and nothing hands it the new
+  grant: no waiting welcome names it (section 3.10), and a member
+  connection that delivers the removal first detaches it
+  ([transport.md](transport.md), 3.7 Order on a connection, and the
+  re-check). It keeps the space only when it takes both events together;
+  otherwise it holds the space no longer until it is admitted again. A
+  device that has written in the space loses nothing when its events have
+  reached the approver, which then refuses. One whose events have not, as
+  one that wrote only through a peer the approver has not synced with,
+  shows the approver no event and so looks as if it took nothing: what it
+  signed concurrently with its removal is refused ([roster.md](roster.md),
+  3.10 The write rule). Closing this needs a proof of possession for a
+  space, which is a change of the protocol.
   A person's new device still signs its possession proof, which binds its
   keys to the person and to the approver as adder; a device ID binds
   neither ([identity.md](identity.md), "The possession statement").

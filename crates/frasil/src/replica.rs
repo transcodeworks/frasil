@@ -1364,6 +1364,41 @@ impl Replica {
         self.staged.contains_key(id) || self.log.as_ref().is_some_and(|log| log.is_pending(*id))
     }
 
+    /// Whether the replica holds something of an event `author` signed
+    /// that it has not placed: an event pending on a parent, waiting for
+    /// the genesis or for the system stream, a witnessed one, or a stub.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) fn holds_unplaced_by(&self, author: &DeviceId) -> bool {
+        self.staged.values().any(|event| event.author() == author)
+            || self.undecided.iter().any(|event| event.author() == author)
+            || self
+                .base
+                .as_ref()
+                .is_some_and(|base| base.stubs.values().any(|stub| stub.author == *author))
+            || self.log.as_ref().is_some_and(|log| {
+                log.pending().any(|event| event.author() == author)
+                    || log.witnesses().any(|event| event.author() == author)
+                    || log.stubs().any(|stub| stub.author == *author)
+            })
+    }
+
+    /// Whether the log holds a stub of an event above `height`, or dropped
+    /// an event above it or at a height it did not keep: a walk of an
+    /// event's past stops there ([`Log::precedes`]), so whether an event
+    /// above `height` has one at `height` in its past is not known.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) fn past_cut_above(&self, height: u64) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|base| base.stubs.values().any(|stub| stub.height > height))
+            || self.log.as_ref().is_some_and(|log| {
+                log.stubs().any(|stub| stub.height > height)
+                    || log
+                        .dropped_ids()
+                        .any(|id| log.dropped_height(id).is_none_or(|kept| kept > height))
+            })
+    }
+
     /// Whether some record of the view names a device as an author: a
     /// grant of it in this log, an `add` of it in a list the space reads,
     /// a grant of it in a granted space, or a skeleton record of its

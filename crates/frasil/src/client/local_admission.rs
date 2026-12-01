@@ -21,7 +21,7 @@
 use super::{Device, Space, SpaceId};
 use crate::device::Engine;
 use crate::error::{Error, Result};
-use crate::pairing::{events_messages, receive_snapshot, send_frame};
+use crate::pairing::{Incoming, cancel, events_messages, receive_snapshot, send_frame};
 use frasil_admission::approver::{ApproverSide, ResponseDraw};
 use frasil_admission::bodies::{ListEvents, RevealBody};
 use frasil_admission::joiner::{JoinerKeys, JoinerStart, expires_at};
@@ -32,21 +32,15 @@ use frasil_admission::{Approver, Ctx, Joiner, MessageType};
 use frasil_base::errors::Class;
 use frasil_events::EventId;
 use frasil_identity::PublicKeys;
-use frasil_iroh::{Config, Connection, Endpoint, FrameReceiver, FrameSender};
+use frasil_iroh::{Config, Connection, Endpoint, FrameSender};
 use frasil_space::Status;
 use frasil_store::store::MaybeSend;
 use frasil_transport::Code as Close;
-use frasil_transport::frame::MessageType as FrameType;
-use frasil_transport::messages::{Pairing, Scope, Sync};
+use frasil_transport::messages::{Scope, Sync};
 use frasil_transport::ticket::{Ticket, TicketKind};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
-
-/// How long a side that sent a Cancel, or finished its stream, waits for
-/// the other to close the connection, so that what it sent arrives.
-const CLOSE_DEADLINE: Duration = Duration::from_secs(5);
+use tokio::sync::oneshot;
 
 /// An invitation for one of the person's new devices, waiting for it.
 #[derive(Debug)]
@@ -228,129 +222,8 @@ fn failed(error: impl core::fmt::Display) -> Error {
     Error::Connection(error.to_string())
 }
 
-/// Frames read ahead of the exchange, or held while a person decides, at
-/// most; the exchange needs a few, so a side that sends more is refused.
-const FRAMES_AHEAD: usize = 8;
-
-/// The nearby stream's frames, read as they come by a task of their own,
-/// so that a side waiting for its person still sees the other's Cancel.
-struct Incoming {
-    frames: mpsc::Receiver<Result<Pairing>>,
-    held: VecDeque<Pairing>,
-    reader: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Incoming {
-    fn drop(&mut self) {
-        self.reader.abort();
-    }
-}
-
-impl Incoming {
-    fn new(mut receiver: FrameReceiver) -> Self {
-        let (sender, frames) = mpsc::channel(FRAMES_AHEAD);
-        let reader = tokio::spawn(async move {
-            loop {
-                let frame = match receiver.receive().await {
-                    Ok(Some(message)) if message.kind == FrameType::Pairing => {
-                        Pairing::read(&message).map_err(Error::class)
-                    }
-                    Ok(Some(_)) => continue,
-                    Ok(None) => return,
-                    Err(error) => Err(failed(error)),
-                };
-                let ended = frame.is_err();
-                if sender.send(frame).await.is_err() || ended {
-                    return;
-                }
-            }
-        });
-        Self {
-            frames,
-            held: VecDeque::new(),
-            reader,
-        }
-    }
-
-    /// The next frame, or `None` once the other side finished the stream.
-    async fn next_or_end(&mut self) -> Result<Option<Pairing>> {
-        if let Some(frame) = self.held.pop_front() {
-            return Ok(Some(frame));
-        }
-        self.frames.recv().await.transpose()
-    }
-
-    /// The next frame; the other's Cancel ends the exchange.
-    async fn next(&mut self) -> Result<Pairing> {
-        let frame = self
-            .next_or_end()
-            .await?
-            .ok_or_else(|| Error::Connection("the nearby connection ended".into()))?;
-        if is_cancel(&frame) {
-            return Err(Error::Class("Cancelled"));
-        }
-        Ok(frame)
-    }
-
-    /// Waits for the person's decision while reading on: a Cancel ends the
-    /// exchange; any other frame is held for later.
-    async fn decided(&mut self, decision: impl Future<Output = bool>) -> Result<bool> {
-        let mut decision = std::pin::pin!(decision);
-        let agreed = loop {
-            tokio::select! {
-                agreed = &mut decision => break agreed,
-                frame = self.frames.recv() => match frame {
-                    Some(Ok(frame)) if is_cancel(&frame) => {
-                        return Err(Error::Class("Cancelled"));
-                    }
-                    Some(Ok(frame)) => self.hold(frame)?,
-                    Some(Err(error)) => return Err(error),
-                    None => return Err(Error::Connection("the nearby connection ended".into())),
-                },
-            }
-        };
-        // A Cancel that came while the decision resolved.
-        while let Ok(frame) = self.frames.try_recv() {
-            let frame = frame?;
-            if is_cancel(&frame) {
-                return Err(Error::Class("Cancelled"));
-            }
-            self.hold(frame)?;
-        }
-        Ok(agreed)
-    }
-
-    /// Holds a frame for later: `Malformed` past [`FRAMES_AHEAD`].
-    fn hold(&mut self, frame: Pairing) -> Result<()> {
-        if self.held.len() >= FRAMES_AHEAD {
-            return Err(Error::Class("Malformed"));
-        }
-        self.held.push_back(frame);
-        Ok(())
-    }
-
-    /// Waits, a little, for the other side to close or finish.
-    async fn closed(&mut self) {
-        let _ = tokio::time::timeout(CLOSE_DEADLINE, async {
-            while let Some(Ok(_)) = self.frames.recv().await {}
-        })
-        .await;
-    }
-}
-
-fn is_cancel(frame: &Pairing) -> bool {
-    read_message(&frame.message).is_ok_and(|read| read.kind == MessageType::Cancel)
-}
-
 async fn send(sender: &mut FrameSender, message: Vec<u8>) -> Result<()> {
     send_frame(sender, message, None).await
-}
-
-/// Sends the Cancel, and waits for the other side to close.
-async fn cancel(sender: &mut FrameSender, incoming: &mut Incoming, message: Vec<u8>) {
-    if send(sender, message).await.is_ok() {
-        incoming.closed().await;
-    }
 }
 
 /// The host: the approver with ctx `0x01`, on the connection the new device

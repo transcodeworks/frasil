@@ -56,9 +56,10 @@ impl Invitation {
     ///
     /// # Errors
     ///
-    /// `Mismatch` when either person did not confirm the code;
-    /// `AlreadyMember` when the newcomer holds the space already
-    /// ([`Space::invite`]); the connection's failure;
+    /// `Mismatch` when this device's person did not confirm the code;
+    /// `Cancelled` when the newcomer's did, or its device cancelled;
+    /// `AlreadyMember` or `SelfGrant` for a newcomer the space grants
+    /// already ([`Space::invite`]); the connection's failure;
     /// [`Error::Connection`] when the device closed before a newcomer came.
     pub async fn admitted(self) -> Result<()> {
         self.done

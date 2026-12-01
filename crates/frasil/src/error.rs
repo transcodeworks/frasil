@@ -110,13 +110,13 @@ impl Error {
     pub fn what_to_do(&self) -> &'static str {
         match self {
             Self::Class("AlreadyMember") => {
-                "the device is a member of the space already, and nothing was signed: change its level, or remove it before admitting it again"
+                "check whether the device holds the space already; if it does not, an administrator removes the device from the space and invites it again"
             }
             Self::Class("Mismatch" | "CommitmentMismatch") => {
-                "nothing was granted: the codes were not confirmed as the same, so the exchange may have been tampered with; start a new one rather than retrying this one"
+                "the codes were not confirmed as the same, and the exchange may have been tampered with: start a new exchange rather than retrying this one; if it keeps failing, an administrator removes the device and invites it again"
             }
             Self::Class("Cancelled") => {
-                "the other side ended the exchange, and nothing was granted; its device says why"
+                "the exchange ended before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
             }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"
