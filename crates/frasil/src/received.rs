@@ -63,14 +63,70 @@ pub(crate) struct Checking {
     /// The route the welcome came by: a space checked for a welcome from
     /// the mailbox is presented to peers, to be fetched from them.
     route: Route,
+    /// For a log along the grant path that the snapshot of a space under
+    /// check carried, that space: the log is followed under the same check.
+    of: Option<EventId>,
+    /// For the welcome's space, the logs along its grant path that its
+    /// snapshot carried while the check ran, each followed under it.
+    adopted: Vec<EventId>,
 }
 
 impl Checking {
     /// Whether the space is presented to peers: only for a welcome
-    /// collected from a mailbox, which is fetched from them.
+    /// collected from a mailbox, which is fetched from them, and not a log
+    /// its snapshot carried, which the snapshot holds.
     pub(crate) fn presented(&self) -> bool {
-        self.route == Route::Mailbox
+        self.route == Route::Mailbox && self.of.is_none()
     }
+
+    /// Whether a space's check is restoring it after the device's erasure.
+    pub(crate) fn restoring(&self) -> bool {
+        self.restoring
+    }
+
+    /// The entry of a log along the grant path that the snapshot of
+    /// `space`, under this check, carries: followed under the same check,
+    /// marked at rest when `at_rest`.
+    pub(crate) fn carried(&self, space: EventId, at_rest: bool) -> Self {
+        Self {
+            token: self.token,
+            at_rest,
+            restoring: false,
+            route: self.route,
+            of: Some(space),
+            adopted: Vec::new(),
+        }
+    }
+
+    /// Whether the log is marked at rest as followed only for the check.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.at_rest
+    }
+
+    /// Notes a log along the grant path that the space's snapshot carried,
+    /// followed under this check.
+    pub(crate) fn adopt(&mut self, log: EventId) {
+        self.adopted.push(log);
+    }
+}
+
+/// The logs a check of `space` follows besides the space: those its
+/// snapshot carried that the same check still holds, by `checking`'s
+/// entries.
+pub(crate) fn carried_by(
+    checking: &std::collections::BTreeMap<EventId, Checking>,
+    entry: &Checking,
+) -> Vec<EventId> {
+    entry
+        .adopted
+        .iter()
+        .copied()
+        .filter(|log| {
+            checking
+                .get(log)
+                .is_some_and(|carried| carried.token == entry.token && carried.of.is_some())
+        })
+        .collect()
 }
 
 /// A welcome taken to be checked: its space, whether that space is being
@@ -123,9 +179,10 @@ pub struct TakingUp {
 }
 
 impl TakingUp {
-    /// The route followed the space: it leaves the forgotten list
-    /// (admission.md, 3.10 Welcomes, "The forgotten list"). A route that
-    /// fails before it follows the space leaves the list as it was.
+    /// The route followed the space and succeeded: it leaves the forgotten
+    /// list (admission.md, 3.10 Welcomes, "The forgotten list"). A route
+    /// calls this after its last step that can fail, so that one that fails
+    /// leaves the list as it was.
     ///
     /// # Errors
     ///
@@ -241,9 +298,9 @@ impl Engine {
     /// afresh, but for the residue of the device's own erasure, which a
     /// check restoring the space used and which stays; and while the
     /// returned guard lives, no welcome received with no exchange is
-    /// checked for it. The route keeps the guard until it follows the
-    /// space, and then calls [`TakingUp::followed`], which takes the space
-    /// off the forgotten list.
+    /// checked for it. The route keeps the guard until it has followed the
+    /// space and passed its last step that can fail, and then calls
+    /// [`TakingUp::followed`], which takes the space off the forgotten list.
     ///
     /// # Errors
     ///
@@ -260,28 +317,42 @@ impl Engine {
             space,
         };
         let mut state = self.lock().await;
+        self.end_check_in(&mut state, &space).await?;
+        Ok(guard)
+    }
+
+    /// Ends the check that follows `space`, if one does, by `state`: the
+    /// check no longer decides it, and what the check followed goes, the
+    /// logs its snapshot carried included, but for the residue of the
+    /// device's own erasure, which a check restoring the space used and
+    /// which stays.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn end_check_in(&self, state: &mut State, space: &EventId) -> Result<()> {
         match state
             .checking
-            .get(&space)
+            .get(space)
             .map(|checking| (checking.restoring, checking.presented()))
         {
             Some((true, _)) => {
-                state.checking.remove(&space);
+                state.checking.remove(space);
             }
             Some((false, presented)) => {
                 // A space followed only for a check holds no object of the
                 // application's.
-                let _ = self.take_held(&mut state, &space);
-                self.forget_in(&mut state, &space).await?;
+                let _ = self.take_held(state, space);
+                self.forget_in(state, space).await?;
                 // Presented to peers for the check: what they sync of it
                 // starts again with the route's.
                 if presented {
-                    self.note_retaken(space);
+                    self.note_retaken(*space);
                 }
             }
             None => {}
         }
-        Ok(guard)
+        Ok(())
     }
 
     /// Whether a welcome may be taken to be checked, by `state`, and if so
@@ -406,6 +477,8 @@ impl Engine {
                 at_rest,
                 restoring,
                 route,
+                of: None,
+                adopted: Vec::new(),
             },
         );
         drop(state);
@@ -434,6 +507,8 @@ impl Engine {
                 at_rest: false,
                 restoring: false,
                 route: Route::Member,
+                of: None,
+                adopted: Vec::new(),
             },
         );
         Taken {
@@ -503,14 +578,16 @@ impl Engine {
         waiting.passed(now, events, bytes)
     }
 
-    /// Drops from memory a space followed only for a check whose log stays
+    /// Drops from memory the logs followed only for a check whose logs stay
     /// marked at rest, without touching the store.
-    fn drop_unkept(&self, state: &mut State, space: &EventId) {
-        state.checking.remove(space);
-        state.replicas.remove(space);
-        state.outboxes.remove(space);
-        state.pseudonyms.remove(space);
-        self.links().forget_welcomes(space);
+    fn drop_unkept(&self, state: &mut State, logs: &[EventId]) {
+        for log in logs {
+            state.checking.remove(log);
+            state.replicas.remove(log);
+            state.outboxes.remove(log);
+            state.pseudonyms.remove(log);
+            self.links().forget_welcomes(log);
+        }
     }
 
     /// admission.md, 3.10 Welcomes, "Taking a welcome": checks 1 to 4, in
@@ -668,29 +745,33 @@ impl Engine {
         let mut forgets = outcome.forgets();
         let settled = match outcome {
             Outcome::Kept | Outcome::Stays(_) => {
-                let unmarked = if checking.at_rest {
-                    unmark(&mut state, &space).await
-                } else {
-                    Ok(())
-                };
+                // The space, and the logs its snapshot carried, which stay
+                // with it.
+                let mut logs = vec![space];
+                logs.extend(carried_by(&state.checking, &checking));
+                let unmarked = unmark(&mut state, &logs).await;
                 match (outcome, unmarked) {
-                    // Still marked at rest: what memory holds of it goes
+                    // Still marked at rest: what memory holds of them goes
                     // too, so that the device does not hold a space it
                     // forgets as it next opens.
                     (_, Err(error)) => {
                         let _ = self.take_held(&mut state, &space);
-                        self.drop_unkept(&mut state, &space);
+                        self.drop_unkept(&mut state, &logs);
                         forgets = true;
                         Err(error)
                     }
                     (Outcome::Kept, Ok(())) => {
-                        state.checking.remove(&space);
+                        for log in &logs {
+                            state.checking.remove(log);
+                        }
                         crate::forgotten::take_off(&mut state, &space)
                             .await
                             .map(|_| ())
                     }
                     (Outcome::Stays(error), Ok(())) => {
-                        state.checking.remove(&space);
+                        for log in &logs {
+                            state.checking.remove(log);
+                        }
                         Err(error)
                     }
                     _ => unreachable!("kept or stays"),
@@ -726,19 +807,27 @@ impl Engine {
     }
 }
 
-/// Puts a space's `log` record again as kind 1, a space, with the same
-/// log key: its log is no longer followed only for a check (at-rest.md,
-/// "Tables", `log`).
-async fn unmark(state: &mut State, space: &EventId) -> Result<()> {
-    if state.vault.log_kind(&space.0) != Some(LogKind::Checking) {
+/// Puts the `log` record of each of `logs` marked as followed only for a
+/// check again as kind 1, a space, with the same log key, in one commit:
+/// they are no longer followed only for it (at-rest.md, "Tables", `log`).
+async fn unmark(state: &mut State, logs: &[EventId]) -> Result<()> {
+    let marked: Vec<&EventId> = logs
+        .iter()
+        .filter(|log| state.vault.log_kind(&log.0) == Some(LogKind::Checking))
+        .collect();
+    if marked.is_empty() {
         return Ok(());
     }
     let mut batch = Batch::default();
-    state
-        .vault
-        .set_log_kind(&mut batch, &space.0, LogKind::Space)?;
+    for log in &marked {
+        state
+            .vault
+            .set_log_kind(&mut batch, &log.0, LogKind::Space)?;
+    }
     state.vault.commit(batch).await?;
-    state.vault.kept_log_kind(&space.0, LogKind::Space);
+    for log in marked {
+        state.vault.kept_log_kind(&log.0, LogKind::Space);
+    }
     Ok(())
 }
 
@@ -989,6 +1078,155 @@ mod tests {
         for device in [device, other] {
             device.close().await.unwrap();
         }
+    }
+
+    /// A welcome that names a person's ID as its space, taken before the
+    /// device keeps that person's list: once the list arrives, the check
+    /// ends and its log goes before the list's log is added, so the check's
+    /// outcome forgets nothing of the list (at-rest.md, "Tables", `log`).
+    #[tokio::test]
+    async fn a_list_that_arrives_during_a_check_of_its_id_ends_the_check() {
+        let device = open(67).await;
+        let other = open(68).await;
+        let engine = device.engine();
+        let person = other.engine().make_person(&[3; 32]).await.unwrap().person;
+        let kind = async || engine.lock().await.vault.log_kind(&person);
+        let welcome = forged(engine, person, other.engine());
+        let taken = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .expect("no list for that ID yet");
+        assert_eq!(kind().await, Some(LogKind::Checking));
+        let events = other.engine().list_events(&person).await;
+        {
+            let mut state = engine.lock().await;
+            engine.keep_lists(&mut state, events.clone()).await.unwrap();
+        }
+        assert!(!engine.decides(&taken).await, "the check ended");
+        assert_eq!(kind().await, Some(LogKind::DeviceList));
+        let (result, forgot) = engine
+            .settle_received(&welcome, &taken, Err(crate::Error::Timeout))
+            .await;
+        assert!(result.is_err() && !forgot);
+        assert_eq!(kind().await, Some(LogKind::DeviceList));
+        assert_eq!(engine.list_events(&person).await, events);
+        assert!(engine.read(&EventId(person), |_| ()).await.is_err());
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// The logs along the grant path that a snapshot carries while its
+    /// space is under check are followed under that check: of kind 3 at
+    /// rest and listed nowhere, forgotten with the space when the check
+    /// fails, and kept with it when the check passes (admission.md, 3.10
+    /// Welcomes, "Taking a welcome").
+    #[tokio::test]
+    async fn the_logs_a_snapshot_carries_during_a_check_go_or_stay_with_its_space() {
+        let granter = open(70).await;
+        let failing = open(71).await;
+        let keeping = open(72).await;
+        let engine = granter.engine();
+        let team = engine.create_space().await.unwrap();
+        let project = engine.create_space().await.unwrap();
+        engine
+            .grant_space(project, team, Level::Write)
+            .await
+            .unwrap();
+        let admitting = engine
+            .grant_device(
+                project,
+                keeping.engine().public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let snapshot = engine.newcomer_snapshot(&project, admitting).await.unwrap();
+        for (device, keeps) in [(&failing, false), (&keeping, true)] {
+            let theirs = device.engine();
+            let kind = async |log: EventId| theirs.lock().await.vault.log_kind(&log.0);
+            let welcome = forged(theirs, project.0, engine);
+            let taken = theirs
+                .take_received(&welcome, Route::Member)
+                .await
+                .unwrap()
+                .unwrap();
+            theirs
+                .adopt_snapshot(project, &snapshot.signed, snapshot.parts())
+                .await
+                .unwrap();
+            assert!(theirs.read(&team, |_| ()).await.is_ok(), "carried");
+            assert!(theirs.is_checking(&team).await);
+            assert_eq!(kind(team).await, Some(LogKind::Checking));
+            assert!(!theirs.spaces().await.contains(&team));
+            assert!(!theirs.presentable_spaces().await.contains(&team));
+            let result = if keeps {
+                Ok(())
+            } else {
+                Err(crate::Error::Class("WrongApprover"))
+            };
+            let (result, forgot) = theirs.settle_received(&welcome, &taken, result).await;
+            if keeps {
+                result.unwrap();
+                assert!(!forgot);
+                for space in [project, team] {
+                    assert!(!theirs.is_checking(&space).await);
+                    assert_eq!(kind(space).await, Some(LogKind::Space));
+                    assert!(theirs.spaces().await.contains(&space));
+                }
+            } else {
+                assert!(result.is_err() && forgot, "{result:?}");
+                for space in [project, team] {
+                    assert!(!theirs.is_checking(&space).await);
+                    assert_eq!(kind(space).await, None);
+                    assert!(theirs.read(&space, |_| ()).await.is_err());
+                }
+            }
+        }
+        for device in [granter, failing, keeping] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// Two collections that take the same welcome at once: one takes it,
+    /// the other is refused, as for a space being checked.
+    #[tokio::test]
+    async fn two_collections_take_a_space_once() {
+        let device = open(73).await;
+        let other = open(74).await;
+        let engine = device.engine();
+        let welcome = forged(engine, [75; 32], other.engine());
+        let (first, second) = tokio::join!(
+            engine.take_received(&welcome, Route::Mailbox),
+            engine.take_received(&welcome, Route::Mailbox)
+        );
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert!(first.is_some() != second.is_some(), "{first:?} {second:?}");
+        assert_eq!(engine.welcome_counts_now().1, 1, "followed once");
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// No event this device signed is committed in a space it follows only
+    /// to check a welcome, whatever path signed it.
+    #[tokio::test]
+    async fn nothing_signed_is_committed_in_a_space_under_check() {
+        let device = open(76).await;
+        let engine = device.engine();
+        let space = engine.create_space().await.unwrap();
+        let signed = engine.events(&space).await.remove(0);
+        engine.check_followed(space).await;
+        let mut state = engine.lock().await;
+        assert!(matches!(
+            engine.commit_own(&mut state, space, &signed, None).await,
+            Err(crate::Error::UnknownSpace)
+        ));
+        drop(state);
+        device.close().await.unwrap();
     }
 
     /// While a route of the device's own takes a space up, no welcome for

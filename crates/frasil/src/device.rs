@@ -1044,13 +1044,7 @@ impl Engine {
             signs: true,
             ..Batch::default()
         };
-        put_own(
-            &state.vault,
-            &mut batch,
-            &space,
-            &event,
-            &pending_record(&event),
-        )?;
+        put_own(state, &mut batch, &space, &event, &pending_record(&event))?;
         state.vault.commit(batch).await?;
         let id = event.id();
         let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
@@ -2383,12 +2377,21 @@ impl Engine {
 
     /// [`Self::forget_space`] once the provider heard of each held object,
     /// with the state locked. A welcome being checked for the space no
-    /// longer decides it.
+    /// longer decides it, and the logs its snapshot carried under that
+    /// check go with it.
     pub(crate) async fn forget_in(&self, state: &mut State, space: &EventId) -> Result<()> {
         // A person's device list is never forgotten as a space, whatever
         // names its ID as one.
         if state.vault.log_kind(&space.0) == Some(LogKind::DeviceList) {
             return Err(Error::UnknownSpace);
+        }
+        let carried = state
+            .checking
+            .get(space)
+            .map(|checking| crate::received::carried_by(&state.checking, checking))
+            .unwrap_or_default();
+        for log in &carried {
+            Box::pin(self.forget_in(state, log)).await?;
         }
         state.vault.forget(&space.0).await?;
         state.checking.remove(space);
@@ -2537,13 +2540,7 @@ impl Engine {
             }),
         )?;
         for event in [&genesis, &root] {
-            put_own(
-                &state.vault,
-                &mut batch,
-                &space,
-                event,
-                &pending_record(event),
-            )?;
+            put_own(&state, &mut batch, &space, event, &pending_record(event))?;
         }
         // The device originates this space: `new_space` drew the genesis and
         // its fresh rotation here, so the device holds the only replica of
@@ -3034,6 +3031,14 @@ impl Engine {
                     withdrawn: Vec::new(),
                     wanted: Vec::new(),
                 });
+            }
+        }
+        // An ID followed only to check a welcome that named it as a space:
+        // that check ends, and its log goes, before the list's log is added
+        // (at-rest.md, "Tables", `log`).
+        for person in &touched {
+            if state.checking.contains_key(&EventId(*person)) {
+                self.end_check_in(state, &EventId(*person)).await?;
             }
         }
         let reading = self.read_timeline(state).await?;
@@ -4536,7 +4541,7 @@ impl Engine {
             first_sight: Some(reading),
             frozen: None,
         };
-        put_own(&state.vault, &mut batch, &space, &event, &foreseen)?;
+        put_own(state, &mut batch, &space, &event, &foreseen)?;
         for (table, item, value) in &records {
             match value {
                 Some(value) => state.vault.put(&mut batch, &space.0, *table, item, value)?,
@@ -5411,13 +5416,7 @@ impl Engine {
                 seeds: Some((StoredSecret::new(*ed), StoredSecret::new(*mldsa))),
             }),
         )?;
-        put_own(
-            &state.vault,
-            &mut batch,
-            space,
-            &event,
-            &pending_record(&event),
-        )?;
+        put_own(state, &mut batch, space, &event, &pending_record(&event))?;
         state.vault.commit(batch).await?;
         let id = event.id();
         let replica = state.replicas.get_mut(space).ok_or(Error::UnknownSpace)?;
@@ -6376,14 +6375,25 @@ pub(crate) fn put_rotation(
 }
 
 /// Puts an event a signing key of this device signed: its `event` record,
-/// its `outbox` record and its tip.
+/// its `outbox` record and its tip. Every event this device signs is
+/// committed through here, and none in a space it follows only to check a
+/// welcome, which is no space of its yet (admission.md, 3.10 Welcomes,
+/// "Taking a welcome").
+///
+/// # Errors
+///
+/// [`Error::UnknownSpace`] for a space being checked; the store's.
 fn put_own(
-    vault: &Vault,
+    state: &State,
     batch: &mut Batch,
     space: &EventId,
     event: &Event,
     record: &EventRecord,
 ) -> Result<()> {
+    if state.checking.contains_key(space) {
+        return Err(Error::UnknownSpace);
+    }
+    let vault = &state.vault;
     let id = event.id();
     vault.put(
         batch,

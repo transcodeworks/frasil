@@ -489,7 +489,12 @@ impl Engine {
     /// device follows from then on, from the space events, storage events
     /// and anchors the snapshot carries, with their body keys and the stubs
     /// of the units they name. A log the device holds already is left as
-    /// it is.
+    /// it is. While the space is followed only to check a welcome, and not
+    /// to restore it after the device's erasure, each log along the grant
+    /// path is followed under the same check (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome"): its `log` record goes as kind 3 in a commit of
+    /// its own, it is no space of the device's until the check keeps the
+    /// space, and it is forgotten with the space.
     ///
     /// # Errors
     ///
@@ -503,9 +508,24 @@ impl Engine {
             self.keep_lists(state, adopted.lists).await?;
         }
         let reading = self.read_timeline(state).await?;
+        let under = state
+            .checking
+            .get(&adopted.space)
+            .filter(|checking| !checking.restoring())
+            .cloned();
         for entry in adopted.logs {
             let granted = entry.space;
             if state.replicas.contains_key(&granted) {
+                continue;
+            }
+            // A log the device keeps as another kind, or holds at rest with
+            // no replica, a check does not take over.
+            if state
+                .vault
+                .log_kind(&granted.0)
+                .is_some_and(|kind| kind != LogKind::Space)
+                || (under.is_some() && state.vault.has_log(&granted.0))
+            {
                 continue;
             }
             let events: Vec<frasil_events::Event> = entry
@@ -542,6 +562,22 @@ impl Engine {
             let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
             replica.place(events);
             replica.keep_bodies(&entry.body_keys);
+            if let Some(checking) = &under {
+                let at_rest = checking.at_rest() && !state.vault.is_memory_only(&granted.0);
+                if at_rest {
+                    let mut batch = Batch::default();
+                    state
+                        .vault
+                        .add_log(&mut batch, &granted.0, LogKind::Checking)?;
+                    state.vault.commit(batch).await?;
+                }
+                state
+                    .checking
+                    .insert(granted, checking.carried(adopted.space, at_rest));
+                if let Some(of) = state.checking.get_mut(&adopted.space) {
+                    of.adopt(granted);
+                }
+            }
             state.replicas.insert(granted, replica);
             state.outboxes.entry(granted).or_default();
             let mut batch = Batch::default();
@@ -740,7 +776,6 @@ impl Engine {
 #[derive(Debug)]
 pub(crate) struct Adopted {
     /// The space whose snapshot it is.
-    #[cfg_attr(not(feature = "ext-guests"), allow(dead_code))]
     space: EventId,
     /// The snapshot's sender, which handed the body keys.
     sender: [u8; 32],
