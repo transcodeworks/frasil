@@ -212,6 +212,37 @@ private struct Pair {
     try await pair.close()
 }
 
+@Test func aCancelledInvitationAdmitsNoOne() async throws {
+    let pair = try await Pair.make(key: 200)
+    // The inviter's person has not answered when the invitation is
+    // cancelled.
+    let hosts = Asks(true, held: true)
+    let invitation = try await pair.space.invite(level: "write", name: "host", listener: hosts)
+    let waiting = Task { try await invitation.admitted() }
+    let joining = Task {
+        try await pair.newcomer.join(
+            invitation: invitation.text(), name: "newcomer", listener: Asks(true))
+    }
+    _ = try await eventually("the inviter's listener is asked") { hosts.shown }
+
+    // The newcomer is sent a Cancel, the wait ends, and nobody is admitted.
+    invitation.cancel()
+    invitation.cancel()
+    let joined = await failure { try await joining.value }
+    #expect(joined.contains("Cancelled"))
+    let waited = await failure { try await waiting.value }
+    #expect(waited.contains("Cancelled"))
+    #expect(try await pair.admitted() == false)
+    #expect(await pair.newcomer.spaces().isEmpty)
+
+    // The listener's late answer counts for nothing.
+    hosts.release()
+    _ = try await eventually("the listener returns") { hosts.returned ? true : nil }
+    #expect(try await pair.admitted() == false)
+    try await pair.close()
+    invitation.cancel()
+}
+
 @Test func aCancelledJoinJoinsNothing() async throws {
     let pair = try await Pair.make(key: 180)
     // The inviter's person does not confirm: a device that confirmed has

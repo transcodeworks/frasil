@@ -142,6 +142,7 @@ impl Drop for Wait {
 pub struct Invitation {
     text: String,
     stage: Arc<Mutex<Stage>>,
+    canceller: frasil::InvitationCanceller,
     /// Raised once the invitation is abandoned: its listener's answer no
     /// longer counts.
     abandoned: watch::Sender<bool>,
@@ -157,10 +158,28 @@ impl Invitation {
         self.text.clone()
     }
 
+    /// Cancels the invitation: this device stops hosting it, and admits
+    /// no one by it. A newcomer that comes later is not served. One whose
+    /// exchange runs, while this device's listener is asked or before, is
+    /// sent a Cancel, its `join` fails as cancelled, and nothing is
+    /// signed. Once the listener has said `true`, the admission goes ahead
+    /// and cancelling has no effect. A call waiting in `admitted` then
+    /// fails with `Cancelled`.
+    ///
+    /// Dropping or releasing the invitation does not cancel it: the device
+    /// goes on hosting it until a newcomer is admitted or another
+    /// invitation replaces it. Cancelling an invitation that has ended or
+    /// been replaced does nothing, and leaves the newer one hosted; it may
+    /// be called more than once, and after the device shut down.
+    pub fn cancel(&self) {
+        self.canceller.cancel();
+    }
+
     /// Waits until the newcomer is admitted, however long one takes to
     /// come: only the comparison of the code has a time limit, 15 minutes
     /// from the newcomer's asking. It fails when either person did not
-    /// confirm the code and when the connection fails.
+    /// confirm the code, when the connection fails, and with `Cancelled`
+    /// once `cancel` withdrew the invitation.
     ///
     /// Cancelling it abandons the invitation: `cancellation` cancelled, or
     /// the caller no longer waiting, as a cancelled coroutine. The call
@@ -236,6 +255,7 @@ impl Space {
         .await?;
         Ok(Arc::new(Invitation {
             text: invitation.text().to_owned(),
+            canceller: invitation.canceller(),
             stage: Arc::new(Mutex::new(Stage::Hosted(invitation))),
             abandoned,
         }))
@@ -532,6 +552,73 @@ mod tests {
         assert_eq!(joined.id(), space.id());
         newcomer.shutdown().await.unwrap();
         host.shutdown().await.unwrap();
+    }
+
+    /// A cancelled invitation ends the call that waits for its newcomer,
+    /// sends a newcomer whose code is shown a Cancel, and admits no one;
+    /// cancelling again, and after the device shut down, does nothing.
+    #[tokio::test]
+    async fn a_cancelled_invitation_admits_no_one() {
+        let host = device(31).await;
+        let newcomer = device(32).await;
+        let space = host.create_space().await.unwrap();
+
+        // Cancelled while nobody has come.
+        let invitation = space
+            .invite("write".into(), "host".into(), Asked::answering(true))
+            .await
+            .unwrap();
+        let waiting = tokio::spawn({
+            let invitation = invitation.clone();
+            async move { invitation.admitted(None).await }
+        });
+        invitation.cancel();
+        let waited = waiting.await.unwrap().unwrap_err();
+        assert!(says(&waited, "Cancelled"), "{waited}");
+        let joined = newcomer
+            .join(
+                invitation.text(),
+                "newcomer".into(),
+                Asked::answering(true),
+                None,
+            )
+            .await;
+        assert!(joined.is_err());
+
+        // Cancelled while the inviting device's listener is asked.
+        let parked = Asked::held(Ok(true));
+        let invitation = space
+            .invite("write".into(), "host".into(), parked.clone())
+            .await
+            .unwrap();
+        let joining = tokio::spawn({
+            let (newcomer, text) = (newcomer.clone(), invitation.text());
+            async move {
+                newcomer
+                    .join(text, "newcomer".into(), Asked::answering(true), None)
+                    .await
+            }
+        });
+        parked.shown().await;
+        invitation.cancel();
+        invitation.cancel();
+        let joined = tokio::time::timeout(Duration::from_secs(30), joining)
+            .await
+            .expect("the newcomer is sent a Cancel")
+            .unwrap();
+        assert!(
+            joined.is_err_and(|error| says(&error, "Cancelled")),
+            "the newcomer reads the Cancel"
+        );
+        let waited = invitation.admitted(None).await.unwrap_err();
+        assert!(says(&waited, "Cancelled"), "{waited}");
+        assert!(newcomer.spaces().await.is_empty());
+        assert_eq!(space.members().await.unwrap().len(), 1);
+        parked.release();
+        parked.returned().await;
+        newcomer.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
+        invitation.cancel();
     }
 
     /// An invitation whose wait is dropped, as a cancelled coroutine drops

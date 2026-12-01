@@ -4053,7 +4053,8 @@ public protocol InvitationProtocol: AnyObject, Sendable {
      * Waits until the newcomer is admitted, however long one takes to
      * come: only the comparison of the code has a time limit, 15 minutes
      * from the newcomer's asking. It fails when either person did not
-     * confirm the code and when the connection fails.
+     * confirm the code, when the connection fails, and with `Cancelled`
+     * once `cancel` withdrew the invitation.
      *
      * Cancelling it abandons the invitation: `cancellation` cancelled, or
      * the caller no longer waiting, as a cancelled coroutine. The call
@@ -4066,6 +4067,23 @@ public protocol InvitationProtocol: AnyObject, Sendable {
      * because the first call was cancelled; invite again.
      */
     func admitted(cancellation: Cancellation?) async throws
+
+    /**
+     * Cancels the invitation: this device stops hosting it, and admits
+     * no one by it. A newcomer that comes later is not served. One whose
+     * exchange runs, while this device's listener is asked or before, is
+     * sent a Cancel, its `join` fails as cancelled, and nothing is
+     * signed. Once the listener has said `true`, the admission goes ahead
+     * and cancelling has no effect. A call waiting in `admitted` then
+     * fails with `Cancelled`.
+     *
+     * Dropping or releasing the invitation does not cancel it: the device
+     * goes on hosting it until a newcomer is admitted or another
+     * invitation replaces it. Cancelling an invitation that has ended or
+     * been replaced does nothing, and leaves the newer one hosted; it may
+     * be called more than once, and after the device shut down.
+     */
+    func cancel()
 
     /**
      * The text the newcomer enters in `Device::join`: show it, or a QR
@@ -4136,7 +4154,8 @@ open class Invitation: InvitationProtocol, @unchecked Sendable {
      * Waits until the newcomer is admitted, however long one takes to
      * come: only the comparison of the code has a time limit, 15 minutes
      * from the newcomer's asking. It fails when either person did not
-     * confirm the code and when the connection fails.
+     * confirm the code, when the connection fails, and with `Cancelled`
+     * once `cancel` withdrew the invitation.
      *
      * Cancelling it abandons the invitation: `cancellation` cancelled, or
      * the caller no longer waiting, as a cancelled coroutine. The call
@@ -4163,6 +4182,28 @@ open func admitted(cancellation: Cancellation? = nil)async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeFrasilError_lift
         )
+}
+
+    /**
+     * Cancels the invitation: this device stops hosting it, and admits
+     * no one by it. A newcomer that comes later is not served. One whose
+     * exchange runs, while this device's listener is asked or before, is
+     * sent a Cancel, its `join` fails as cancelled, and nothing is
+     * signed. Once the listener has said `true`, the admission goes ahead
+     * and cancelling has no effect. A call waiting in `admitted` then
+     * fails with `Cancelled`.
+     *
+     * Dropping or releasing the invitation does not cancel it: the device
+     * goes on hosting it until a newcomer is admitted or another
+     * invitation replaces it. Cancelling an invitation that has ended or
+     * been replaced does nothing, and leaves the newer one hosted; it may
+     * be called more than once, and after the device shut down.
+     */
+open func cancel()  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_invitation_cancel(
+            self.uniffiCloneHandle(),$0
+    )
+}
 }
 
     /**
@@ -9025,7 +9066,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm() != 44512) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_invitation_admitted() != 40729) {
+    if (uniffi_frasil_uniffi_checksum_method_invitation_admitted() != 35073) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_invitation_cancel() != 60137) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_invitation_text() != 50308) {

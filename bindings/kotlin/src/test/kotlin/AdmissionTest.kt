@@ -232,6 +232,37 @@ class AdmissionTest {
         devices.close()
     }
 
+    @Test fun aCancelledInvitationAdmitsNoOne() = runBlocking {
+        val devices = Devices.make(200)
+        // The inviter's person has not answered when the invitation is
+        // cancelled.
+        val hosts = Asks(true, held = true)
+        val invitation = devices.space.invite("write", "host", hosts)
+        val waiting = async(Dispatchers.Default) { runCatching { invitation.admitted() } }
+        val joining = async(Dispatchers.Default) {
+            runCatching { devices.newcomer.join(invitation.text(), "newcomer", Asks(true)) }
+        }
+        hosts.awaitAsked()
+
+        // The newcomer is sent a Cancel, the wait ends, and nobody is
+        // admitted.
+        invitation.cancel()
+        invitation.cancel()
+        val joined = withTimeout(30_000) { joining.await() }.exceptionOrNull()
+        assertTrue(joined is FrasilException && joined.says("Cancelled"), "$joined")
+        val waited = withTimeout(30_000) { waiting.await() }.exceptionOrNull()
+        assertTrue(waited is FrasilException && waited.says("Cancelled"), "$waited")
+        assertFalse(devices.admitted())
+        assertTrue(devices.newcomer.spaces().isEmpty())
+
+        // The listener's late answer counts for nothing.
+        hosts.release()
+        hosts.awaitReturned()
+        assertFalse(devices.admitted())
+        devices.close()
+        invitation.cancel()
+    }
+
     @Test fun aCancelledJoinJoinsNothing() = runBlocking {
         val devices = Devices.make(190)
         // The inviter's person does not confirm: a device that confirmed has

@@ -1020,6 +1020,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_invitation_admitted(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_invitation_cancel(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_invitation_text(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_cancellation_cancel(
@@ -1313,6 +1315,8 @@ external fun uniffi_frasil_uniffi_fn_free_invitation(`handle`: Long,uniffi_out_e
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_invitation_admitted(`ptr`: Long,`cancellation`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_invitation_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
 external fun uniffi_frasil_uniffi_fn_method_invitation_text(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_frasil_uniffi_fn_clone_cancellation(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1701,7 +1705,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm() != 44512) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_invitation_admitted() != 40729) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_invitation_admitted() != 35073) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_invitation_cancel() != 60137) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_invitation_text() != 50308) {
@@ -7189,7 +7196,8 @@ public interface InvitationInterface {
      * Waits until the newcomer is admitted, however long one takes to
      * come: only the comparison of the code has a time limit, 15 minutes
      * from the newcomer's asking. It fails when either person did not
-     * confirm the code and when the connection fails.
+     * confirm the code, when the connection fails, and with `Cancelled`
+     * once `cancel` withdrew the invitation.
      *
      * Cancelling it abandons the invitation: `cancellation` cancelled, or
      * the caller no longer waiting, as a cancelled coroutine. The call
@@ -7202,6 +7210,23 @@ public interface InvitationInterface {
      * because the first call was cancelled; invite again.
      */
     suspend fun `admitted`(`cancellation`: Cancellation? = null)
+
+    /**
+     * Cancels the invitation: this device stops hosting it, and admits
+     * no one by it. A newcomer that comes later is not served. One whose
+     * exchange runs, while this device's listener is asked or before, is
+     * sent a Cancel, its `join` fails as cancelled, and nothing is
+     * signed. Once the listener has said `true`, the admission goes ahead
+     * and cancelling has no effect. A call waiting in `admitted` then
+     * fails with `Cancelled`.
+     *
+     * Dropping or releasing the invitation does not cancel it: the device
+     * goes on hosting it until a newcomer is admitted or another
+     * invitation replaces it. Cancelling an invitation that has ended or
+     * been replaced does nothing, and leaves the newer one hosted; it may
+     * be called more than once, and after the device shut down.
+     */
+    fun `cancel`()
 
     /**
      * The text the newcomer enters in `Device::join`: show it, or a QR
@@ -7318,7 +7343,8 @@ open class Invitation: Disposable, AutoCloseable, InvitationInterface
      * Waits until the newcomer is admitted, however long one takes to
      * come: only the comparison of the code has a time limit, 15 minutes
      * from the newcomer's asking. It fails when either person did not
-     * confirm the code and when the connection fails.
+     * confirm the code, when the connection fails, and with `Cancelled`
+     * once `cancel` withdrew the invitation.
      *
      * Cancelling it abandons the invitation: `cancellation` cancelled, or
      * the caller no longer waiting, as a cancelled coroutine. The call
@@ -7350,6 +7376,33 @@ open class Invitation: Disposable, AutoCloseable, InvitationInterface
         FrasilException.ErrorHandler,
     )
     }
+
+
+    /**
+     * Cancels the invitation: this device stops hosting it, and admits
+     * no one by it. A newcomer that comes later is not served. One whose
+     * exchange runs, while this device's listener is asked or before, is
+     * sent a Cancel, its `join` fails as cancelled, and nothing is
+     * signed. Once the listener has said `true`, the admission goes ahead
+     * and cancelling has no effect. A call waiting in `admitted` then
+     * fails with `Cancelled`.
+     *
+     * Dropping or releasing the invitation does not cancel it: the device
+     * goes on hosting it until a newcomer is admitted or another
+     * invitation replaces it. Cancelling an invitation that has ended or
+     * been replaced does nothing, and leaves the newer one hosted; it may
+     * be called more than once, and after the device shut down.
+     */override fun `cancel`()
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_invitation_cancel(
+        it,
+        _status)
+}
+    }
+
+
 
 
     /**
