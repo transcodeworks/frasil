@@ -104,8 +104,20 @@ impl Error {
     }
 
     /// What to do about it, in a sentence an application can show or log.
+    /// For a class, the sentence is the class's where admission names one
+    /// that a person acts on (admission.md, 2.13 Error classes; roster.md,
+    /// 3.6 Authority at the place).
     pub fn what_to_do(&self) -> &'static str {
         match self {
+            Self::Class("AlreadyMember") => {
+                "the device is a member of the space already, and nothing was signed: change its level, or remove it before admitting it again"
+            }
+            Self::Class("Mismatch" | "CommitmentMismatch") => {
+                "nothing was granted: the codes were not confirmed as the same, so the exchange may have been tampered with; start a new one rather than retrying this one"
+            }
+            Self::Class("Cancelled") => {
+                "the other side ended the exchange, and nothing was granted; its device says why"
+            }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"
             }
@@ -223,3 +235,25 @@ impl Error {
 
 /// The client's result.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    /// The classes a person acts on in an admission say what to do, and do
+    /// not send the person to check protocol versions.
+    #[test]
+    fn admission_classes_a_person_acts_on_have_their_own_advice() {
+        let generic = Error::Class("Malformed").what_to_do();
+        for class in [
+            "AlreadyMember",
+            "Mismatch",
+            "CommitmentMismatch",
+            "Cancelled",
+        ] {
+            let advice = Error::Class(class).what_to_do();
+            assert_ne!(advice, generic, "{class}");
+            assert!(!advice.contains("protocol"), "{class}: {advice}");
+        }
+    }
+}

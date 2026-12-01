@@ -415,6 +415,46 @@ After `CommitmentMismatch` or `Mismatch`, the approver SHOULD tell the
 person that the exchange may have been tampered with, and MUST NOT offer
 to retry it.
 
+**A device in the roster already.** A device joiner can hold a grant of
+the space that it never took, as when an earlier exchange's approver
+signed it and the joiner's person then answered no, or the joiner stopped
+before it read the Result. The roster refuses a second grant of it
+(`AlreadyMember`, [roster.md](roster.md), 3.6 Authority at the place),
+and the earlier grant's event cannot be this exchange's Result: the
+Response's heads hold that event or events that follow it, so they are
+not in its past (section 3.3, step 3). So at step 15, for a device joiner
+that the roster in I's current view grants directly, I decides, in order:
+
+```text
+1. The device has acted in the space since a grant of it in force:
+   the newest event of its chain that I holds accepted in full
+   (events.md, "Accepted in full, and what is cited") has such a
+   grant in its past.                                       else remove, then grant
+2. The grant in force carries no session, or the offer's.  else remove, then grant
+3. Send Cancel, and sign nothing.                           AlreadyMember
+```
+
+To **remove, then grant**, I signs a roster event that removes the
+device, which rotates as any removal does ([keys.md](keys.md)), then the
+grant of step 15 in a roster event that has the removal in its past, and
+sends the Result naming the grant. The joiner checks it as section 3.3
+says, and ends where a first admission would have left it: the welcome
+names the grant and its wrap, and, from now on, the snapshot that follows
+it. The removal takes away whatever the earlier grant gave, and the grant
+gives the offer the person confirmed, nothing beyond it.
+
+I MAY look at one event of the device's chain only, as for a waiting
+welcome (section 3.10): the newest event accepted in full that `prev`
+leads to, in at most 64 steps, from the chain's latest event in I's view.
+A device that holds the space and has signed nothing there, as a device
+at `read` may never do, shows no sign of it, and is removed and granted
+again on the offer; it loses nothing it holds. A device that has acted
+keeps its grant: a change of its level, capabilities or label is a roster
+change ([roster.md](roster.md), 2.3 Changes), and a removal would refuse
+what it signed concurrently with it. A guest of another session is
+removed and granted whether it has acted or not, which ends its earlier
+session for it ([ext-guests.md](ext-guests.md), 3.2 Ending a session).
+
 ### 3.3 Accepting a grant
 
 The joiner opens its wrap as the welcome says, derives the body key, opens

@@ -1,0 +1,499 @@
+//! A device admitted again by a compared code (admission.md, 3.2 The
+//! approver, "A device in the roster already"): the host signed a grant of
+//! a newcomer that then took nothing, because its person answered no, or
+//! its connection dropped before the welcome. The same device pairs again,
+//! and the host removes it and grants it once more, so that it ends where a
+//! first admission that worked would have left it. A device that holds the
+//! space already is refused, and nothing changes for it. Everything runs
+//! over loopback, with no peer, and every wait has a deadline.
+#![cfg(all(feature = "iroh", feature = "adapter-loro"))]
+
+use frasil::advanced::node::Node;
+use frasil::advanced::{AdapterRegistry, Engine, Platform};
+use frasil::{Device, Error, Level, MemberId, Options, Space, SpaceId, Storage};
+use frasil_crypto::device::DeviceId;
+use frasil_events::EventId;
+use frasil_space::{Change, HistoryMode, MemberRef, Via};
+use frasil_transport::ticket::TicketKind;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::time::Duration;
+
+const DEADLINE: Duration = Duration::from_secs(60);
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, future)
+        .await
+        .expect("within the deadline")
+}
+
+async fn until<F, Fut>(mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    within(async {
+        while !check().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+async fn memory(key: u8) -> Device {
+    Device::open_with(
+        Storage::Memory,
+        &[key; 32],
+        Options::new().loopback().never_restored(),
+    )
+    .await
+    .expect("a device")
+}
+
+fn ev(space: SpaceId) -> EventId {
+    EventId(*space.as_bytes())
+}
+
+fn device_of(member: MemberId) -> DeviceId {
+    DeviceId(*member.as_bytes())
+}
+
+/// The grants in force of `member` in `space`, in `host`'s roster; `None`
+/// when the roster does not grant it directly.
+async fn grants(host: &Device, space: SpaceId, member: MemberId) -> Option<BTreeSet<EventId>> {
+    host.engine()
+        .read(&ev(space), |replica| {
+            replica
+                .roster()
+                .state(&MemberRef::device(device_of(member)))
+                .map(|state| state.grants.clone())
+        })
+        .await
+        .unwrap()
+}
+
+/// The session of `member`'s grant in `space`, in `host`'s roster.
+#[cfg(feature = "ext-guests")]
+async fn session(host: &Device, space: SpaceId, member: MemberId) -> Option<[u8; 16]> {
+    host.engine()
+        .read(&ev(space), |replica| {
+            replica
+                .roster()
+                .state(&MemberRef::device(device_of(member)))
+                .and_then(|state| state.session)
+        })
+        .await
+        .unwrap()
+}
+
+/// The host's side of one exchange: the host's person confirms the code.
+type Hosting = frasil::Invitation;
+
+/// `newcomer` pairs with `hosting`, and both persons confirm the code.
+async fn pairs(newcomer: &Device, hosting: Hosting) -> (Result<Space, Error>, Result<(), Error>) {
+    let text = hosting.text().to_owned();
+    within(async {
+        tokio::join!(
+            newcomer.join(&text, "newcomer", |_, _| async { true }),
+            hosting.admitted()
+        )
+    })
+    .await
+}
+
+/// `newcomer` pairs with `hosting`, the host's person confirms, and the
+/// newcomer's person answers no once the host has signed the grant: the
+/// host has granted it, and it holds nothing.
+async fn answers_no(host: &Device, space: SpaceId, newcomer: &Device, hosting: Hosting) {
+    let text = hosting.text().to_owned();
+    let host = host.clone();
+    let id = newcomer.id();
+    let refused = within(newcomer.join(&text, "newcomer", move |_, _| async move {
+        until(|| async { grants(&host, space, id).await.is_some() }).await;
+        false
+    }))
+    .await;
+    assert_eq!(refused.unwrap_err(), Error::Class("Mismatch"));
+    let _ = within(hosting.admitted()).await;
+    assert!(newcomer.space(space).await.is_err(), "it holds nothing");
+}
+
+/// `newcomer` pairs with `hosting`, both persons confirm, and its
+/// connection drops once the host has signed the grant, before it took the
+/// welcome.
+async fn drops(host: &Device, space: SpaceId, newcomer: &Device, hosting: Hosting) {
+    let text = hosting.text().to_owned();
+    tokio::select! {
+        joined = newcomer.join(&text, "newcomer", |_, _| std::future::pending()) => {
+            panic!("the newcomer never confirms: {joined:?}")
+        }
+        () = until(|| async { grants(host, space, newcomer.id()).await.is_some() }) => {}
+    }
+    let _ = within(hosting.admitted()).await;
+    assert!(newcomer.space(space).await.is_err(), "it holds nothing");
+}
+
+/// The admitted newcomer reads what the host writes after.
+async fn reads_after(host: &Space, newcomer: &Space, text: &str) {
+    let note = host.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, text))
+        .await
+        .unwrap();
+    let theirs = newcomer
+        .document_when_available(note.id(), DEADLINE)
+        .await
+        .unwrap();
+    until(|| async { theirs.text("body").await.unwrap() == text }).await;
+}
+
+/// Writes a note in `space` from the newcomer's side, and waits until the
+/// host holds it: the newcomer has acted in the space since its grant.
+async fn acts(host: &Device, newcomer: &Space, text: &str) {
+    let note = newcomer.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, text))
+        .await
+        .unwrap();
+    let theirs = host
+        .space(newcomer.id())
+        .await
+        .unwrap()
+        .document_when_available(note.id(), DEADLINE)
+        .await
+        .unwrap();
+    until(|| async { theirs.text("body").await.unwrap() == text }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_answered_no_is_admitted_when_it_pairs_again() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    answers_no(&alice, space.id(), &bob, hosting).await;
+    let first = grants(&alice, space.id(), bob.id()).await.unwrap();
+
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    assert_eq!(bobs.level().await, Some(Level::Write));
+    let now = grants(&alice, space.id(), bob.id()).await.unwrap();
+    assert_eq!(now.len(), 1, "exactly one grant in force");
+    assert!(
+        now.is_disjoint(&first),
+        "the grant of the exchange that worked"
+    );
+    reads_after(&space, &bobs, "after").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_whose_connection_dropped_before_the_welcome_is_admitted_when_it_pairs_again() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    drops(&alice, space.id(), &bob, hosting).await;
+
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    assert_eq!(bobs.level().await, Some(Level::Write));
+    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+    reads_after(&space, &bobs, "after").await;
+}
+
+/// The offer differs from the grant the device took nothing of: it is
+/// admitted on the offer its host's person confirmed now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_granted_read_that_took_nothing_is_admitted_at_write_when_it_pairs_again() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite(Level::Read, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    answers_no(&alice, space.id(), &bob, hosting).await;
+
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    assert_eq!(bobs.level().await, Some(Level::Write));
+    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+}
+
+/// A member that holds the space and has written there pairs again, on
+/// the same offer and on another: the host signs nothing, both sides fail
+/// with a class that says so, and the member keeps its grant and writes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_holds_the_space_and_pairs_again_is_refused_and_nothing_changes() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    acts(&alice, &bobs, "mine").await;
+    let held = grants(&alice, space.id(), bob.id()).await.unwrap();
+    let roster = alice
+        .engine()
+        .read(&ev(space.id()), |replica| replica.roster().clone())
+        .await
+        .unwrap();
+
+    for level in [Level::Write, Level::Read] {
+        let hosting = space
+            .invite(level, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        assert_eq!(admitted.unwrap_err(), Error::Class("AlreadyMember"));
+        assert_eq!(joined.unwrap_err(), Error::Class("Cancelled"));
+    }
+    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap(), held);
+    let after = alice
+        .engine()
+        .read(&ev(space.id()), |replica| replica.roster().clone())
+        .await
+        .unwrap();
+    assert_eq!(after, roster, "no roster event");
+    assert_eq!(bobs.level().await, Some(Level::Write));
+    acts(&alice, &bobs, "still mine").await;
+}
+
+/// A reader that holds the space and has signed nothing there pairs again:
+/// the host cannot tell that it holds the space, and admits it again on the
+/// same offer; the device keeps the space and reads on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_that_holds_the_space_and_signed_nothing_is_admitted_again_on_the_same_terms() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite(Level::Read, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    reads_after(&space, &bobs, "first").await;
+
+    let hosting = space
+        .invite(Level::Read, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let again = joined.unwrap();
+    admitted.unwrap();
+    assert_eq!(again.id(), bobs.id());
+    assert_eq!(again.level().await, Some(Level::Read));
+    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+    reads_after(&space, &again, "second").await;
+}
+
+#[cfg(feature = "ext-guests")]
+mod guests {
+    use super::*;
+    use frasil::Guest;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_guest_that_answered_no_is_admitted_when_it_pairs_again() {
+        let alice = memory(1).await;
+        let bob = memory(2).await;
+        let space = alice.create_space().await.unwrap();
+        let guest = Guest::new(Level::Write, [7; 16]);
+        let hosting = space
+            .invite_guest(&guest, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        answers_no(&alice, space.id(), &bob, hosting).await;
+
+        let hosting = space
+            .invite_guest(&guest, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        let bobs = joined.unwrap();
+        admitted.unwrap();
+        assert_eq!(bobs.level().await, Some(Level::Write));
+        assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+        assert_eq!(session(&alice, space.id(), bob.id()).await, Some([7; 16]));
+        reads_after(&space, &bobs, "after").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_guest_whose_connection_dropped_is_admitted_to_a_new_session_when_it_pairs_again() {
+        let alice = memory(1).await;
+        let bob = memory(2).await;
+        let space = alice.create_space().await.unwrap();
+        let hosting = space
+            .invite_guest(&Guest::new(Level::Write, [7; 16]), "Alice", |_, _| async {
+                true
+            })
+            .await
+            .unwrap();
+        drops(&alice, space.id(), &bob, hosting).await;
+
+        // The host went live again, under a new session.
+        let hosting = space
+            .invite_guest(&Guest::new(Level::Write, [8; 16]), "Alice", |_, _| async {
+                true
+            })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        let bobs = joined.unwrap();
+        admitted.unwrap();
+        assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+        assert_eq!(session(&alice, space.id(), bob.id()).await, Some([8; 16]));
+        reads_after(&space, &bobs, "after").await;
+    }
+
+    /// A guest that took part in an earlier session, and wrote there, pairs
+    /// again under a new one: its grant of the earlier session is removed,
+    /// which ends that session for it, and it is granted the new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_guest_of_an_earlier_session_that_wrote_there_is_admitted_to_the_new_one() {
+        let alice = memory(1).await;
+        let bob = memory(2).await;
+        let space = alice.create_space().await.unwrap();
+        let hosting = space
+            .invite_guest(&Guest::new(Level::Write, [7; 16]), "Alice", |_, _| async {
+                true
+            })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        let bobs = joined.unwrap();
+        admitted.unwrap();
+        acts(&alice, &bobs, "in the first session").await;
+
+        let hosting = space
+            .invite_guest(&Guest::new(Level::Write, [8; 16]), "Alice", |_, _| async {
+                true
+            })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        let again = joined.unwrap();
+        admitted.unwrap();
+        assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+        assert_eq!(session(&alice, space.id(), bob.id()).await, Some([8; 16]));
+        reads_after(&space, &again, "in the second session").await;
+    }
+
+    /// A guest that holds the space under the session it is invited to
+    /// again is refused, and keeps its grant.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_guest_that_holds_the_space_under_the_same_session_is_refused() {
+        let alice = memory(1).await;
+        let bob = memory(2).await;
+        let space = alice.create_space().await.unwrap();
+        let guest = Guest::new(Level::Write, [7; 16]);
+        let hosting = space
+            .invite_guest(&guest, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        let bobs = joined.unwrap();
+        admitted.unwrap();
+        acts(&alice, &bobs, "mine").await;
+        let held = grants(&alice, space.id(), bob.id()).await.unwrap();
+
+        let hosting = space
+            .invite_guest(&guest, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        let (joined, admitted) = pairs(&bob, hosting).await;
+        assert_eq!(admitted.unwrap_err(), Error::Class("AlreadyMember"));
+        assert_eq!(joined.unwrap_err(), Error::Class("Cancelled"));
+        assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap(), held);
+        acts(&alice, &bobs, "still mine").await;
+    }
+}
+
+/// A device set up by its setup code whose earlier grant it never took,
+/// as when the connection dropped before the Result: it is set up again,
+/// and the roster holds one grant of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_set_up_again_after_a_grant_it_never_took_is_provisioned() {
+    let engine = |key: u8| async move {
+        Engine::create(
+            Platform::memory(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    };
+    let alice = engine(1).await;
+    let dave = engine(9).await;
+    let space = alice.create_space().await.unwrap();
+    // The grant an earlier setup signed, whose Result never reached Dave.
+    let earlier = alice
+        .sign_roster(
+            space,
+            vec![Change::grant_device(
+                dave.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )],
+        )
+        .await
+        .unwrap();
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    let dave_node = Node::loopback(dave.clone()).await.unwrap();
+    let (code, provisioned) = dave_node.await_setup("Thermostat").unwrap();
+    let admitting = within(alice_node.set_up(
+        &dave_node.ticket(TicketKind::Nearby),
+        &code,
+        space,
+        frasil::advanced::pairing::default_offer(Level::Write),
+        "Alice's laptop",
+    ))
+    .await
+    .unwrap();
+    assert_ne!(admitting, earlier);
+    let provisioned = within(provisioned).await.unwrap().unwrap();
+    assert_eq!(provisioned.admitting, admitting);
+    let held = alice
+        .read(&space, |replica| {
+            replica
+                .roster()
+                .state(&MemberRef::device(dave.device_id()))
+                .map(|state| state.grants.clone())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held, BTreeSet::from([admitting]));
+    assert_eq!(
+        dave.read(&space, |r| r.level_of(&dave.device_id()))
+            .await
+            .unwrap(),
+        Some(Level::Write)
+    );
+}

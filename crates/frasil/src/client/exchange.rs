@@ -511,7 +511,10 @@ where
                                 "the newcomer does not reach the restricted space's parent",
                             ));
                         }
-                        let (admitting, wraps) = engine.sign_roster_with(id, vec![change]).await?;
+                        // A newcomer the roster grants already
+                        // (admission.md, 3.2 The approver, "A device in
+                        // the roster already").
+                        let (admitting, wraps) = engine.sign_code_grant(id, change).await?;
                         let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
                             "the grant delivered nothing to the newcomer",
                         ))?;

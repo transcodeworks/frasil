@@ -442,6 +442,15 @@ impl Space {
     /// instead. A device hosts one invitation at a time; a new one
     /// replaces the last.
     ///
+    /// A newcomer that holds a grant of the space already, one it never
+    /// took because its person answered no or its connection dropped
+    /// before the welcome, is removed and granted again, so that it ends
+    /// where a first admission would have left it. One that has acted in
+    /// the space since its grant holds the space, and is refused:
+    /// [`Invitation::admitted`](super::Invitation::admitted) is then
+    /// `AlreadyMember`, and nothing is signed (admission.md, 3.2 The
+    /// approver, "A device in the roster already").
+    ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] unless this device administers the space;
@@ -611,8 +620,9 @@ impl Space {
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// the code's classes; `CommitmentMismatch` when the mailbox's Request
     /// is not the one the code names; `Mismatch` when this device's person
-    /// did not confirm the code; `Cancelled`, `Expired`;
-    /// [`Error::Connection`] when the peer does not answer.
+    /// did not confirm the code; `Cancelled`, `Expired`; `AlreadyMember`
+    /// for a device that holds the space already, as `Space::invite`
+    /// says; [`Error::Connection`] when the peer does not answer.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit<F>(
         &self,
