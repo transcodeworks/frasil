@@ -6,7 +6,7 @@ use crate::cancel::{cancelled, flag_of, raised, run_while_awaited};
 use crate::{Cancellation, Device, FrasilError, Result, Space, run};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 /// How long a listener has to answer: `admission_code_lifetime`
 /// (overview.md, "Every timer"), which the newcomer counts from the moment
@@ -26,22 +26,22 @@ pub trait AdmissionListener: Send + Sync {
     /// for the person's answer. The admission waits at most 15 minutes,
     /// the life of an admission code, and counts no answer by then as
     /// `false`. When the call that gave the listener ends first, because
-    /// it was cancelled or the time passed, the answer counts for nothing
-    /// and nothing waits for it: take the question off the screen and
-    /// return, since the thread is the listener's until it does.
+    /// it was cancelled or the time passed, or the application calls
+    /// `Invitation.cancel()` while it is asked, the answer counts for
+    /// nothing and nothing waits for it: take the question off the screen
+    /// and return, since the thread is the listener's until it does.
     fn confirm(&self, code: String, name: String) -> Result<bool>;
 }
 
-/// Asks `listener` on a thread of its own, for at most `within` and until
-/// `abandoned` is raised: `false` for no answer by then, for a listener
-/// that failed, and when no thread could be started. The thread is not
+/// Asks `listener` on a thread of its own, for at most `within`: `false`
+/// for no answer by then, for a listener that failed, and when no thread
+/// could be started. Dropping the future stops the wait. The thread is not
 /// one of the runtime's: a listener that never answers holds none of the
 /// threads the device works on.
 async fn confirmed(
     listener: Arc<dyn AdmissionListener>,
     code: String,
     name: String,
-    mut abandoned: Option<watch::Receiver<bool>>,
     within: Duration,
 ) -> bool {
     let (answer, answered) = oneshot::channel();
@@ -57,7 +57,6 @@ async fn confirmed(
     }
     tokio::select! {
         biased;
-        () = raised(abandoned.as_mut()) => false,
         () = tokio::time::sleep(within) => false,
         // A listener that panicked gave no answer.
         answer = answered => answer.unwrap_or(false),
@@ -86,7 +85,7 @@ enum Stage {
     Waiting,
     /// A call waited until the admission ended, admitted or refused.
     Ended,
-    /// The call that waited was cancelled.
+    /// The call that waited was cancelled, which cancelled the invitation.
     Abandoned,
 }
 
@@ -104,7 +103,7 @@ impl Stage {
                 }
                 Self::Abandoned => {
                     "the invitation is spent: the call that waited for its newcomer was \
-                     cancelled, which abandoned the invitation; invite again"
+                     cancelled, which cancelled the invitation; invite again"
                 }
             }
             .into(),
@@ -112,11 +111,11 @@ impl Stage {
     }
 }
 
-/// Marks an invitation abandoned when the call that waits for its
-/// newcomer ends before the admission does.
+/// Cancels an invitation when the call that waits for its newcomer ends
+/// before the admission does.
 struct Wait {
     stage: Arc<Mutex<Stage>>,
-    abandoned: watch::Sender<bool>,
+    canceller: frasil::InvitationCanceller,
     ended: bool,
 }
 
@@ -132,7 +131,7 @@ impl Drop for Wait {
     fn drop(&mut self) {
         if !self.ended {
             *self.stage.lock().unwrap_or_else(PoisonError::into_inner) = Stage::Abandoned;
-            self.abandoned.send_replace(true);
+            self.canceller.cancel();
         }
     }
 }
@@ -143,9 +142,6 @@ pub struct Invitation {
     text: String,
     stage: Arc<Mutex<Stage>>,
     canceller: frasil::InvitationCanceller,
-    /// Raised once the invitation is abandoned: its listener's answer no
-    /// longer counts.
-    abandoned: watch::Sender<bool>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -159,12 +155,16 @@ impl Invitation {
     }
 
     /// Cancels the invitation: this device stops hosting it, and admits
-    /// no one by it. A newcomer that comes later is not served. One whose
-    /// exchange runs, while this device's listener is asked or before, is
-    /// sent a Cancel, its `join` fails as cancelled, and nothing is
-    /// signed. Once the listener has said `true`, the admission goes ahead
-    /// and cancelling has no effect. A call waiting in `admitted` then
-    /// fails with `Cancelled`.
+    /// no one by it. A newcomer that comes later is not served by it;
+    /// every invitation of this device has the same text, so a later
+    /// invitation, while it is hosted, serves a newcomer that holds this
+    /// one's. A newcomer whose exchange has not reached the code is
+    /// disconnected at once, no code shown, and its `join` fails with a
+    /// connection error. One whose code is shown, while this device's
+    /// listener is asked, is sent a Cancel, and its `join` fails with
+    /// `Cancelled`. Nothing is signed. Once the listener has said `true`,
+    /// the admission goes ahead and cancelling has no effect; until then,
+    /// a call waiting in `admitted` fails with `Cancelled` at once.
     ///
     /// Dropping or releasing the invitation does not cancel it: the device
     /// goes on hosting it until a newcomer is admitted or another
@@ -181,11 +181,11 @@ impl Invitation {
     /// confirm the code, when the connection fails, and with `Cancelled`
     /// once `cancel` withdrew the invitation.
     ///
-    /// Cancelling it abandons the invitation: `cancellation` cancelled, or
-    /// the caller no longer waiting, as a cancelled coroutine. The call
-    /// fails, a listener being asked is waited for no longer, and a
-    /// newcomer that comes, or came, is refused as if this device's
-    /// person had not confirmed the code.
+    /// Cancelling the call cancels the invitation, as `cancel` does:
+    /// `cancellation` cancelled, or the caller no longer waiting, as a
+    /// cancelled coroutine. The call fails, a listener being asked is
+    /// waited for no longer, and the newcomer, if one came, is treated as
+    /// `cancel` says.
     ///
     /// An invitation is waited for once. A second call fails and says
     /// why: the invitation is spent, because its admission ended or
@@ -205,7 +205,7 @@ impl Invitation {
         };
         let mut wait = Wait {
             stage: self.stage.clone(),
-            abandoned: self.abandoned.clone(),
+            canceller: self.canceller.clone(),
             ended: false,
         };
         let mut cancel = flag_of(cancellation.as_ref());
@@ -243,12 +243,10 @@ impl Space {
     ) -> Result<Arc<Invitation>> {
         let level = nearby_level(&level)?;
         let space = self.inner.clone();
-        let abandoned = watch::Sender::new(false);
-        let flag = abandoned.subscribe();
         let invitation = run(async move {
             space
                 .invite(level, &name, move |code, newcomer| {
-                    confirmed(listener, code, newcomer, Some(flag), CONFIRM_WITHIN)
+                    confirmed(listener, code, newcomer, CONFIRM_WITHIN)
                 })
                 .await
         })
@@ -257,7 +255,6 @@ impl Space {
             text: invitation.text().to_owned(),
             canceller: invitation.canceller(),
             stage: Arc::new(Mutex::new(Stage::Hosted(invitation))),
-            abandoned,
         }))
     }
 }
@@ -268,9 +265,13 @@ impl Device {
     /// `name` is what the other screen shows for this device, and
     /// `listener` is asked whether this device's person saw the same
     /// admission code on both screens, within 15 minutes of this call's
-    /// asking the other device. It fails for text that is no invitation,
-    /// when a person did not confirm the code, and when the other device
-    /// is not reachable.
+    /// asking the other device. It fails for text that is no invitation;
+    /// with `Mismatch` when this device's person did not confirm the code;
+    /// with `Cancelled` when the other device's person did not confirm it,
+    /// or the other device cancelled the invitation while the code was
+    /// shown, which this device cannot tell apart; and when the other
+    /// device is not reachable or closes the connection, as it does when
+    /// it cancels the invitation before the code is shown.
     ///
     /// Cancelling it abandons the admission: `cancellation` cancelled, or
     /// the caller no longer waiting, as a cancelled coroutine. The call
@@ -291,7 +292,7 @@ impl Device {
                 biased;
                 () = raised(cancel.as_mut()) => Err(cancelled("the admission")),
                 joined = device.join(&invitation, &name, move |code, host| {
-                    confirmed(listener, code, host, None, CONFIRM_WITHIN)
+                    confirmed(listener, code, host, CONFIRM_WITHIN)
                 }) => Ok(joined?),
             }
         })
@@ -430,39 +431,34 @@ mod tests {
     }
 
     /// A listener's answer counts; one that fails, and one that does not
-    /// answer in time or before the admission is abandoned, refuse, and
-    /// nothing waits for the listener after that.
+    /// answer in time, refuse, and nothing waits for the listener after
+    /// that.
     #[tokio::test]
     async fn a_listener_that_fails_or_does_not_answer_refuses() {
-        let ask = |listener: Arc<Asked>, abandoned, within| {
-            confirmed(listener, "123456".into(), "other".into(), abandoned, within)
+        let ask = |listener: Arc<Asked>, within| {
+            confirmed(listener, "123456".into(), "other".into(), within)
         };
-        assert!(ask(Asked::answering(true), None, CONFIRM_WITHIN).await);
-        assert!(!ask(Asked::answering(false), None, CONFIRM_WITHIN).await);
+        assert!(ask(Asked::answering(true), CONFIRM_WITHIN).await);
+        assert!(!ask(Asked::answering(false), CONFIRM_WITHIN).await);
         let failing = Asked::held(Err(FrasilError::Failed {
             reason: "the screen is gone".into(),
         }));
         failing.release();
-        assert!(!ask(failing, None, CONFIRM_WITHIN).await);
+        assert!(!ask(failing, CONFIRM_WITHIN).await);
 
         // No answer in time: refused, with the listener still asked.
         let slow = Asked::held(Ok(true));
-        assert!(!ask(slow.clone(), None, Duration::from_millis(20)).await);
+        assert!(!ask(slow.clone(), Duration::from_millis(20)).await);
         assert_eq!(slow.shown().await.0, "123456");
         slow.release();
         slow.returned().await;
 
-        // Abandoned while the listener is asked: refused at once.
-        let abandoned = tokio::sync::watch::Sender::new(false);
+        // Dropped while the listener is asked: nothing waits for it.
         let parked = Asked::held(Ok(true));
-        let asking = tokio::spawn(ask(
-            parked.clone(),
-            Some(abandoned.subscribe()),
-            CONFIRM_WITHIN,
-        ));
+        let asking = tokio::spawn(ask(parked.clone(), CONFIRM_WITHIN));
         parked.shown().await;
-        abandoned.send_replace(true);
-        assert!(!asking.await.unwrap());
+        asking.abort();
+        assert!(asking.await.is_err_and(|ended| ended.is_cancelled()));
         parked.release();
         parked.returned().await;
     }
@@ -619,6 +615,40 @@ mod tests {
         newcomer.shutdown().await.unwrap();
         host.shutdown().await.unwrap();
         invitation.cancel();
+    }
+
+    /// A wait cancelled before anyone came cancels the invitation: the
+    /// next newcomer is not served, and no code is shown to its person.
+    #[tokio::test]
+    async fn a_cancelled_wait_serves_no_later_newcomer() {
+        let host = device(41).await;
+        let newcomer = device(42).await;
+        let space = host.create_space().await.unwrap();
+        let invitation = space
+            .invite("write".into(), "host".into(), Asked::answering(true))
+            .await
+            .unwrap();
+        let cancellation = Cancellation::new();
+        cancellation.cancel();
+        assert!(invitation.admitted(Some(cancellation)).await.is_err());
+        let asked = Asked::answering(true);
+        let joined = tokio::time::timeout(
+            Duration::from_secs(30),
+            newcomer.join(invitation.text(), "newcomer".into(), asked.clone(), None),
+        )
+        .await
+        .expect("the newcomer is turned away");
+        assert!(joined.is_err());
+        assert!(
+            asked.state.lock().unwrap().shown.is_none(),
+            "the newcomer's listener is never asked"
+        );
+        assert!(newcomer.spaces().await.is_empty());
+        assert_eq!(space.members().await.unwrap().len(), 1);
+        let spent = invitation.admitted(None).await.unwrap_err();
+        assert!(says(&spent, "was cancelled"), "{spent}");
+        newcomer.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
     }
 
     /// An invitation whose wait is dropped, as a cancelled coroutine drops
