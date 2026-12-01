@@ -71,6 +71,8 @@ impl Space {
     /// ticket used. A ticket still unanswered then goes to the device's
     /// other connections.
     pub async fn attach_library(&self, ticket: &[u8]) -> Result<()> {
+        self.refuse_unhosted("a library bills a space that a peer hosts")
+            .await?;
         if library::purpose_of(ticket).is_none() {
             return Err(Error::Invalid("not a library ticket"));
         }

@@ -524,7 +524,10 @@ impl Engine {
         }
         let mut written = Vec::new();
         for (space, _) in self.spaces_granting(&person).await {
-            if space == personal || covered.contains(&space.0) {
+            // An unhosted space has no recovery entry: a recovering device
+            // would present its fetch key to a peer (ext-unhosted-spaces.md,
+            // "The client's rule").
+            if space == personal || covered.contains(&space.0) || self.is_unhosted(&space).await {
                 continue;
             }
             let seed = self.platform().draw::<32>()?;

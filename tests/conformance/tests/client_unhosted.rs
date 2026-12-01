@@ -1,0 +1,330 @@
+//! Unhosted spaces beside a peer (ext-unhosted-spaces.md): devices that use
+//! a peer for their other spaces never show it an unhosted one. The peer
+//! records what every connection showed it, and these scenarios assert
+//! there that no `Present` names the space, that it hosts nothing of it,
+//! and that nothing was deposited for it:
+//!
+//! - a device that creates one while connected, and again after a restart
+//!   with nothing repeated by the application;
+//! - devices that join one, nearby and by a grant whose welcome goes over a
+//!   member connection, and sync documents and a blob in it over their
+//!   member connection while they use the peer for a hosted space;
+//! - a call that needs a peer is refused at once, connected or not;
+//! - with ext-libraries, a ticket the device holds for creating spaces is
+//!   not spent on an unhosted one.
+//!
+//! Nothing leaves the host, and every wait has a deadline.
+#![cfg(feature = "ext-unhosted-spaces")]
+
+use frasil::{Device, Error, HistoryMode, Level, Options, Space, Storage};
+use frasil_conformance::spawn_loopback;
+use frasil_relay::testing::{TestPeer, Watch};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const DEADLINE: Duration = Duration::from_secs(60);
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, future)
+        .await
+        .expect("within the deadline")
+}
+
+async fn until<F, Fut>(mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    within(async {
+        while !check().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+fn options() -> Options {
+    Options::new().loopback().never_restored()
+}
+
+async fn device(key: u8) -> Device {
+    Device::open_with(Storage::Memory, &[key; 32], options())
+        .await
+        .expect("a device")
+}
+
+fn directory(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("frasil-unhosted")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn id(space: &Space) -> [u8; 32] {
+    *space.id().as_bytes()
+}
+
+/// Every space any connection presented to the peer.
+fn presented(watch: &Watch) -> Vec<[u8; 32]> {
+    watch
+        .connections()
+        .iter()
+        .flat_map(|shown| shown.presented.iter().map(|(space, _)| *space))
+        .collect()
+}
+
+/// The peer never saw `space`: no connection presented it, and the peer
+/// holds nothing of it.
+fn never_seen(peer: &TestPeer, watch: &Watch, space: &Space) {
+    assert!(
+        !presented(watch).contains(&id(space)),
+        "an unhosted space was presented"
+    );
+    assert!(!peer.peer.hosts(&id(space)), "the peer hosts it");
+    assert!(
+        peer.peer.entries(&id(space)).is_none(),
+        "the peer keeps entries of it"
+    );
+}
+
+/// Waits until a connection of `device`'s has presented `space` and the
+/// peer acknowledged its changes: what the device does for a hosted space,
+/// which the unhosted one is checked beside.
+async fn hosted_at(watch: &Watch, space: &Space) {
+    until(|| async { presented(watch).contains(&id(space)) }).await;
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+}
+
+async fn write(space: &Space, text: &str) -> frasil::Document {
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, text))
+        .await
+        .unwrap();
+    note
+}
+
+async fn text(space: &Space, id: frasil::StreamId) -> Option<String> {
+    match space.document(id).await {
+        Ok(doc) => doc.text("body").await.ok(),
+        Err(_) => None,
+    }
+}
+
+/// A device connected to a peer creates an unhosted space and writes in
+/// it: the peer never learns its ID, before or after the device opens
+/// again and connects, with nothing repeated by the application. The
+/// device's hosted space, beside it, is presented as always.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_never_shows_its_peer_an_unhosted_space_after_a_restart_too() {
+    let peer = spawn_loopback().await.unwrap();
+    let watch = peer.peer.watch();
+    let dir = directory("restart");
+    let alice = Device::open_with(Storage::Directory(dir.clone()), &[1; 32], options())
+        .await
+        .unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let hosted = alice.create_space().await.unwrap();
+    let unhosted = alice.create_unhosted_space().await.unwrap();
+    write(&hosted, "hosted").await;
+    write(&unhosted, "unhosted").await;
+    hosted_at(&watch, &hosted).await;
+    // A call that needs a peer is refused at once, with the peer connected.
+    let started = Instant::now();
+    assert!(matches!(
+        unhosted
+            .admit("123456", Level::Write, "Alice", |_, _| async { true })
+            .await,
+        Err(Error::Unhosted(_))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    never_seen(&peer, &watch, &unhosted);
+    alice.close().await.unwrap();
+
+    let connections = watch.connections().len();
+    let alice = Device::open_with(Storage::Directory(dir), &[1; 32], options())
+        .await
+        .unwrap();
+    let unhosted = alice.space(unhosted.id()).await.unwrap();
+    assert!(
+        unhosted.is_unhosted().await,
+        "the mark is read from the store"
+    );
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async {
+        watch.connections()[connections..].iter().any(|shown| {
+            shown
+                .presented
+                .iter()
+                .any(|(space, _)| *space == id(&hosted))
+        })
+    })
+    .await;
+    write(&unhosted, "after").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    assert!(
+        watch
+            .connections()
+            .iter()
+            .all(|shown| shown.deposits.is_empty()),
+        "nothing was deposited"
+    );
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// Two devices, each connected to the peer for a hosted space, share an
+/// unhosted one: Bob joins it nearby, Carol by a grant whose welcome goes
+/// over a member connection. They sync documents and a blob in it over
+/// member connections; the peer sees none of it, and no welcome is
+/// deposited there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_that_use_a_peer_for_another_space_sync_an_unhosted_one_without_it() {
+    let peer = spawn_loopback().await.unwrap();
+    let watch: Arc<Watch> = peer.peer.watch();
+    let alice = device(2).await;
+    let bob = device(3).await;
+    let carol = device(4).await;
+    for device in [&alice, &bob, &carol] {
+        device.connect(&peer.origin).await.unwrap();
+    }
+    let hosted = alice.create_space().await.unwrap();
+    let unhosted = alice.create_unhosted_space().await.unwrap();
+    let note = write(&unhosted, "before").await;
+    let blobs = unhosted.create_blobs().unwrap();
+    let file: Vec<u8> = (0..700_000u32).map(|i| (i % 233) as u8).collect();
+    let blob = blobs.put(Some("stems.bin"), &file).await.unwrap();
+
+    // Bob joins nearby.
+    let invitation = unhosted
+        .invite_with(
+            Level::Write,
+            HistoryMode::WithHistory,
+            "Alice",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    let bobs = within(bob.join(invitation.text(), "Bob", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    assert!(bobs.is_unhosted().await);
+    until(|| async { text(&bobs, note.id()).await.as_deref() == Some("before") }).await;
+    let bobs_blob = within(async {
+        loop {
+            if let Ok(found) = bobs.blobs(blobs.id()).await
+                && let Ok(Some(bytes)) = found.get(blob, &frasil::Read::new()).await
+            {
+                return bytes;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(bobs_blob, file);
+    let theirs = bobs.document(note.id()).await.unwrap();
+    theirs
+        .edit(|doc| doc.get_text("body").insert(6, ", Bob"))
+        .await
+        .unwrap();
+    until(|| async { text(&unhosted, note.id()).await.as_deref() == Some("before, Bob") }).await;
+
+    // Carol: a direct member of the hosted space, granted the unhosted one
+    // with no code. Alice is connected to the peer, and deposits nothing.
+    let invitation = hosted
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    within(carol.join(invitation.text(), "Carol", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    unhosted
+        .admit_member(hosted.id(), carol.id(), Level::Write)
+        .await
+        .unwrap();
+    let carols = within(async {
+        loop {
+            if let Ok(held) = carol.space(unhosted.id()).await
+                && held.level().await.is_some()
+            {
+                return held;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(carols.is_unhosted().await);
+    until(|| async { text(&carols, note.id()).await.as_deref() == Some("before, Bob") }).await;
+
+    hosted_at(&watch, &hosted).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    assert!(
+        watch
+            .connections()
+            .iter()
+            .all(|shown| shown.deposits.is_empty()),
+        "no welcome was deposited at the peer"
+    );
+    for device in [alice, bob, carol] {
+        device.close().await.unwrap();
+    }
+    peer.shutdown().await;
+}
+
+/// A ticket the device holds for creating spaces goes to its next hosted
+/// space, never to an unhosted one (ext-unhosted-spaces.md, "The client's
+/// rule").
+#[cfg(feature = "ext-libraries")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unhosted_space_spends_no_library_ticket() {
+    use frasil_libraries::{Issuer, LibraryId, Purpose, Ticket, TrustedIssuers};
+    use frasil_relay::libraries::LibrarySettings;
+    let issuer = Issuer::from_seed(&[12; 32]);
+    let peer = frasil_relay::testing::spawn_with(frasil_relay::testing::Options {
+        settings: frasil_relay::Settings {
+            libraries: LibrarySettings {
+                issuers: TrustedIssuers::new([*issuer.public()]).unwrap(),
+                ..LibrarySettings::default()
+            },
+            ..frasil_conformance::settings()
+        },
+        ..frasil_relay::testing::Options::default()
+    })
+    .await
+    .unwrap();
+    let watch = peer.peer.watch();
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ticket = issuer.sign(&Ticket {
+        library: LibraryId::new("project:unhosted").unwrap(),
+        id: [7; 16],
+        purpose: Purpose::Create,
+        not_after: wall + 3600,
+        issuer: *issuer.public(),
+        tokens: None,
+    });
+    let alice = device(5).await;
+    alice.set_library_ticket(ticket).unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let unhosted = alice.create_unhosted_space().await.unwrap();
+    write(&unhosted, "kept").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(peer.peer.library_tickets_used().is_empty());
+    never_seen(&peer, &watch, &unhosted);
+
+    let hosted = alice.create_space().await.unwrap();
+    write(&hosted, "hosted").await;
+    hosted_at(&watch, &hosted).await;
+    assert_eq!(peer.peer.library_tickets_used(), vec![[7; 16]]);
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}

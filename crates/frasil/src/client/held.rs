@@ -188,6 +188,11 @@ mod blobs {
         /// As [`Blobs::put_from_published`] when published, or else as
         /// [`Blobs::put_from`].
         pub async fn put_version_from(&self, token: &[u8], how: &PutVersion) -> Result<BlobId> {
+            if how.published {
+                self.space()
+                    .refuse_unhosted("a published put waits for a peer to hold the bytes")
+                    .await?;
+            }
             let engine = self.space().device.engine();
             let space = self.space().id().event();
             let handle = engine.platform().nonce::<16>()?;
@@ -214,6 +219,11 @@ mod blobs {
         /// `Missing` when published and no connected peer took every chunk;
         /// then as [`Blobs::put`].
         pub async fn put_version(&self, bytes: &[u8], how: &PutVersion) -> Result<BlobId> {
+            if how.published {
+                self.space()
+                    .refuse_unhosted("a published put waits for a peer to hold the bytes")
+                    .await?;
+            }
             let engine = self.space().device.engine();
             let space = self.space().id().event();
             let handle = engine.platform().nonce::<16>()?;

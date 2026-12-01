@@ -2545,6 +2545,13 @@ impl Driver {
         if self.spaces.contains_key(&space) || self.moved.contains(&space) {
             return Ok(());
         }
+        // An unhosted space is never shown to a peer: no credential of it
+        // is presented, so nothing of it is stored, attached to a library
+        // or registered here (ext-unhosted-spaces.md, "The client's rule").
+        if self.device.is_unhosted(&space).await {
+            self.seeking.remove(&space);
+            return Ok(());
+        }
         let mut session = SyncSession::new(space);
         session.set_acknowledges(false);
         // Being made: a request for chunks does not end for want of a

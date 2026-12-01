@@ -97,6 +97,16 @@ impl Device {
         mut progress: impl FnMut(&SpaceAdmission),
     ) -> Result<Vec<SpaceAdmission>> {
         let identity = DeviceId(*member.as_bytes());
+        // An unhosted space is never admitted through a peer, and the
+        // batch is refused whole before anything is signed or sent
+        // (ext-unhosted-spaces.md, "What is refused").
+        for space in spaces {
+            if self.engine().is_unhosted(&space.event()).await {
+                return Err(Error::Unhosted(
+                    "a space admitted through a peer must be one that peers hold",
+                ));
+            }
+        }
         // Only the keys come from the known space's grant. Each new grant
         // rests on that roster, not on the step that admitted the device
         // there, so it is `via` = `none` whatever the known space's grant

@@ -98,6 +98,14 @@ impl Space {
                         "the last administering device stays: grant administer to another device first",
                     ));
                 }
+                // In an unhosted space only a member holds the removal, so
+                // one must be connected before it is signed
+                // (ext-unhosted-spaces.md, "Leaving").
+                if engine.is_unhosted(&space).await && engine.links().connected(&space).is_empty() {
+                    return Err(Error::Unhosted(
+                        "no other member's device is connected to hold this device's removal; the space stays",
+                    ));
+                }
                 if let (Some(person), true) = (person, person_in) {
                     engine.remove(space, MemberRef::person(person)).await?;
                 }

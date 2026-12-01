@@ -512,6 +512,11 @@ pub(super) async fn admit<F>(
 where
     F: Future<Output = bool>,
 {
+    space
+        .refuse_unhosted(
+            "admission through a peer's exchange mailbox needs a peer that holds the space",
+        )
+        .await?;
     // An administrator is admitted at the rank the caller names, at most
     // this device's own (roster.md, 2.3 Changes, "Ranks"), checked before
     // any code is exchanged; no other level carries one.

@@ -624,6 +624,10 @@ pub struct Replica {
     /// The application kind the genesis's descriptor names, once read
     /// (roster.md, "The space descriptor").
     application: Option<String>,
+    /// Whether the genesis's descriptor marks the space unhosted, once
+    /// read (ext-unhosted-spaces.md). The descriptor never changes, so the
+    /// mark, once set, stays.
+    unhosted: bool,
     /// The base a replica that started from a snapshot holds.
     base: Option<Base>,
     /// Objects held, by locator: the header and each chunk received.
@@ -1105,6 +1109,7 @@ impl Replica {
             space_wraps_tried: SpaceWrapsTried::new(),
             was_member: false,
             application: None,
+            unhosted: false,
             base: None,
             objects: BTreeMap::new(),
             unlocated: BTreeMap::new(),
@@ -3953,6 +3958,7 @@ impl Replica {
             let skeleton_view = whole.as_ref().unwrap_or(&space);
             self.application
                 .clone_from(&space.screened().genesis().descriptor.application);
+            self.unhosted |= space.screened().genesis().descriptor.kind.is_unhosted();
             self.checkpoints.later_descriptor =
                 space.screened().genesis().descriptor.kind.is_reserved();
             // The descriptor decides how units read: a restricted space
@@ -5396,6 +5402,14 @@ impl Replica {
     /// it (roster.md, "The space descriptor").
     pub(crate) fn application(&self) -> Option<&str> {
         self.application.as_deref()
+    }
+
+    /// Whether the space is unhosted, as its genesis's descriptor says
+    /// (ext-unhosted-spaces.md): no always-on peer hosts it, and this
+    /// device presents nothing of it to one. False until the replica has
+    /// read the genesis.
+    pub fn is_unhosted(&self) -> bool {
+        self.unhosted
     }
 
     /// Whether this device has been a member of the space since the

@@ -283,6 +283,11 @@ impl Engine {
     }
 
     async fn welcome_hints_now(&self, space: &EventId, also: &[String]) -> Vec<String> {
+        // A welcome to an unhosted space names no peer
+        // (ext-unhosted-spaces.md, "Admission and welcomes").
+        if self.is_unhosted(space).await {
+            return Vec::new();
+        }
         let home = self.kept_peers(space).await.unwrap_or_default().home;
         let syncing: Vec<String> = self
             .syncing()

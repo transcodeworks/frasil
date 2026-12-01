@@ -30,6 +30,13 @@ impl Space {
     /// checkpoint if it does, and drops the space in its upkeep once that
     /// erasure is acknowledged.
     ///
+    /// An unhosted space has no peer to hand the erasure to: the device
+    /// signs it and drops the space at once, keeping nothing of it and
+    /// waiting for no one (ext-unhosted-spaces.md, "Erasure"). The erasure
+    /// goes to connected members as any event does, but the device does
+    /// not wait for it to arrive: a member it has not reached keeps the
+    /// space until the erasure reaches it from another member.
+    ///
     /// Dropping the space removes its content from this device at once.
     /// The device keeps its erasure residue, including its pseudonyms,
     /// peer addresses and administering devices, until every peer answers
@@ -49,6 +56,9 @@ impl Space {
         }
         let engine = self.device.engine();
         let space = self.id().event();
+        // No peer ever held an unhosted space: once dropped, it keeps no
+        // residue, and no peer is asked (ext-unhosted-spaces.md, "Erasure").
+        let unhosted = engine.is_unhosted(&space).await;
         let erasure = engine.request_erasure(space).await?;
         // A peer that answers `erased` carried an erasure of the space out:
         // nothing can make it late any more.
@@ -125,7 +135,11 @@ impl Space {
         // answers `erased` (peers.md, "A device's own erasure").
         if executed || engine.own_erasure_droppable(&space).await {
             engine.drop_for_erasure(&space).await?;
-            self.device.finish_erasure(space).await?;
+            if unhosted {
+                engine.give_up_erasure(&space).await?;
+            } else {
+                self.device.finish_erasure(space).await?;
+            }
         }
         Ok(())
     }
@@ -315,10 +329,15 @@ impl super::Device {
         // An erasure the device kept its space for while a concurrent
         // checkpoint could still make it late, once it can no longer.
         for space in self.engine().presentable_spaces().await {
-            if self.engine().own_erasure_droppable(&space).await
-                && self.engine().drop_for_erasure(&space).await.is_err()
-            {
-                continue;
+            let unhosted = self.engine().is_unhosted(&space).await;
+            if self.engine().own_erasure_droppable(&space).await {
+                if self.engine().drop_for_erasure(&space).await.is_err() {
+                    continue;
+                }
+                if unhosted {
+                    let _ = self.engine().give_up_erasure(&space).await;
+                    continue;
+                }
             }
             self.settle_refetched(space).await;
         }

@@ -922,8 +922,17 @@ impl Engine {
     /// one acknowledged its events since the device opened, one grants it
     /// the space on a connection now, or the device keeps a peer of the
     /// space at rest. It decides only whether the application may drop an
-    /// object no peer holds yet, never whether the device may.
+    /// object no peer holds yet, never whether the device may. An unhosted
+    /// space never has one, whatever peers the device kept for it
+    /// (ext-unhosted-spaces.md, "Retention").
     async fn has_peer(&self, state: &mut State, space: &EventId) -> bool {
+        if state
+            .replicas
+            .get(space)
+            .is_some_and(crate::replica::Replica::is_unhosted)
+        {
+            return false;
+        }
         if state.peered.contains(space) {
             return true;
         }

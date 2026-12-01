@@ -354,6 +354,8 @@ mod tasks;
 #[cfg(feature = "adapter-loro")]
 pub(crate) mod text;
 mod top_ups;
+#[cfg(all(test, feature = "ext-unhosted-spaces", feature = "adapter-blobs"))]
+mod unhosted_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
 mod writer;

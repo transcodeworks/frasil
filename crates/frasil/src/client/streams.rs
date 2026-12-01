@@ -297,10 +297,14 @@ mod document {
         /// # Errors
         ///
         /// [`Error::NotAllowed`] unless this device writes here and its
-        /// grant propagates, or in a restricted space; as
+        /// grant propagates, or in a restricted space;
+        /// [`Error::Unhosted`] in an unhosted space; as
         /// [`Document::move_to`].
         #[cfg(feature = "ext-restricted-spaces")]
         pub async fn carve_out(&self) -> Result<Document> {
+            self.space
+                .refuse_unhosted("a carve-out of an unhosted space is not made")
+                .await?;
             let made = self
                 .space
                 .device

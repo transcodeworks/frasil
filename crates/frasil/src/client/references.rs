@@ -174,8 +174,12 @@ impl Blobs {
     /// libraries, where the file must be copied, by [`Blobs::get`] and
     /// [`Blobs::put`]; another class the peer refuses the hold with;
     /// `Sealed` without the source's key; [`Error::NotAllowed`] unless this
-    /// device writes in this space.
+    /// device writes in this space; [`Error::Unhosted`] when either space
+    /// is unhosted, or the reference names a space that is.
     pub async fn reference_from(&self, source: &Blobs, id: BlobId) -> Result<BlobId> {
+        const PEER_HOLDS: &str = "a reference rests on a hold that peers keep";
+        self.space().refuse_unhosted(PEER_HOLDS).await?;
+        source.space().refuse_unhosted(PEER_HOLDS).await?;
         let mut entry = source.entry(id).await?;
         let space = self.space().id().event();
         let from = source.space().id().event();
@@ -191,6 +195,11 @@ impl Blobs {
             });
         }
         let engine = self.space().device.engine();
+        if let Some(reference) = &entry.reference
+            && engine.is_unhosted(&EventId(reference.source)).await
+        {
+            return Err(crate::Error::Unhosted(PEER_HOLDS));
+        }
         let handle = engine.platform().nonce::<16>()?;
         if let Some(reference) = entry.reference.clone() {
             self.hold(

@@ -87,6 +87,11 @@ pub enum Error {
     /// [`Event::NeedsLaterVersion`](crate::Event::NeedsLaterVersion) told
     /// the application.
     NeedsLaterVersion,
+    /// The space is unhosted (ext-unhosted-spaces.md): no always-on peer
+    /// ever holds it, and this asks for one, or for a member connection
+    /// that is not there (the message says which). Nothing was signed,
+    /// sent or kept, and nothing waited on a peer.
+    Unhosted(&'static str),
 }
 
 impl Error {
@@ -184,6 +189,9 @@ impl Error {
             Self::NeedsLaterVersion => {
                 "update this app: the space needs a version of Frasil that this build is not"
             }
+            Self::Unhosted(_) => {
+                "do it over a member connection: admit nearby or with Space::admit_member, and have another member's device connected; or use a space that peers host"
+            }
         }
     }
 }
@@ -219,6 +227,7 @@ impl core::fmt::Display for Error {
             Self::NeedsLaterVersion => {
                 f.write_str("the space needs a later version of Frasil than this build")
             }
+            Self::Unhosted(why) => write!(f, "the space is unhosted: {why}"),
         }?;
         if f.alternate() {
             write!(f, "; {}", self.what_to_do())?;

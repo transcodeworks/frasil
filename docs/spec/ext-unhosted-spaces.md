@@ -235,6 +235,8 @@ re-check changes for it:
   there as any event does;
 - a member that stores a removal of the device at the other end of an
   attach acknowledges it on that attach before it detaches that device;
+  the leaving device takes that `Ack` from the attach's sync stream even
+  when it reads the member's `Detach`, on the control stream, first;
 - the leaving device forgets the space once a member's acknowledgement
   makes the removal durable (section 3.4). If none comes within the 30
   seconds, it reports the failure and keeps the space: the removal stays

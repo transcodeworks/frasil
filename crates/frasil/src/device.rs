@@ -2132,6 +2132,34 @@ impl Engine {
         Ok(())
     }
 
+    /// The spaces the device presents to peers: those of
+    /// [`Engine::presentable_spaces`] but an unhosted one, which no peer is
+    /// shown (ext-unhosted-spaces.md, "The client's rule").
+    pub async fn spaces_for_peers(&self) -> Vec<EventId> {
+        let spaces = self.presentable_spaces().await;
+        let state = self.lock().await;
+        spaces
+            .into_iter()
+            .filter(|space| {
+                state
+                    .replicas
+                    .get(space)
+                    .is_none_or(|replica| !replica.is_unhosted())
+            })
+            .collect()
+    }
+
+    /// Whether this device knows the space to be unhosted: it holds the
+    /// space's genesis, whose descriptor marks it so (ext-unhosted-spaces.md,
+    /// "The client's rule"). False for a space it does not hold.
+    pub async fn is_unhosted(&self, space: &EventId) -> bool {
+        self.lock()
+            .await
+            .replicas
+            .get(space)
+            .is_some_and(crate::replica::Replica::is_unhosted)
+    }
+
     /// The spaces the device presents to peers and maintains: every space
     /// it holds but one whose claim from a space file waits for the
     /// person's consent (ext-invite-links.md, "Records at rest"). A claim
@@ -2415,7 +2443,8 @@ impl Engine {
 
     /// Whether this device may drop a space for its own erasure now: it
     /// holds an erasure of its own pseudonyms that no checkpoint made late
-    /// and that every peer it reaches has acknowledged, and no checkpoint
+    /// and that every peer it reaches has acknowledged, or that it signed in
+    /// an unhosted space, and no checkpoint
     /// that can still take effect is concurrent with it, which could make
     /// it late (peers.md, "Erasure", "At replicas"). Until then it keeps the
     /// space, and signs a late erasure again after the checkpoint.
@@ -2435,8 +2464,10 @@ impl Engine {
             .unwrap_or_default();
         let facts = replica.checkpoint_facts();
         // Execution can win the race with the store acknowledgement. A
-        // tombstone still proves durability of this device's erasure.
-        let executed = self.erased_at_peer(space);
+        // tombstone still proves durability of this device's erasure. An
+        // unhosted space waits for no one: no peer ever held it
+        // (ext-unhosted-spaces.md, "Erasure").
+        let executed = self.erased_at_peer(space) || replica.is_unhosted();
         let erasures: Vec<EventId> = log
             .frame_events()
             .filter(|event| event.kind() == kind::STORAGE && mine.contains(event.author()))
@@ -3209,7 +3240,7 @@ impl Engine {
         if matches!(by, Acknowledger::Peer(_)) {
             state.peered.insert(space);
         }
-        let members_count = !state.peered.contains(&space);
+        let members_count = Self::members_acknowledge(&state, &space);
         let State {
             vault,
             replicas,
@@ -3265,8 +3296,16 @@ impl Engine {
     fn acknowledgement_counts(state: &State, space: &EventId, by: &Acknowledger) -> bool {
         match by {
             Acknowledger::Peer(_) => true,
-            Acknowledger::Member(_) => !state.peered.contains(space),
+            Acknowledger::Member(_) => Self::members_acknowledge(state, space),
         }
+    }
+
+    /// Whether a member's acknowledgement makes an event durable in a
+    /// space: in an unhosted space always, as its descriptor decides
+    /// (ext-unhosted-spaces.md, "Durability"); in another, while no peer
+    /// has acknowledged anything of it since the device opened.
+    fn members_acknowledge(state: &State, space: &EventId) -> bool {
+        state.replicas.get(space).is_some_and(Replica::is_unhosted) || !state.peered.contains(space)
     }
 
     /// Takes back what `by` lost of what it acknowledged (units.md, 3.13 "A

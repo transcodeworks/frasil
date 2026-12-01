@@ -266,7 +266,8 @@ impl Space {
     /// durability boundary as [`Space::flush`]. This includes roster, key
     /// and storage events as well as data units, not application operations.
     /// An always-on peer's acknowledgement counts; in a space without an
-    /// always-on peer, another member's acknowledgement counts instead.
+    /// always-on peer, another member's acknowledgement counts instead, as
+    /// it always does in an unhosted space.
     pub async fn pending_authored_changes(&self) -> u64 {
         self.device.engine().outbox(&self.id.event()).await.len() as u64
     }
@@ -313,9 +314,7 @@ impl Space {
         if self.is_durable().await {
             Ok(())
         } else {
-            Err(Error::Connection(
-                "no peer holds this device's changes yet; they stay on this device".into(),
-            ))
+            Err(self.not_durable().await)
         }
     }
 
@@ -374,10 +373,21 @@ impl Space {
         if durable {
             Ok(())
         } else {
-            Err(Error::Connection(
-                "no peer holds this device's changes yet; they stay on this device".into(),
-            ))
+            Err(self.not_durable().await)
         }
+    }
+
+    /// The failure of a wait for durability: no peer, or in an unhosted
+    /// space no other member, holds this device's changes yet.
+    async fn not_durable(&self) -> Error {
+        Error::Connection(
+            if self.device.engine().is_unhosted(&self.id.event()).await {
+                "no other member's device holds this device's changes yet; they stay on this device"
+                    .into()
+            } else {
+                "no peer holds this device's changes yet; they stay on this device".into()
+            },
+        )
     }
 
     /// Whether this device may write in the space as far as a restore
@@ -745,10 +755,12 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::NotAllowed`] when this device does not reach this space,
-    /// or this space is itself restricted; [`Error::NoRandomness`]; the
-    /// store's.
+    /// or this space is itself restricted; [`Error::Unhosted`] when this
+    /// space is unhosted; [`Error::NoRandomness`]; the store's.
     #[cfg(feature = "ext-restricted-spaces")]
     pub async fn create_restricted(&self) -> Result<Space> {
+        self.refuse_unhosted("a restricted space under an unhosted one is not made")
+            .await?;
         let id = self
             .device
             .engine()

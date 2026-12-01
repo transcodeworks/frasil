@@ -126,6 +126,9 @@ pub(super) async fn invite_link(
     claimant: crate::Claimant,
     lifetime: Duration,
 ) -> Result<String> {
+    space
+        .refuse_unhosted("an invite link's drop is kept at peers")
+        .await?;
     let device = space.device();
     let peers: Vec<Peer> = device
         .peers()
@@ -178,6 +181,9 @@ pub(super) async fn invite_link(
 
 /// [`Space::revoke_invite_link`].
 pub(super) async fn revoke_invite_link(space: &Space, link: &str) -> Result<()> {
+    space
+        .refuse_unhosted("an invite link's drop is kept at peers")
+        .await?;
     let (_, fragment) = split(link).ok_or(Error::Invalid("not an invite link"))?;
     let parts = read_fragment(fragment).map_err(Error::class)?;
     if parts.space != space.id().event() {

@@ -70,6 +70,11 @@ pub(super) async fn deposit_welcomes(device: &Device) {
             .map(|(_, record, _)| (&record.address, record.item.as_slice()))
             .collect();
         for welcome in waiting {
+            // A welcome to an unhosted space goes over member connections
+            // only (ext-unhosted-spaces.md, "Admission and welcomes").
+            if engine.is_unhosted(&welcome.space).await {
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(entry) = outboxes.entry(welcome.space)
             {
                 entry.insert(engine.outbox(&welcome.space).await);
@@ -184,7 +189,7 @@ impl Device {
 
     /// Refreshes the space credentials without replaying the device mailbox.
     async fn reconnect_for_welcome(&self, url: &str) -> Result<()> {
-        let spaces = self.engine().presentable_spaces().await;
+        let spaces = self.engine().spaces_for_peers().await;
         let fresh = self.open_connection(url, spaces).await?;
         let mut peers = self
             .inner

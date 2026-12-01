@@ -184,6 +184,31 @@ impl Space {
     /// [`Error::NotAllowed`] for a device that administers the space, which
     /// steps down instead.
     pub(super) async fn request_leave(&self) -> Result<()> {
+        // In an unhosted space the request reaches only an administering
+        // device connected now, over the ephemeral channel: nothing is
+        // deposited, and with none connected nothing is signed or recorded
+        // (ext-unhosted-spaces.md, "Leaving").
+        let unhosted = self.device.engine().is_unhosted(&self.id().event()).await;
+        if unhosted {
+            let connected = self.device.engine().links().connected(&self.id().event());
+            let reached = self
+                .read(|replica| {
+                    replica.devices().into_iter().any(|(device, level)| {
+                        level == Level::Administer && connected.contains(&device)
+                    })
+                })
+                .await?;
+            if !cfg!(feature = "ephemeral") {
+                return Err(Error::Unhosted(
+                    "a leave request reaches an administrator over the ephemeral channel, which this build lacks",
+                ));
+            }
+            if !reached {
+                return Err(Error::Unhosted(
+                    "no administering device of the space is connected to take the leave request",
+                ));
+            }
+        }
         let leaving = self.device.engine().leave(self.id().event()).await?;
         // The request, sealed to each administering device, in its device
         // mailbox at every peer the device is connected to.
@@ -196,7 +221,7 @@ impl Space {
                 .is_memory_only(&self.id().event())
                 .await;
             for peer in self.device.peers() {
-                if !peer.status().connected {
+                if unhosted || !peer.status().connected {
                     continue;
                 }
                 for (address, item) in &leaving.deposits {
