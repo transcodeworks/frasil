@@ -1147,7 +1147,10 @@ mod tests {
             .remove(space, MemberRef::device(id))
             .await
             .unwrap();
-        clock.advance(retry_bound(2) + 1);
+        // Past the longest wait: the device's own upkeep attempts a deposit
+        // whose wait was drawn as nothing when it opens, and each attempt
+        // doubles the bound of the next wait.
+        clock.advance(retry_bound(u64::MAX) + 1);
         granter.deposit_upkeep().await;
         assert!(granter.engine().links().waiting(&id, &space).is_none());
         assert_eq!(granter.waiting_deposits().await, 0, "dropped with it");

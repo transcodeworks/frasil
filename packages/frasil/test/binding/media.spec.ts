@@ -301,6 +301,34 @@ test("another page of the origin, and a navigation, read nothing through a page'
   await page.context().close();
 });
 
+test("a request that reaches the worker before its page's server is answered once the server is known", async ({
+  browser,
+}) => {
+  const { page, errors, space } = await serving(browser);
+  const url = await page.evaluate(async (space) => {
+    const { agent, helpers, served } = window as unknown as Served;
+    const { blobs, blob } = await agent.absent(space, helpers.pattern(5000));
+    return served.url(blobs, blob);
+  }, space);
+  const other = await page.context().newPage();
+  await other.goto("/runner.html");
+  await other.waitForFunction(() => window.ready !== undefined);
+  // Asked before the tab has a media server: the worker holds no port of it yet.
+  const seen = await other.evaluate(async (url) => {
+    const w = window as unknown as ReadsWindow;
+    const began = performance.now();
+    const asked = fetch(url);
+    await w.media.MediaServer.connect();
+    const status = (await asked).status;
+    return { status, took: performance.now() - began };
+  }, url);
+  // The tab's one server named itself and is not the URL's: no wait for a port that never comes.
+  expect(seen.status).toBe(404);
+  expect(seen.took).toBeLessThan(5_000);
+  expect(errors).toEqual([]);
+  await page.context().close();
+});
+
 test("a service worker the browser stopped asks the page for its port again", async ({
   browser,
   browserName,
