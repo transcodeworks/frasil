@@ -415,6 +415,91 @@ After `CommitmentMismatch` or `Mismatch`, the approver SHOULD tell the
 person that the exchange may have been tampered with, and MUST NOT offer
 to retry it.
 
+**A device in the roster already.** A device joiner can hold a grant of
+the space that it never took, as when an earlier exchange's approver
+signed it and the joiner's person then answered no, or the joiner stopped
+before it read the Result. The roster refuses a second grant of it
+(`AlreadyMember`, [roster.md](roster.md), 3.6 Authority at the place),
+and the earlier grant's event cannot be this exchange's Result: the
+Response's heads hold that event or events that follow it, so they are
+not in its past (section 3.3, step 3). Such a device is admitted again by
+an administrator, who removes it from the space and grants it once more
+(section 3.10). I does so itself, at step 15, only where its own log
+shows that the device took nothing of a grant like the offer. For a
+device joiner, I checks, in order, at its current view:
+
+```text
+1. The device is not I itself.                                       else SelfGrant
+2. The roster grants the device directly. If it does not, I signs
+   the grant of step 15, and the checks end here.
+3. The device's state in force is the one a single grant of it
+   gives: that grant is its only grant in force, the state's event
+   is that grant (no change of it follows), and the state's
+   seniority is that grant's own, which an entry of a checkpoint
+   record never is (roster.md, 3.15.5); that grant's via is code,
+   and its level is below administer.                                else AlreadyMember
+4. The offer gives what that grant gives: the same level, history,
+   capabilities, label and kind, member or guest. A guest's session,
+   and the expires_at that comes with it, may differ.               else AlreadyMember
+5. The device took nothing of that grant, as I's log shows.          else AlreadyMember
+6. Remove, then grant.
+```
+
+At each refusal I sends Cancel and signs nothing. Setup has no Cancel:
+the administrator decides before it sends the Offer (section 3.8). A
+level or a kind is changed by a roster change ([roster.md](roster.md),
+2.3 Changes), never by an exchange. Steps 1 to 4 read only the roster
+state and the offer; step 5 reads I's log.
+
+I's log **shows that the device took nothing** of the grant `g` only
+when all of these hold, with `h` the height of `g` in I's log:
+
+- I holds `g` placed, and its replica of the space is not partial
+  ([units.md](units.md), 3.15 Partial replicas);
+- it holds no event the device signed that it has not placed and whose
+  height it does not know (pending, waiting, or witnessed), and no stub of
+  one above `h`;
+- the device's placed events above `h` are at most 64, each accepted in
+  full ([events.md](events.md), "Accepted in full, and what is cited");
+- a walk down the parents of those events never meets `g`. The walk
+  follows each placed parent above `h`. A parent I does not hold placed,
+  a stub or a dropped event ([roster.md](roster.md), 3.15.6 Forgetting,
+  and starting from a checkpoint), ends it there: one whose height I does
+  not know, or knows to be above `h`, leaves what lies before it unknown,
+  and nothing is shown.
+
+An event at or below `h` cannot have `g` in its past, so the device's
+events there, from an earlier membership, are not looked at, and a device
+with no placed event above `h` shows it. Anything else leaves it
+unshown, and I refuses: a device that has acted in the space keeps its
+grant, since a removal would refuse what it signed concurrently with it.
+I decides against the view it signs the removal in: if that view changed
+since it decided, it decides again.
+
+So I admits a device again, in any state of its replica that is not
+partial, whether or not it has forgotten history or started from a
+checkpoint, when the device's one grant in force is an event I holds
+placed and the device has no event I holds above that grant, or has
+events there whose past I holds down to the grant's height, or to cuts
+whose heights it knows to be at or below it. It refuses when a checkpoint
+record stands for the grant (step 3): the grant was made before the
+checkpoint in effect, and nothing after it shows what the device took
+before it. It refuses, too, when I holds an unplaced event of the device,
+more than 64 of its events above the grant, or one of them not accepted
+in full, or when the walk meets a cut above the grant's height or of
+unknown height, as a dropped event whose height I did not keep.
+
+To **remove, then grant**, I signs a roster event that removes the
+device, which rotates as any removal does ([keys.md](keys.md)), then the
+grant of step 15 in a roster event that has the removal in its past, and
+sends the Result naming the grant. The joiner checks it as section 3.3
+says, and ends where a first admission would have left it: the welcome
+names the grant and its wrap, and, from now on, the snapshot that follows
+it. The removal takes away the earlier grant, and the grant gives the
+offer the person confirmed, which is what the earlier one gave; for a
+guest, under the offer's session. Section 4, "No proof of possession for
+a space", says what this leaves open.
+
 ### 3.3 Accepting a grant
 
 The joiner opens its wrap as the welcome says, derives the body key, opens
@@ -615,8 +700,9 @@ The administrator checks, in order:
 2. The Hello reads, and the device ID of its keys is the scanned
    one.                                                               else SetupMismatch
 3. Its keys pass crypto.md's checks.                                  else InvalidKey
-4. Send the Offer. Then sign a device grant with the offer's fields
-   and via = code, and send the Result.
+4. Decide as section 3.2, "A device in the roster already", says
+   (else close). Send the Offer. Then sign a device grant with the
+   offer's fields and via = code, and send the Result.
 ```
 
 The device checks, in order:
@@ -631,6 +717,14 @@ The device checks, in order:
    Response. A match provisions the device; it forgets the setup
    secret and stops announcing.
 ```
+
+At step 4, before it sends the Offer, the administrator decides about a
+device the roster grants already as section 3.2, "A device in the roster
+already", says, and signs as it says. Setup has no Cancel: a refusal
+sends nothing, and the administrator closes the connection; the device,
+bound to no Offer, waits for the next administrator. The administrator
+decides again when it signs; should its view have changed since so that
+it refuses then, the device is bound to the Offer and waits for a reset.
 
 There is no commitment and no code: the scanned device ID authenticates
 the device's keys, and the MAC the administrator and this connection.
@@ -1083,6 +1177,29 @@ the device in this one until an administrator removes it here.
   it gets a grant for a device ID that it cannot sign as, and whose wraps
   it cannot open, and the device that does hold them gains a grant it never
   asked for, which the approver could have made from any roster it reads.
+  So it is for a device the roster grants already (section 3.2, "A device
+  in the roster already"). Its rule shows that the approver's log holds
+  no sign that the device acted on its grant, not that the device took
+  nothing: joining signs nothing, so every member that has not written
+  yet, and every member at `read`, qualifies. A person who confirms a code
+  for keys that are not the device in front of them re-admits that other
+  device on the same terms, by its removal and a grant equal to the one it
+  held, at the cost of a rotation. That device takes no part in the
+  exchange, and nothing hands it the new grant: no waiting welcome names
+  it (section 3.10), and a member connection that delivers the removal
+  first detaches it ([transport.md](transport.md), 3.7 Order on a
+  connection, and the re-check). It keeps the space only when it takes
+  both events together; otherwise it stays out until it pairs again. A
+  device admitted "from now on" has its history floor move to the new
+  grant, so what was written between the two grants is no longer its to
+  read. A guest takes the offer's session and its `expires_at`. A device
+  that has written in the space loses nothing when its events have reached
+  the approver, which then refuses. One whose events have not, as one that
+  wrote only through a peer the approver has not synced with, shows the
+  approver no event and so looks as if it took nothing: what it signed
+  concurrently with its removal is refused ([roster.md](roster.md), 3.10
+  The write rule). Closing this needs a proof of possession for a space,
+  which is a change of the protocol.
   A person's new device still signs its possession proof, which binds its
   keys to the person and to the approver as adder; a device ID binds
   neither ([identity.md](identity.md), "The possession statement").
@@ -1145,3 +1262,10 @@ the device in this one until an administrator removes it here.
   device that is no member, `NoHybridKey`, `BadSignature` for a signature
   over another request, `UnsupportedVersion`, and `Malformed` for a
   changed reason and for a reason it does not know.
+- `readmission`: section 3.2, "A device in the roster already", steps 1
+  to 4, for a device joiner, from its state in the roster and the offer:
+  `SelfGrant`, a first grant, step 5 to decide (the same offer, the same
+  capabilities and label, a guest under another session), and
+  `AlreadyMember` for another level, history, capabilities, label or
+  kind, two grants in force, a change after the grant, a checkpoint
+  record's entry, `via` lookup or none, and `administer`.

@@ -104,8 +104,23 @@ impl Error {
     }
 
     /// What to do about it, in a sentence an application can show or log.
+    /// For a class, the sentence is the class's where admission names one
+    /// that a person acts on (admission.md, 2.13 Error classes; roster.md,
+    /// 3.6 Authority at the place).
     pub fn what_to_do(&self) -> &'static str {
         match self {
+            Self::Class("AlreadyMember") => {
+                "check whether the device holds the space already; if it does not, an administrator removes the device from the space and invites it again"
+            }
+            Self::Class("SelfGrant") => {
+                "the joining device showed this device's own keys, and a device cannot admit itself: run the exchange on the device that is to join, and do not admit a device that shows these keys"
+            }
+            Self::Class("Mismatch" | "CommitmentMismatch") => {
+                "the codes were not confirmed as the same, and the exchange may have been tampered with: start a new exchange rather than retrying this one; if it keeps failing, an administrator removes the device and invites it again"
+            }
+            Self::Class("Cancelled") => {
+                "the exchange ended before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
+            }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"
             }
@@ -223,3 +238,26 @@ impl Error {
 
 /// The client's result.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    /// The classes a person acts on in an admission say what to do, and do
+    /// not send the person to check protocol versions.
+    #[test]
+    fn admission_classes_a_person_acts_on_have_their_own_advice() {
+        let generic = Error::Class("Malformed").what_to_do();
+        for class in [
+            "AlreadyMember",
+            "SelfGrant",
+            "Mismatch",
+            "CommitmentMismatch",
+            "Cancelled",
+        ] {
+            let advice = Error::Class(class).what_to_do();
+            assert_ne!(advice, generic, "{class}");
+            assert!(!advice.contains("protocol"), "{class}: {advice}");
+        }
+    }
+}

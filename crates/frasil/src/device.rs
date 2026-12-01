@@ -4654,7 +4654,22 @@ impl Engine {
             &BTreeMap<DeviceId, writer::WrapOf>,
         ) -> Result<Vec<(Table, Vec<u8>, TableValue)>>,
     ) -> Result<(EventId, BTreeMap<DeviceId, writer::WrapOf>)> {
-        self.sign_roster_full(space, changes, Vec::new(), keep)
+        self.sign_roster_full(space, changes, Vec::new(), |_| Ok(()), keep)
+            .await
+    }
+
+    /// [`sign_roster_with`](Self::sign_roster_with), once `guard` passes on
+    /// the space's replica under the lock the signing holds, so that what
+    /// it checks still holds when the event is signed. A guard that fails
+    /// signs nothing.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) async fn sign_roster_guarded(
+        &self,
+        space: EventId,
+        changes: Vec<Change>,
+        guard: impl FnOnce(&Replica) -> Result<()>,
+    ) -> Result<(EventId, BTreeMap<DeviceId, writer::WrapOf>)> {
+        self.sign_roster_full(space, changes, Vec::new(), guard, |_, _| Ok(Vec::new()))
             .await
     }
 
@@ -4668,7 +4683,7 @@ impl Engine {
         cited: Vec<frasil_events::Ref>,
     ) -> Result<EventId> {
         Ok(self
-            .sign_roster_full(space, changes, cited, |_, _| Ok(Vec::new()))
+            .sign_roster_full(space, changes, cited, |_| Ok(()), |_, _| Ok(Vec::new()))
             .await?
             .0)
     }
@@ -4678,13 +4693,14 @@ impl Engine {
         space: EventId,
         changes: Vec<Change>,
         cited: Vec<frasil_events::Ref>,
+        guard: impl FnOnce(&Replica) -> Result<()>,
         keep: impl FnOnce(
             EventId,
             &BTreeMap<DeviceId, writer::WrapOf>,
         ) -> Result<Vec<(Table, Vec<u8>, TableValue)>>,
     ) -> Result<(EventId, BTreeMap<DeviceId, writer::WrapOf>)> {
         // Roster signing must fit beside the caller's other work in debug builds.
-        Box::pin(self.sign_roster_full_inner(space, changes, cited, keep)).await
+        Box::pin(self.sign_roster_full_inner(space, changes, cited, guard, keep)).await
     }
 
     async fn sign_roster_full_inner(
@@ -4692,6 +4708,7 @@ impl Engine {
         space: EventId,
         changes: Vec<Change>,
         cited: Vec<frasil_events::Ref>,
+        guard: impl FnOnce(&Replica) -> Result<()>,
         keep: impl FnOnce(
             EventId,
             &BTreeMap<DeviceId, writer::WrapOf>,
@@ -4702,6 +4719,7 @@ impl Engine {
         // "Enrolment"). When that fails, signing the twin says why.
         let _ = self.enrol(&space).await;
         let mut state = self.lock().await;
+        guard(state.replicas.get(&space).ok_or(Error::UnknownSpace)?)?;
         self.publish_own_lists(&mut state, space).await?;
         Self::check_may_sign(&state, &space)?;
         #[cfg(feature = "ext-guests")]

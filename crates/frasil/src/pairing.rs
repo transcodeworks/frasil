@@ -87,6 +87,28 @@ async fn send_pairing(sender: &mut FrameSender, message: Vec<u8>) -> Result<()> 
     send_frame(sender, message, None).await
 }
 
+/// How long the host, once it has sent a Cancel, waits for the newcomer to
+/// close the connection.
+const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Sends the host's Cancel, then waits, for [`CLOSE_DEADLINE`] at most, for
+/// the newcomer to close the connection, so that closing it here does not
+/// drop the Cancel before the newcomer reads it. A newcomer whose person is
+/// still comparing reads nothing meanwhile, and the wait ends at the
+/// deadline.
+async fn cancel_then_wait(
+    sender: &mut FrameSender,
+    receiver: &mut FrameReceiver,
+    cancel: Vec<u8>,
+) -> Result<()> {
+    send_pairing(sender, cancel).await?;
+    let _ = tokio::time::timeout(CLOSE_DEADLINE, async {
+        while let Ok(Some(_)) = receiver.receive().await {}
+    })
+    .await;
+    Ok(())
+}
+
 /// Hosts one admission exchange on a nearby connection the newcomer
 /// dialed: grants the newcomer `offer` in `space` once `confirm` says the
 /// person saw the same code on both screens. `confirm` is given the code
@@ -161,7 +183,7 @@ where
     .await
     {
         let cancel = approver.cancel(&approved.request);
-        send_pairing(&mut sender, cancel).await?;
+        cancel_then_wait(&mut sender, &mut receiver, cancel).await?;
         return Err(Error::Class("Mismatch"));
     }
     let change = grant_change(&offer, &approved.reveal).map_err(Error::class)?;
@@ -176,12 +198,24 @@ where
     }
     if !device.reaches_parent_of(&space, &joiner).await {
         let cancel = approver.cancel(&approved.request);
-        send_pairing(&mut sender, cancel).await?;
+        cancel_then_wait(&mut sender, &mut receiver, cancel).await?;
         return Err(Error::NotAllowed(
             "the newcomer does not reach the restricted space's parent",
         ));
     }
-    let (admitting, wraps) = device.sign_roster_with(space, vec![change]).await?;
+    // A newcomer the roster grants already is removed and granted again
+    // when it took nothing of an earlier grant alike, and refused
+    // otherwise (admission.md, 3.2 The approver, "A device in the roster
+    // already"); a refusal ends the exchange with a Cancel, so the
+    // newcomer stops at once.
+    let (admitting, wraps) = match device.sign_code_grant(space, change).await {
+        Ok(signed) => signed,
+        Err(error) => {
+            let cancel = approver.cancel(&approved.request);
+            let _ = cancel_then_wait(&mut sender, &mut receiver, cancel).await;
+            return Err(error);
+        }
+    };
     let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
         "the grant delivered nothing to the newcomer",
     ))?;
@@ -370,6 +404,25 @@ pub async fn administer_setup(
     // (admission.md, "Setup").
     let keys = check_hello(scanned, &hello).map_err(Error::class)?;
     device.learn_keys(keys.clone()).await?;
+    // A device grant with the offer's fields and `via` = code, carrying the
+    // device's three keys (roster.md, "A device's keys").
+    let joiner = keys.device_id();
+    let mut change = frasil_space::Change::grant_device(
+        keys,
+        offer.level,
+        offer.history,
+        frasil_space::Via::Code,
+    );
+    change.capabilities = offer.capabilities.clone();
+    change.label = offer.label.clone();
+    change.session = offer.session;
+    change.replaces = offer.replaces;
+    change.expires_at = offer.expires_at();
+    // A device the roster grants already, as one whose earlier Result never
+    // arrived, is decided before the Offer (admission.md, 3.2 The approver,
+    // "A device in the roster already"; 3.8 Setup): setup has no Cancel,
+    // so a refusal closes the connection with the device bound to nothing.
+    device.check_code_grant(space, &change).await?;
     let heads = device
         .read(&space, |replica| {
             let mut heads = replica.citable_heads();
@@ -396,21 +449,9 @@ pub async fn administer_setup(
     )
     .map_err(Error::class)?;
     send_pairing(&mut sender, offer_message).await?;
-    // A device grant with the offer's fields and `via` = code, carrying the
-    // device's three keys (roster.md, "A device's keys").
-    let joiner = keys.device_id();
-    let mut change = frasil_space::Change::grant_device(
-        keys,
-        offer.level,
-        offer.history,
-        frasil_space::Via::Code,
-    );
-    change.capabilities = offer.capabilities.clone();
-    change.label = offer.label.clone();
-    change.session = offer.session;
-    change.replaces = offer.replaces;
-    change.expires_at = offer.expires_at();
-    let (admitting, wraps) = device.sign_roster_with(space, vec![change]).await?;
+    // Decided again under the lock the signing holds; a view that changed
+    // since refuses here, with the device bound to the Offer.
+    let (admitting, wraps) = device.sign_code_grant(space, change).await?;
     let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
         "the grant delivered nothing to the device",
     ))?;
@@ -590,10 +631,12 @@ where
         return Err(Error::Class("Mismatch"));
     }
     let frame = next_frame(&mut receiver).await?;
-    // The host's Cancel: its person did not confirm, or it withdrew.
-    if frasil_admission::message::read_message(&frame.message)
-        .is_ok_and(|read| read.kind == frasil_admission::MessageType::Cancel)
-    {
+    // The host stops the exchange with a Cancel when it signs nothing: its
+    // person did not confirm, it withdrew, or it refused the newcomer.
+    if frasil_admission::message::read_message(&frame.message).is_ok_and(|message| {
+        message.kind == frasil_admission::MessageType::Cancel
+            && message.request == *joiner.request()
+    }) {
         return Err(Error::Class("Cancelled"));
     }
     let plaintext = joiner.open_result(&frame.message).map_err(Error::class)?;
