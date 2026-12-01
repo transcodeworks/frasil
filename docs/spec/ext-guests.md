@@ -116,6 +116,14 @@ admission hands the space snapshot over a member connection instead of
 publishing it at a peer. Concurrent grants of one device keep `session` and
 `frasil.nothing-at-rest` if any grant has them, by the meet.
 
+A device that the roster grants as a guest, and that took nothing of that
+grant, is admitted again on the same terms by its removal and a new grant
+under the offer's session ([admission.md](admission.md), 3.2 The approver,
+"A device in the roster already"); under another session, that ends its
+earlier one for it as section 3.2 does. A guest that has acted in the space is refused
+(`AlreadyMember`), whatever the session it is invited to; an application
+that admits it to a new session ends the earlier one first (section 3.2).
+
 ### 3.2 Ending a session
 
 An application ends a session by removing every guest of that `session`

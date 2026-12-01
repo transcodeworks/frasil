@@ -61,6 +61,7 @@ pub mod message;
 pub mod new_device;
 pub mod offer;
 pub mod qr;
+pub mod readmission;
 pub mod setup;
 pub mod snapshot;
 pub mod transcript;

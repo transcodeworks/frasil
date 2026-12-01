@@ -445,6 +445,18 @@ impl Space {
     /// [`canceller`](super::Invitation::canceller); dropping the invitation
     /// does not, and the device goes on hosting it.
     ///
+    /// A newcomer that holds a grant of the space already, one it never
+    /// took because its person answered no or its connection dropped
+    /// before the welcome, is removed and granted again when this offer
+    /// gives what that grant gave (for a guest, under this offer's
+    /// session) and this device's log shows it took nothing of it, so
+    /// that it ends where a first admission would have left it. Any other
+    /// newcomer the space grants already, one that has acted there or is
+    /// offered other terms, is refused, and so is this device's own keys:
+    /// [`Invitation::admitted`](super::Invitation::admitted) is then
+    /// `AlreadyMember` or `SelfGrant`, and nothing is signed (admission.md,
+    /// 3.2 The approver, "A device in the roster already").
+    ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] unless this device administers the space;
@@ -614,8 +626,10 @@ impl Space {
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// the code's classes; `CommitmentMismatch` when the mailbox's Request
     /// is not the one the code names; `Mismatch` when this device's person
-    /// did not confirm the code; `Cancelled`, `Expired`;
-    /// [`Error::Connection`] when the peer does not answer.
+    /// did not confirm the code; `Cancelled`, `Expired`; `AlreadyMember`
+    /// or `SelfGrant` for a device the space grants already, as
+    /// `Space::invite` says; [`Error::Connection`] when the peer does not
+    /// answer.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit<F>(
         &self,

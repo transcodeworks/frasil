@@ -119,8 +119,10 @@ impl Invitation {
     /// # Errors
     ///
     /// `Mismatch` when either person did not confirm the code;
-    /// `Cancelled` when the application cancelled the invitation
-    /// ([`Invitation::cancel`]); the connection's failure;
+    /// `AlreadyMember` or `SelfGrant` for a newcomer the space grants
+    /// already ([`Space::invite`]); `Cancelled` when the application
+    /// cancelled the invitation ([`Invitation::cancel`]); the connection's
+    /// failure;
     /// [`Error::Connection`] when the device closed before a newcomer came.
     pub async fn admitted(self) -> Result<()> {
         self.done

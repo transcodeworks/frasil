@@ -58,11 +58,6 @@ struct Hosting {
     stage: Arc<watch::Sender<HostStage>>,
 }
 
-/// How long a host that withdrew a pairing waits for the newcomer to close
-/// the connection after its Cancel, so that the Cancel is read before the
-/// connection closes.
-const WITHDRAWN_CLOSE: Duration = Duration::from_secs(5);
-
 /// Where a hosted pairing stands, for its withdrawal. Each change is made
 /// under the watch's lock, so that a withdrawal and the person's answer
 /// never both take effect.
@@ -575,10 +570,10 @@ impl Node {
         if shown.load(Ordering::SeqCst) {
             // Both screens show the code: the exchange sends the newcomer
             // the Cancel, which it reads before the connection closes.
+            // The exchange waits for the newcomer to close after it.
             if !ended {
                 let _ = pairing.await;
             }
-            let _ = tokio::time::timeout(WITHDRAWN_CLOSE, connection.closed()).await;
         } else {
             // Before the code there is nothing to compare: closed as for a
             // newcomer that dials a withdrawn invitation.

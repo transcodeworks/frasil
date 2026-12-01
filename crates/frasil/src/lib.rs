@@ -325,6 +325,8 @@ mod persons;
 mod platform;
 mod public_keys;
 mod reading;
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+mod readmission;
 mod received;
 mod recovery;
 #[cfg(feature = "ext-recovery-agent")]

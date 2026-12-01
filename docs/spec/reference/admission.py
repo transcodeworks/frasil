@@ -973,6 +973,115 @@ def admin_check_setup(scanned: dict, hello: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# A device in the roster already (admission.md, 3.2 The approver), steps 1
+# to 4. Step 5 reads the approver's log, and is not here.
+
+
+def readmission(approver: bytes, joiner: bytes, state: dict | None, offer: dict) -> str:
+    """admission.md, 3.2 The approver, "A device in the roster already",
+    steps 1 to 4, in order, for a device joiner: `state` is its state in the
+    roster at I's view (roster.md, 3.2 The roster at a place), None when the
+    roster does not grant it directly, with `grants` the grants in force,
+    `source` the event that gave the state and `seniority_grant` the grant
+    its seniority names; `offer` is read as read_offer reads it. Returns
+    "SelfGrant", "grant" (I signs the grant of step 15 alone),
+    "AlreadyMember", or "evidence" (step 5 decides about the one grant in
+    force)."""
+    if joiner == approver:
+        return "SelfGrant"
+    if state is None:
+        return "grant"
+    grants = state["grants"]
+    if len(grants) != 1:
+        return "AlreadyMember"
+    (grant,) = grants
+    # A checkpoint record's state names the checkpoint as its event and keeps
+    # the seniority of the grant it stands for (roster.md, 3.15.5).
+    if state["source"] != grant or state["seniority_grant"] != grant:
+        return "AlreadyMember"
+    if state["via"] != roster.VIA_CODE or state["level"] >= roster.ADMINISTER:
+        return "AlreadyMember"
+    caps = sorted((c[0], c[1]) for c in offer.get(O_CAPS, []))
+    if (offer[O_LEVEL] != state["level"] or offer[O_HISTORY] != state["history"]
+            or caps != sorted(state["capabilities"])
+            or offer.get(O_LABEL) != state["label"]
+            or offer.get(O_REPLACES) != state["replaces"]):
+        return "AlreadyMember"
+    if (O_SESSION in offer) != (state["session"] is not None):
+        return "AlreadyMember"
+    if O_SESSION not in offer and offer.get(O_EXPIRES) != state["expires_at"]:
+        return "AlreadyMember"
+    return "evidence"
+
+
+def _readmission_vectors() -> dict:
+    def eid(name: str) -> bytes:
+        return example("admission/readmission/" + name)
+
+    approver, joiner = eid("approver"), eid("joiner")
+    g, other, c, change = eid("grant"), eid("another grant"), eid("checkpoint"), eid("change")
+
+    def state(**fields) -> dict:
+        out = {"level": roster.WRITE, "history": roster.WITH_HISTORY, "capabilities": [],
+               "label": None, "via": roster.VIA_CODE, "session": None, "expires_at": None,
+               "replaces": None, "grants": [g], "source": g, "seniority_grant": g}
+        out.update(fields)
+        return out
+
+    write = encode_offer(roster.WRITE, roster.WITH_HISTORY)
+    session_a, session_b = eid("session a")[:16], eid("session b")[:16]
+    caps = [("comment", 0), ("export", 1)]
+    rows = [
+        ("the approver's own keys", approver, state(level=roster.ADMINISTER,
+                                                    via=roster.VIA_NONE), write),
+        ("not granted directly", joiner, None, write),
+        ("one grant by code, the same offer", joiner, state(), write),
+        ("the same capabilities and label", joiner,
+         state(capabilities=caps, label="Kitchen"),
+         encode_offer(roster.WRITE, roster.WITH_HISTORY, caps=caps, label="Kitchen")),
+        ("another level", joiner, state(), encode_offer(roster.READ, roster.WITH_HISTORY)),
+        ("another history", joiner, state(), encode_offer(roster.WRITE, roster.FROM_NOW_ON)),
+        ("other capabilities", joiner, state(capabilities=caps),
+         encode_offer(roster.WRITE, roster.WITH_HISTORY, caps=caps[:1])),
+        ("another label", joiner, state(label="Kitchen"),
+         encode_offer(roster.WRITE, roster.WITH_HISTORY, label="Hall")),
+        ("a guest offered a member's grant", joiner, state(session=session_a), write),
+        ("a member offered a guest's grant", joiner, state(),
+         encode_offer(roster.WRITE, roster.WITH_HISTORY, session=session_a)),
+        ("a guest, under another session", joiner, state(session=session_b),
+         encode_offer(roster.WRITE, roster.WITH_HISTORY, session=session_a)),
+        ("two grants in force", joiner, state(grants=sorted([g, other])), write),
+        ("a change after the grant", joiner, state(source=change), write),
+        ("a checkpoint record's entry", joiner, state(grants=[c], source=c), write),
+        ("via lookup", joiner, state(via=roster.VIA_LOOKUP), write),
+        ("via none", joiner, state(via=roster.VIA_NONE), write),
+        ("administer", joiner, state(level=roster.ADMINISTER),
+         encode_offer(roster.ADMINISTER, roster.WITH_HISTORY)),
+    ]
+
+    def json_state(st: dict | None):
+        if st is None:
+            return None
+        return {"level": st["level"], "history": st["history"],
+                "capabilities": [[n, m] for n, m in st["capabilities"]],
+                "label": st["label"], "via": st["via"],
+                "session": None if st["session"] is None else h(st["session"]),
+                "expires_at": st["expires_at"],
+                "grants": [h(x) for x in st["grants"]], "source": h(st["source"]),
+                "seniority_grant": h(st["seniority_grant"])}
+
+    cases = []
+    for name, who, st, offer in rows:
+        verdict = readmission(approver, who, st, read_offer(offer, CTX_SPACE, JOINER_DEVICE))
+        case = {"name": name, "joiner": h(who), "state": json_state(st), "offer": h(offer),
+                "verdict": verdict}
+        if verdict == "evidence":
+            case["grant"] = h(st["grants"][0])
+        cases.append(case)
+    return {"approver": h(approver), "cases": cases}
+
+
+# ---------------------------------------------------------------------------
 # Invite links and drops (ext-invite-links.md, "The secret, its keys and the
 # link" and "The drop and its messages"). Not in admission.json.
 
@@ -2155,6 +2264,7 @@ def admission_vectors() -> dict:
         "lookup": _lookup_vectors(),
         "access_request": _access_request_vectors(),
         "welcome_request": _welcome_request_vectors(),
+        "readmission": _readmission_vectors(),
     }
 
 
@@ -2504,7 +2614,10 @@ def self_test() -> None:
     v = admission_vectors()
     assert list(v) == ["specification", "parameters", "transcript", "new_device", "negative",
                        "exchange_mailbox", "setup", "welcome", "top_up", "lookup",
-                       "access_request", "welcome_request"], list(v)
+                       "access_request", "welcome_request", "readmission"], list(v)
+    verdicts = [c["verdict"] for c in v["readmission"]["cases"]]
+    assert verdicts.count("SelfGrant") == 1 and verdicts.count("grant") == 1, verdicts
+    assert verdicts.count("evidence") == 3 and verdicts.count("AlreadyMember") == 12, verdicts
     t = v["transcript"]
     assert len(t["exchanges"]) == 4 and all(len(x["code"]) == 6 for x in t["exchanges"])
     assert t["leading_zero"]["code"].startswith("0")
