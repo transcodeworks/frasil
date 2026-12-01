@@ -61,8 +61,9 @@ impl Invitation {
     /// newcomer still has to show the same admission code, which both
     /// people compare. It serves while this invitation is hosted, until a
     /// newcomer is admitted, another invitation replaces it or the
-    /// application cancels it, and stops
-    /// reaching this device once its member endpoint key rotates. Whoever
+    /// application cancels it; every invitation of this device has the
+    /// same text, so it serves again whenever a later one is hosted. It
+    /// stops reaching this device once its member endpoint key rotates. Whoever
     /// reads it learns those addresses and relays, so send it only to the
     /// person invited.
     pub fn text(&self) -> &str {
@@ -78,24 +79,30 @@ impl Invitation {
     /// no one by it.
     ///
     /// - Before a newcomer connects, a newcomer that dials the invitation's
-    ///   text later is not served by it.
-    /// - While a newcomer's exchange runs and before this device's person
-    ///   has answered, the exchange ends: the newcomer is sent a Cancel,
-    ///   as when the person does not confirm the code, the `confirm`
-    ///   future is dropped, or never called, and nothing is signed. The
-    ///   newcomer's [`Device::join`] fails with `Cancelled`. An exchange
-    ///   whose newcomer has not yet revealed itself ends with that Cancel
-    ///   once it reaches the code, within the pairing deadline.
+    ///   text later is not served by it. Every invitation of this device
+    ///   has the same text, so a later invitation, while it is hosted,
+    ///   serves a newcomer that holds this one's.
+    /// - While a newcomer's exchange runs and before it reaches the code,
+    ///   the connection is closed at once, as for a newcomer that dials an
+    ///   invitation no longer hosted: no code is shown on either side, and
+    ///   the newcomer's [`Device::join`] fails with a connection error.
+    ///   `confirm` is never called.
+    /// - While this device's person is asked, both screens show the code:
+    ///   the newcomer is sent a Cancel, as when the person does not
+    ///   confirm the code, the `confirm` future is dropped, and the
+    ///   newcomer's [`Device::join`] fails with `Cancelled`. The connection
+    ///   closes once the newcomer has read the Cancel, or a few seconds
+    ///   after.
     /// - Once this device's person has confirmed the code, the admission
     ///   goes ahead, the grant signed and the welcome sent, and cancelling
     ///   has no effect. Which of the two comes first is decided at one
     ///   point, so either the admission completes or nothing is signed.
     ///
-    /// [`Invitation::admitted`] then fails with
-    /// [`Error::Class`]`("Cancelled")`. Cancelling an invitation that has
-    /// ended, or that another has replaced, does nothing and leaves the
-    /// newer invitation hosted. It may be called more than once, and after
-    /// the device closed.
+    /// Until then, [`Invitation::admitted`] fails with
+    /// [`Error::Class`]`("Cancelled")` as soon as the invitation is
+    /// cancelled. Cancelling an invitation that has ended, or that another
+    /// has replaced, does nothing and leaves the newer invitation hosted.
+    /// It may be called more than once, and after the device closed.
     pub fn cancel(&self) {
         self.canceller.cancel();
     }

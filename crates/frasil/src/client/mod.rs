@@ -1196,9 +1196,14 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for text that is no invitation; `Mismatch` when a
-    /// person did not confirm the code; [`Error::Connection`] when the
-    /// other device is not reachable. For a link, also `Declined`;
+    /// [`Error::Invalid`] for text that is no invitation; `Mismatch` when
+    /// this device's person did not confirm the code; `Cancelled` when the
+    /// other device's person did not confirm it, or its application
+    /// cancelled the invitation while the code was shown (`Invitation::cancel`),
+    /// which this device cannot tell apart; [`Error::Connection`] when the
+    /// other device is not reachable, or closed the connection, as it does
+    /// when its application cancels the invitation before the code is
+    /// shown. For a link, also `Declined`;
     /// `NotFound` when no peer holds its drop; `InviteUsed`,
     /// `InviteRevoked`, `InviteRaced` or `Expired` for an invite that can
     /// no longer be claimed; [`Error::Timeout`] when the space does not
