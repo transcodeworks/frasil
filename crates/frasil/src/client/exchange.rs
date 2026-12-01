@@ -393,7 +393,8 @@ where
     // A guest that keeps nothing at rest takes its snapshot on a
     // connection to the device that admits it, never from a peer
     // (ext-guests.md, "Admitting a guest"); through a mailbox there is
-    // none.
+    // none. Admitted with history, it has no snapshot, and fetches the
+    // space's events as any newcomer with history does.
     if history == HistoryMode::FromNowOn && crate::admitting::keeps_nothing_at_rest(&offer) {
         return Err(Error::Unsupported(
             "a guest that keeps nothing at rest is admitted nearby, where its snapshot travels on the connection",

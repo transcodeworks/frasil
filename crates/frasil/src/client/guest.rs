@@ -1,12 +1,13 @@
 //! Guests, as an application sees them (ext-guests.md): a guest is a
 //! device admitted for a session, which reaches one space and nothing
-//! else, reads what is shared from now on, and leaves when its session
-//! ends.
+//! else, reads what is shared from its admission on, or with
+//! [`Guest::with_history`] what the space held before too, and leaves when
+//! its session ends.
 
 use super::{Device, Space};
 use crate::error::{Error, Result};
-use frasil_space::Level;
 use frasil_space::ext_guests::{Preset, SESSION_BYTES};
+use frasil_space::{HistoryMode, Level};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 use frasil_store::store::MaybeSend;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
@@ -14,12 +15,14 @@ use std::future::Future;
 use std::time::Duration;
 
 /// The terms on which a guest is admitted: its level, its session, how
-/// long the session lasts, and whether its device keeps anything at rest.
+/// long the session lasts, whether it reads what the space held before,
+/// and whether its device keeps anything at rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guest {
     level: Level,
     session: [u8; SESSION_BYTES],
     lifetime: Option<Duration>,
+    history: HistoryMode,
     nothing_at_rest: bool,
 }
 
@@ -32,6 +35,7 @@ impl Guest {
             level,
             session,
             lifetime: None,
+            history: HistoryMode::FromNowOn,
             nothing_at_rest: false,
         }
     }
@@ -45,8 +49,25 @@ impl Guest {
         self
     }
 
+    /// Admits the guest with history (ext-guests.md, 2.1 The guest preset,
+    /// `history`): it reads what the space held before it was admitted,
+    /// its files included, fetched from the members or the peer it
+    /// connects to, as a device admitted with
+    /// [`HistoryMode::WithHistory`](crate::HistoryMode::WithHistory) does.
+    /// Without it, a guest is admitted from now on: it reads what is shared
+    /// from its admission on, and the files put after it; one put before
+    /// is listed, and reading it fails with `Sealed`. Either way, ending
+    /// the session removes it.
+    #[must_use]
+    pub fn with_history(mut self) -> Self {
+        self.history = HistoryMode::WithHistory;
+        self
+    }
+
     /// Asks the guest's device to keep the space in memory only, never at
-    /// rest. It binds honest clients only.
+    /// rest. It binds honest clients only. With
+    /// [`Guest::with_history`], what the space held before is kept in
+    /// memory only too.
     #[must_use]
     pub fn nothing_at_rest(mut self) -> Self {
         self.nothing_at_rest = true;
@@ -70,6 +91,7 @@ impl Guest {
             ));
         }
         let mut preset = Preset::new(self.level, self.session);
+        preset.history = self.history;
         preset.nothing_at_rest = self.nothing_at_rest;
         if let Some(lifetime) = self.lifetime {
             if lifetime.as_secs() > frasil_space::ext_guests::SESSION_LIFETIME_MAX {
@@ -113,9 +135,16 @@ impl Space {
     /// [`Joining::text`](super::Joining::text) names: as [`Space::admit`],
     /// and the device admitted is a guest of the session.
     ///
+    /// A guest that keeps nothing at rest is admitted this way only with
+    /// [`Guest::with_history`]: one admitted from now on takes its snapshot
+    /// on a nearby connection, never from a peer (ext-guests.md, 3.1
+    /// Admitting a guest), so [`Space::invite_guest`] admits it.
+    ///
     /// # Errors
     ///
-    /// As [`Space::admit`]; [`Error::Invalid`] for terms that do not read.
+    /// As [`Space::admit`]; [`Error::Invalid`] for terms that do not read;
+    /// [`Error::Unsupported`] for a guest that keeps nothing at rest and is
+    /// admitted from now on.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit_guest<F>(
         &self,

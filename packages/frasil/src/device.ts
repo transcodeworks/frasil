@@ -781,7 +781,8 @@ export type DeviceKeys = Uint8Array;
 
 /**
  * A guest's terms (ext-guests.md, "The guest preset"): a guest reaches one space, receives what is
- * shared from now on, and leaves when its session ends.
+ * shared from its admission on unless `history` is `with-history`, and leaves when its session
+ * ends.
  */
 export interface GuestTerms {
   /** `read` or `write`; a guest never administers. */
