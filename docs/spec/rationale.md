@@ -1275,7 +1275,10 @@ at rest as followed only for it, so a restart in the middle cannot turn a
 space that was never checked into one the device holds, nor bring back a
 space on the forgotten list. That includes the logs along the grant path
 that the space's snapshot carries: a false welcome names a snapshot its
-forger serves, and what it lists must go with the space. A device that closes settles nothing more,
+forger serves, and what it lists is kept only when the checks keep the
+space. A space that stays though its checks failed, because its roster
+reaches the device anyway, keeps none of them: the welcome that brought
+them was not the one that admitted the device. A device that closes settles nothing more,
 for the same reason the other way round: a check of the run that ended
 must not forget a space the device, opened again on the same store, has
 since kept. The mark is the log's kind rather than a key of its `state`

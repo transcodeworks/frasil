@@ -903,7 +903,10 @@ the check runs, and that the device did not hold, it follows under the
 same check, by the same rules: its `log` record goes as kind 3 in a
 commit of its own before anything else of it, the device lists it
 nowhere and presents it to no peer, and it is kept with the space, in the
-same commit, or forgotten with it. A check that restores a space after
+same commit, when the checks pass, and forgotten otherwise: with the
+space, or alone when the space stays though its checks failed, since its
+roster reaches the device all the same or the check restores it, for a
+space that stays so vouches for nothing the welcome brought. A check that restores a space after
 the device's erasure follows those logs as any snapshot's. A device that opens and
 finds a log of kind 3 forgets it, as for a check that failed, and keeps
 its space on the forgotten list (below) if it was there: a check a
@@ -922,9 +925,10 @@ check, drops what it followed and starts afresh, and the check's outcome
 then changes nothing; a check that restores a space after the device's
 erasure leaves the erasure's residue, which the route then uses. While
 such a route is taking a space up, the device takes no welcome for it,
-and the space leaves the forgotten list (below) once the route has
-followed it, not before: a route that fails first leaves the list as it
-was. A device that dropped a space for its own erasure takes a
+and the space leaves the forgotten list (below) once the route's step
+that follows the space has passed its last part that can fail, not
+before: a route that fails first leaves the list as it was, even when it
+followed the space. A device that dropped a space for its own erasure takes a
 welcome for that space from its device mailbox only, and only once it
 has asked for one ([peers.md](peers.md), "A device's own erasure"), and
 once it forgets the space at the end of that erasure it takes no welcome

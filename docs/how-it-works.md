@@ -238,7 +238,9 @@ space.admit_member_administrator(known.id(), device_id, rank).await?;
   cannot be opened, is not signed in, and goes over the connection the
   welcome came over only; one collected from a peer's mailbox is fetched
   from peers. The other spaces its snapshot carries, along the grant
-  path, are held the same way, and kept or forgotten with it. A caller
+  path, are held the same way, kept with it when its checks pass, and
+  forgotten otherwise, even when the space itself stays because it grants
+  the device anyway. A caller
   that drops `receive_welcomes_via_peer` before it returns forgets every
   space that call was checking; a welcome whose check timed out is
   collected again on a fresh connection to the peer, after a restart,

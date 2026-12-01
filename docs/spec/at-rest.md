@@ -239,7 +239,8 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   snapshot carries while the check runs. The device puts it in a commit
   of its own as it follows the log, before anything else of the log, and
   puts the record again as kind 1, with the same log key, in the commit
-  that keeps the space. A log of kind 3 when
+  that keeps the space; a log the snapshot carried is forgotten instead
+  when the space stays though its checks failed. A log of kind 3 when
   the device opens is forgotten (section 3.4), and a `forgotten` record of
   its space is kept: a check a restart cut short ends as one that failed,
   and the welcome comes again. A space being restored after the device's
