@@ -84,6 +84,17 @@ impl Checking {
         self.restoring
     }
 
+    /// The check's number.
+    pub(crate) fn token(&self) -> u64 {
+        self.token
+    }
+
+    /// Whether this is the entry of a log the snapshot of a space under
+    /// the same check carried, rather than that of a welcome's space.
+    pub(crate) fn is_carried(&self) -> bool {
+        self.of.is_some()
+    }
+
     /// The entry of a log along the grant path that the snapshot of
     /// `space`, under this check, carries: followed under the same check,
     /// marked at rest when `at_rest`.
@@ -705,8 +716,10 @@ impl Engine {
     /// and only while that check still decides the space: not once a
     /// route of the device's own took the space up, or the space was
     /// forgotten meanwhile. A space kept leaves the forgotten list, its
-    /// log is no longer marked as followed only for the check, and it
-    /// keeps the welcome's peer hints; a space that failed is forgotten,
+    /// log is no longer marked as followed only for the check, nor are
+    /// those its snapshot carried, and it keeps the welcome's peer hints; a
+    /// space that stays though its checks failed keeps none of the logs its
+    /// snapshot carried, which are forgotten; a space that failed is forgotten,
     /// which leaves nothing of it, its state from the wrap and what was
     /// stored of it included; one that rests on the grants it was
     /// forgotten under is forgotten again, and its entry remembers the
@@ -746,9 +759,22 @@ impl Engine {
         let settled = match outcome {
             Outcome::Kept | Outcome::Stays(_) => {
                 // The space, and the logs its snapshot carried, which stay
-                // with it.
+                // with it only when its checks passed: a space that stays
+                // though they failed vouches for nothing the welcome
+                // brought, so those logs are forgotten.
+                let carried = carried_by(&state.checking, &checking);
                 let mut logs = vec![space];
-                logs.extend(carried_by(&state.checking, &checking));
+                if matches!(outcome, Outcome::Kept) {
+                    logs.extend(carried);
+                } else {
+                    for log in &carried {
+                        // Still marked at rest if this fails: forgotten as
+                        // the device next opens.
+                        if self.forget_in(&mut state, log).await.is_err() {
+                            self.drop_unkept(&mut state, &[*log]);
+                        }
+                    }
+                }
                 let unmarked = unmark(&mut state, &logs).await;
                 match (outcome, unmarked) {
                     // Still marked at rest: what memory holds of them goes
@@ -1189,6 +1215,298 @@ mod tests {
         for device in [granter, failing, keeping] {
             device.close().await.unwrap();
         }
+    }
+
+    /// A space `project` that `granter` makes, granted in a space `team`,
+    /// so that its snapshot carries `team`'s log, and that snapshot, for
+    /// `newcomer`, which `project` grants directly.
+    async fn carrying(granter: &Engine, newcomer: &Engine) -> (EventId, EventId, Vec<u8>) {
+        let team = granter.create_space().await.unwrap();
+        let project = granter.create_space().await.unwrap();
+        granter
+            .grant_space(project, team, Level::Write)
+            .await
+            .unwrap();
+        let admitting = granter
+            .grant_device(
+                project,
+                newcomer.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let snapshot = granter
+            .newcomer_snapshot(&project, admitting)
+            .await
+            .unwrap();
+        (project, team, snapshot.signed)
+    }
+
+    /// A forged welcome that names a person's ID as its space, with a
+    /// snapshot for that ID carrying the person's list and logs of the
+    /// forger's choosing: the list ends the check, and none of the logs is
+    /// followed, under a check or as a space.
+    #[tokio::test]
+    async fn a_list_that_ends_a_check_leaves_the_logs_its_snapshot_carries() {
+        let device = open(77).await;
+        let forger = open(78).await;
+        let other = open(79).await;
+        let engine = device.engine();
+        let person = other.engine().make_person(&[3; 32]).await.unwrap().person;
+        let (project, team, signed) = carrying(forger.engine(), engine).await;
+        let welcome = forged(engine, person, forger.engine());
+        let taken = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        let lists = other.engine().list_events(&person).await;
+        let adopted =
+            crate::snapshots::Adopted::carried_as(EventId(person), project, &signed, lists);
+        {
+            let mut state = engine.lock().await;
+            engine.adopt_granted(&mut state, adopted).await.unwrap();
+        }
+        assert!(!engine.decides(&taken).await, "the list ended the check");
+        assert!(engine.read(&team, |_| ()).await.is_err(), "not followed");
+        assert_eq!(engine.lock().await.vault.log_kind(&team.0), None);
+        assert!(!engine.spaces().await.contains(&team));
+        for device in [device, forger, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A welcome whose checks fail for a space that stays, as its roster
+    /// grants the device all the same: the space stays, and the logs its
+    /// snapshot carried under the check are forgotten (admission.md, 3.10
+    /// Welcomes, "Taking a welcome").
+    #[tokio::test]
+    async fn a_space_that_stays_after_a_failed_check_keeps_none_of_what_it_carried() {
+        let granter = open(80).await;
+        let device = open(81).await;
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        let welcome = forged(theirs, project.0, engine);
+        let taken = theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        theirs
+            .ingest(project, engine.events(&project).await)
+            .await
+            .unwrap();
+        assert!(theirs.is_checking(&team).await, "carried");
+        let (result, forgot) = theirs
+            .settle_received(&welcome, &taken, Err(crate::Error::Class("WrongApprover")))
+            .await;
+        assert!(result.is_err() && !forgot, "stays: {result:?}");
+        let kind = async |log: EventId| theirs.lock().await.vault.log_kind(&log.0);
+        assert_eq!(kind(project).await, Some(LogKind::Space));
+        assert!(theirs.spaces().await.contains(&project));
+        assert!(!theirs.is_checking(&team).await);
+        assert_eq!(kind(team).await, None);
+        assert!(theirs.read(&team, |_| ()).await.is_err());
+        assert!(!theirs.spaces().await.contains(&team));
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A log a route of the device's own is taking up is not followed under
+    /// the check of a space whose snapshot carries it: the route follows
+    /// it, and the check's failure forgets nothing of it.
+    #[tokio::test]
+    async fn a_carried_log_a_route_is_taking_up_is_the_routes() {
+        let granter = open(82).await;
+        let device = open(83).await;
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        let taking = theirs.take_up(team).await.unwrap();
+        let welcome = forged(theirs, project.0, engine);
+        let taken = theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        assert!(!theirs.is_checking(&team).await);
+        assert!(
+            theirs.read(&team, |_| ()).await.is_err(),
+            "left to the route"
+        );
+        theirs.follow(team).await;
+        taking.followed().await.unwrap();
+        let (result, forgot) = theirs
+            .settle_received(&welcome, &taken, Err(crate::Error::Class("WrongApprover")))
+            .await;
+        assert!(result.is_err() && forgot);
+        assert!(theirs.read(&project, |_| ()).await.is_err());
+        assert!(theirs.read(&team, |_| ()).await.is_ok(), "the route's");
+        assert!(theirs.spaces().await.contains(&team));
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A snapshot of a log that another snapshot carried under a check
+    /// follows none of the logs it carries: they would hang on no check
+    /// that settles them.
+    #[tokio::test]
+    async fn a_snapshot_of_a_carried_log_follows_nothing_it_carries() {
+        let granter = open(84).await;
+        let device = open(85).await;
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        let (other, beyond, other_signed) = carrying(engine, theirs).await;
+        let welcome = forged(theirs, project.0, engine);
+        let taken = theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        assert!(theirs.is_checking(&team).await);
+        let adopted = crate::snapshots::Adopted::carried_as(team, other, &other_signed, Vec::new());
+        {
+            let mut state = theirs.lock().await;
+            theirs.adopt_granted(&mut state, adopted).await.unwrap();
+        }
+        assert!(theirs.read(&beyond, |_| ()).await.is_err(), "not followed");
+        assert!(!theirs.is_checking(&beyond).await);
+        let (result, _) = theirs.settle_received(&welcome, &taken, Ok(())).await;
+        result.unwrap();
+        assert!(theirs.spaces().await.contains(&team));
+        assert_eq!(theirs.lock().await.vault.log_kind(&beyond.0), None);
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A log along the grant path the device holds already as a space is
+    /// left as it is by a check whose snapshot carries it: the check's
+    /// failure forgets nothing of it.
+    #[tokio::test]
+    async fn a_carried_log_the_device_holds_is_left_untouched() {
+        let granter = open(86).await;
+        let device = open(87).await;
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        carry(engine, theirs, team).await;
+        let welcome = forged(theirs, project.0, engine);
+        let taken = theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        assert!(!theirs.is_checking(&team).await);
+        let (result, forgot) = theirs
+            .settle_received(&welcome, &taken, Err(crate::Error::Class("WrongApprover")))
+            .await;
+        assert!(result.is_err() && forgot);
+        assert_eq!(
+            theirs.lock().await.vault.log_kind(&team.0),
+            Some(LogKind::Space)
+        );
+        assert!(theirs.spaces().await.contains(&team));
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A route that takes up a log a snapshot carried under a check forgets
+    /// that log alone: the check of the space goes on.
+    #[tokio::test]
+    async fn taking_up_a_carried_log_forgets_just_that_log() {
+        let granter = open(88).await;
+        let device = open(89).await;
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        let welcome = forged(theirs, project.0, engine);
+        let taken = theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        let taking = theirs.take_up(team).await.unwrap();
+        assert!(!theirs.is_checking(&team).await);
+        assert!(theirs.read(&team, |_| ()).await.is_err());
+        assert_eq!(theirs.lock().await.vault.log_kind(&team.0), None);
+        assert!(theirs.decides(&taken).await, "the space's check goes on");
+        assert!(theirs.read(&project, |_| ()).await.is_ok());
+        drop(taking);
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A restart while a check holds logs its snapshot carried forgets
+    /// them with the space as the device opens (at-rest.md, "Tables", `log`
+    /// kind 3).
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_restart_forgets_the_logs_a_check_carried() {
+        let dir =
+            std::env::temp_dir().join(format!("frasil-carried-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stored = || {
+            Device::open_with(
+                Storage::Directory(dir.clone()),
+                &[90; 32],
+                Options::new().never_restored(),
+            )
+        };
+        let granter = open(91).await;
+        let device = stored().await.unwrap();
+        let (engine, theirs) = (granter.engine(), device.engine());
+        let (project, team, signed) = carrying(engine, theirs).await;
+        let welcome = forged(theirs, project.0, engine);
+        theirs
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        theirs
+            .adopt_snapshot(project, &signed, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            theirs.lock().await.vault.log_kind(&team.0),
+            Some(LogKind::Checking)
+        );
+        device.close().await.unwrap();
+        drop(device);
+        let device = stored().await.unwrap();
+        let theirs = device.engine();
+        for space in [project, team] {
+            assert!(theirs.read(&space, |_| ()).await.is_err());
+            assert_eq!(theirs.lock().await.vault.log_kind(&space.0), None);
+        }
+        for device in [granter, device] {
+            device.close().await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two collections that take the same welcome at once: one takes it,
