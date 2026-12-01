@@ -473,10 +473,13 @@ mod tests {
         let space = host.create_space().await.unwrap();
 
         // Cancelled by its cancellation. The inviting device's person does
-        // not confirm here: a device that confirmed has granted, whatever
-        // the newcomer does after.
+        // not answer here: a device that confirmed has granted, whatever
+        // the newcomer does after, and one that answers no ends the join
+        // with its Cancel, which the newcomer reads while its person is
+        // asked.
+        let hosts = Asked::held(Ok(false));
         let invitation = space
-            .invite("write".into(), "host".into(), Asked::answering(false))
+            .invite("write".into(), "host".into(), hosts.clone())
             .await
             .unwrap();
         let parked = Asked::held(Ok(true));
@@ -492,6 +495,7 @@ mod tests {
         });
         let (code, name) = parked.shown().await;
         assert_eq!((code.len(), name.as_str()), (6, "host"));
+        hosts.shown().await;
         cancellation.cancel();
         let joined = tokio::time::timeout(Duration::from_secs(30), joining)
             .await
@@ -501,10 +505,13 @@ mod tests {
         assert!(newcomer.spaces().await.is_empty());
         parked.release();
         parked.returned().await;
+        hosts.release();
+        hosts.returned().await;
 
         // Abandoned by its caller, as a cancelled coroutine does.
+        let hosts = Asked::held(Ok(false));
         let invitation = space
-            .invite("write".into(), "host".into(), Asked::answering(false))
+            .invite("write".into(), "host".into(), hosts.clone())
             .await
             .unwrap();
         let parked = Asked::held(Ok(true));
@@ -513,12 +520,15 @@ mod tests {
             async move { newcomer.join(text, "newcomer".into(), listener, None).await }
         });
         parked.shown().await;
+        hosts.shown().await;
         joining.abort();
         assert!(joining.await.is_err_and(|ended| ended.is_cancelled()));
         // The listener's answer goes nowhere: nothing is joined by it.
         parked.release();
         parked.returned().await;
         assert!(newcomer.spaces().await.is_empty());
+        hosts.release();
+        hosts.returned().await;
 
         // A join given a cancellation that was cancelled fails at once.
         let joined = newcomer

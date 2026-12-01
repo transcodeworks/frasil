@@ -265,36 +265,46 @@ class AdmissionTest {
 
     @Test fun aCancelledJoinJoinsNothing() = runBlocking {
         val devices = Devices.make(190)
-        // The inviter's person does not confirm: a device that confirmed has
-        // granted, whatever the newcomer does after.
-        val invitation = devices.space.invite("write", "host", Asks(false))
+        // The inviter's person does not answer: a device that confirmed has
+        // granted, whatever the newcomer does after, and one that answers no
+        // ends the join with its Cancel, which the newcomer reads while its
+        // person is asked.
+        val hosts = Asks(false, held = true)
+        val invitation = devices.space.invite("write", "host", hosts)
 
         // The newcomer's person never answers, and the coroutine that joins
         // is cancelled.
         val joins = Asks(true, held = true)
         val joining = async(Dispatchers.Default) { devices.newcomer.join(invitation.text(), "newcomer", joins) }
         joins.awaitAsked()
+        hosts.awaitAsked()
         withTimeout(30_000) { joining.cancelAndJoin() }
         assertTrue(joining.isCancelled)
         assertFalse(joins.returned)
         joins.release()
         joins.awaitReturned()
         assertTrue(devices.newcomer.spaces().isEmpty())
+        hosts.release()
+        hosts.awaitReturned()
 
         // The same by a cancellation, which the call reports.
-        val second = devices.space.invite("write", "host", Asks(false))
+        val secondHosts = Asks(false, held = true)
+        val second = devices.space.invite("write", "host", secondHosts)
         val held = Asks(true, held = true)
         val cancellation = Cancellation()
         val cancelling = async(Dispatchers.Default) {
             runCatching { devices.newcomer.join(second.text(), "newcomer", held, cancellation) }
         }
         held.awaitAsked()
+        secondHosts.awaitAsked()
         cancellation.cancel()
         val cancelled = withTimeout(30_000) { cancelling.await() }.exceptionOrNull()
         assertTrue(cancelled is FrasilException && cancelled.says("the admission was cancelled"), "$cancelled")
         held.release()
         held.awaitReturned()
         assertTrue(devices.newcomer.spaces().isEmpty())
+        secondHosts.release()
+        secondHosts.awaitReturned()
         cancellation.close()
 
         // The device joins by a new invitation.

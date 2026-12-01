@@ -506,7 +506,11 @@ through a peer instead: by code, with `device.joinViaPeer` on the newcomer and
 `space.admit` on an administrator, where both persons compare a six-digit code
 (`confirm` returns `true`, or a promise of `true`, when they match: return a
 promise to show the code and wait for the person's click); or by an invite
-link from `space.inviteLink`, which `device.join` claims.
+link from `space.inviteLink`, which `device.join` claims. While one person
+compares the code, each side polls the peer for the other's cancel, until the
+code expires: the administrator's no ends the newcomer's `joined()` with
+`cancelled`, and the newcomer's no ends `admit` with `mismatch`, within about
+a second, and nothing is signed.
 
 A browser can also admit another device by a **direct grant**, under
 `device.advanced`:

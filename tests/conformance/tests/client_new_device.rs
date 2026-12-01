@@ -8,6 +8,7 @@
 use frasil::{Device, Error, Options, Storage};
 use frasil_conformance::spawn_loopback;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -300,5 +301,73 @@ async fn a_new_device_joins_only_the_person_it_expects() {
     alices.close().await.unwrap();
     bobs.close().await.unwrap();
     phone.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// Sets its flag when dropped: whether a future was dropped.
+struct Dropped(Arc<AtomicBool>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The new device's person answers no while the approver's person is still
+/// comparing: the approver, which polls the mailbox meanwhile, stops at the
+/// Cancel, drops its `confirm` future and adds no one (admission.md, 3.2
+/// The approver, "While the person compares").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_new_devices_no_stops_the_approver_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let laptop = device(21).await;
+    let person = laptop.make_person(&[21; 32]).await.unwrap();
+    laptop.connect(&peer.origin).await.unwrap();
+    let tablet = device(22).await;
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let joining = within(tablet.join_person_via_peer(
+        &peer.origin,
+        person,
+        "Tablet",
+        &[22; 32],
+        move |_, _| async move {
+            asked.await.unwrap();
+            false
+        },
+    ))
+    .await
+    .unwrap();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let admitted = tokio::time::timeout(
+        Duration::from_secs(15),
+        laptop.admit_device(joining.text(), "Laptop", move |_, _| async move {
+            let _guard = guard;
+            let _ = shown.send(());
+            std::future::pending::<bool>().await
+        }),
+    )
+    .await
+    .expect("the approver stops at the new device's Cancel");
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert_eq!(
+        laptop
+            .engine()
+            .person_devices(person.as_bytes())
+            .await
+            .len(),
+        1,
+        "no device is added"
+    );
+    laptop.close().await.unwrap();
+    tablet.close().await.unwrap();
     peer.shutdown().await;
 }

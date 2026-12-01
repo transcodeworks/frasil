@@ -522,3 +522,270 @@ async fn a_cancel_racing_a_replacement_leaves_the_newer_invitation() {
         assert_eq!(members(&space).await, 2 + usize::from(round));
     }
 }
+
+fn mismatch() -> Error {
+    Error::Class("Mismatch")
+}
+
+/// The newcomer's person answers no while the host's person is still
+/// comparing: the host's wait ends without its person's answer, the
+/// `confirm` future is dropped, and nothing is signed (admission.md, 3.2
+/// The approver, "While the person compares").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_newcomers_no_ends_the_hosts_wait_while_its_person_compares() {
+    let (_host, newcomer, space) = pair(150).await;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (shown, asked) = oneshot::channel();
+    // The host's person never answers.
+    let invitation = space
+        .invite(Level::Write, "host", move |_, _| async move {
+            let _guard = guard;
+            let _ = shown.send(());
+            std::future::pending::<bool>().await
+        })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    // The newcomer's person answers no once the host's is asked.
+    let answered = Arc::new(std::sync::Mutex::new(None));
+    let answered_at = answered.clone();
+    let joined = within(newcomer.join(&text, "newcomer", move |_, _| async move {
+        asked.await.unwrap();
+        *answered_at.lock().unwrap() = Some(Instant::now());
+        false
+    }))
+    .await;
+    assert_eq!(joined.map(|_| ()).unwrap_err(), mismatch());
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    let elapsed = answered.lock().unwrap().expect("asked").elapsed();
+    assert!(
+        elapsed < PROMPTLY,
+        "both sides end at once after the newcomer's no, not after {elapsed:?}"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the host's confirm future is dropped"
+    );
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+    assert!(newcomer.spaces().await.is_empty());
+}
+
+/// The newcomer's person answers no, and the host's person would answer
+/// yes once the newcomer has ended: the newcomer ends only once the host
+/// closed the connection on reading its Cancel, so the yes is never
+/// given, and nothing is signed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_after_the_newcomers_no_signs_nothing() {
+    let (_host, newcomer, space) = pair(160).await;
+    let (ended, newcomer_ended) = oneshot::channel::<()>();
+    let answered = Arc::new(AtomicBool::new(false));
+    let yes = answered.clone();
+    let invitation = space
+        .invite(Level::Write, "host", move |_, _| async move {
+            let _ = newcomer_ended.await;
+            yes.store(true, Ordering::SeqCst);
+            true
+        })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let joined = within(newcomer.join(&text, "newcomer", |_, _| async { false })).await;
+    assert_eq!(joined.map(|_| ()).unwrap_err(), mismatch());
+    let _ = ended.send(());
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    assert!(
+        !answered.load(Ordering::SeqCst),
+        "the host's person is no longer asked once the newcomer's Cancel is read"
+    );
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+}
+
+/// The host's person answers no while the newcomer's person is still
+/// comparing: the newcomer's join ends with `Cancelled` at once, its
+/// `confirm` future dropped, and the host's result comes at once too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosts_no_ends_the_newcomers_join_while_its_person_compares() {
+    let (_host, newcomer, space) = pair(170).await;
+    let (shown, asked) = oneshot::channel();
+    let answered = Arc::new(std::sync::Mutex::new(None));
+    let answered_at = answered.clone();
+    let invitation = space
+        .invite(Level::Write, "host", move |_, _| async move {
+            // Once the newcomer's person is asked too.
+            asked.await.unwrap();
+            *answered_at.lock().unwrap() = Some(Instant::now());
+            false
+        })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    // The newcomer's person never answers.
+    let joined = within(newcomer.join(&text, "newcomer", move |_, _| async move {
+        let _guard = guard;
+        let _ = shown.send(());
+        std::future::pending::<bool>().await
+    }))
+    .await;
+    assert_eq!(joined.map(|_| ()).unwrap_err(), cancelled());
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    let elapsed = answered.lock().unwrap().expect("asked").elapsed();
+    assert!(
+        elapsed < PROMPTLY,
+        "both sides end at once after the host's no, not after {elapsed:?}"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the newcomer's confirm future is dropped"
+    );
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+    assert!(newcomer.spaces().await.is_empty());
+}
+
+/// The application cancels the invitation at the code while the
+/// newcomer's person is still comparing: the newcomer's join ends with
+/// `Cancelled` at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_at_the_code_ends_the_join_while_the_newcomer_compares() {
+    let (_host, newcomer, space) = pair(180).await;
+    let (shown, asked) = oneshot::channel();
+    let invitation = space
+        .invite(Level::Write, "host", move |_, _| async move {
+            let _ = shown.send(());
+            std::future::pending::<bool>().await
+        })
+        .await
+        .unwrap();
+    let canceller = invitation.canceller();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (comparing, compares) = oneshot::channel();
+    let joining = tokio::spawn({
+        let newcomer = newcomer.clone();
+        async move {
+            newcomer
+                .join(&text, "newcomer", move |_, _| async move {
+                    let _guard = guard;
+                    let _ = comparing.send(());
+                    std::future::pending::<bool>().await
+                })
+                .await
+                .map(|_| ())
+        }
+    });
+    within(asked).await.unwrap();
+    within(compares).await.unwrap();
+    let cancelled_at = Instant::now();
+    canceller.cancel();
+    assert_eq!(within(joining).await.unwrap().unwrap_err(), cancelled());
+    assert!(
+        cancelled_at.elapsed() < PROMPTLY,
+        "the newcomer stops at once, not after {:?}",
+        cancelled_at.elapsed()
+    );
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), cancelled());
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the newcomer's confirm future is dropped"
+    );
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+}
+
+/// A newcomer that does not read while its person compares: the host's
+/// person answers no, the host's result comes at once, and the host still
+/// keeps the connection open for its Cancel until the newcomer reads it,
+/// closing it a few seconds later at most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newcomer_that_does_not_read_still_gets_the_cancel_and_holds_no_waiter() {
+    let (_host, _newcomer, space) = pair(190).await;
+    let invitation = space
+        .invite(Level::Write, "host", |_, _| async { false })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let mut newcomer = within(ByHand::dial(&text, 192)).await;
+    let revealed_at = Instant::now();
+    newcomer.reveal().await;
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    assert!(
+        revealed_at.elapsed() < PROMPTLY,
+        "the waiter does not wait for the newcomer to close, it waited {:?}",
+        revealed_at.elapsed()
+    );
+    // The newcomer's person answers now, and it reads on.
+    let cancel = within(next_pairing(&mut newcomer.receiver))
+        .await
+        .expect("the host's Cancel, on a connection still open");
+    let read = frasil_admission::message::read_message(&cancel).unwrap();
+    assert_eq!(read.kind, MessageType::Cancel);
+    // The host gives up waiting for the close, within its few seconds.
+    within(newcomer.connection.closed()).await;
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+    newcomer.endpoint.close().await;
+}
+
+/// A guest whose person answers no while the host's person compares: the
+/// same as for a member.
+#[cfg(feature = "ext-guests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guests_no_ends_the_hosts_wait_the_same_way() {
+    let (_host, newcomer, space) = pair(200).await;
+    let guest = frasil::Guest::new(Level::Write, [7; 16]);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (shown, asked) = oneshot::channel();
+    let invitation = space
+        .invite_guest(&guest, "host", move |_, _| async move {
+            let _guard = guard;
+            let _ = shown.send(());
+            std::future::pending::<bool>().await
+        })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let joined = within(newcomer.join(&text, "newcomer", move |_, _| async move {
+        asked.await.unwrap();
+        false
+    }))
+    .await;
+    assert_eq!(joined.map(|_| ()).unwrap_err(), mismatch());
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(members(&space).await, 1, "nothing is signed");
+}
+
+/// The newcomer's person answers no once the host has signed the grant:
+/// the host reads the Cancel, which comes after its Result, and ends with
+/// `Mismatch`; the newcomer takes nothing of the grant (admission.md,
+/// section 4, "A Cancel in flight").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_after_the_grant_is_signed_is_read_by_the_host() {
+    let (_host, newcomer, space) = pair(210).await;
+    let invitation = space
+        .invite(Level::Write, "host", |_, _| async { true })
+        .await
+        .unwrap();
+    let text = invitation.text().to_owned();
+    let waiting = tokio::spawn(invitation.admitted());
+    let watched = space.clone();
+    let joined = within(newcomer.join(&text, "newcomer", move |_, _| async move {
+        while members(&watched).await < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        false
+    }))
+    .await;
+    assert_eq!(joined.map(|_| ()).unwrap_err(), mismatch());
+    assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
+    assert!(newcomer.spaces().await.is_empty());
+    assert_eq!(members(&space).await, 2, "the grant stands");
+}

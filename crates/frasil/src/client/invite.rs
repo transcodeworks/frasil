@@ -118,12 +118,19 @@ impl Invitation {
     ///
     /// # Errors
     ///
-    /// `Mismatch` when either person did not confirm the code;
-    /// `AlreadyMember` or `SelfGrant` for a newcomer the space grants
-    /// already ([`Space::invite`]); `Cancelled` when the application
-    /// cancelled the invitation ([`Invitation::cancel`]); the connection's
-    /// failure;
-    /// [`Error::Connection`] when the device closed before a newcomer came.
+    /// `Mismatch` when either person did not confirm the code: this
+    /// device's, after which the newcomer is sent a Cancel, or the
+    /// newcomer's, whose Cancel this device reads. While this device's
+    /// person compares, the `confirm` future is then dropped, and nothing
+    /// is signed. A newcomer's Cancel that comes only after the grant was
+    /// signed leaves the grant in the roster, of which the newcomer took
+    /// nothing, and a later invitation admits it again (admission.md,
+    /// section 4, "A Cancel in flight"). `AlreadyMember` or `SelfGrant`
+    /// for a newcomer the space grants already ([`Space::invite`]);
+    /// `Cancelled` when the application cancelled the invitation
+    /// ([`Invitation::cancel`]), or the newcomer cancelled before the code
+    /// was shown; the connection's failure; [`Error::Connection`] when the
+    /// device closed before a newcomer came.
     pub async fn admitted(self) -> Result<()> {
         self.done
             .await

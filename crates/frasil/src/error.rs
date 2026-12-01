@@ -95,6 +95,19 @@ impl Error {
         Self::Class(class.name())
     }
 
+    /// The joiner's Cancel, read by the approver once the code is shown,
+    /// as the approver reports it: `Mismatch`, since a joiner cancels
+    /// there only when its person says the codes differ (admission.md,
+    /// 3.1 The joiner, step 7; 3.2 The approver, "While the person
+    /// compares"). Any other failure is its own.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) fn for_approver(self) -> Self {
+        match self {
+            Self::Class("Cancelled") => Self::Class("Mismatch"),
+            error => error,
+        }
+    }
+
     /// The class's name, for a failure of a check of the specification.
     pub fn class_name(&self) -> Option<&'static str> {
         match self {
@@ -116,10 +129,10 @@ impl Error {
                 "the joining device showed this device's own keys, and a device cannot admit itself: run the exchange on the device that is to join, and do not admit a device that shows these keys"
             }
             Self::Class("Mismatch" | "CommitmentMismatch") => {
-                "the codes were not confirmed as the same, and the exchange may have been tampered with: start a new exchange rather than retrying this one; if it keeps failing, an administrator removes the device and invites it again"
+                "a person did not confirm the codes as the same, on this device or the other, and the exchange may have been tampered with: do not retry it; check that both screens belong to the devices meant to take part before starting a new one"
             }
             Self::Class("Cancelled") => {
-                "the exchange ended before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
+                "the other side, or this application, ended the exchange before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
             }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"

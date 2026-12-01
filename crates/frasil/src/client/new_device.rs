@@ -16,11 +16,12 @@
 //! list's events. The new device checks the list, takes the person, keeps
 //! its keys sealed again under its unlock key, collects its welcomes and
 //! fetches each space from the peer. Either side stops at the other's
-//! Cancel.
+//! Cancel, which it polls for while its person compares; the approver
+//! polls once more before it signs.
 
 use super::exchange::{
     ANSWER_DEADLINE, POLL_EVERY, PUBLISH_DEADLINE, REQUEST_DEADLINE, SPACE_DEADLINE, collect,
-    collect_own, peer_at, put,
+    collect_own, decided, peer_at, poll, put,
 };
 use super::{Device, Peer, Space, SpaceId};
 use crate::error::{Error, Result};
@@ -38,7 +39,7 @@ use frasil_identity::PublicKeys;
 use frasil_space::Status;
 use frasil_store::store::MaybeSend;
 use frasil_transport::mailbox::{Kind, address};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -162,9 +163,16 @@ impl Device {
     ///
     /// [`Error::NotAllowed`] for a device of no person; `Malformed` for a
     /// text that is no person's new device's; `CommitmentMismatch`;
-    /// `Mismatch` when this device's person did not confirm the code;
-    /// `Cancelled`; `Expired`; [`Error::Timeout`] when no Request arrives;
-    /// [`Error::Connection`] when the peer does not answer.
+    /// `Mismatch` when this device's person did not confirm the code, or
+    /// when the new device's person did not: this device polls the mailbox
+    /// for the new device's Cancel while its person compares, and once
+    /// more after a yes, before it signs, and one it finds drops the
+    /// `confirm` future and adds no one; `Cancelled` when the new device
+    /// cancelled before the code was shown; `Expired` once the code's
+    /// lifetime passed, while the person compares too, with no one added;
+    /// [`Error::Timeout`] when no Request arrives; [`Error::Connection`]
+    /// when the peer does not answer, or the last poll before signing
+    /// fails, with no one added.
     pub async fn admit_device<F>(
         &self,
         text: &str,
@@ -249,14 +257,19 @@ where
     let _ = shown.send(Ok(qr.text()));
     let mut confirm = Some(confirm);
     let mut after = None;
+    let mut queue = VecDeque::new();
     loop {
         if wall().is_none_or(|now| now > expires) {
             return Err(Error::Class("Expired"));
         }
-        for item in collect(device, peer, mailbox, &mut after).await? {
+        queue.extend(collect(device, peer, mailbox, &mut after).await?);
+        while let Some(item) = queue.pop_front() {
             let Ok(message) = read_message(&item) else {
                 continue;
             };
+            if message.request != request {
+                continue;
+            }
             match message.kind {
                 MessageType::Response if joiner.response().is_none() => {
                     let now = wall().ok_or(Error::Class("Expired"))?;
@@ -271,9 +284,22 @@ where
                         };
                     put(device, peer, mailbox, revealed.message.clone()).await?;
                     let other = joiner.response().map(|r| r.display.clone());
+                    // While the person compares, the approver's Cancel ends
+                    // the exchange, and a Result that comes first waits in
+                    // the queue for the person's answer.
                     let agreed = match confirm.take() {
                         Some(confirm) => {
-                            confirm(revealed.code.to_string(), other.unwrap_or_default()).await
+                            decided(
+                                device,
+                                |after| poll(device, peer, mailbox, after),
+                                &mut after,
+                                joiner.request(),
+                                expires,
+                                &mut queue,
+                                false,
+                                || confirm(revealed.code.to_string(), other.unwrap_or_default()),
+                            )
+                            .await?
                         }
                         None => false,
                     };
@@ -436,8 +462,10 @@ where
     let mut expires: Option<u64> = None;
     let mut waited = Duration::ZERO;
     let mut confirm = Some(confirm);
+    let mut queue = VecDeque::new();
     loop {
-        for item in collect(device, &peer, mailbox, &mut after).await? {
+        queue.extend(collect(device, &peer, mailbox, &mut after).await?);
+        while let Some(item) = queue.pop_front() {
             let Ok(message) = read_message(&item) else {
                 continue;
             };
@@ -469,13 +497,42 @@ where
                     else {
                         continue;
                     };
+                    // While the person compares, the new device's Cancel
+                    // ends the exchange, and nothing is signed; so does
+                    // `expires_at` passing.
                     let agreed = match confirm.take() {
                         Some(confirm) => {
-                            confirm(
-                                approved.code.to_string(),
-                                approved.reveal.display().to_owned(),
+                            let decision = decided(
+                                device,
+                                |after| poll(device, &peer, mailbox, after),
+                                &mut after,
+                                &qr.request,
+                                expires.unwrap_or(0),
+                                &mut queue,
+                                true,
+                                || {
+                                    confirm(
+                                        approved.code.to_string(),
+                                        approved.reveal.display().to_owned(),
+                                    )
+                                },
                             )
-                            .await
+                            .await;
+                            match decision {
+                                Ok(agreed) => agreed,
+                                Err(error @ Error::Class("Cancelled")) => {
+                                    return Err(error.for_approver());
+                                }
+                                // The last poll before signing failed, or
+                                // the code expired: nothing is signed, and
+                                // the exchange ends with a Cancel, as any
+                                // failure on the way to the Result does.
+                                Err(error) => {
+                                    let cancel = approver.cancel(&approved.request);
+                                    let _ = put(device, &peer, mailbox, cancel).await;
+                                    return Err(error);
+                                }
+                            }
                         }
                         None => false,
                     };
@@ -509,6 +566,7 @@ where
                                     mldsa: keys.mldsa.clone(),
                                 },
                                 possession,
+                                || Ok(()),
                             )
                             .await?;
                         // Each space's delivery at the peer before the

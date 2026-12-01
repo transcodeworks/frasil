@@ -559,6 +559,12 @@ impl Node {
             Ok(_) = watching.wait_for(|stage| *stage == HostStage::Withdrawn) => None,
         };
         let ended = finished.is_some();
+        // The exchange ends at the code in one of three ways, each decided
+        // under the stage's lock: the person answers (`asked_while_standing`
+        // settles it), the application withdraws, or the newcomer's Cancel
+        // comes first, which drops `confirm` unanswered and settles here.
+        // Only a yes that settles the stage leads to a signature, and the
+        // exchange checks once more for a Cancel before it signs.
         if let Some(result) = finished
             && settle(&stage)
         {
@@ -569,8 +575,8 @@ impl Node {
         let _ = done.send(Err(Error::Class("Cancelled")));
         if shown.load(Ordering::SeqCst) {
             // Both screens show the code: the exchange sends the newcomer
-            // the Cancel, which it reads before the connection closes.
-            // The exchange waits for the newcomer to close after it.
+            // the Cancel, and leaves the wait for the newcomer to close
+            // the connection to a task of its own.
             if !ended {
                 let _ = pairing.await;
             }

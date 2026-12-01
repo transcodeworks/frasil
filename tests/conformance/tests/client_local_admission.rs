@@ -155,7 +155,7 @@ async fn a_declined_code_stops_the_new_device() {
     let _ = declined.send(());
     assert_eq!(
         within(invitation.admitted()).await,
-        Err(Error::Class("Cancelled"))
+        Err(Error::Class("Mismatch"))
     );
     assert_eq!(phone.person().await, None);
     let phone_id = phone.engine().device_id();
@@ -183,5 +183,168 @@ async fn a_declined_code_stops_the_new_device() {
 
     desktop.close().await.unwrap();
     tablet.close().await.unwrap();
+    phone.close().await.unwrap();
+}
+
+/// Waits until `device`'s person holds `count` devices: the other device
+/// has signed the `add` of the new one.
+async fn added(device: &Device, person: frasil::PersonId, count: usize) {
+    while device
+        .engine()
+        .person_devices(person.as_bytes())
+        .await
+        .len()
+        < count
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// The new device's person answers no after the other device has added it
+/// and sent the Result, and handed over the person's spaces and finished
+/// its stream: the other device reads the Cancel that comes after its
+/// stream's end, ends with `Mismatch`, and the `add` stands; the new device
+/// takes nothing of the person. The new device closes the connection only
+/// once the other has read its Cancel and closed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_after_the_add_is_read_after_the_end_of_the_stream() {
+    let desktop = device(31).await;
+    let person = desktop.make_person(&[31; 32]).await.unwrap();
+    desktop.create_space().await.unwrap();
+    let invitation = within(desktop.invite_device("Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let phone = device(32).await;
+    let adding = desktop.clone();
+    let joined = within(phone.join_person(
+        invitation.text(),
+        person,
+        "Phone",
+        &[32; 32],
+        move |_, _| async move {
+            added(&adding, person, 2).await;
+            // Time for the other device to hand over its one space and
+            // finish its stream.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            false
+        },
+    ))
+    .await;
+    assert_eq!(joined.unwrap_err(), Error::Class("Mismatch"));
+    assert_eq!(
+        within(invitation.admitted()).await,
+        Err(Error::Class("Mismatch"))
+    );
+    assert_eq!(phone.person().await, None);
+    assert!(phone.spaces().await.is_empty());
+    assert!(
+        desktop
+            .engine()
+            .person_devices(person.as_bytes())
+            .await
+            .contains(&phone.engine().device_id()),
+        "the add stands"
+    );
+    desktop.close().await.unwrap();
+    phone.close().await.unwrap();
+}
+
+/// More frames come while the new device's person compares than it keeps
+/// unread: the Result and a Welcome for each of nine spaces. Once its
+/// person answers yes it reads them all, in order, and takes every space;
+/// a no instead is still read by the other device, which the new device
+/// does not leave until it closes the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_handed_many_spaces_while_its_person_compares() {
+    const SPACES: usize = 9;
+    let desktop = device(33).await;
+    let person = desktop.make_person(&[33; 32]).await.unwrap();
+    for _ in 0..SPACES {
+        desktop.create_space().await.unwrap();
+    }
+    let held = desktop.spaces().await.len();
+    assert!(held > SPACES, "the personal space and nine more");
+
+    let invitation = within(desktop.invite_device("Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let phone = device(34).await;
+    let adding = desktop.clone();
+    let joined = within(phone.join_person(
+        invitation.text(),
+        person,
+        "Phone",
+        &[34; 32],
+        move |_, _| async move {
+            added(&adding, person, 2).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            true
+        },
+    ))
+    .await
+    .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    assert_eq!(joined.len(), held);
+
+    let invitation = within(desktop.invite_device("Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let tablet = device(35).await;
+    let adding = desktop.clone();
+    let declined = within(tablet.join_person(
+        invitation.text(),
+        person,
+        "Tablet",
+        &[35; 32],
+        move |_, _| async move {
+            added(&adding, person, 3).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            false
+        },
+    ))
+    .await;
+    assert_eq!(declined.unwrap_err(), Error::Class("Mismatch"));
+    assert_eq!(
+        within(invitation.admitted()).await,
+        Err(Error::Class("Mismatch"))
+    );
+    assert!(tablet.spaces().await.is_empty());
+    desktop.close().await.unwrap();
+    phone.close().await.unwrap();
+    tablet.close().await.unwrap();
+}
+
+/// The new device's person takes longer than a few seconds after the other
+/// device sent everything: the other device still reads, until the new
+/// device closes the connection or the pairing's deadline, so the new
+/// device's no reaches it, rather than a closed connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_other_device_waits_for_a_slow_person_after_its_result() {
+    let desktop = device(36).await;
+    let person = desktop.make_person(&[36; 32]).await.unwrap();
+    let invitation = within(desktop.invite_device("Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let phone = device(37).await;
+    let adding = desktop.clone();
+    let joined = within(phone.join_person(
+        invitation.text(),
+        person,
+        "Phone",
+        &[37; 32],
+        move |_, _| async move {
+            added(&adding, person, 2).await;
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            false
+        },
+    ))
+    .await;
+    assert_eq!(joined.unwrap_err(), Error::Class("Mismatch"));
+    assert_eq!(
+        within(invitation.admitted()).await,
+        Err(Error::Class("Mismatch"))
+    );
+    assert_eq!(phone.person().await, None);
+    desktop.close().await.unwrap();
     phone.close().await.unwrap();
 }

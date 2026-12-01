@@ -148,6 +148,17 @@ impl FrameReceiver {
         }
     }
 
+    /// Waits until the stream's connection is closed, by either end, and
+    /// says how: what a reader that saw the other end finish its stream
+    /// still waits for. A connection a failure on this stream closed is
+    /// closed here already.
+    pub async fn closed(&self) -> Error {
+        match &self.closer {
+            Some(connection) => Error::of_connection(&connection.closed().await),
+            None => Error::ClosedLocally,
+        }
+    }
+
     /// Reads the next frame's payload whose prefix is at most `cap`, or
     /// `None` at the end of the stream between frames.
     pub(crate) async fn read_payload(&mut self, cap: usize) -> Result<Option<Vec<u8>>, Error> {

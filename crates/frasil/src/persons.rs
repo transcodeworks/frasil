@@ -521,20 +521,30 @@ impl Engine {
     /// [`Error::NotAllowed`] for a device that is no person's; the list's
     /// classes; the store's.
     pub async fn add_device(&self, keys: PublicKeys, possession: Vec<u8>) -> Result<EventId> {
-        Ok(self.add_device_reaching(keys, possession).await?.0)
+        Ok(self
+            .add_device_reaching(keys, possession, || Ok(()))
+            .await?
+            .0)
     }
 
     /// [`add_device`](Self::add_device), with what reaches the new device
     /// in each space: the space, the delivery and the new device's wrap in
     /// it, as a welcome names them (admission.md, "A person's new device").
+    /// `still` is asked under the lock the `add` is signed under, just
+    /// before it is signed: a failure signs nothing, and is returned. The
+    /// signature and the store's commit follow under the same lock, and
+    /// read nothing of the exchange. An approver looks there for the new
+    /// device's Cancel, as the last thing it reads before it signs
+    /// (admission.md, 3.2 The approver, "While the person compares").
     ///
     /// # Errors
     ///
-    /// As [`add_device`](Self::add_device).
+    /// As [`add_device`](Self::add_device); `still`'s failure.
     pub(crate) async fn add_device_reaching(
         &self,
         keys: PublicKeys,
         possession: Vec<u8>,
+        still: impl FnOnce() -> Result<()>,
     ) -> Result<(EventId, Vec<(EventId, EventId, writer::WrapOf)>)> {
         let person = self
             .person()
@@ -545,26 +555,25 @@ impl Engine {
             return Err(Error::Class("Malformed"));
         }
         let device_keys = keys.device_keys();
-        let signed = {
+        let (signed, mut state) = {
             let state = self.lock().await;
             let list = state
                 .lists
                 .get(&person)
                 .ok_or(Error::NotAllowed("the device holds no list of its person"))?;
+            still()?;
             let body = ListBody::add(Kind::Device, &keys, possession);
-            list.sign(&body, self.signer())
+            (list.sign(&body, self.signer()), state)
         };
         let add = frasil_events::decode(&signed).map_err(Error::class)?.id();
-        {
-            let mut state = self.lock().await;
-            self.keep_lists(&mut state, vec![signed]).await?;
-            let valid = state
-                .lists
-                .get(&person)
-                .is_some_and(|list| list.merge().is_valid(add));
-            if !valid {
-                return Err(Error::Class("NotInList"));
-            }
+        self.keep_lists(&mut state, vec![signed]).await?;
+        let valid = state
+            .lists
+            .get(&person)
+            .is_some_and(|list| list.merge().is_valid(add));
+        drop(state);
+        if !valid {
+            return Err(Error::Class("NotInList"));
         }
         let spaces = self.spaces().await;
         let mut reached = Vec::new();

@@ -116,18 +116,31 @@ impl Engine {
     /// another that follows it. Returns the event that grants the joiner,
     /// and each recipient's wrap in it.
     ///
+    /// `still` is asked under the lock each roster event is signed under,
+    /// first thing once the lock is taken: a failure signs nothing more,
+    /// and is returned. What follows under the
+    /// same lock, the publication of this device's lists in the space, the
+    /// checks of its level and ranks, the event, any rotation it needs and
+    /// the store's commit, reads nothing of the exchange. An approver looks
+    /// there for the joiner's Cancel, as the last thing it reads before it
+    /// signs (admission.md, 3.2 The approver, "While the person
+    /// compares").
+    ///
     /// # Errors
     ///
     /// `SelfGrant` for this device, with nothing read; `AlreadyMember` for
     /// any other device the roster grants directly: nothing is signed.
-    /// Otherwise as [`Engine::sign_roster`].
+    /// `still`'s failure. Otherwise as [`Engine::sign_roster`].
     pub(crate) async fn sign_code_grant(
         &self,
         space: EventId,
         grant: Change,
+        mut still: impl FnMut() -> Result<()>,
     ) -> Result<(EventId, BTreeMap<DeviceId, WrapOf>)> {
         let Some(device) = grant.member.and_then(|member| member.device_id()) else {
-            return self.sign_roster_with(space, vec![grant]).await;
+            return self
+                .sign_roster_guarded(space, vec![grant], |_| still())
+                .await;
         };
         let me = self.device_id();
         if device == me {
@@ -137,7 +150,11 @@ impl Engine {
             .read(&space, |replica| decide(replica, &me, &device, &grant))
             .await?;
         match decision {
-            Readmission::Grant => return self.sign_roster_with(space, vec![grant]).await,
+            Readmission::Grant => {
+                return self
+                    .sign_roster_guarded(space, vec![grant], |_| still())
+                    .await;
+            }
             Readmission::SelfGrant => return Err(Error::Class("SelfGrant")),
             Readmission::AlreadyMember => return Err(Error::Class("AlreadyMember")),
             Readmission::Evidence(_) => {}
@@ -147,7 +164,7 @@ impl Engine {
         self.sign_roster_guarded(space, vec![Change::remove(member)], |replica| match decide(
             replica, &me, &device, &grant,
         ) {
-            Readmission::Evidence(_) => Ok(()),
+            Readmission::Evidence(_) => still(),
             _ => Err(Error::Class("AlreadyMember")),
         })
         .await?;
@@ -155,7 +172,7 @@ impl Engine {
             if replica.roster().is_in(&member) {
                 Err(Error::Class("AlreadyMember"))
             } else {
-                Ok(())
+                still()
             }
         })
         .await
@@ -614,7 +631,7 @@ mod tests {
         let before = roster(&host, space).await;
         assert_eq!(
             host.engine()
-                .sign_code_grant(space, write_grant(&member))
+                .sign_code_grant(space, write_grant(&member), || Ok(()))
                 .await
                 .err(),
             Some(Error::Class("AlreadyMember"))
@@ -690,7 +707,7 @@ mod tests {
         );
         let (again, _) = host
             .engine()
-            .sign_code_grant(space, write_grant(&member))
+            .sign_code_grant(space, write_grant(&member), || Ok(()))
             .await
             .unwrap();
         let id = member.engine().device_id();
@@ -850,7 +867,10 @@ mod tests {
             Some(Error::Class("SelfGrant"))
         );
         assert_eq!(
-            host.engine().sign_code_grant(space, own).await.err(),
+            host.engine()
+                .sign_code_grant(space, own, || Ok(()))
+                .await
+                .err(),
             Some(Error::Class("SelfGrant"))
         );
         assert_eq!(roster(&host, space).await, before);
