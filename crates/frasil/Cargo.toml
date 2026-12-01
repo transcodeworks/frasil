@@ -224,6 +224,10 @@ name = "collecting"
 required-features = ["server-socket"]
 
 [[test]]
+name = "refused_for_now"
+required-features = ["server-socket"]
+
+[[test]]
 name = "index"
 required-features = ["index", "iroh"]
 

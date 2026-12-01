@@ -452,8 +452,52 @@ says:
 | `not_authorized` | 403 | a store with no right, or a create whose first stored event is not the genesis | |
 | `conflict` | 409 | a second event at one author and `seq`, kept as evidence | |
 | `object_mismatch` | 422 | an upload whose bytes do not hash to its locator's digest; the peer discards them | uploads again |
-| `rate_limited` | 429 | a rate of section 3.20, or `pending_cap` | retries later |
+| `rate_limited` | 429 | a rate of section 3.20, or `pending_cap` | retries later; for an event, below |
+| `busy` | 503 | the peer cannot store an event now, for a cause of its own that judges nothing of the event, such as its storage failing or the machine that serves the space changing | sends the event again, below |
 | `too_large` | 413 | an event or object over its limit | |
+
+**An event refused for now.** An `EventRefused` with `busy` or
+`rate_limited` says only that the peer did not store the event now, and
+judges nothing of it.
+
+- The device MUST keep the event in its outbox, not durable at that peer
+  ([units.md](units.md), "Durable"), and MUST NOT report it as failed.
+- It MUST send the event again on the same connection after a random
+  wait, uniform from 0 to a bound, drawn when the refusal arrives, if the
+  event is still in the outbox and the connection may still store in the
+  space (section 3.2, step 2). The bound is `refused_wait`, one second, at
+  the event's first such refusal on the connection, and doubles at each
+  further one, to at most `refused_wait_cap`, 30 seconds
+  ([overview.md](overview.md), "Every timer"), so that the devices a peer
+  refuses at once do not all send again at once.
+- At most one sending again of an event is scheduled at a time. A
+  refusal of the event that arrives while one is scheduled, such as of a
+  copy offered in the sync exchange meanwhile, schedules no other and
+  does not double the bound.
+- An acknowledgement from the peer in the space shows that it stores
+  there again: the bound of every event of the space whose last refusal
+  was `busy` returns to `refused_wait`. An event refused `rate_limited`
+  keeps its bound until the peer acknowledges that event, so that the
+  events a peer still takes from a device over a rate of section 3.20 do
+  not bring the others back to `refused_wait`. A wait already drawn runs
+  its course.
+- A refusal of the event with any other code ends its waits on the
+  connection: it is not sent again there for this rule.
+- Meanwhile the device MAY send other events of the space, in any order.
+  A child that reaches the peer before its refused parent is held pending
+  there until the parent is stored (section 3.2, "Pending").
+- Bounds and waits belong to the connection and do not carry across
+  connections. A new connection offers the event again with the rest of
+  the outbox ([units.md](units.md)), and a refusal there starts at
+  `refused_wait`.
+- Sending again an event the peer did store, such as one whose
+  acknowledgement the device has not seen yet, is harmless: the peer
+  acknowledges it again and changes nothing (section 3.2, "An identical
+  retry").
+
+This `busy` refuses one event and leaves the connection up: it is not the
+close code `busy` that ends a member handshake ([transport.md](transport.md),
+section 2.5).
 
 [ext-libraries.md](ext-libraries.md) defines libraries, tickets, usage
 reports and `account_url`, and when `no_library` and `library_closed` arise

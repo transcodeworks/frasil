@@ -1698,6 +1698,9 @@ impl Core {
                 return StoreAnswer::Refused(space::reason(Refusal::Class(class)));
             }
         }
+        if let Some(code) = crate::testing::event_refused(space_id.as_bytes(), id.as_bytes()) {
+            return StoreAnswer::Refused(code.into());
+        }
         let writing = match self.write(space_id).await {
             Ok(writing) => writing,
             Err(error) => {

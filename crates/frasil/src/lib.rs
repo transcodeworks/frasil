@@ -84,7 +84,11 @@
 //! - **Sync.** Each peer connection syncs every space the device holds,
 //!   both ways and live; so does the member connection admission opens.
 //! - **Durability.** A peer acknowledges what it keeps; until then a change
-//!   is offered again. [`Space::is_durable`] says whether it has, and
+//!   is offered again. A change a peer refuses `busy` or `rate_limited`,
+//!   which says only that it did not keep it then, is sent again on the same
+//!   connection after a random wait of up to a second, the bound doubling at
+//!   each further refusal to 30 seconds.
+//!   [`Space::is_durable`] says whether it has, and
 //!   [`Space::pending_authored_changes`] counts the authored events still
 //!   waiting, and [`Event::PendingChanges`] reports observed count changes.
 //!   [`Space::flush`] waits until it has, such as before a device that

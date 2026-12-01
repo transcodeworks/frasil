@@ -26,7 +26,10 @@
 //!    device's events durable.
 //! 4. **Refused events.** An `EventRefused` names one event the peer did
 //!    not acknowledge: it stays in the outbox, not durable at this peer.
-//!    `rate_limited` is retried later; `conflict` is a fork, reported.
+//!    `busy` and `rate_limited` are sent again on the connection after a
+//!    random wait whose bound doubles at each further refusal of the event
+//!    (peers.md, "An event refused for now"); `conflict` is a fork,
+//!    reported.
 
 use crate::device::Engine;
 use crate::error::{Error, Result};
@@ -57,9 +60,102 @@ use tokio::sync::{broadcast, mpsc};
 /// How long a device waits for the peer's `PeerHello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
-/// How long a device waits before it offers again an event refused with
-/// `rate_limited`.
-const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// The first bound of the random wait before a device sends again an
+/// event refused `busy` or `rate_limited`: `refused_wait` (peers.md, "An
+/// event refused for now").
+fn refused_wait() -> Duration {
+    Duration::from_secs(
+        frasil_base::time::Timer::RefusedWait
+            .spec()
+            .default
+            .unwrap_or(1),
+    )
+}
+
+/// The largest bound of that wait, which doubles at each further refusal
+/// of the event: `refused_wait_cap`.
+fn refused_wait_cap() -> Duration {
+    Duration::from_secs(
+        frasil_base::time::Timer::RefusedWaitCap
+            .spec()
+            .default
+            .unwrap_or(30),
+    )
+}
+
+/// The events of a space that the peer refused `busy` or `rate_limited`
+/// on the connection, and when each is sent again (peers.md, "An event
+/// refused for now"). It lives with the connection's attachment to the
+/// space, so nothing of it carries across connections.
+#[derive(Debug, Default)]
+struct RefusedForNow {
+    events: BTreeMap<EventId, RefusedEvent>,
+}
+
+/// One event refused for now.
+#[derive(Debug)]
+struct RefusedEvent {
+    /// The bound of the wait drawn at its next refusal.
+    bound: Duration,
+    /// Whether its last refusal was `busy`, not `rate_limited`.
+    busy: bool,
+    /// Whether its sending again is scheduled.
+    scheduled: bool,
+}
+
+impl RefusedForNow {
+    /// Notes a refusal of `event` for now, `busy` or not, and returns the
+    /// wait before it is sent again: uniform from 0 to its bound, from
+    /// `random`, the bound doubling for the next refusal to at most
+    /// `refused_wait_cap`. `None` when a sending again is already
+    /// scheduled: the refusal neither schedules another nor doubles the
+    /// bound.
+    fn refused_with(&mut self, event: EventId, busy: bool, random: [u8; 8]) -> Option<Duration> {
+        let entry = self.events.entry(event).or_insert(RefusedEvent {
+            bound: refused_wait(),
+            busy,
+            scheduled: false,
+        });
+        entry.busy = busy;
+        if entry.scheduled {
+            return None;
+        }
+        entry.scheduled = true;
+        let wait = random_wait_with(entry.bound, random);
+        entry.bound = entry.bound.saturating_mul(2).min(refused_wait_cap());
+        Some(wait)
+    }
+
+    /// The wait for `event` is over: whether its sending again is still
+    /// due, that is scheduled and neither acknowledged nor refused for
+    /// good since.
+    fn due(&mut self, event: EventId) -> bool {
+        self.events
+            .get_mut(&event)
+            .is_some_and(|entry| std::mem::replace(&mut entry.scheduled, false))
+    }
+
+    /// The peer acknowledged `heads` in the space, so it stores there
+    /// again: those events are done, and every event refused `busy`
+    /// starts again from the first bound. An event refused `rate_limited`
+    /// keeps its bound until the peer acknowledges that event, so that the
+    /// events a peer still takes from a device over a rate do not bring
+    /// the others back to the first bound.
+    fn acknowledged(&mut self, heads: &[EventId]) {
+        self.events.retain(|event, _| !heads.contains(event));
+        for entry in self.events.values_mut() {
+            if entry.busy {
+                entry.bound = refused_wait();
+            }
+        }
+    }
+
+    /// The peer refused `event` with a code that is final for it: it is
+    /// not sent again on this connection.
+    fn ended(&mut self, event: EventId) {
+        self.events.remove(&event);
+    }
+}
 
 /// How long a connection the device closes stays open for a
 /// `LibraryAttach` it sent: its answer, and the acknowledgement of the
@@ -548,8 +644,9 @@ fn reconnect_bound_after(bound: Duration) -> Duration {
 }
 
 /// A wait uniform from 0 to `bound`, to the millisecond, from 8 random
-/// bytes (transport.md, "Reconnecting elsewhere").
-fn reconnect_wait_with(bound: Duration, random: [u8; 8]) -> Duration {
+/// bytes (transport.md, "Reconnecting elsewhere"; peers.md, "An event
+/// refused for now").
+fn random_wait_with(bound: Duration, random: [u8; 8]) -> Duration {
     let most = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX);
     Duration::from_millis(u64::from_be_bytes(random) % most.saturating_add(1))
 }
@@ -680,6 +777,9 @@ struct Attached {
     present_wait: Option<Duration>,
     /// Whether a present again is scheduled.
     present_scheduled: bool,
+    /// Events the peer refused `busy` or `rate_limited`, and when each is
+    /// sent again (peers.md, "An event refused for now").
+    refused_for_now: RefusedForNow,
 }
 
 /// Where the connection's messages go.
@@ -1817,7 +1917,7 @@ async fn dial_again(
             .platform()
             .nonce::<8>()
             .map_err(|error| error.to_string())?;
-        let wait = reconnect_wait_with(bound, random);
+        let wait = random_wait_with(bound, random);
         lock(status).reconnect_wait = Some((bound, wait));
         if or_close(runtime.sleep(wait), commands, held)
             .await
@@ -2594,6 +2694,7 @@ impl Driver {
                 heads_under_fetch: false,
                 present_wait: None,
                 present_scheduled: false,
+                refused_for_now: RefusedForNow::default(),
             },
         );
         self.present_current(space).await
@@ -2984,9 +3085,26 @@ impl Driver {
             }
             Incoming::Sync(space, bytes) => self.on_sync(space, &bytes).await,
             Incoming::Retry(space, event) => {
+                // Sent again only by the attachment that scheduled it, while
+                // the connection may still store in the space and the event
+                // is still not durable (peers.md, "An event refused for
+                // now"): a space forgotten and followed again since starts
+                // afresh.
+                if !self
+                    .spaces
+                    .get_mut(&space)
+                    .is_some_and(|attached| attached.refused_for_now.due(event))
+                    || self.device.residue_only(&space).await
+                    || !self.device.outbox(&space).await.contains(&event)
+                {
+                    return Ok(());
+                }
                 let Some(attached) = self.spaces.get_mut(&space) else {
                     return Ok(());
                 };
+                if !attached.rights.contains(&Right::Store) {
+                    return Ok(());
+                }
                 attached.session.forget(&[event]);
                 let messages = self
                     .device
@@ -3655,16 +3773,38 @@ impl Driver {
             self.moved(space);
         }
         match refused.code.as_str() {
-            "rate_limited" => {
-                let incoming = self.incoming.clone();
-                let wait = self.runtime.sleep(RETRY_AFTER);
-                self.runtime.spawn(async move {
-                    wait.await;
-                    let _ = incoming.send(Incoming::Retry(space, event));
-                });
+            // Not stored now, and not judged: sent again after a random
+            // wait whose bound doubles at each further refusal of the
+            // event, to at most `refused_wait_cap`, so that a peer that refuses it
+            // each time is asked again at a bounded rate, and the devices
+            // it refuses at once do not all come back at once (peers.md,
+            // "An event refused for now").
+            "busy" | "rate_limited" => {
+                // With no random source the wait is its whole bound.
+                let random = self.device.platform().nonce::<8>().unwrap_or([0xff; 8]);
+                if let Some(attached) = self.spaces.get_mut(&space)
+                    && let Some(wait) = attached.refused_for_now.refused_with(
+                        event,
+                        refused.code == frasil_peers::Code::Busy.name(),
+                        random,
+                    )
+                {
+                    let incoming = self.incoming.clone();
+                    let sleep = self.runtime.sleep(wait);
+                    self.runtime.spawn(async move {
+                        sleep.await;
+                        let _ = incoming.send(Incoming::Retry(space, event));
+                    });
+                }
             }
-            "conflict" => self.status().note_fork(space, event),
-            _ => {}
+            code => {
+                if let Some(attached) = self.spaces.get_mut(&space) {
+                    attached.refused_for_now.ended(event);
+                }
+                if code == "conflict" {
+                    self.status().note_fork(space, event);
+                }
+            }
         }
         self.status()
             .refused_events
@@ -3759,8 +3899,11 @@ impl Driver {
             }
             _ => {}
         }
-        let acknowledged = matches!(message.message, UnitMessage::Ack { .. });
-        self.progressed |= acknowledged;
+        let acknowledged = match &message.message {
+            UnitMessage::Ack { heads } => Some(heads.clone()),
+            _ => None,
+        };
+        self.progressed |= acknowledged.is_some();
         let heads = matches!(message.message, UnitMessage::Heads { .. });
         let created = match &message.message {
             UnitMessage::Ack { heads } => heads.contains(&space),
@@ -3813,9 +3956,12 @@ impl Driver {
                 .caught_up
                 .insert(space);
         }
-        if acknowledged {
+        if let Some(heads) = &acknowledged {
             // The peer may hold entries it lacked: try again.
             attached.tried.clear();
+            // The peer stores in the space again (peers.md, "An event
+            // refused for now").
+            attached.refused_for_now.acknowledged(heads);
         }
         #[cfg(feature = "ext-libraries")]
         if created {
@@ -3829,7 +3975,7 @@ impl Driver {
         // An object this device put that the peer now holds a unit of is
         // asked for again: the answer releases it (at-rest.md,
         // "Retention", an object the device put).
-        if acknowledged {
+        if acknowledged.is_some() {
             self.offer_puts(space, false).await?;
         }
         self.present_current(space).await?;
@@ -6383,7 +6529,7 @@ mod tests {
     /// `reconnect_wait_cap`; the wait is uniform from 0 to the bound.
     #[test]
     fn the_reconnect_waits_follow_the_backoff() {
-        use super::{reconnect_bound_after, reconnect_wait, reconnect_wait_with};
+        use super::{random_wait_with, reconnect_bound_after, reconnect_wait};
         use std::time::Duration;
         let mut bound = reconnect_wait();
         assert_eq!(bound, Duration::from_secs(5));
@@ -6394,16 +6540,129 @@ mod tests {
         }
         assert_eq!(bounds, [10, 20, 40, 60, 60, 60]);
         let five = Duration::from_secs(5);
-        assert_eq!(reconnect_wait_with(five, [0; 8]), Duration::ZERO);
+        assert_eq!(random_wait_with(five, [0; 8]), Duration::ZERO);
         assert_eq!(
-            reconnect_wait_with(five, 5000_u64.to_be_bytes()),
+            random_wait_with(five, 5000_u64.to_be_bytes()),
             Duration::from_secs(5)
         );
         assert_eq!(
-            reconnect_wait_with(five, 5001_u64.to_be_bytes()),
+            random_wait_with(five, 5001_u64.to_be_bytes()),
             Duration::ZERO
         );
-        assert!(reconnect_wait_with(five, [0xff; 8]) <= five);
+        assert!(random_wait_with(five, [0xff; 8]) <= five);
+    }
+
+    /// The random bytes that draw the whole of a bound of `secs` seconds.
+    fn whole(secs: u64) -> [u8; 8] {
+        (secs * 1000).to_be_bytes()
+    }
+
+    /// peers.md, "An event refused for now": the wait is uniform from 0
+    /// to a bound of one second, doubled at each further refusal of the
+    /// event to at most 30 seconds.
+    #[test]
+    fn an_event_refused_for_now_waits_under_a_doubling_bound() {
+        use super::RefusedForNow;
+        use frasil_events::EventId;
+        use std::time::Duration;
+        let event = EventId([1; 32]);
+        let mut refused = RefusedForNow::default();
+        let mut waits = Vec::new();
+        for secs in [1, 2, 4, 8, 16, 30, 30] {
+            waits.push(refused.refused_with(event, true, whole(secs)).unwrap());
+            assert!(refused.due(event));
+        }
+        assert_eq!(
+            waits,
+            [1, 2, 4, 8, 16, 30, 30].map(Duration::from_secs).to_vec()
+        );
+        // The draw spreads the wait over the bound.
+        let mut refused = RefusedForNow::default();
+        assert_eq!(
+            refused.refused_with(event, true, [0; 8]),
+            Some(Duration::ZERO)
+        );
+        assert!(refused.due(event));
+        assert_eq!(
+            refused.refused_with(event, true, 1500_u64.to_be_bytes()),
+            Some(Duration::from_millis(1500))
+        );
+        assert!(refused.due(event));
+        assert!(refused.refused_with(event, true, [0xff; 8]).unwrap() <= Duration::from_secs(4));
+    }
+
+    /// peers.md, "An event refused for now": a refusal that arrives while
+    /// a sending again is scheduled schedules no other and does not
+    /// double the bound; a refusal with a final code ends the waits.
+    #[test]
+    fn an_event_refused_for_now_is_scheduled_once() {
+        use super::RefusedForNow;
+        use frasil_events::EventId;
+        use std::time::Duration;
+        let event = EventId([1; 32]);
+        let mut refused = RefusedForNow::default();
+        assert!(refused.refused_with(event, true, whole(1)).is_some());
+        assert_eq!(refused.refused_with(event, true, whole(2)), None);
+        assert_eq!(refused.refused_with(event, false, whole(2)), None);
+        assert!(refused.due(event));
+        assert!(!refused.due(event), "one sending again per schedule");
+        assert_eq!(
+            refused.refused_with(event, true, whole(2)),
+            Some(Duration::from_secs(2)),
+            "doubled once, not at the refusals meanwhile"
+        );
+        refused.ended(event);
+        assert!(!refused.due(event), "a final refusal ends the wait");
+        assert_eq!(
+            refused.refused_with(event, true, whole(1)),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    /// peers.md, "An event refused for now": an acknowledgement in the
+    /// space brings back to one second the bound of every event refused
+    /// `busy`, and of an event refused `rate_limited` only once that
+    /// event is acknowledged.
+    #[test]
+    fn an_acknowledgement_resets_busy_waits_but_not_rate_limited_ones() {
+        use super::RefusedForNow;
+        use frasil_events::EventId;
+        use std::time::Duration;
+        let busy = EventId([1; 32]);
+        let limited = EventId([2; 32]);
+        let acked = EventId([3; 32]);
+        let mut refused = RefusedForNow::default();
+        for secs in [1, 2, 4] {
+            for (event, is_busy) in [(busy, true), (limited, false), (acked, false)] {
+                assert_eq!(
+                    refused.refused_with(event, is_busy, whole(secs)),
+                    Some(Duration::from_secs(secs))
+                );
+                assert!(refused.due(event));
+            }
+        }
+        // A sending again of `acked` is scheduled when it is acknowledged.
+        assert!(refused.refused_with(acked, false, whole(8)).is_some());
+        refused.acknowledged(&[acked]);
+        assert!(
+            !refused.due(acked),
+            "an acknowledged event is not sent again"
+        );
+        assert_eq!(
+            refused.refused_with(busy, true, whole(1)),
+            Some(Duration::from_secs(1)),
+            "busy starts again from one second"
+        );
+        assert_eq!(
+            refused.refused_with(limited, false, whole(8)),
+            Some(Duration::from_secs(8)),
+            "rate_limited keeps its bound"
+        );
+        assert_eq!(
+            refused.refused_with(acked, false, whole(1)),
+            Some(Duration::from_secs(1)),
+            "an acknowledged event starts afresh"
+        );
     }
 }
 

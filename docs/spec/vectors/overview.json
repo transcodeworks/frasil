@@ -273,6 +273,30 @@
       ]
     },
     {
+      "name": "refused_wait",
+      "bounds": "the random wait before an event a peer refused busy or rate_limited is sent again, at its first such refusal",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 1,
+      "set_by": "protocol",
+      "counted": "monotonic",
+      "in": [
+        "peers.md"
+      ]
+    },
+    {
+      "name": "refused_wait_cap",
+      "bounds": "the bound of that wait, doubled at each further refusal of the event",
+      "default": 30,
+      "minimum": 30,
+      "maximum": 30,
+      "set_by": "protocol",
+      "counted": "monotonic",
+      "in": [
+        "peers.md"
+      ]
+    },
+    {
       "name": "reconnect_drain",
       "bounds": "a stopping peer's wait for an import or a pending create before it drops the connection",
       "default": 60,
