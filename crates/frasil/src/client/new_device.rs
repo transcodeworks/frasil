@@ -21,7 +21,7 @@
 
 use super::exchange::{
     ANSWER_DEADLINE, POLL_EVERY, PUBLISH_DEADLINE, REQUEST_DEADLINE, SPACE_DEADLINE, collect,
-    collect_own, decided, peer_at, poll, put,
+    collect_own, decided, peer_at, poll, put, refused_as_cancelled,
 };
 use super::{Device, Peer, Space, SpaceId};
 use crate::error::{Error, Result};
@@ -69,8 +69,11 @@ impl JoiningPerson {
     ///
     /// `WrongPerson` when a device of another person than the expected one
     /// answered, which added this device to no list; `Mismatch` when this
-    /// device's person did not confirm the code;
-    /// `Cancelled` when the other device cancelled; `Expired` once the
+    /// device's person did not confirm the code: if the other device had
+    /// signed the `add` already, it ends with `AlreadyListed`, and this
+    /// device's keys stay on the person's list until a device of the person
+    /// revokes them, so this device joins that person again only with new
+    /// device keys; `Cancelled` when the other device cancelled; `Expired` once the
     /// code's lifetime passed; the list's classes (`WrongPerson`,
     /// `WrongMember`, `WrongApprover`, `NotFollowing`, `NotInList`);
     /// [`Error::Timeout`] when a space does not arrive;
@@ -167,7 +170,13 @@ impl Device {
     /// when the new device's person did not: this device polls the mailbox
     /// for the new device's Cancel while its person compares, and once
     /// more after a yes, before it signs, and one it finds drops the
-    /// `confirm` future and adds no one; `Cancelled` when the new device
+    /// `confirm` future and adds no one. `AlreadyListed` when the new
+    /// device's Cancel reached the mailbox only after that last poll, and
+    /// the peer refused the Result: the `add` stands, so the new device is
+    /// on the person's list though its person did not confirm, and holds
+    /// nothing of the person; revoke it ([`Device::remove_device`]); it
+    /// joins the person again only with new device keys (admission.md, 3.2
+    /// The approver, "A Cancel after the Result"). `Cancelled` when the new device
     /// cancelled before the code was shown; `Expired` once the code's
     /// lifetime passed, while the person compares too, with no one added;
     /// [`Error::Timeout`] when no Request arrives; [`Error::Connection`]
@@ -640,9 +649,18 @@ where
                     }
                     .await;
                     match added {
+                        // A Result the peer refuses because the new
+                        // device's Cancel came first: the `add` stands
+                        // (admission.md, 3.2 The approver, "A Cancel after
+                        // the Result").
                         Ok(result) => {
-                            put(device, &peer, mailbox, result).await?;
-                            return Ok(());
+                            return match put(device, &peer, mailbox, result).await {
+                                Ok(()) => Ok(()),
+                                Err(error) if refused_as_cancelled(&error) => {
+                                    Err(Error::Class("AlreadyListed"))
+                                }
+                                Err(error) => Err(error),
+                            };
                         }
                         Err(error) => {
                             let cancel = approver.cancel(&approved.request);

@@ -123,13 +123,22 @@ impl Invitation {
     /// newcomer's, whose Cancel this device reads. While this device's
     /// person compares, the `confirm` future is then dropped, and nothing
     /// is signed. A newcomer's Cancel that comes only after the grant was
-    /// signed leaves the grant in the roster, of which the newcomer took
-    /// nothing, and a later invitation admits it again (admission.md,
-    /// section 4, "A Cancel in flight"). `AlreadyMember` or `SelfGrant`
-    /// for a newcomer the space grants already ([`Space::invite`]);
-    /// `Cancelled` when the application cancelled the invitation
-    /// ([`Invitation::cancel`]), or the newcomer cancelled before the code
-    /// was shown; the connection's failure; [`Error::Connection`] when the
+    /// signed ends it with `Mismatch` too, once this device has removed
+    /// the grant, of which the newcomer took nothing (admission.md, 3.2
+    /// The approver, "A Cancel after the Result"). `AlreadyMember` when
+    /// such a Cancel leaves the grant standing, as when this device's log
+    /// shows the newcomer acting on it, and when the pairing's deadline, 90
+    /// seconds after the newcomer dialed, passes once the grant is signed:
+    /// the newcomer is in the roster, and may hold the space; a later
+    /// invitation it pairs with admits it again when it took nothing
+    /// ([`Space::invite`]). `AlreadyMember` too for a newcomer the space
+    /// grants already; `SelfGrant` for this device's own keys; `Timeout`
+    /// when the pairing's deadline passes before the grant is signed, as
+    /// while a person still compares: nothing is signed; `Cancelled` when
+    /// the application cancelled the invitation ([`Invitation::cancel`]),
+    /// or the newcomer cancelled before the code was shown; the
+    /// connection's failure; the store's failure while a removal is
+    /// signed, with the grant standing; [`Error::Connection`] when the
     /// device closed before a newcomer came.
     pub async fn admitted(self) -> Result<()> {
         self.done

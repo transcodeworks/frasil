@@ -637,7 +637,13 @@ impl Space {
     /// did not confirm the code, or when the newcomer's person did not:
     /// this device polls the mailbox for the newcomer's Cancel while its
     /// person compares, and once more after a yes, before it signs, and
-    /// one it finds drops the `confirm` future and signs nothing;
+    /// one it finds drops the `confirm` future and signs nothing. One that
+    /// reached the mailbox after that poll makes the peer refuse the
+    /// Result: this device then removes the grant, of which the newcomer
+    /// took nothing, and ends with `Mismatch` too, or ends with
+    /// `AlreadyMember` when the grant stands, or with the store's failure
+    /// while it signs the removal (admission.md, 3.2 The approver, "A
+    /// Cancel after the Result");
     /// `Cancelled` when the newcomer cancelled before the code was shown;
     /// `Expired` once the code's lifetime passed, while the person compares
     /// too, with nothing signed; `AlreadyMember` or `SelfGrant` for a

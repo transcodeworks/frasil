@@ -763,22 +763,49 @@ async fn a_guests_no_ends_the_hosts_wait_the_same_way() {
     assert_eq!(members(&space).await, 1, "nothing is signed");
 }
 
+/// How many grants in force `space`'s roster at `at` holds of `device`.
+async fn grants(at: &Device, space: &Space, device: &Device) -> usize {
+    let member = frasil_space::MemberRef::device(device.engine().device_id());
+    at.engine()
+        .read(&frasil_events::EventId(*space.id().as_bytes()), |replica| {
+            replica
+                .roster()
+                .state(&member)
+                .map_or(0, |state| state.grants.len())
+        })
+        .await
+        .unwrap()
+}
+
 /// The newcomer's person answers no once the host has signed the grant:
-/// the host reads the Cancel, which comes after its Result, and ends with
-/// `Mismatch`; the newcomer takes nothing of the grant (admission.md,
-/// section 4, "A Cancel in flight").
+/// the host reads the Cancel, which comes after its Result, removes the
+/// grant the newcomer took nothing of, and ends with `Mismatch`; another
+/// member's replica ends with the newcomer out, and a later invitation
+/// admits it with one grant (admission.md, 3.2 The approver, "A Cancel
+/// after the Result").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_no_after_the_grant_is_signed_is_read_by_the_host() {
-    let (_host, newcomer, space) = pair(210).await;
+async fn a_no_after_the_grant_is_signed_removes_the_grant() {
+    let (host, newcomer, space) = pair(210).await;
+    let third = memory(212).await;
+    let first = space
+        .invite(Level::Write, "host", |_, _| async { true })
+        .await
+        .unwrap();
+    within(third.join(first.text(), "third", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(first.admitted()).await.unwrap();
+
     let invitation = space
         .invite(Level::Write, "host", |_, _| async { true })
         .await
         .unwrap();
     let text = invitation.text().to_owned();
     let waiting = tokio::spawn(invitation.admitted());
-    let watched = space.clone();
+    let (watching, watched) = (host.clone(), space.clone());
+    let late = newcomer.clone();
     let joined = within(newcomer.join(&text, "newcomer", move |_, _| async move {
-        while members(&watched).await < 2 {
+        while grants(&watching, &watched, &late).await == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         false
@@ -787,5 +814,28 @@ async fn a_no_after_the_grant_is_signed_is_read_by_the_host() {
     assert_eq!(joined.map(|_| ()).unwrap_err(), mismatch());
     assert_eq!(within(waiting).await.unwrap().unwrap_err(), mismatch());
     assert!(newcomer.spaces().await.is_empty());
-    assert_eq!(members(&space).await, 2, "the grant stands");
+    assert_eq!(grants(&host, &space, &newcomer).await, 0, "removed");
+    assert_eq!(members(&space).await, 2, "the host and the third member");
+
+    // The third member's replica takes the grant and its removal.
+    let id = frasil_events::EventId(*space.id().as_bytes());
+    within(async {
+        while third.engine().events(&id).await.len() < host.engine().events(&id).await.len()
+            || grants(&third, &space, &newcomer).await != 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    // Invited again, the newcomer holds one grant.
+    let again = space
+        .invite(Level::Write, "host", |_, _| async { true })
+        .await
+        .unwrap();
+    within(newcomer.join(again.text(), "newcomer", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(again.admitted()).await.unwrap();
+    assert_eq!(grants(&host, &space, &newcomer).await, 1);
 }

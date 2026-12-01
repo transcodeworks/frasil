@@ -203,9 +203,9 @@ async fn added(device: &Device, person: frasil::PersonId, count: usize) {
 /// The new device's person answers no after the other device has added it
 /// and sent the Result, and handed over the person's spaces and finished
 /// its stream: the other device reads the Cancel that comes after its
-/// stream's end, ends with `Mismatch`, and the `add` stands; the new device
-/// takes nothing of the person. The new device closes the connection only
-/// once the other has read its Cancel and closed it.
+/// stream's end and ends with `AlreadyListed`, since the `add` stands; the
+/// new device takes nothing of the person. The new device closes the
+/// connection only once the other has read its Cancel and closed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_no_after_the_add_is_read_after_the_end_of_the_stream() {
     let desktop = device(31).await;
@@ -233,7 +233,7 @@ async fn a_no_after_the_add_is_read_after_the_end_of_the_stream() {
     assert_eq!(joined.unwrap_err(), Error::Class("Mismatch"));
     assert_eq!(
         within(invitation.admitted()).await,
-        Err(Error::Class("Mismatch"))
+        Err(Error::Class("AlreadyListed"))
     );
     assert_eq!(phone.person().await, None);
     assert!(phone.spaces().await.is_empty());
@@ -306,7 +306,7 @@ async fn a_new_device_handed_many_spaces_while_its_person_compares() {
     assert_eq!(declined.unwrap_err(), Error::Class("Mismatch"));
     assert_eq!(
         within(invitation.admitted()).await,
-        Err(Error::Class("Mismatch"))
+        Err(Error::Class("AlreadyListed"))
     );
     assert!(tablet.spaces().await.is_empty());
     desktop.close().await.unwrap();
@@ -342,7 +342,7 @@ async fn the_other_device_waits_for_a_slow_person_after_its_result() {
     assert_eq!(joined.unwrap_err(), Error::Class("Mismatch"));
     assert_eq!(
         within(invitation.admitted()).await,
-        Err(Error::Class("Mismatch"))
+        Err(Error::Class("AlreadyListed"))
     );
     assert_eq!(phone.person().await, None);
     desktop.close().await.unwrap();

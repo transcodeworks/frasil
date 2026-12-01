@@ -1,9 +1,11 @@
 //! A device admitted again by a compared code through an exchange mailbox
 //! at a peer on loopback (admission.md, 3.2 The approver, "A device in the
 //! roster already"): the administrator signed a grant of a newcomer whose
-//! person then answered no, so it took nothing; the same device runs the
+//! person answered no only once the Result was in the mailbox, so the grant
+//! stands and the newcomer took nothing of it. The same device runs the
 //! exchange again, and the administrator removes it and grants it once
-//! more. Every wait has a deadline.
+//! more, so that it ends with one grant in force, a new one. Every wait has
+//! a deadline.
 
 use frasil::{Device, Error, Level, MemberId, Options, SpaceId, Storage};
 use frasil_conformance::spawn_loopback;
@@ -49,26 +51,27 @@ async fn a_newcomer_that_answered_no_is_admitted_through_a_peer_when_it_asks_aga
     alice.connect(&peer.origin).await.unwrap();
     let bob = device(2).await;
 
-    // Bob's person answers no once Alice's device has signed the grant.
-    let host = alice.clone();
-    let (id, bob_id) = (space.id(), bob.id());
+    // Bob's person answers no once Alice's Result is in the mailbox.
+    let (sent, result_sent) = tokio::sync::oneshot::channel::<()>();
     let joining = within(
         bob.join_via_peer(&peer.origin, "Bob", move |_, _| async move {
-            while grants(&host, id, bob_id).await.is_none() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            let _ = result_sent.await;
             false
         }),
     )
     .await
     .unwrap();
-    // The peer may refuse the Result once Bob's Cancel is in the mailbox.
-    let _ = within(space.admit(joining.text(), Level::Write, "Alice", |_, _| async { true })).await;
+    within(space.admit(joining.text(), Level::Write, "Alice", |_, _| async { true }))
+        .await
+        .unwrap();
+    let _ = sent.send(());
     assert_eq!(
         within(joining.joined()).await.unwrap_err(),
         Error::Class("Mismatch")
     );
-    let first = grants(&alice, space.id(), bob.id()).await.unwrap();
+    let first = grants(&alice, space.id(), bob.id())
+        .await
+        .expect("the grant stands");
 
     // Bob asks again, and both persons confirm.
     let joining = within(bob.join_via_peer(&peer.origin, "Bob", |_, _| async { true }))

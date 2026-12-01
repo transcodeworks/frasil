@@ -63,23 +63,26 @@ impl DeviceInvitation {
     ///
     /// # Errors
     ///
-    /// `Mismatch` when either person did not confirm the code: this
-    /// device's, after which the new device is sent a Cancel, or the new
-    /// device's, whose Cancel this device reads. While this device's
-    /// person compares, the `confirm` future is then dropped, and nothing
-    /// is signed. A Cancel that comes only after the `add` was signed
-    /// leaves the new device in the person's list, holding nothing of the
-    /// person; revoke it to take it out (admission.md, section 4, "A
-    /// Cancel in flight"). `Cancelled` when the new device cancelled
-    /// before the code was shown; `Timeout` once the pairing's deadline
-    /// passed: 90 seconds after the new device dialed, with this device's
-    /// person still comparing, or the new device not yet at the code, and
-    /// nothing signed; or 90 seconds after this device handed over the
-    /// person's spaces, with the new device still not closing the
-    /// connection, and the `add` standing. Signing the `add` and handing
-    /// over the spaces take as long as they take. The connection's
-    /// failure; [`Error::Connection`] when the device closed, or hosted
-    /// another pairing, before a new device came.
+    /// `Mismatch` when either person did not confirm the code, and nothing
+    /// was signed: this device's, after which the new device is sent a
+    /// Cancel, or the new device's, whose Cancel this device reads while
+    /// its person compares or as the last thing before it signs; while
+    /// this device's person compares, the `confirm` future is then
+    /// dropped. `AlreadyListed` when the `add` was signed and stands
+    /// although the new device did not take it: its Cancel came only after
+    /// the `add` was signed, as when its person answered no late, or the
+    /// new device had not closed the connection 90 seconds after this
+    /// device handed over the person's spaces. The new device is then on
+    /// the person's list though its person did not confirm, and holds
+    /// nothing of the person: revoke it ([`Device::remove_device`]); it
+    /// joins the person again only with new device keys (admission.md,
+    /// 3.2 The approver, "A Cancel after the Result"). `Cancelled` when
+    /// the new device cancelled before the code was shown; `Timeout` when
+    /// this device's person, or the new device, had not reached the answer
+    /// 90 seconds after the new device dialed, with nothing signed.
+    /// Signing the `add` and handing over the spaces take as long as they
+    /// take. The connection's failure; [`Error::Connection`] when the
+    /// device closed, or hosted another pairing, before a new device came.
     pub async fn admitted(self) -> Result<()> {
         self.done
             .await
@@ -170,8 +173,11 @@ impl Device {
     /// [`Error::Invalid`] for text that is no device invitation; `BadSeal`
     /// when `unlock_key` does not open this device's keys; `WrongPerson`
     /// when a device of another person than `person` answered; `Mismatch` when
-    /// this device's person did not confirm the code; `Cancelled` when the
-    /// other device cancelled; the list's classes (`WrongPerson`,
+    /// this device's person did not confirm the code: if the other device
+    /// had signed the `add` already, it ends with `AlreadyListed`, and this
+    /// device's keys stay on the person's list until a device of the person
+    /// revokes them, so this device joins that person again only with new
+    /// device keys; `Cancelled` when the other device cancelled; the list's classes (`WrongPerson`,
     /// `WrongMember`, `WrongApprover`, `NotFollowing`, `NotInList`); a
     /// Welcome's classes and each space's verdict; [`Error::Connection`]
     /// when the other device is not reachable.
@@ -419,8 +425,10 @@ where
     // read everything. One whose person answered no after the `add` was
     // signed sends a Cancel instead, read while the spaces are handed over
     // and after, until the new device closes or the pairing's deadline:
-    // it takes nothing of the person, and the `add` stands (admission.md,
-    // section 4, "A Cancel in flight").
+    // it takes nothing of the person, and the `add` stands, which ends the
+    // exchange with `AlreadyListed`, as the deadline does (admission.md,
+    // 3.2 The approver, "A Cancel after the Result", "The deadline after
+    // I signs").
     let member = ticket.encode().map_err(Error::class)?;
     let handing = async {
         for (space, delivery, wrap) in reached {
@@ -475,11 +483,15 @@ where
         Ok(()) => Ok(()),
         Err(Error::Timeout) => {
             connection.close(Close::Timeout);
-            Err(Error::Class("Timeout"))
+            Err(Error::Class("AlreadyListed"))
+        }
+        Err(Error::Class("Cancelled")) => {
+            connection.close(Close::Done);
+            Err(Error::Class("AlreadyListed"))
         }
         Err(error) => {
             connection.close(Close::Done);
-            Err(error.for_approver())
+            Err(error)
         }
     }
 }
@@ -756,7 +768,7 @@ mod tests {
             }
         });
         let hosted = tokio::time::timeout(WITHIN, hosted).await.unwrap().unwrap();
-        assert_eq!(hosted, Err(Error::Class("Timeout")));
+        assert_eq!(hosted, Err(Error::Class("AlreadyListed")));
         joining.abort();
         let devices = desktop.engine().person_devices(person.as_bytes()).await;
         assert!(

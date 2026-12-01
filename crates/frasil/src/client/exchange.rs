@@ -31,7 +31,8 @@ use frasil_admission::params::REQUEST_BYTES;
 use frasil_admission::qr::AdmitQr;
 use frasil_admission::welcome::Welcome;
 use frasil_admission::{Approver, Ctx, Joiner, MessageType, Offer};
-use frasil_space::HistoryMode;
+use frasil_events::EventId;
+use frasil_space::{Change, HistoryMode};
 use frasil_store::store::MaybeSend;
 use frasil_transport::mailbox::{Kind, address};
 use std::collections::VecDeque;
@@ -264,6 +265,12 @@ where
         keep_unless_cancelled(queue, moved_on(after, items), request)?;
     }
     Ok(agreed)
+}
+
+/// Whether a peer refused a put because a Cancel marked the exchange
+/// mailbox (admission.md, 3.6 Exchange mailboxes, step 9).
+pub(super) fn refused_as_cancelled(error: &Error) -> bool {
+    matches!(error, Error::Connection(code) if code == "cancelled")
 }
 
 /// Whether a mailbox item is a Cancel of `request`.
@@ -656,7 +663,9 @@ where
                     // Once the person approved, the newcomer waits for the
                     // Result: a failure on the way to it ends the exchange
                     // with a Cancel, so the newcomer stops at once.
-                    let granted: Result<Vec<u8>> = async {
+                    // The Result, and the grant it names, signed in
+                    // `admitting`.
+                    let granted: Result<(Vec<u8>, Change, EventId)> = async {
                         let change = grant_change_ranked(
                             &offer,
                             &approved.reveal,
@@ -680,6 +689,7 @@ where
                         // A newcomer the roster grants already
                         // (admission.md, 3.2 The approver, "A device in
                         // the roster already").
+                        let signed = change.clone();
                         let (admitting, wraps) =
                             engine.sign_code_grant(id, change, || Ok(())).await?;
                         let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
@@ -721,13 +731,21 @@ where
                                 &*platform.draw::<64>()?,
                             )
                             .map_err(Error::class)?;
-                        Ok(result)
+                        Ok((result, signed, admitting))
                     }
                     .await;
                     match granted {
-                        Ok(result) => {
-                            put(device, &peer, mailbox, result).await?;
-                            return Ok(());
+                        // A Result the peer refuses because the newcomer's
+                        // Cancel came first (admission.md, 3.2 The
+                        // approver, "A Cancel after the Result").
+                        Ok((result, signed, admitting)) => {
+                            return match put(device, &peer, mailbox, result).await {
+                                Ok(()) => Ok(()),
+                                Err(error) if refused_as_cancelled(&error) => {
+                                    Err(engine.cancelled_after_result(id, &signed, admitting).await)
+                                }
+                                Err(error) => Err(error),
+                            };
                         }
                         Err(error) => {
                             let cancel = approver.cancel(&approved.request);

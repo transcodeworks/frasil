@@ -36,6 +36,7 @@ use frasil_admission::welcome::Welcome;
 use frasil_admission::{Approver, Code, Ctx, Joiner, Offer};
 use frasil_events::EventId;
 use frasil_iroh::{Connection, FrameReceiver, FrameSender, Stream};
+use frasil_space::Change;
 use frasil_transport::Code as Close;
 use frasil_transport::frame::{ConnectionKind, MessageType};
 use frasil_transport::messages::{Pairing, Scope, Sync};
@@ -374,10 +375,14 @@ fn cancel_then_wait(mut sender: FrameSender, mut incoming: Incoming, message: Ve
 /// newcomer is sent a Cancel, or when the newcomer sent one once the code
 /// was shown, as it does when its person says the codes differ: while the
 /// person compares, `confirm`'s future is then dropped, and nothing is
-/// signed when the Cancel comes before the grant; `Cancelled` for a
-/// newcomer's Cancel before the code; admission.md's classes;
-/// [`Error::NotAllowed`] unless this device administers the space; the
-/// connection's failure.
+/// signed when the Cancel comes before the grant, which is removed when it
+/// comes after; `AlreadyMember` for a Cancel after the grant that leaves
+/// the grant standing, as when this device's log shows the device acting
+/// on it; `Cancelled` for a newcomer's Cancel before the code;
+/// admission.md's classes; [`Error::NotAllowed`] unless this device
+/// administers the space; the connection's failure; the failure of the
+/// store, its randomness or another process's commit while the removal is
+/// signed, with the grant then standing.
 pub async fn host_pairing<F>(
     device: &Engine,
     connection: &Connection,
@@ -386,6 +391,30 @@ pub async fn host_pairing<F>(
     display: &str,
     ticket: &Ticket,
     confirm: impl FnOnce(String, String) -> F,
+) -> Result<EventId>
+where
+    F: std::future::Future<Output = bool>,
+{
+    let signed = std::sync::atomic::AtomicBool::new(false);
+    host_pairing_signing(
+        device, connection, space, offer, display, ticket, confirm, &signed,
+    )
+    .await
+}
+
+/// [`host_pairing`], raising `signed` once the grant is signed, so that a
+/// caller whose deadline cuts the exchange off knows whether the grant
+/// stands (admission.md, 3.2 The approver, "The deadline after I signs").
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn host_pairing_signing<F>(
+    device: &Engine,
+    connection: &Connection,
+    space: EventId,
+    offer: Offer,
+    display: &str,
+    ticket: &Ticket,
+    confirm: impl FnOnce(String, String) -> F,
+    signed: &std::sync::atomic::AtomicBool,
 ) -> Result<EventId>
 where
     F: std::future::Future<Output = bool>,
@@ -485,15 +514,19 @@ where
     // the connection's close, is taken under the lock the grant is signed
     // under: one read by then signs nothing.
     let mut stopped = false;
-    let signed = device
+    let granted = change.clone();
+    let grant = device
         .sign_code_grant(space, change, || {
             let looked = incoming.look();
             stopped |= looked.is_err();
             looked
         })
         .await;
-    let (admitting, wraps) = match signed {
-        Ok(signed) => signed,
+    let (admitting, wraps) = match grant {
+        Ok(grant) => {
+            signed.store(true, std::sync::atomic::Ordering::SeqCst);
+            grant
+        }
         Err(error) if stopped => {
             connection.close(Close::Done);
             return Err(error.for_approver());
@@ -520,28 +553,65 @@ where
     // The member ticket travels beside the welcome, in its frame.
     let ticket = ticket.encode().map_err(Error::class)?;
     send_frame(&mut sender, result, Some(ticket)).await?;
-    // The newcomer closes the connection once it has read everything. One
-    // whose person answered no after the grant was signed sends a Cancel
-    // instead, read while the space is handed over and after: it takes
-    // nothing of the grant, which stands (admission.md, section 4, "A
-    // Cancel in flight").
-    let mut handing = std::pin::pin!(hand_over(device, connection, space, snapshot));
-    let ended = tokio::select! {
-        biased;
-        ended = incoming.ended() => match ended {
-            Ok(()) => handing.await,
-            Err(error) => Err(error),
-        },
-        handed = &mut handing => match handed {
-            Ok(()) => incoming.ended().await,
-            Err(error) => Err(error),
-        },
-    };
-    if let Err(error) = ended {
-        connection.close(Close::Done);
-        return Err(error.for_approver());
-    }
+    handed_over(
+        device,
+        || connection.close(Close::Done),
+        &mut incoming,
+        hand_over(device, connection, space, snapshot),
+        space,
+        &granted,
+        admitting,
+    )
+    .await?;
     Ok(admitting)
+}
+
+/// After the Result: hands the space over by `handing` while it reads on
+/// until the newcomer closes the connection, which it does once it has
+/// read everything. A newcomer whose person answered no after the grant
+/// was signed sends a Cancel instead, read while the space is handed over
+/// and after: it took nothing of the grant, which is removed when this
+/// device's log shows so (admission.md, 3.2 The approver, "A Cancel after
+/// the Result"). `close` closes the connection when the exchange ends
+/// otherwise than by the newcomer's close. `handing` is dropped before
+/// the removal is signed: a hand-over that waits for the engine's lock
+/// would otherwise hold the lock's next turn, and the removal would wait
+/// behind it for good.
+async fn handed_over(
+    device: &Engine,
+    close: impl FnOnce(),
+    incoming: &mut Incoming,
+    handing: impl Future<Output = Result<()>>,
+    space: EventId,
+    granted: &Change,
+    admitting: EventId,
+) -> Result<()> {
+    let ended = {
+        let mut handing = std::pin::pin!(handing);
+        tokio::select! {
+            biased;
+            ended = incoming.ended() => match ended {
+                Ok(()) => handing.await,
+                Err(error) => Err(error),
+            },
+            handed = &mut handing => match handed {
+                Ok(()) => incoming.ended().await,
+                Err(error) => Err(error),
+            },
+        }
+    };
+    let Err(error) = ended else {
+        return Ok(());
+    };
+    close();
+    Err(match error {
+        Error::Class("Cancelled") => {
+            device
+                .cancelled_after_result(space, granted, admitting)
+                .await
+        }
+        error => error,
+    })
 }
 
 /// From now on: the newcomer's snapshot, published and named in the
@@ -1429,6 +1499,63 @@ mod tests {
                 .await
                 .unwrap(),
             "nothing is signed"
+        );
+    }
+
+    /// The newcomer's Cancel after the Result comes while the hand-over
+    /// waits for the engine's lock, which another task holds: once that
+    /// task lets go, the removal is signed, rather than wait behind the
+    /// hand-over, which nothing polls any more (admission.md, 3.2 The
+    /// approver, "A Cancel after the Result").
+    #[tokio::test]
+    async fn a_hand_over_waiting_for_the_lock_does_not_hold_up_the_removal() {
+        let host = device(5).await;
+        let newcomer = device(6).await;
+        let engine = host.engine();
+        let space = engine.create_space().await.unwrap();
+        let grant = Change::grant_device(
+            newcomer.engine().public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        );
+        let (admitting, _) = engine
+            .sign_code_grant(space, grant.clone(), || Ok(()))
+            .await
+            .unwrap();
+        let (sender, mut incoming) = reading();
+        let held = engine.lock().await;
+        let handing = async {
+            engine.events(&space).await;
+            Ok(())
+        };
+        let mut ending = std::pin::pin!(handed_over(
+            engine,
+            || {},
+            &mut incoming,
+            handing,
+            space,
+            &grant,
+            admitting,
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut ending => panic!("it ended while the lock was held"),
+            () = tokio::task::yield_now() => {}
+        }
+        sender.send(Ok(Some(cancel_of(REQUEST)))).await.unwrap();
+        drop(held);
+        let ended = tokio::time::timeout(Duration::from_secs(10), ending)
+            .await
+            .expect("the removal waits for nothing the hand-over holds");
+        assert_eq!(ended, Err(Error::Class("Mismatch")));
+        let member = MemberRef::device(newcomer.engine().device_id());
+        assert!(
+            !engine
+                .read(&space, |replica| replica.roster().is_in(&member))
+                .await
+                .unwrap(),
+            "the grant is removed"
         );
     }
 

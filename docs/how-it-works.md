@@ -331,9 +331,14 @@ sequenceDiagram
   reads the other's Cancel as it comes, and the other side's `confirm`
   future is dropped: the host's no ends the newcomer's `join` with
   `Cancelled`, the newcomer's no ends the host's `admitted` with
-  `Mismatch`, at once, and the host signs nothing. Only a newcomer's no
-  that reaches the host after the host signed leaves a grant behind,
-  which the newcomer never takes and a later invitation admits it again.
+  `Mismatch`, at once, and the host signs nothing. A newcomer's no that
+  reaches the host only after the host signed ends `admitted` with
+  `Mismatch` too, once the host has removed the grant the newcomer never
+  took; when the host's log cannot show that it took nothing, the grant
+  stands and `admitted` fails with `AlreadyMember`. So it does when the
+  pairing's 90-second deadline passes once the grant is signed; before
+  that, the deadline ends `admitted` with `Timeout`, and nothing is
+  signed.
 - A guest reads what is shared from its admission on, and the files put
   after it. `Guest::with_history` admits one that reads what the space
   held before too, its files included, which it fetches from the host.

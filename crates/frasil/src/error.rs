@@ -119,11 +119,17 @@ impl Error {
     /// What to do about it, in a sentence an application can show or log.
     /// For a class, the sentence is the class's where admission names one
     /// that a person acts on (admission.md, 2.13 Error classes; roster.md,
-    /// 3.6 Authority at the place).
+    /// 3.6 Authority at the place; identity.md, 2.11 Error classes).
     pub fn what_to_do(&self) -> &'static str {
         match self {
             Self::Class("AlreadyMember") => {
                 "check whether the device holds the space already; if it does not, an administrator removes the device from the space and invites it again"
+            }
+            Self::Class("AlreadyListed") => {
+                "the device's keys are on the person's list, though its person may not have confirmed the admission: if the device does not hold the person, revoke it from the list; it is added again only with new device keys"
+            }
+            Self::Class("Timeout") => {
+                "the pairing took longer than its deadline allows: start a new one, and answer the code within it"
             }
             Self::Class("SelfGrant") => {
                 "the joining device showed this device's own keys, and a device cannot admit itself: run the exchange on the device that is to join, and do not admit a device that shows these keys"
@@ -263,6 +269,8 @@ mod tests {
         let generic = Error::Class("Malformed").what_to_do();
         for class in [
             "AlreadyMember",
+            "AlreadyListed",
+            "Timeout",
             "SelfGrant",
             "Mismatch",
             "CommitmentMismatch",
@@ -271,6 +279,7 @@ mod tests {
             let advice = Error::Class(class).what_to_do();
             assert_ne!(advice, generic, "{class}");
             assert!(!advice.contains("protocol"), "{class}: {advice}");
+            assert!(!advice.contains("nothing was taken"), "{class}: {advice}");
         }
     }
 }

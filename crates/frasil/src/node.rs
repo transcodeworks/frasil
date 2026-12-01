@@ -542,7 +542,8 @@ impl Node {
         let shown = Arc::new(AtomicBool::new(false));
         let confirm = asked_while_standing(confirm, stage.clone(), shown.clone());
         let ticket = self.ticket(TicketKind::Member);
-        let pairing = crate::pairing::host_pairing(
+        let signed = AtomicBool::new(false);
+        let pairing = crate::pairing::host_pairing_signing(
             &self.shared.device,
             &connection,
             space,
@@ -550,8 +551,19 @@ impl Node {
             &display,
             &ticket,
             confirm,
+            &signed,
         );
-        let mut pairing = std::pin::pin!(within_pairing_deadline(&connection, Box::pin(pairing)));
+        // The deadline after the grant is signed leaves it standing
+        // (admission.md, 3.2 The approver, "The deadline after I signs").
+        let pairing = async {
+            match within_pairing_deadline(&connection, Box::pin(pairing)).await {
+                Err(Error::Class("Timeout")) if signed.load(Ordering::SeqCst) => {
+                    Err(Error::Class("AlreadyMember"))
+                }
+                result => result,
+            }
+        };
+        let mut pairing = std::pin::pin!(pairing);
         let mut watching = stage.subscribe();
         let finished = tokio::select! {
             biased;

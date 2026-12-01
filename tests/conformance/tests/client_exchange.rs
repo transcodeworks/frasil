@@ -554,3 +554,99 @@ async fn a_failed_last_poll_signs_nothing() {
     alice.close().await.unwrap();
     bob.close().await.unwrap();
 }
+
+/// The newcomer's person answers no once the approver has signed the
+/// grant, after the approver's last poll, and its Cancel reaches the
+/// mailbox before the Result: the approver is held in between, since the
+/// newcomer's snapshot it publishes before the Result waits while its sync
+/// with the peer is paused. The peer refuses the Result, and the approver
+/// removes the grant the newcomer took nothing of and ends with `Mismatch`
+/// (admission.md, 3.2 The approver, "A Cancel after the Result").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_whose_cancel_comes_before_the_result_removes_the_grant() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(25).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    within(space.flush()).await.unwrap();
+    space.pause_sync();
+    let bob = device(26).await;
+    let watched = space.clone();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                while watched.members().await.unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(&text, Level::Write, "Alice's laptop", |_, _| async { true })
+                .await
+        }
+    });
+    // The newcomer's join ends once its Cancel is in the mailbox.
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert!(!admitting.is_finished(), "the Result is not sent yet");
+    space.resume_sync();
+    let admitted = within(admitting).await.unwrap();
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert_eq!(
+        space.members().await.unwrap().len(),
+        1,
+        "the grant is removed"
+    );
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The newcomer's person answers no only once the approver's Result is in
+/// the mailbox: the peer takes the Result, the approver ends as for an
+/// admission the newcomer took, and the grant stands (admission.md,
+/// section 4, "A Cancel in flight").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_after_the_result_leaves_the_grant_standing() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(27).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(28).await;
+    let (sent, result_sent) = tokio::sync::oneshot::channel::<()>();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                let _ = result_sent.await;
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let admitted = within(space.admit(
+        joining.text(),
+        Level::Write,
+        "Alice's laptop",
+        |_, _| async { true },
+    ))
+    .await;
+    assert_eq!(admitted, Ok(()));
+    let _ = sent.send(());
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert_eq!(space.members().await.unwrap().len(), 2, "the grant stands");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
