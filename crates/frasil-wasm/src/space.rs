@@ -325,6 +325,14 @@ impl Space {
         self.inner.resume_sync();
     }
 
+    /// Whether the space is unhosted (ext-unhosted-spaces.md): no
+    /// always-on peer hosts it, and this device shows it to none.
+    #[wasm_bindgen(js_name = isUnhosted)]
+    pub fn is_unhosted(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move { Ok(JsValue::from_bool(space.is_unhosted().await)) })
+    }
+
     /// Whether the space's sync with always-on peers is paused.
     #[wasm_bindgen(js_name = isSyncPaused)]
     pub fn is_sync_paused(&self) -> bool {

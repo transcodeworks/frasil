@@ -180,4 +180,17 @@ class SmokeTest {
         assertFailsWith<FrasilException> { Device.openInMemory(ByteArray(0)) }
         Unit
     }
+
+    @Test fun anUnhostedSpaceKeepsItsMark() = runBlocking {
+        val device = Device.openInMemory(ByteArray(32) { 2 }, DeviceOptions())
+        val unhosted = device.createUnhostedSpace()
+        assertTrue(unhosted.isUnhosted())
+        assertFalse(device.createSpace().isUnhosted())
+        assertTrue(device.createUnhostedSpaceOfKind("takes").isUnhosted())
+        // Its blobs are kept until the application drops them, which it may.
+        val blobs = unhosted.createBlobs()
+        val blob = blobs.put("take.wav", "take".toByteArray())
+        assertEquals(BlobState.KEPT, blobs.local(blob).state)
+        blobs.dropLocal(blob)
+    }
 }

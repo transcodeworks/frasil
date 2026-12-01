@@ -912,6 +912,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_create_space(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_reports(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
@@ -977,6 +981,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_space_is_durable(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_is_sync_paused(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_is_unhosted(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_is_write_ready(
     ): Int
@@ -1177,6 +1183,10 @@ external fun uniffi_frasil_uniffi_fn_method_device_connect(`ptr`: Long,`url`: Ru
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_create_space(`ptr`: Long,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_create_unhosted_space(`ptr`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_device_create_unhosted_space_of_kind(`ptr`: Long,`kind`: RustBuffer.ByValue,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_tokens(`ptr`: Long,`peer`: RustBuffer.ByValue,
@@ -1259,6 +1269,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_is_durable(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_is_sync_paused(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
+external fun uniffi_frasil_uniffi_fn_method_space_is_unhosted(`ptr`: Long,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_space_is_write_ready(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_keeps_nothing_at_rest(`ptr`: Long,
@@ -1558,6 +1570,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_create_space() != 44564) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space() != 49) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind() != 57887) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_deposit_reports() != 55454) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1655,6 +1673,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_is_sync_paused() != 47918) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_is_unhosted() != 32897) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 16985) {
@@ -5912,6 +5933,20 @@ public interface DeviceInterface {
     suspend fun `createSpace`(): Space
 
     /**
+     * Creates a space this device administers that no always-on peer
+     * ever hosts: members' devices sync it over member connections, and
+     * this device never shows it to a peer, after a restart too. Calls
+     * that need a peer fail at once with [`FrasilError::Unhosted`].
+     */
+    suspend fun `createUnhostedSpace`(): Space
+
+    /**
+     * [`Device::create_unhosted_space`], with a descriptor that names the
+     * space's `kind`, 1 to 255 bytes, for the application's own use.
+     */
+    suspend fun `createUnhostedSpaceOfKind`(`kind`: kotlin.String): Space
+
+    /**
      * Follows what the device's deposits report, from now on.
      */
     fun `depositReports`(`listener`: DepositListener): Subscription
@@ -6261,6 +6296,58 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
             UniffiLib.uniffi_frasil_uniffi_fn_method_device_create_space(
                 uniffiHandle,
 
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeSpace.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Creates a space this device administers that no always-on peer
+     * ever hosts: members' devices sync it over member connections, and
+     * this device never shows it to a peer, after a restart too. Calls
+     * that need a peer fail at once with [`FrasilError::Unhosted`].
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `createUnhostedSpace`() : Space {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_create_unhosted_space(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeSpace.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * [`Device::create_unhosted_space`], with a descriptor that names the
+     * space's `kind`, 1 to 255 bytes, for the application's own use.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `createUnhostedSpaceOfKind`(`kind`: kotlin.String) : Space {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_create_unhosted_space_of_kind(
+                uniffiHandle,
+                FfiConverterString.lower(`kind`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },
@@ -8057,6 +8144,12 @@ public interface SpaceInterface {
     fun `isSyncPaused`(): kotlin.Boolean
 
     /**
+     * Whether the space is unhosted: no always-on peer hosts it, and this
+     * device shows it to none.
+     */
+    suspend fun `isUnhosted`(): kotlin.Boolean
+
+    /**
      * Whether this device may write in the space as far as a restore
      * goes: `false` only while a device opened as restored has not synced
      * the space; each write until then fails with `SyncBeforeWriting`.
@@ -8503,6 +8596,30 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
     )
     }
 
+
+
+    /**
+     * Whether the space is unhosted: no always-on peer hosts it, and this
+     * device shows it to none.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `isUnhosted`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_is_unhosted(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
 
 
     /**
@@ -12060,6 +12177,22 @@ sealed class FrasilException: kotlin.Exception() {
             get() = "reason=${ `reason` }"
     }
 
+    /**
+     * The space is unhosted and the call needs an always-on peer, or a
+     * member connection that is not there: nothing was signed, sent or
+     * kept, and nothing waited on a peer.
+     */
+    class Unhosted(
+
+        /**
+         * What was refused, and what to do instead.
+         */
+        val `reason`: kotlin.String
+        ) : FrasilException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+
 
 
 
@@ -12082,6 +12215,9 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
             1 -> FrasilException.Failed(
                 FfiConverterString.read(buf),
                 )
+            2 -> FrasilException.Unhosted(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -12093,6 +12229,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 4UL
                 + FfiConverterString.allocationSize(value.`reason`)
             )
+            is FrasilException.Unhosted -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
         }
     }
 
@@ -12100,6 +12241,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
         when(value) {
             is FrasilException.Failed -> {
                 buf.putInt(1)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is FrasilException.Unhosted -> {
+                buf.putInt(2)
                 FfiConverterString.write(value.`reason`, buf)
                 Unit
             }

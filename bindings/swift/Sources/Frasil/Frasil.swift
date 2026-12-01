@@ -3070,6 +3070,20 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func createSpace() async throws  -> Space
 
     /**
+     * Creates a space this device administers that no always-on peer
+     * ever hosts: members' devices sync it over member connections, and
+     * this device never shows it to a peer, after a restart too. Calls
+     * that need a peer fail at once with [`FrasilError::Unhosted`].
+     */
+    func createUnhostedSpace() async throws  -> Space
+
+    /**
+     * [`Device::create_unhosted_space`], with a descriptor that names the
+     * space's `kind`, 1 to 255 bytes, for the application's own use.
+     */
+    func createUnhostedSpaceOfKind(kind: String) async throws  -> Space
+
+    /**
      * Follows what the device's deposits report, from now on.
      */
     func depositReports(listener: DepositListener)  -> Subscription
@@ -3395,6 +3409,50 @@ open func createSpace()async throws  -> Space  {
                 uniffi_frasil_uniffi_fn_method_device_create_space(
                     self.uniffiCloneHandle()
 
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeSpace_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Creates a space this device administers that no always-on peer
+     * ever hosts: members' devices sync it over member connections, and
+     * this device never shows it to a peer, after a restart too. Calls
+     * that need a peer fail at once with [`FrasilError::Unhosted`].
+     */
+open func createUnhostedSpace()async throws  -> Space  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_create_unhosted_space(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeSpace_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * [`Device::create_unhosted_space`], with a descriptor that names the
+     * space's `kind`, 1 to 255 bytes, for the application's own use.
+     */
+open func createUnhostedSpaceOfKind(kind: String)async throws  -> Space  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_create_unhosted_space_of_kind(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(kind)
                 )
             },
             pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
@@ -4635,6 +4693,12 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func isSyncPaused()  -> Bool
 
     /**
+     * Whether the space is unhosted: no always-on peer hosts it, and this
+     * device shows it to none.
+     */
+    func isUnhosted() async  -> Bool
+
+    /**
      * Whether this device may write in the space as far as a restore
      * goes: `false` only while a device opened as restored has not synced
      * the space; each write until then fails with `SyncBeforeWriting`.
@@ -4994,6 +5058,28 @@ open func isSyncPaused() -> Bool  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+
+    /**
+     * Whether the space is unhosted: no always-on peer hosts it, and this
+     * device shows it to none.
+     */
+open func isUnhosted()async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_is_unhosted(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+
+        )
 }
 
     /**
@@ -8180,6 +8266,16 @@ public enum FrasilError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
          * What went wrong, and what to do.
          */reason: String
     )
+    /**
+     * The space is unhosted and the call needs an always-on peer, or a
+     * member connection that is not there: nothing was signed, sent or
+     * kept, and nothing waited on a peer.
+     */
+    case Unhosted(
+        /**
+         * What was refused, and what to do instead.
+         */reason: String
+    )
 
 
 
@@ -8212,6 +8308,9 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
         case 1: return .Failed(
             reason: try FfiConverterString.read(from: &buf)
             )
+        case 2: return .Unhosted(
+            reason: try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8226,6 +8325,11 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
 
         case let .Failed(reason):
             writeInt(&buf, Int32(1))
+            FfiConverterString.write(reason, into: &buf)
+
+
+        case let .Unhosted(reason):
+            writeInt(&buf, Int32(2))
             FfiConverterString.write(reason, into: &buf)
 
         }
@@ -9029,6 +9133,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_create_space() != 44564) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space() != 49) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind() != 57887) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_deposit_reports() != 55454) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9126,6 +9236,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_is_sync_paused() != 47918) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_is_unhosted() != 32897) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 16985) {

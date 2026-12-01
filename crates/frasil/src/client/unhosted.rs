@@ -76,6 +76,19 @@ impl Space {
         self.device().engine().is_unhosted(&self.id().event()).await
     }
 
+    /// Refuses, in an unhosted space, a grant whose welcome only a member
+    /// connection can carry, in a build that has none, such as a browser's
+    /// (ext-unhosted-spaces.md, "Admission and welcomes").
+    pub(super) async fn refuse_without_member_connections(&self) -> Result<()> {
+        if cfg!(feature = "iroh") {
+            return Ok(());
+        }
+        self.refuse_unhosted(
+            "this build has no member connections, so no welcome to an unhosted space reaches anyone",
+        )
+        .await
+    }
+
     /// Refuses `what`, which needs an always-on peer, in an unhosted space
     /// (ext-unhosted-spaces.md, "What is refused").
     pub(super) async fn refuse_unhosted(&self, what: &'static str) -> Result<()> {

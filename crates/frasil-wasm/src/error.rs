@@ -8,7 +8,8 @@
 //!   snake case: `store`, `conflict`, `no_randomness`, `unknown_space`,
 //!   `unknown_stream`, `not_allowed`, `sync_before_writing`,
 //!   `rotation_due`, `adapter`, `connection`, `timeout`, `limit_passed`,
-//!   `unsupported`, `released`, `incompatible_data`, `other_revision`; and
+//!   `unsupported`, `released`, `incompatible_data`, `other_revision`,
+//!   `needs_later_version`, `unhosted`; and
 //!   `invalid_input` for an argument that does not read, and `cancelled`
 //!   for a reader's call that was asked to stop. `unknown` is a variant added to `frasil::Error` after this
 //!   binding was written.
@@ -48,6 +49,7 @@ pub fn code(error: &Error) -> String {
         Error::IncompatibleData => "incompatible_data".into(),
         Error::OtherRevision => "other_revision".into(),
         Error::NeedsLaterVersion => "needs_later_version".into(),
+        Error::Unhosted(_) => "unhosted".into(),
         _ => "unknown".into(),
     }
 }

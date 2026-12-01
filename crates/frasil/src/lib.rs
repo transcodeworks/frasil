@@ -240,6 +240,10 @@
 //! - `ext-next-endpoints`: each device tells the members it is connected
 //!   to the member endpoint key it takes next, so members with no peer,
 //!   such as a host and its guest, meet again after both rotate.
+//! - `ext-unhosted-spaces`: `Device::create_unhosted_space`, a space that
+//!   no always-on peer ever hosts: its members' devices sync it over member
+//!   connections and show it to no peer, and what needs a peer returns
+//!   `Error::Unhosted` at once (`docs/unhosted-spaces.md`).
 //! - `ext-deposit-tokens` (with `ext-libraries`): the device draws
 //!   anonymous deposit tokens ahead of need at each peer where it holds a
 //!   grant (`Device::give_deposit_grant`) or writes a space the peer

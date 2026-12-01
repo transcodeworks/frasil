@@ -181,6 +181,7 @@ impl Space {
         if level == Level::Administer {
             return Err(Error::Invalid("a person is granted read or write"));
         }
+        self.refuse_without_member_connections().await?;
         let engine = self.device.engine();
         let space = self.id().event();
         engine
@@ -289,6 +290,7 @@ impl Space {
         level: Level,
         rank: Option<u8>,
     ) -> Result<()> {
+        self.refuse_without_member_connections().await?;
         self.device
             .engine()
             .admit_member(

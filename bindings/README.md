@@ -24,6 +24,14 @@ version, writes the glue, and runs each binding's tests;
 what the generator writes. The generated files are committed, so an
 application can depend on a binding without running the generator.
 
+## Errors
+
+A call that fails throws `FrasilError` in Swift and `FrasilException` in
+Kotlin, with the reason `frasil` gives: `unhosted` (Kotlin `Unhosted`) when
+the space is unhosted and the call needs an always-on peer, or a member
+connection that is not there, and `failed` (Kotlin `Failed`) for every
+other failure. See `docs/unhosted-spaces.md`.
+
 ## Opening a device
 
 `Device.open(path, unlockKey, options)` and `Device.openInMemory(unlockKey,

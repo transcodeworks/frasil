@@ -227,6 +227,7 @@ and a deposit in a device mailbox can be paid for with a token
 | `ext-restricted-spaces` | [ext-restricted-spaces.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-restricted-spaces.md) | |
 | `ext-guests` | [ext-guests.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-guests.md) | |
 | `ext-next-endpoints` | [ext-next-endpoints.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-next-endpoints.md) | |
+| `ext-unhosted-spaces` | [ext-unhosted-spaces.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-unhosted-spaces.md) | |
 | `ext-libraries` | [ext-libraries.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-libraries.md) | `libraries`, for attachments and ledgers |
 | `ext-app-requests` | [ext-app-requests.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-app-requests.md) | |
 | `ext-deposit-tokens` | [ext-deposit-tokens.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-deposit-tokens.md) | `deposit-tokens` |
@@ -264,6 +265,7 @@ adapter and extension it implements.
 - [Reading, following and caching synced data](https://github.com/transcodeworks/frasil/blob/main/docs/reading-and-caching.md)
 - [Deposit tokens and delayed deliveries](https://github.com/transcodeworks/frasil/blob/main/docs/deposit-tokens.md)
 - [Checkpoints](https://github.com/transcodeworks/frasil/blob/main/docs/checkpoints.md)
+- [Spaces with no peer](https://github.com/transcodeworks/frasil/blob/main/docs/unhosted-spaces.md)
 
 ## Checks
 
