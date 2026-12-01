@@ -5,7 +5,13 @@
 //! follows at all, the checks by its own resolution of the space, and what
 //! it does with the space once they ran or the event did not arrive: keep
 //! it, forget it, or forget it again as a space on its forgotten list
-//! ("The forgotten list").
+//! ("The forgotten list"). A route of the device's own takes a space up
+//! here too, in every build ([`Engine::take_up`]); the rest is used only
+//! where the device has a transport.
+#![cfg_attr(
+    not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+    allow(dead_code, unused_imports)
+)]
 
 use crate::at_rest::Batch;
 use crate::device::{Engine, State};
@@ -243,7 +249,7 @@ impl Engine {
             Route::Member if residue.is_some() => return None,
             Route::Mailbox
                 if restoring
-                    && !residue.is_some_and(|residue| residue.welcome_requested.is_some()) =>
+                    && residue.is_none_or(|residue| residue.welcome_requested.is_none()) =>
             {
                 return None;
             }
@@ -390,6 +396,7 @@ impl Engine {
     ///
     /// The failed check's class; `Pending` or `Sealed` while the event has
     /// not arrived or resolved.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub(crate) async fn check_welcome(&self, welcome: &Welcome) -> Result<()> {
         let me = self.device_id();
         let person = self.person().await;
@@ -569,6 +576,7 @@ impl Engine {
             }
         };
         drop(state);
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         if settled.is_ok() {
             let _ = self.keep_peer_hints(&space, &welcome.peers).await;
         }
@@ -602,7 +610,10 @@ async fn unmark(state: &mut State, space: &EventId) -> Result<()> {
     state.vault.commit(batch).await
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(feature = "server", feature = "iroh", feature = "server-socket")
+))]
 mod tests {
     //! The forgotten list's judgement, once a welcome's checks passed
     //! (admission.md, 3.10 Welcomes, "The forgotten list").
