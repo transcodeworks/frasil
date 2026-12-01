@@ -32,9 +32,9 @@ use frasil_transport::ticket::{Ticket, TicketKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 /// How often a node dials again the members it keeps tickets of that it is
@@ -53,6 +53,97 @@ struct Hosting {
     display: String,
     confirm: Confirm,
     done: tokio::sync::oneshot::Sender<Result<EventId>>,
+    /// Where it stands, shared with its [`Withdrawal`]; the `Arc` is the
+    /// pairing's identity.
+    stage: Arc<watch::Sender<HostStage>>,
+}
+
+/// How long a host that withdrew a pairing waits for the newcomer to close
+/// the connection after its Cancel, so that the Cancel is read before the
+/// connection closes.
+const WITHDRAWN_CLOSE: Duration = Duration::from_secs(5);
+
+/// Where a hosted pairing stands, for its withdrawal. Each change is made
+/// under the watch's lock, so that a withdrawal and the person's answer
+/// never both take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostStage {
+    /// Waiting for its newcomer, or running the exchange before this
+    /// device's person answered.
+    Open,
+    /// This device's person answered, or the exchange ended: withdrawing
+    /// changes nothing.
+    Settled,
+    /// Withdrawn by the application.
+    Withdrawn,
+}
+
+/// Settles a hosted pairing unless it was withdrawn: `false` when it was.
+fn settle(stage: &watch::Sender<HostStage>) -> bool {
+    let mut withdrawn = false;
+    stage.send_if_modified(|stage| {
+        if *stage == HostStage::Open {
+            *stage = HostStage::Settled;
+        }
+        withdrawn = *stage == HostStage::Withdrawn;
+        false
+    });
+    !withdrawn
+}
+
+/// Withdraws one pairing [`Node::host_pairing_withdrawable`] hosts. Clones
+/// share it.
+#[derive(Clone)]
+pub(crate) struct Withdrawal {
+    shared: Weak<Shared>,
+    stage: Arc<watch::Sender<HostStage>>,
+}
+
+impl core::fmt::Debug for Withdrawal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Withdrawal")
+            .field("stage", &*self.stage.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Withdrawal {
+    /// Withdraws the pairing, unless this device's person has answered
+    /// or its exchange has ended. One that waits for its newcomer is no
+    /// longer hosted, and its receiver gets `Cancelled`; one whose
+    /// exchange runs sends the newcomer a Cancel at the code, in place of
+    /// asking the person, or at once when the person is being asked, and
+    /// signs nothing. A pairing another has replaced, or that has ended,
+    /// is left as it is, and so is the pairing that replaced it.
+    pub(crate) fn withdraw(&self) {
+        let withdrawn = self.stage.send_if_modified(|stage| {
+            let open = *stage == HostStage::Open;
+            if open {
+                *stage = HostStage::Withdrawn;
+            }
+            open
+        });
+        if !withdrawn {
+            return;
+        }
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let mut slot = shared
+            .hosting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|hosting| Arc::ptr_eq(&hosting.stage, &self.stage))
+        {
+            let hosting = slot.take();
+            drop(slot);
+            if let Some(hosting) = hosting {
+                let _ = hosting.done.send(Err(Error::Class("Cancelled")));
+            }
+        }
+    }
 }
 
 /// A nearby exchange its caller runs on the next nearby connection, such as
@@ -393,18 +484,51 @@ impl Node {
     }
 
     async fn host(&self, connection: Connection, hosting: Hosting) {
+        let Hosting {
+            space,
+            offer,
+            display,
+            confirm,
+            done,
+            stage,
+        } = hosting;
+        // Withdrawn as the newcomer dialed: not served.
+        if *stage.borrow() == HostStage::Withdrawn {
+            connection.close(frasil_transport::Code::Done);
+            let _ = done.send(Err(Error::Class("Cancelled")));
+            return;
+        }
+        // The person is asked only while the pairing stands, and the
+        // answer counts only if the pairing was not withdrawn before it.
+        let mut withdrawn = stage.subscribe();
+        let deciding = stage.clone();
+        let confirm = move |code, newcomer| async move {
+            let answer = tokio::select! {
+                biased;
+                Ok(_) = withdrawn.wait_for(|stage| *stage == HostStage::Withdrawn) => false,
+                answer = confirm(code, newcomer) => answer,
+            };
+            settle(&deciding) && answer
+        };
         let ticket = self.ticket(TicketKind::Member);
         let pairing = crate::pairing::host_pairing(
             &self.shared.device,
             &connection,
-            hosting.space,
-            hosting.offer,
-            &hosting.display,
+            space,
+            offer,
+            &display,
             &ticket,
-            hosting.confirm,
+            confirm,
         );
         let result = within_pairing_deadline(&connection, Box::pin(pairing)).await;
-        let _ = hosting.done.send(result);
+        let result = if settle(&stage) {
+            result
+        } else {
+            // The newcomer reads the Cancel, then closes.
+            let _ = tokio::time::timeout(WITHDRAWN_CLOSE, connection.closed()).await;
+            Err(Error::Class("Cancelled"))
+        };
+        let _ = done.send(result);
     }
 
     async fn provision(&self, connection: Connection, mut setup: AwaitingSetup) {
@@ -533,7 +657,23 @@ impl Node {
     where
         F: std::future::Future<Output = bool> + Send + 'static,
     {
+        self.host_pairing_withdrawable(space, offer, display, confirm)
+            .0
+    }
+
+    /// [`Node::host_pairing`], with the [`Withdrawal`] of this pairing.
+    pub(crate) fn host_pairing_withdrawable<F>(
+        &self,
+        space: EventId,
+        offer: Offer,
+        display: &str,
+        confirm: impl FnOnce(String, String) -> F + Send + 'static,
+    ) -> (tokio::sync::oneshot::Receiver<Result<EventId>>, Withdrawal)
+    where
+        F: std::future::Future<Output = bool> + Send + 'static,
+    {
         let (done, receiver) = tokio::sync::oneshot::channel();
+        let stage = Arc::new(watch::Sender::new(HostStage::Open));
         // One pairing at a time: this one replaces any other.
         self.shared
             .nearby
@@ -550,8 +690,13 @@ impl Node {
             display: display.to_owned(),
             confirm: Box::new(move |code, newcomer| Box::pin(confirm(code, newcomer))),
             done,
+            stage: stage.clone(),
         });
-        receiver
+        let withdrawal = Withdrawal {
+            shared: Arc::downgrade(&self.shared),
+            stage,
+        };
+        (receiver, withdrawal)
     }
 
     /// Hosts the next nearby exchange with `run`, which takes the node and

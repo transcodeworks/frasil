@@ -137,7 +137,7 @@ pub use guest::Guest;
 pub use held::PutVersion;
 pub use ids::{BlobId, ChangeId, CheckpointId, MemberId, SpaceId, StreamId, UnitId, VersionId};
 #[cfg(feature = "iroh")]
-pub use invite::Invitation;
+pub use invite::{Invitation, InvitationCanceller};
 #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
 pub use lent::{
     Lent, PENDING_LIMIT as LENT_PENDING_LIMIT, RETRY_LIMIT as LENT_RETRY_LIMIT,

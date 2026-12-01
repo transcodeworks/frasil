@@ -284,6 +284,14 @@ sequenceDiagram
   in turn: with N spaces, a space is announced every ceil(N / 4) × 2
   seconds. A device that can read another's announcement dials it, and
   their connection then carries every space the two share.
+- The host serves an invitation until a newcomer is admitted, another
+  invitation replaces it, or the device closes; dropping the `Invitation`
+  ends none of these. `Invitation::cancel`, or the handle
+  `Invitation::canceller` gives to another task, withdraws it: a newcomer
+  that dials afterwards is not served, one whose code is being compared
+  is sent a Cancel and nothing is signed, and `admitted` fails with
+  `Cancelled`. Once the host's person has confirmed the code, the
+  admission goes ahead and cancelling has no effect.
 - Changes move only while both devices are connected:
   `Space::connected_members` says who is connected now. An always-on peer
   is what keeps changes for someone who is away.
