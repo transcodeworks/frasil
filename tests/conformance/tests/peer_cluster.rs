@@ -396,7 +396,9 @@ async fn an_owner_that_dies_hands_its_shards_over_after_its_lease_and_loses_noth
         let lease_end = sent + TIMING.lease;
         // The device goes on through its gateway; the space is served
         // again once the dead owner's lease has ended.
-        let rest = writer.store(space, all[half..].to_vec(), TAKEOVER).await;
+        let rest = writer
+            .store_again(space, all[half..].to_vec(), TAKEOVER)
+            .await;
         assert_eq!(rest.len(), all.len() - half, "the rest is acknowledged");
         acked.extend(rest);
         let heir = cluster.owner_of_space(space.as_bytes()).unwrap();
@@ -1117,7 +1119,13 @@ async fn a_subscription_moves_with_its_space_without_gaps_or_repeats() {
         slow.set_delay(TIMING.put_timeout / 2);
         cluster.kill(owner).await;
         let first = unit(&mut history, 0);
-        assert!(writer.store_one(space, &first, TAKEOVER).await);
+        assert_eq!(
+            writer
+                .store_again(space, vec![first.clone()], TAKEOVER)
+                .await
+                .len(),
+            1
+        );
         slow.set_delay(Duration::ZERO);
         cluster.settle(TAKEOVER).await.expect("the cluster settles");
         tokio::time::sleep(Duration::from_secs(1)).await;
