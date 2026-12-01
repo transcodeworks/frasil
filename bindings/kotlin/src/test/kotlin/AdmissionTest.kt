@@ -174,7 +174,7 @@ class AdmissionTest {
         other.close()
     }
 
-    @Test fun aCancelledWaitAbandonsItsInvitation() = runBlocking {
+    @Test fun aCancelledWaitCancelsItsInvitation() = runBlocking {
         val devices = Devices.make(170)
         // The inviter's person never answers.
         val hosts = Asks(true, held = true)
@@ -211,7 +211,7 @@ class AdmissionTest {
         devices.close()
     }
 
-    @Test fun aCancellationAbandonsAnInvitation() = runBlocking {
+    @Test fun aCancellationCancelsAnInvitation() = runBlocking {
         val devices = Devices.make(180)
         val hosts = Asks(true, held = true)
         val invitation = devices.space.invite("write", "host", hosts)
@@ -230,6 +230,37 @@ class AdmissionTest {
         hosts.awaitReturned()
         cancellation.close()
         devices.close()
+    }
+
+    @Test fun aCancelledInvitationAdmitsNoOne() = runBlocking {
+        val devices = Devices.make(200)
+        // The inviter's person has not answered when the invitation is
+        // cancelled.
+        val hosts = Asks(true, held = true)
+        val invitation = devices.space.invite("write", "host", hosts)
+        val waiting = async(Dispatchers.Default) { runCatching { invitation.admitted() } }
+        val joining = async(Dispatchers.Default) {
+            runCatching { devices.newcomer.join(invitation.text(), "newcomer", Asks(true)) }
+        }
+        hosts.awaitAsked()
+
+        // The newcomer is sent a Cancel, the wait ends, and nobody is
+        // admitted.
+        invitation.cancel()
+        invitation.cancel()
+        val joined = withTimeout(30_000) { joining.await() }.exceptionOrNull()
+        assertTrue(joined is FrasilException && joined.says("Cancelled"), "$joined")
+        val waited = withTimeout(30_000) { waiting.await() }.exceptionOrNull()
+        assertTrue(waited is FrasilException && waited.says("Cancelled"), "$waited")
+        assertFalse(devices.admitted())
+        assertTrue(devices.newcomer.spaces().isEmpty())
+
+        // The listener's late answer counts for nothing.
+        hosts.release()
+        hosts.awaitReturned()
+        assertFalse(devices.admitted())
+        devices.close()
+        invitation.cancel()
     }
 
     @Test fun aCancelledJoinJoinsNothing() = runBlocking {

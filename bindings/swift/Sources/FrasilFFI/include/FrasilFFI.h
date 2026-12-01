@@ -1022,6 +1022,11 @@ void uniffi_frasil_uniffi_fn_free_invitation(uint64_t handle, RustCallStatus *_N
 uint64_t uniffi_frasil_uniffi_fn_method_invitation_admitted(uint64_t ptr, RustBuffer cancellation
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_INVITATION_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_INVITATION_CANCEL
+void uniffi_frasil_uniffi_fn_method_invitation_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_INVITATION_TEXT
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_INVITATION_TEXT
 RustBuffer uniffi_frasil_uniffi_fn_method_invitation_text(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -1858,6 +1863,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_INVITATION_ADMITTED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_INVITATION_ADMITTED
 uint16_t uniffi_frasil_uniffi_checksum_method_invitation_admitted(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_INVITATION_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_INVITATION_CANCEL
+uint16_t uniffi_frasil_uniffi_checksum_method_invitation_cancel(void
 
 );
 #endif
