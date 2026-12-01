@@ -364,6 +364,75 @@ async fn a_tampered_event_is_refused_and_nothing_is_kept() {
     assert!(matches!(opened, Opened::Reading(_)));
 }
 
+/// A device that forgot a space while the roster granted it, and imports
+/// a file of it by keys that it refuses, leaves the space on its forgotten
+/// list: the space leaves it only once a route of the device's own
+/// succeeds (admission.md, 3.10 Welcomes, "The forgotten list").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_file_leaves_a_forgotten_space_listed() {
+    let alice = device(43, Options::new()).await;
+    let bob = device(44, Options::new()).await;
+    let (space, _, _, _) = alices_space(&alice).await;
+    let id = frasil_events::EventId(*space.id().as_bytes());
+    alice
+        .engine()
+        .grant_device(
+            id,
+            bob.engine().public_keys().clone(),
+            Level::Write,
+            frasil_space::HistoryMode::WithHistory,
+            frasil_space::Via::Code,
+        )
+        .await
+        .unwrap();
+    bob.engine().follow(id).await;
+    bob.engine()
+        .ingest(id, alice.engine().events(&id).await)
+        .await
+        .unwrap();
+    bob.engine().forget_by_choice(&id).await.unwrap();
+    assert_eq!(bob.engine().forgotten_spaces().await, vec![id]);
+
+    let file = SpaceFile::<Notes>::export(
+        &space,
+        Export {
+            objects: Objects::None,
+            ..Export::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The last event changed by one byte: its signature fails, so the
+    // frame does not check through to the heads.
+    let read = frasil_space_file::file::read(file.bytes()).unwrap();
+    let mut writer = frasil_space_file::file::Writer::new();
+    if let Some(WayInRecord::Clear(body)) = &read.way_in {
+        writer
+            .record(&Record::WayIn(WayInRecord::Clear(body.clone())))
+            .unwrap();
+    }
+    let last = read.events.len() - 1;
+    for (index, signed) in read.events.iter().enumerate() {
+        let mut signed = signed.clone();
+        if index == last {
+            let middle = signed.len() / 2;
+            signed[middle] ^= 0x01;
+        }
+        writer.record(&Record::Event(signed)).unwrap();
+    }
+    writer
+        .record(&Record::Manifest(read.manifest.clone()))
+        .unwrap();
+    let refused = SpaceFile::<Notes>::import_bytes(&bob, &writer.finish(), None).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        bob.engine().forgotten_spaces().await,
+        vec![id],
+        "still listed"
+    );
+    assert!(bob.spaces().await.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_append_carries_what_came_after_and_a_truncated_tail_is_ignored() {
     let dir = temp_dir("space-file-append");

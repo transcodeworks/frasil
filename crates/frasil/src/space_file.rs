@@ -620,7 +620,6 @@ impl Engine {
         // a welcome").
         let taking = self.take_up(space).await?;
         self.follow(space).await;
-        taking.followed().await?;
         let keeping = self.keep_content_keys(space, secrets).await;
         let placed = match keeping {
             Ok(()) => self.take_in(space, read, true).await,
@@ -631,6 +630,11 @@ impl Engine {
                 .frame_checks(space, &read.manifest.heads)
                 .await
                 .map(|()| placed),
+            Err(error) => Err(error),
+        };
+        // Off the forgotten list only once the space is kept.
+        let checked = match checked {
+            Ok(placed) => taking.followed().await.map(|()| placed),
             Err(error) => Err(error),
         };
         match checked {

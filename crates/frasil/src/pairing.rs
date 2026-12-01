@@ -481,7 +481,6 @@ pub async fn serve_setup(
     crate::admitting::keep_as_offered(device, space, &body.offer).await?;
     let received = receive_snapshot(connection, space).await?;
     device.follow(space).await;
-    taking.followed().await?;
     if let Some(snapshot) = &received.snapshot {
         device
             .adopt_snapshot(space, snapshot, received.parts.clone())
@@ -499,6 +498,8 @@ pub async fn serve_setup(
         display: body.display.clone(),
     };
     crate::admitting::accept_grant(device, &welcome, &host).await?;
+    // Off the forgotten list only once the route has succeeded.
+    taking.followed().await?;
     headless.provision();
     connection.close(Close::Done);
     Ok(Provisioned {
@@ -618,7 +619,6 @@ where
     // The space's events, on the object stream the host opened.
     let received = receive_snapshot(connection, space).await?;
     device.follow(space).await;
-    taking.followed().await?;
     if let Some(snapshot) = &received.snapshot {
         device
             .adopt_snapshot(space, snapshot, received.parts.clone())
@@ -626,6 +626,8 @@ where
     }
     device.ingest(space, received.events).await?;
     crate::admitting::accept_grant(device, &welcome, &host).await?;
+    // Off the forgotten list only once the route has succeeded.
+    taking.followed().await?;
     connection.close(Close::Done);
     Ok(Joined {
         space,
