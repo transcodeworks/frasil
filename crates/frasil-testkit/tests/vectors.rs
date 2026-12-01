@@ -212,6 +212,7 @@ const FAMILIES: [(&str, &[&str]); 26] = [
             "lookup",
             "access_request",
             "welcome_request",
+            "readmission",
         ],
     ),
     (
