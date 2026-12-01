@@ -157,6 +157,19 @@ async fn space_with_note(granter: &Device) -> Space {
     space
 }
 
+/// A space whose history takes a while to fetch: 1,000 edits of a note,
+/// so that a grant signed after them arrives last.
+async fn slow_space(granter: &Device) -> Space {
+    let space = granter.create_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    for n in 0..1_000 {
+        note.edit(|doc| doc.get_text("body").insert(0, &format!("{n} ")))
+            .await
+            .unwrap();
+    }
+    space
+}
+
 fn ev(space: SpaceId) -> EventId {
     EventId(*space.as_bytes())
 }
@@ -706,6 +719,8 @@ async fn a_join_by_code_during_a_false_welcomes_check_survives_it() {
 /// its removal, the bound or the age end it. A check cut short by a
 /// restart is handed over again on the next connection and kept, and a
 /// copy handed over to a device that holds the space costs it no fetch.
+/// The check the closed device left running settles nothing once its
+/// time is out: the space the reopened device kept stays at rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_welcome_cut_short_comes_again_and_a_held_space_costs_nothing() {
     let dir = dir("again");
@@ -716,18 +731,19 @@ async fn a_welcome_cut_short_comes_again_and_a_held_space_costs_nothing() {
     let id = victim.id();
     victim.close().await.unwrap();
     drop(victim);
-    let space = space_with_note(&granter).await;
+    let space = slow_space(&granter).await;
     space
         .admit_member(known.id(), id, Level::Read)
         .await
         .unwrap();
 
-    // Cut short as soon as the space is followed.
+    // Cut short as soon as the space is followed, before the grant arrives.
     let victim = stored(&dir, 119, &clock).await;
     until("the space followed", async || {
         follows(&victim, space.id()).await
     })
     .await;
+    assert!(!holds(&victim, space.id()).await, "cut short");
     victim.close().await.unwrap();
     drop(victim);
     assert_eq!(granter.waiting_welcomes().len(), 1, "still waiting");
@@ -740,11 +756,15 @@ async fn a_welcome_cut_short_comes_again_and_a_held_space_costs_nothing() {
     .await;
     let followed = victim.engine().welcome_counts_now().1;
     assert_eq!(granter.waiting_welcomes().len(), 1, "kept after the attach");
+    // The first run's check, out of time now, settles nothing.
+    clock.advance(61);
+    tokio::time::sleep(Duration::from_secs(2)).await;
     victim.close().await.unwrap();
     drop(victim);
 
     // Handed over again to a device that holds the space.
     let victim = stored(&dir, 119, &clock).await;
+    assert!(holds(&victim, space.id()).await, "kept at rest");
     until("the welcome handed over again", async || {
         victim.engine().welcome_counts_now().0 >= 1
     })
@@ -795,4 +815,50 @@ async fn an_unblocked_space_comes_back_on_the_next_connection() {
     granter.close().await.unwrap();
     victim.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A genuine welcome whose event has not arrived when its granter closes
+/// times out like any other: the newcomer forgets the space. The granter
+/// keeps the welcome waiting at rest, so once it opens again it hands the
+/// welcome over on the next member connection, and the newcomer keeps the
+/// space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_genuine_welcome_that_times_out_comes_again() {
+    let granter_dir = dir("timeout-granter");
+    let victim_dir = dir("timeout-victim");
+    let clock = clock();
+    let granter = stored(&granter_dir, 122, &clock).await;
+    let victim = stored(&victim_dir, 123, &clock).await;
+    let known = known_space(&granter, &victim).await;
+    let known_id = known.id();
+    let id = victim.id();
+    victim.close().await.unwrap();
+    drop(victim);
+    // A space whose history takes a while to fetch, the grant last.
+    let space = slow_space(&granter).await;
+    space.admit_member(known_id, id, Level::Read).await.unwrap();
+    let space = space.id();
+    drop(known);
+
+    let victim = stored(&victim_dir, 123, &clock).await;
+    until("the space followed to check it", async || {
+        follows(&victim, space).await
+    })
+    .await;
+    granter.close().await.unwrap();
+    drop(granter);
+    assert!(!holds(&victim, space).await, "the grant not arrived");
+    advance_until(&clock, "the check timed out", async || {
+        victim.engine().welcome_counts_now().3 == 0
+    })
+    .await;
+    assert!(!follows(&victim, space).await, "forgotten");
+
+    let granter = stored(&granter_dir, 122, &clock).await;
+    assert_eq!(granter.waiting_welcomes().len(), 1, "still waiting");
+    until("the space held", async || holds(&victim, space).await).await;
+    granter.close().await.unwrap();
+    victim.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&granter_dir);
+    let _ = std::fs::remove_dir_all(&victim_dir);
 }

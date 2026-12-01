@@ -22,16 +22,21 @@ use frasil_base::errors::Class;
 use frasil_events::EventId;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::{MemberRef, Status};
-use frasil_store::tables::{LogKind, LogState};
-use frasil_store::{Table, TableValue};
+use frasil_store::tables::LogKind;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// How long a device waits, once it follows a welcome's space, for the
 /// welcome's event to arrive and resolve while nothing more of the space
 /// arrives, before it forgets the space (admission.md, 3.10 Welcomes,
-/// "Taking a welcome").
+/// "Taking a welcome"; overview.md, "Every timer",
+/// `welcome_check_deadline`).
 pub(crate) const WELCOME_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The most a welcome's check lasts on the device's timeline from following
+/// its space, whatever arrives meanwhile: ten times [`WELCOME_DEADLINE`]
+/// (overview.md, "Every timer", `welcome_check_limit`).
+pub(crate) const WELCOME_CHECK_LIMIT: Duration = Duration::from_secs(600);
 
 /// The route a welcome came by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +50,16 @@ pub(crate) enum Route {
 
 /// A space this device follows only to check a welcome: the check that
 /// decides it, and whether its log is marked at rest as followed only for
-/// it (at-rest.md, "Tables", `state` key 10).
+/// it (at-rest.md, "Tables", `log` kind 3).
 #[derive(Debug, Clone)]
 pub(crate) struct Checking {
     /// The check's number: only that check settles the space.
     token: u64,
-    /// Whether the log's `state` record names the welcome's event.
+    /// Whether the log's `log` record is of kind 3.
     at_rest: bool,
+    /// Whether the space is being restored after the device's erasure: its
+    /// residue is not the check's to forget.
+    restoring: bool,
     /// The route the welcome came by: a space checked for a welcome from
     /// the mailbox is presented to peers, to be fetched from them.
     route: Route,
@@ -114,6 +122,22 @@ pub struct TakingUp {
     space: EventId,
 }
 
+impl TakingUp {
+    /// The route followed the space: it leaves the forgotten list
+    /// (admission.md, 3.10 Welcomes, "The forgotten list"). A route that
+    /// fails before it follows the space leaves the list as it was.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn followed(&self) -> Result<()> {
+        let mut state = self.engine.lock().await;
+        crate::forgotten::take_off(&mut state, &self.space)
+            .await
+            .map(|_| ())
+    }
+}
+
 impl Drop for TakingUp {
     fn drop(&mut self) {
         let mut taking = self
@@ -132,6 +156,30 @@ impl Drop for TakingUp {
 
 /// The rotation set and content key a welcome's wrap holds.
 type Opened = (RotationSet, Zeroizing<[u8; 32]>);
+
+/// The clock of a welcome's check: on the device's timeline, when it
+/// followed the space and when more of it last arrived, and how much had.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Waiting {
+    began: u64,
+    since: u64,
+    events: usize,
+    bytes: u64,
+}
+
+impl Waiting {
+    /// Whether the check is out of time at `now`, with `events` placed and
+    /// `bytes` of the awaited snapshot held: [`WELCOME_DEADLINE`] since
+    /// either last grew, or [`WELCOME_CHECK_LIMIT`] since it began.
+    fn passed(&mut self, now: u64, events: usize, bytes: u64) -> bool {
+        if events > self.events || bytes > self.bytes {
+            self.since = now;
+        }
+        (self.events, self.bytes) = (events, bytes);
+        now.saturating_sub(self.began) >= WELCOME_CHECK_LIMIT.as_secs()
+            || now.saturating_sub(self.since) >= WELCOME_DEADLINE.as_secs()
+    }
+}
 
 impl Engine {
     /// Of the welcomes this device received with no exchange that named
@@ -190,9 +238,12 @@ impl Engine {
     /// takes `space` up (admission.md, 3.10 Welcomes, "Taking a welcome"
     /// and "The forgotten list"): a welcome being checked for it no longer
     /// decides it, and what that check followed goes, so the route starts
-    /// afresh; the space leaves the forgotten list; and while the returned
-    /// guard lives, no welcome received with no exchange is checked for
-    /// it. The route keeps the guard until it follows the space.
+    /// afresh, but for the residue of the device's own erasure, which a
+    /// check restoring the space used and which stays; and while the
+    /// returned guard lives, no welcome received with no exchange is
+    /// checked for it. The route keeps the guard until it follows the
+    /// space, and then calls [`TakingUp::followed`], which takes the space
+    /// off the forgotten list.
     ///
     /// # Errors
     ///
@@ -209,13 +260,22 @@ impl Engine {
             space,
         };
         let mut state = self.lock().await;
-        if state.checking.contains_key(&space) {
-            // A space followed only for a check holds no object of the
-            // application's.
-            let _ = self.take_held(&mut state, &space);
-            self.forget_in(&mut state, &space).await?;
+        match state
+            .checking
+            .get(&space)
+            .map(|checking| checking.restoring)
+        {
+            Some(true) => {
+                state.checking.remove(&space);
+            }
+            Some(false) => {
+                // A space followed only for a check holds no object of the
+                // application's.
+                let _ = self.take_held(&mut state, &space);
+                self.forget_in(&mut state, &space).await?;
+            }
+            None => {}
         }
-        crate::forgotten::take_off(&mut state, &space).await?;
         Ok(guard)
     }
 
@@ -229,11 +289,21 @@ impl Engine {
     /// ignores since its erasure ended, nor for a welcome its forgotten
     /// list knows to rest on the grants it forgot the space under, which
     /// costs no fetch (admission.md, 3.10 Welcomes, "Taking a welcome" and
-    /// "The forgotten list").
+    /// "The forgotten list"). Nor for an ID whose log the device keeps
+    /// already but as a space being restored: a person's device list, or a
+    /// log a claim set aside. Nor once the device is closed.
     fn may_take_in(&self, state: &State, welcome: &Welcome, route: Route) -> Option<bool> {
         let space = EventId(welcome.space);
         let residue = state.erasing.get(&space);
         let restoring = residue.is_some_and(|residue| !residue.refetching);
+        if self.is_closed() || state.lists.contains_key(&space.0) {
+            return None;
+        }
+        match state.vault.log_kind(&space.0) {
+            None => {}
+            Some(LogKind::Space) if restoring => {}
+            Some(_) => return None,
+        }
         if (state.replicas.contains_key(&space) && !restoring)
             || state.checking.contains_key(&space)
             || state.ignored_erasure_welcomes.contains(&space)
@@ -270,10 +340,10 @@ impl Engine {
     /// the state its wrap holds, which the device presents to peers until
     /// the space's log arrives, and the snapshot it names, which the device
     /// fetches and uses before the space's events, and records the check
-    /// that decides the space. The space's `log` record and a `state`
-    /// record naming the welcome's event go in one commit (at-rest.md,
-    /// "Tables", `state` key 10), unless it is being restored or kept in
-    /// memory only. The forgotten list is left as it is: the welcome is
+    /// that decides the space. The space's `log` record goes, of kind 3,
+    /// in one commit before anything else of the log (at-rest.md,
+    /// "Tables", `log`), unless it is being restored or kept in memory
+    /// only. The forgotten list is left as it is: the welcome is
     /// judged against it once checked. `None` when it is not taken.
     ///
     /// # Errors
@@ -301,18 +371,9 @@ impl Engine {
         let at_rest = !restoring && !state.vault.is_memory_only(&space.0);
         if at_rest {
             let mut batch = Batch::default();
-            state.vault.add_log(&mut batch, &space.0, LogKind::Space)?;
-            let kept = crate::device::log_state(&state.vault, &space.0).await?;
-            state.vault.put(
-                &mut batch,
-                &space.0,
-                Table::State,
-                &[],
-                &TableValue::State(LogState {
-                    checking: Some(welcome.event.0),
-                    ..kept
-                }),
-            )?;
+            state
+                .vault
+                .add_log(&mut batch, &space.0, LogKind::Checking)?;
             state.vault.commit(batch).await?;
         }
         #[cfg_attr(not(feature = "partial-replicas"), allow(unused_variables))]
@@ -338,6 +399,7 @@ impl Engine {
             Checking {
                 token,
                 at_rest,
+                restoring,
                 route,
             },
         );
@@ -365,6 +427,7 @@ impl Engine {
             Checking {
                 token,
                 at_rest: false,
+                restoring: false,
                 route: Route::Member,
             },
         );
@@ -376,16 +439,73 @@ impl Engine {
     }
 
     /// Whether the device follows `space` only to check a welcome.
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     pub(crate) async fn is_checking(&self, space: &EventId) -> bool {
         self.lock().await.checking.contains_key(space)
     }
 
+    /// Whether the check `taken` still decides its space: the device is
+    /// open, and no route of its own took the space up, nor was the space
+    /// forgotten, since the check began.
+    pub(crate) async fn decides(&self, taken: &Taken) -> bool {
+        let state = self.lock().await;
+        !self.is_closed()
+            && state
+                .checking
+                .get(&taken.space)
+                .is_some_and(|checking| checking.token == taken.token)
+    }
+
     /// How much of a space being checked has arrived: the events its log
-    /// places. A check's deadline starts again whenever this grows.
-    pub(crate) async fn welcome_progress(&self, space: &EventId) -> usize {
-        self.read(space, |replica| replica.log().map_or(0, |log| log.len()))
-            .await
-            .unwrap_or(0)
+    /// places, and the bytes it holds of the snapshot it awaits. A check's
+    /// deadline starts again whenever either grows.
+    pub(crate) async fn welcome_progress(&self, space: &EventId) -> (usize, u64) {
+        self.read(space, |replica| {
+            let events = replica.log().map_or(0, |log| log.len());
+            let snapshot = replica
+                .awaited_snapshot()
+                .and_then(|locator| replica.object_bytes_held(locator))
+                .map_or(0, |(held, _)| held);
+            (events, snapshot)
+        })
+        .await
+        .unwrap_or((0, 0))
+    }
+
+    /// Starts the clock of a welcome's check of `space`, which the device
+    /// follows now (admission.md, 3.10 Welcomes, "Taking a welcome").
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) async fn begin_waiting(&self, space: &EventId) -> Waiting {
+        let now = self.welcome_time().await;
+        let (events, bytes) = self.welcome_progress(space).await;
+        Waiting {
+            began: now,
+            since: now,
+            events,
+            bytes,
+        }
+    }
+
+    /// Whether a welcome's check of `space`, whose event has not arrived
+    /// and resolved, is out of time on the device's timeline:
+    /// [`WELCOME_DEADLINE`] passed with nothing more of the space arriving,
+    /// or [`WELCOME_CHECK_LIMIT`] since it followed the space, whatever
+    /// arrived (admission.md, 3.10 Welcomes, "Taking a welcome").
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) async fn out_of_time(&self, waiting: &mut Waiting, space: &EventId) -> bool {
+        let now = self.welcome_time().await;
+        let (events, bytes) = self.welcome_progress(space).await;
+        waiting.passed(now, events, bytes)
+    }
+
+    /// Drops from memory a space followed only for a check whose log stays
+    /// marked at rest, without touching the store.
+    fn drop_unkept(&self, state: &mut State, space: &EventId) {
+        state.checking.remove(space);
+        state.replicas.remove(space);
+        state.outboxes.remove(space);
+        state.pseudonyms.remove(space);
+        self.links().forget_welcomes(space);
     }
 
     /// admission.md, 3.10 Welcomes, "Taking a welcome": checks 1 to 4, in
@@ -509,7 +629,10 @@ impl Engine {
     /// stored of it included; one that rests on the grants it was
     /// forgotten under is forgotten again, and its entry remembers the
     /// welcome's event. Returns the welcome's result, and whether the
-    /// device forgot the space for it.
+    /// device forgot the space for it. A space it keeps whose log it cannot
+    /// put again as kept is not kept: it goes from memory too, as the
+    /// device forgets it as it next opens. Once the device is closed, it
+    /// settles nothing.
     ///
     /// # Errors
     ///
@@ -525,6 +648,9 @@ impl Engine {
         let space = taken.space;
         let person = self.person().await;
         let mut state = self.lock().await;
+        if self.is_closed() {
+            return (result, false);
+        }
         let Some(checking) = state
             .checking
             .get(&space)
@@ -534,23 +660,34 @@ impl Engine {
             return (result, false);
         };
         let outcome = self.outcome_in(&state, welcome, result, person);
-        let forgets = outcome.forgets();
+        let mut forgets = outcome.forgets();
         let settled = match outcome {
             Outcome::Kept | Outcome::Stays(_) => {
-                state.checking.remove(&space);
                 let unmarked = if checking.at_rest {
                     unmark(&mut state, &space).await
                 } else {
                     Ok(())
                 };
-                match outcome {
-                    Outcome::Kept => match unmarked {
-                        Ok(()) => crate::forgotten::take_off(&mut state, &space)
+                match (outcome, unmarked) {
+                    // Still marked at rest: what memory holds of it goes
+                    // too, so that the device does not hold a space it
+                    // forgets as it next opens.
+                    (_, Err(error)) => {
+                        let _ = self.take_held(&mut state, &space);
+                        self.drop_unkept(&mut state, &space);
+                        forgets = true;
+                        Err(error)
+                    }
+                    (Outcome::Kept, Ok(())) => {
+                        state.checking.remove(&space);
+                        crate::forgotten::take_off(&mut state, &space)
                             .await
-                            .map(|_| ()),
-                        Err(error) => Err(error),
-                    },
-                    Outcome::Stays(error) => Err(error),
+                            .map(|_| ())
+                    }
+                    (Outcome::Stays(error), Ok(())) => {
+                        state.checking.remove(&space);
+                        Err(error)
+                    }
                     _ => unreachable!("kept or stays"),
                 }
             }
@@ -584,30 +721,49 @@ impl Engine {
     }
 }
 
-/// Puts a space's `state` record again without key 10: its log is no
-/// longer followed only for a check (at-rest.md, "Tables").
+/// Puts a space's `log` record again as kind 1, a space, with the same
+/// log key: its log is no longer followed only for a check (at-rest.md,
+/// "Tables", `log`).
 async fn unmark(state: &mut State, space: &EventId) -> Result<()> {
-    if !state.vault.has_log(&space.0) {
+    if state.vault.log_kind(&space.0) != Some(LogKind::Checking) {
         return Ok(());
     }
-    let kept = crate::device::log_state(&state.vault, &space.0).await?;
-    let without = LogState {
-        checking: None,
-        ..kept
-    };
     let mut batch = Batch::default();
-    if without == LogState::default() {
-        state.vault.delete(&mut batch, &space.0, Table::State, &[]);
-    } else {
-        state.vault.put(
-            &mut batch,
-            &space.0,
-            Table::State,
-            &[],
-            &TableValue::State(without),
-        )?;
+    state
+        .vault
+        .set_log_kind(&mut batch, &space.0, LogKind::Space)?;
+    state.vault.commit(batch).await?;
+    state.vault.kept_log_kind(&space.0, LogKind::Space);
+    Ok(())
+}
+
+/// A welcome for `space` sealed to `to` with a wrap of its own making,
+/// naming `approver`: what any device that knows `to`'s public keys can
+/// make for any ID. For tests.
+#[cfg(test)]
+pub(crate) fn forged(to: &Engine, space: [u8; 32], approver: &Engine) -> Welcome {
+    let event = EventId([8; 32]);
+    let key = KeyName::Set(RotationSet::single(event));
+    let bundle = frasil_keys::bundle::Bundle::new(Some([4; 32]), None, None).unwrap();
+    let wrap = frasil_keys::wraps::seal_bundle_wrap_to(
+        &space,
+        Some(&key),
+        None,
+        to.public_keys(),
+        &bundle,
+        &[7; 64],
+    )
+    .unwrap();
+    Welcome {
+        space,
+        event,
+        key_name: key.encode(),
+        grant_name: Vec::new(),
+        wrap,
+        approver: approver.device_id(),
+        peers: Vec::new(),
+        snapshot: None,
     }
-    state.vault.commit(batch).await
 }
 
 #[cfg(all(
@@ -618,11 +774,14 @@ mod tests {
     //! The forgotten list's judgement, once a welcome's checks passed
     //! (admission.md, 3.10 Welcomes, "The forgotten list").
 
+    use super::{Route, Waiting, forged};
     use crate::device::Engine;
     use crate::{Device, Level, Options, Storage};
     use frasil_admission::welcome::Welcome;
     use frasil_events::EventId;
+    use frasil_keys::RotationSet;
     use frasil_space::{HistoryMode, MemberRef, Via};
+    use frasil_store::tables::LogKind;
 
     /// A welcome of `space` naming `event`: only its space and event are
     /// read once its checks passed.
@@ -779,6 +938,369 @@ mod tests {
         theirs.forget_by_choice(&space).await.unwrap();
         assert!(theirs.forgotten_spaces().await.is_empty());
         for device in [granter, member] {
+            device.close().await.unwrap();
+        }
+    }
+
+    async fn open(key: u8) -> Device {
+        Device::open_with(Storage::Memory, &[key; 32], Options::new().never_restored())
+            .await
+            .unwrap()
+    }
+
+    /// A welcome that names a person's ID as its space names the device's
+    /// own device-list log: neither route takes it, and nothing forgets that
+    /// log as a space, a check that settles for it included (at-rest.md,
+    /// "Tables", `log`).
+    #[tokio::test]
+    async fn a_welcome_naming_a_device_list_takes_and_forgets_nothing() {
+        let device = open(41).await;
+        let other = open(42).await;
+        let engine = device.engine();
+        let person = engine.make_person(&[3; 32]).await.unwrap().person;
+        let kind = async || engine.lock().await.vault.log_kind(&person);
+        assert_eq!(kind().await, Some(LogKind::DeviceList));
+        let welcome = forged(engine, person, other.engine());
+        for route in [Route::Mailbox, Route::Member] {
+            assert!(
+                engine
+                    .take_received(&welcome, route)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{route:?}"
+            );
+        }
+        assert!(!engine.is_checking(&EventId(person)).await);
+        // A check of that ID settles as one that failed: the list stays.
+        let taken = engine.check_followed(EventId(person)).await;
+        let (result, _) = engine
+            .settle_received(&welcome, &taken, Err(crate::Error::Timeout))
+            .await;
+        assert!(result.is_err());
+        assert!(engine.forget_space(&EventId(person)).await.is_err());
+        assert_eq!(kind().await, Some(LogKind::DeviceList));
+        assert!(!engine.list_events(&person).await.is_empty());
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// While a route of the device's own takes a space up, no welcome for
+    /// it is taken; once the guard goes, one is (admission.md, 3.10
+    /// Welcomes, "Taking a welcome").
+    #[tokio::test]
+    async fn a_space_being_taken_up_takes_no_welcome() {
+        let device = open(43).await;
+        let other = open(44).await;
+        let engine = device.engine();
+        let space = [45; 32];
+        let welcome = forged(engine, space, other.engine());
+        let taking = engine.take_up(EventId(space)).await.unwrap();
+        for route in [Route::Mailbox, Route::Member] {
+            assert!(
+                engine
+                    .take_received(&welcome, route)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{route:?}"
+            );
+        }
+        drop(taking);
+        let taken = engine
+            .take_received(&welcome, Route::Mailbox)
+            .await
+            .unwrap()
+            .expect("taken once the route is over");
+        assert!(engine.is_checking(&taken.space).await);
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A route of the device's own takes up a space being checked: the
+    /// check no longer decides it, so its outcome, before the route follows
+    /// the space or after, forgets nothing of what the route follows.
+    #[tokio::test]
+    async fn a_check_a_route_took_over_settles_nothing() {
+        let device = open(46).await;
+        let other = open(47).await;
+        let engine = device.engine();
+        for (n, before_follow) in [(48, true), (49, false)] {
+            let space = EventId([n; 32]);
+            let welcome = forged(engine, space.0, other.engine());
+            let taken = engine
+                .take_received(&welcome, Route::Member)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(engine.decides(&taken).await);
+            let taking = engine.take_up(space).await.unwrap();
+            assert!(!engine.decides(&taken).await, "superseded");
+            assert!(!engine.is_checking(&space).await);
+            let settle = async || {
+                engine
+                    .settle_received(&welcome, &taken, Err(crate::Error::Class("WrongApprover")))
+                    .await
+            };
+            if before_follow {
+                let (result, forgot) = settle().await;
+                assert!(result.is_err() && !forgot);
+            }
+            engine.follow(space).await;
+            taking.followed().await.unwrap();
+            if !before_follow {
+                let (result, forgot) = settle().await;
+                assert!(result.is_err() && !forgot);
+            }
+            assert!(engine.read(&space, |_| ()).await.is_ok(), "the route's");
+            assert!(engine.spaces().await.contains(&space));
+        }
+        // A route that fails before it follows the space; a later welcome's
+        // check begins. The first check's outcome is not that one's.
+        let space = EventId([60; 32]);
+        let welcome = forged(engine, space.0, other.engine());
+        let first = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(engine.take_up(space).await.unwrap());
+        let second = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        let (result, forgot) = engine
+            .settle_received(&welcome, &first, Err(crate::Error::Class("WrongApprover")))
+            .await;
+        assert!(result.is_err() && !forgot);
+        assert!(engine.decides(&second).await, "the second check decides");
+        assert!(engine.read(&space, |_| ()).await.is_ok());
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A route that takes a space up leaves the forgotten list as it was
+    /// until it follows the space: one that fails first leaves the space
+    /// listed (admission.md, 3.10 Welcomes, "The forgotten list").
+    #[tokio::test]
+    async fn a_space_leaves_the_forgotten_list_once_a_route_follows_it() {
+        let granter = open(50).await;
+        let member = open(51).await;
+        let (engine, theirs) = (granter.engine(), member.engine());
+        let space = engine.create_space().await.unwrap();
+        engine
+            .grant_device(
+                space,
+                theirs.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        carry(engine, theirs, space).await;
+        theirs.forget_by_choice(&space).await.unwrap();
+        assert_eq!(theirs.forgotten_spaces().await, vec![space]);
+
+        // A route that fails before it follows the space.
+        let taking = theirs.take_up(space).await.unwrap();
+        assert_eq!(theirs.forgotten_spaces().await, vec![space]);
+        drop(taking);
+        assert_eq!(theirs.forgotten_spaces().await, vec![space]);
+
+        let taking = theirs.take_up(space).await.unwrap();
+        theirs.follow(space).await;
+        taking.followed().await.unwrap();
+        assert!(theirs.forgotten_spaces().await.is_empty());
+        for device in [granter, member] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A route that takes up a space whose check restores it after the
+    /// device's erasure leaves the erasure's residue: its log and what the
+    /// device keeps of the erasure stay (peers.md, "A device's own
+    /// erasure").
+    #[tokio::test]
+    async fn a_route_leaves_the_residue_a_restoring_check_used() {
+        let device = open(52).await;
+        let other = open(53).await;
+        let engine = device.engine();
+        let space = EventId([54; 32]);
+        {
+            let mut state = engine.lock().await;
+            let mut batch = crate::at_rest::Batch::default();
+            state
+                .vault
+                .add_log(&mut batch, &space.0, LogKind::Space)
+                .unwrap();
+            state.vault.commit(batch).await.unwrap();
+            let reading = frasil_base::time::Reading {
+                timeline: 1,
+                wall: None,
+                run: 1,
+            };
+            state.erasing.insert(
+                space,
+                crate::erasing::Residue {
+                    erasure: None,
+                    since: reading,
+                    answered: Default::default(),
+                    told: false,
+                    late_at: Default::default(),
+                    refetching: false,
+                    welcome_requested: Some(reading),
+                    answer: None,
+                    peer_error: None,
+                },
+            );
+        }
+        let welcome = forged(engine, space.0, other.engine());
+        let taken = engine
+            .take_received(&welcome, Route::Mailbox)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(taken.restoring);
+        let taking = engine.take_up(space).await.unwrap();
+        assert!(!engine.decides(&taken).await);
+        let state = engine.lock().await;
+        assert!(state.erasing.contains_key(&space), "the residue stays");
+        assert_eq!(state.vault.log_kind(&space.0), Some(LogKind::Space));
+        drop(state);
+        drop(taking);
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A check is out of time once 60 seconds pass with nothing more of its
+    /// space arriving, events or snapshot bytes, and once 600 seconds pass
+    /// since it began, whatever arrives (overview.md, "Every timer").
+    #[test]
+    fn a_check_is_out_of_time_past_its_deadline_or_its_limit() {
+        let fresh = Waiting {
+            began: 1_000,
+            since: 1_000,
+            events: 0,
+            bytes: 0,
+        };
+        let mut waiting = fresh;
+        assert!(!waiting.passed(1_059, 0, 0));
+        assert!(waiting.passed(1_060, 0, 0), "nothing arrived");
+
+        // One event every 59 seconds: the deadline starts again each time,
+        // and the limit ends it.
+        let mut waiting = fresh;
+        let mut now = 1_000;
+        let mut events = 0;
+        while now + 59 < 1_600 {
+            now += 59;
+            events += 1;
+            assert!(!waiting.passed(now, events, 0), "at {now}");
+        }
+        assert!(waiting.passed(1_600, events + 1, 0), "the limit");
+
+        // Snapshot bytes count as arriving too.
+        let mut waiting = fresh;
+        assert!(!waiting.passed(1_059, 0, 4_096));
+        assert!(!waiting.passed(1_118, 0, 8_192));
+        assert!(waiting.passed(1_178, 0, 8_192));
+    }
+
+    /// Once the device is closed, a check settles nothing and no welcome is
+    /// taken: a space followed for a check stays as it was, for the store
+    /// to decide as the device next opens.
+    #[tokio::test]
+    async fn a_closed_device_settles_no_check() {
+        let device = open(55).await;
+        let other = open(56).await;
+        let engine = device.engine();
+        let space = EventId([57; 32]);
+        let welcome = forged(engine, space.0, other.engine());
+        let taken = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        device.close().await.unwrap();
+        assert!(!engine.decides(&taken).await);
+        let (result, forgot) = engine
+            .settle_received(&welcome, &taken, Err(crate::Error::Timeout))
+            .await;
+        assert!(result.is_err() && !forgot);
+        assert!(engine.read(&space, |_| ()).await.is_ok(), "left as it was");
+        assert!(engine.lock().await.vault.has_log(&space.0));
+        let later = forged(engine, [58; 32], other.engine());
+        assert!(
+            engine
+                .take_received(&later, Route::Member)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        other.close().await.unwrap();
+    }
+
+    /// A space followed only to check a welcome is the application's in no
+    /// way, and the device's own in none either: it answers no offer of it
+    /// on a member connection, listens for no announcement of it, and
+    /// delivers no key in it (admission.md, 3.10 Welcomes, "Taking a
+    /// welcome").
+    #[tokio::test]
+    async fn a_space_being_checked_is_answered_announced_and_delivered_nowhere() {
+        let device = open(64).await;
+        let other = open(65).await;
+        let engine = device.engine();
+        let space = EventId([66; 32]);
+        let welcome = forged(engine, space.0, other.engine());
+        engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !engine.offered_states(&space).await.is_empty(),
+            "offered on its connection"
+        );
+        assert!(
+            engine
+                .candidate_states()
+                .await
+                .iter()
+                .all(|((held, _), _)| *held != space),
+            "answered"
+        );
+        assert!(
+            engine
+                .listened_states()
+                .await
+                .iter()
+                .all(|(held, _)| *held != space),
+            "listened"
+        );
+        assert!(
+            engine
+                .announced_states(None)
+                .await
+                .iter()
+                .all(|(held, _)| *held != space)
+        );
+        assert!(matches!(
+            engine.deliver(space, Vec::new()).await,
+            Err(crate::Error::UnknownSpace)
+        ));
+        assert!(matches!(
+            engine
+                .deliver_state(space, RotationSet::single(welcome.event), Vec::new())
+                .await,
+            Err(crate::Error::UnknownSpace)
+        ));
+        for device in [device, other] {
             device.close().await.unwrap();
         }
     }

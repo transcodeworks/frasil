@@ -167,8 +167,8 @@ pub(crate) struct State {
     /// The number the next such check gets.
     pub(crate) next_check: u64,
     /// Logs found at load that the device followed only to check a
-    /// welcome: forgotten as the device opens (at-rest.md, "Tables",
-    /// `state` key 10).
+    /// welcome: forgotten as the device opens (at-rest.md, "Tables", `log`
+    /// kind 3).
     pub(crate) checked_at_open: Vec<EventId>,
     /// Loro documents lent to the application, by space and stream: the
     /// incarnation each is written under, with its opening.
@@ -345,6 +345,11 @@ struct Shared {
     /// many are: no welcome is checked for one of them meanwhile
     /// ([`Engine::take_up`]).
     pub(crate) taking_up: std::sync::Mutex<BTreeMap<EventId, usize>>,
+    /// Set once the device is closed: a welcome's check settles nothing
+    /// from then on, and no further welcome is taken, so that a check of
+    /// this run never acts on a store the device opened again (at-rest.md,
+    /// "Tables", `log` kind 3, covers a check cut short).
+    closed: std::sync::atomic::AtomicBool,
     /// For each space, the always-on peers this device reaches, by their
     /// stable key, with the events each is known to hold: those it sent,
     /// listed as heads or acknowledged. A checkpoint is voted for only once
@@ -565,6 +570,7 @@ impl Engine {
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
                 welcome_counts: WelcomeCounts::default(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
+                closed: std::sync::atomic::AtomicBool::new(false),
                 peer_holdings: std::sync::Mutex::default(),
                 erased_at_peer: std::sync::Mutex::default(),
                 checkpoint_policy: std::sync::Mutex::default(),
@@ -1161,11 +1167,6 @@ impl Engine {
         Self::check_may_sign(&*self.lock().await, space).is_ok()
     }
 
-    /// What the device's member connections share.
-    #[cfg_attr(
-        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
-        allow(dead_code)
-    )]
     /// The counts of the welcomes this device received with no exchange
     /// that named their approver.
     #[cfg_attr(
@@ -1182,6 +1183,25 @@ impl Engine {
         &self.shared.taking_up
     }
 
+    /// Marks the device closed: from now on a welcome's check settles
+    /// nothing and no welcome is taken (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome"). The client's close calls this first.
+    pub(crate) fn close_checks(&self) {
+        self.shared
+            .closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether [`Self::close_checks`] was called.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What the device's member connections share.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
     pub(crate) fn links(&self) -> std::sync::MutexGuard<'_, crate::links::Links> {
         self.shared
             .links
@@ -1592,16 +1612,14 @@ impl Engine {
             }
         }
         for (log, kind) in logs {
-            if kind != LogKind::Space {
-                continue;
-            }
             let space = EventId(log);
             // A log followed only to check a welcome: it is forgotten as
-            // the device opens (at-rest.md, "Tables", `state` key 10).
-            if state.vault.scan(&log, Table::State).await?.iter().any(
-                |(_, value)| matches!(value, TableValue::State(kept) if kept.checking.is_some()),
-            ) {
+            // the device opens (at-rest.md, "Tables", `log` kind 3).
+            if kind == LogKind::Checking {
                 state.checked_at_open.push(space);
+                continue;
+            }
+            if kind != LogKind::Space {
                 continue;
             }
             let mut replica = Replica::new(space);
@@ -2337,6 +2355,11 @@ impl Engine {
     /// with the state locked. A welcome being checked for the space no
     /// longer decides it.
     pub(crate) async fn forget_in(&self, state: &mut State, space: &EventId) -> Result<()> {
+        // A person's device list is never forgotten as a space, whatever
+        // names its ID as one.
+        if state.vault.log_kind(&space.0) == Some(LogKind::DeviceList) {
+            return Err(Error::UnknownSpace);
+        }
         state.vault.forget(&space.0).await?;
         state.checking.remove(space);
         state.replicas.remove(space);
@@ -3613,10 +3636,14 @@ impl Engine {
     #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     pub(crate) async fn candidate_states(&self) -> Vec<((EventId, RotationSet), Secret)> {
         let state = self.lock().await;
+        // A space followed only to check a welcome is offered on the
+        // connection the welcome came over, by this device, and answered on
+        // none (admission.md, 3.10 Welcomes, "Taking a welcome").
         state
             .replicas
-            .values()
-            .flat_map(|replica| member_states(replica, 256))
+            .iter()
+            .filter(|(space, _)| !state.checking.contains_key(space))
+            .flat_map(|(_, replica)| member_states(replica, 256))
             .collect()
     }
 
@@ -3635,6 +3662,8 @@ impl Engine {
         let keys: BTreeMap<EventId, [u8; 32]> = state
             .replicas
             .values()
+            // Nor one followed only to check a welcome.
+            .filter(|replica| !state.checking.contains_key(&replica.space()))
             .filter(|replica| Self::announces(replica))
             .filter(|replica| {
                 !matches!(
@@ -3663,6 +3692,8 @@ impl Engine {
         state
             .replicas
             .values()
+            // Not for a space followed only to check a welcome.
+            .filter(|replica| !state.checking.contains_key(&replica.space()))
             .map(|replica| {
                 let keys = member_states(replica, 4)
                     .into_iter()

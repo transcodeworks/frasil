@@ -621,6 +621,10 @@ pub enum LogKind {
     Space,
     /// Kind 2: a person's device list.
     DeviceList,
+    /// Kind 3: a space this device follows only to check a welcome
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome"). A log of this
+    /// kind when the device opens is forgotten.
+    Checking,
 }
 
 impl LogKind {
@@ -629,6 +633,7 @@ impl LogKind {
         match self {
             Self::Space => 1,
             Self::DeviceList => 2,
+            Self::Checking => 3,
         }
     }
 
@@ -637,6 +642,7 @@ impl LogKind {
         match code {
             1 => Some(Self::Space),
             2 => Some(Self::DeviceList),
+            3 => Some(Self::Checking),
             _ => None,
         }
     }
@@ -1055,10 +1061,6 @@ pub struct LogState {
     pub expressed_again: Option<crate::expressed_again::ExpressedAgain>,
     /// Key 9, alone: administering device IDs and X-Wing keys kept by an erasure residue.
     pub erasing: Option<Vec<([u8; 32], Vec<u8>)>>,
-    /// Key 10: the event a welcome names, for a log this device follows
-    /// only to check that welcome (admission.md, 3.10 Welcomes, "Taking a
-    /// welcome"). A log that names one when the device opens is forgotten.
-    pub checking: Option<[u8; 32]>,
 }
 
 /// A `pseudonym` record's value: `{1: token, 2: Ed25519 seed, 3: ML-DSA-65
@@ -1677,7 +1679,7 @@ impl TableValue {
                 })
             }
             Table::State => {
-                let map = map_with(value, &[], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
+                let map = map_with(value, &[], &[1, 2, 3, 4, 5, 6, 7, 8, 9])?;
                 if map.is_empty()
                     || map
                         .get(&5)
@@ -1750,7 +1752,6 @@ impl TableValue {
                         .get(&8)
                         .map(crate::expressed_again::ExpressedAgain::read)
                         .transpose()?,
-                    checking: map.get(&10).map(Value::as_byte_array).transpose()?,
                 })
             }
             Table::Pseudonym => {
@@ -2097,9 +2098,6 @@ impl TableValue {
                 }
                 if let Some(expressed) = state.expressed_again.as_ref().filter(|e| !e.is_empty()) {
                     map.insert(8, expressed.value());
-                }
-                if let Some(event) = &state.checking {
-                    map.insert(10, (*event).into());
                 }
                 Value::Map(map).encode()
             }

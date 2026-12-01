@@ -346,13 +346,15 @@ impl Engine {
     }
 
     /// The spaces that grant the person in which this device writes, with
-    /// the person's level there.
+    /// the person's level there: not one it follows only to check a
+    /// welcome (admission.md, 3.10 Welcomes, "Taking a welcome").
     async fn spaces_granting(&self, person: &[u8; 32]) -> Vec<(EventId, Level)> {
         let me = self.device_id();
         let state = self.lock().await;
         state
             .replicas
             .iter()
+            .filter(|(space, _)| !state.checking.contains_key(space))
             .filter_map(|(space, replica)| {
                 let level = replica.roster().level(&MemberRef::person(*person))?;
                 (replica.level_of(&me) >= Some(Level::Write)).then_some((*space, level))
@@ -564,8 +566,9 @@ impl Engine {
             return Err(Error::NotAllowed("the device is already a person's"));
         }
         let space = member.personal_space;
-        let _taking = self.take_up(space).await?;
+        let taking = self.take_up(space).await?;
         self.follow(space).await;
+        taking.followed().await?;
         self.lock().await.recovering = Some(Recovering {
             member,
             seeds: BTreeMap::new(),
@@ -676,8 +679,9 @@ impl Engine {
         };
         let mut followed = Vec::new();
         for (space, seed) in others {
-            let _taking = self.take_up(space).await?;
+            let taking = self.take_up(space).await?;
             self.follow(space).await;
+            taking.followed().await?;
             if let Some(recovering) = self.lock().await.recovering.as_mut() {
                 recovering.seeds.insert(space, seed);
             }

@@ -37,8 +37,9 @@ impl Engine {
     pub async fn begin_welcomed(&self, welcome: &Welcome) -> Result<EventId> {
         let (state, content) = self.open_wrap(welcome)?;
         let space = EventId(welcome.space);
-        let _taking = self.take_up(space).await?;
+        let taking = self.take_up(space).await?;
         self.follow(space).await;
+        taking.followed().await?;
         let mut held = self.lock().await;
         held.ignored_erasure_welcomes.remove(&space);
         if let Some(replica) = held.replicas.get_mut(&space) {

@@ -7,13 +7,12 @@
 use super::batch_admission::SpaceAdmission;
 use super::exchange::{POLL_EVERY, collect_own, peer_at};
 use super::{Device, SpaceId};
-use crate::received::{Route, WELCOME_DEADLINE};
+use crate::received::Route;
 use crate::{Error, Result};
 use frasil_admission::welcome::Welcome;
 use frasil_events::EventId;
 use frasil_transport::mailbox::{Kind, address};
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 /// Deposits each waiting welcome in its recipient's device mailbox at
 /// every peer this device is connected to where it is due, once the event
@@ -301,8 +300,11 @@ impl Device {
     /// and the roster grants this device directly or through its person
     /// (admission.md, 3.10 Welcomes, "Taking a welcome"), the same checks
     /// a welcome handed over a member connection gets. It forgets a space
-    /// that fails those checks, or whose event does not arrive within 60
-    /// seconds, unless the roster reaches the device all the same.
+    /// that fails those checks, or whose event does not arrive and resolve
+    /// within 60 seconds of nothing more of the space arriving, or within
+    /// 10 minutes of following it whatever arrives, unless the roster
+    /// reaches the device all the same. Only the collection holds up the
+    /// next one; the checks do not.
     ///
     /// A space this device [forgot](super::Space::forget) while its roster
     /// granted it stays forgotten: a welcome that rests on the grants it
@@ -316,7 +318,8 @@ impl Device {
     /// finds what an earlier one did not finish. Spaces this device
     /// already follows are left out of the report, and so are welcomes its
     /// forgotten list already knows to rest on those grants, which cost no
-    /// fetch.
+    /// fetch, and spaces a route of its own takes up while they are
+    /// checked.
     ///
     /// [`Space::grant_person`]: super::Space::grant_person
     ///
@@ -329,68 +332,96 @@ impl Device {
         url: &str,
         mut progress: impl FnMut(&SpaceAdmission),
     ) -> Result<Vec<SpaceAdmission>> {
-        let peer = peer_at(self, url).await?;
         let engine = self.engine();
-        let me = engine.device_id();
-        // Every page first, so that the latest welcome of each space is the
-        // one taken. A welcome the forgotten list knows is dropped before
-        // the latest is chosen, so that an old copy deposited late hides no
-        // later one; one per event, the latest copy last.
-        let mut collected = Vec::new();
-        let mut after = None;
-        loop {
-            let items = collect_own(self, &peer, after).await?;
-            let Some((last, _)) = items.last() else {
-                break;
-            };
-            if after == Some(*last) {
-                break;
-            }
-            after = Some(*last);
-            for (_, item) in items {
-                if let Ok(welcome) = Welcome::open(&item, &me, engine.xwing_seed()) {
-                    let known = engine
-                        .forgotten_knows(&EventId(welcome.space), &welcome.event)
-                        .await;
-                    collected.push((welcome, known));
-                }
-            }
-        }
-        let found = unknown_by_space(collected);
-        let mut pending = Vec::new();
         let mut reports = Vec::new();
-        for (_, mut copies) in found {
-            if let Some(next) = self
-                .take_next(url, &mut copies, &mut reports, &mut progress)
-                .await?
-            {
-                pending.push((next, copies, Duration::ZERO, 0));
+        // Every check taken settles, whatever ends this call.
+        let mut checks = Unsettled {
+            device: self.clone(),
+            pending: Vec::new(),
+        };
+        // One collection at a time, from collecting to taking. The checks
+        // are waited on without it, so that a long one holds up no later
+        // collection.
+        {
+            let _one = self.inner.receiving.lock().await;
+            let peer = peer_at(self, url).await?;
+            let me = engine.device_id();
+            // Every page first, so that the latest welcome of each space is
+            // the one taken. A welcome the forgotten list knows is dropped
+            // before the latest is chosen, so that an old copy deposited
+            // late hides no later one; one per event, the latest copy last.
+            let mut collected = Vec::new();
+            let mut after = None;
+            loop {
+                let items = collect_own(self, &peer, after).await?;
+                let Some((last, _)) = items.last() else {
+                    break;
+                };
+                if after == Some(*last) {
+                    break;
+                }
+                after = Some(*last);
+                for (_, item) in items {
+                    if let Ok(welcome) = Welcome::open(&item, &me, engine.xwing_seed()) {
+                        let known = engine
+                            .forgotten_knows(&EventId(welcome.space), &welcome.event)
+                            .await;
+                        collected.push((welcome, known));
+                    }
+                }
+            }
+            for (_, mut copies) in unknown_by_space(collected) {
+                if let Some(next) = self
+                    .take_next(url, &mut copies, &mut reports, &mut progress)
+                    .await
+                {
+                    checks
+                        .pending
+                        .push(Pending::new(engine, next, copies).await);
+                }
             }
         }
-        while !pending.is_empty() {
-            let mut still = Vec::new();
-            for ((welcome, taken), mut copies, mut waited, mut arrived) in pending {
-                let space = taken.space;
-                let now = engine.welcome_progress(&space).await;
-                if now > arrived {
-                    (arrived, waited) = (now, Duration::ZERO);
+        while !checks.pending.is_empty() {
+            let mut index = 0;
+            while index < checks.pending.len() {
+                let one = &mut checks.pending[index];
+                let space = one.taken.space;
+                // Taken up by a route of the device's own, forgotten, or the
+                // device closed: the check settles nothing, and the space is
+                // left out of the report.
+                if !engine.decides(&one.taken).await {
+                    checks.pending.remove(index);
+                    continue;
                 }
-                let result = match engine.check_welcome(&welcome).await {
-                    Err(Error::Class("Pending" | "Sealed")) if waited < WELCOME_DEADLINE => {
-                        still.push(((welcome, taken), copies, waited, arrived));
-                        continue;
+                let result = match engine.check_welcome(&one.welcome).await {
+                    Err(Error::Class("Pending" | "Sealed")) => {
+                        if !engine.out_of_time(&mut one.waiting, &space).await {
+                            index += 1;
+                            continue;
+                        }
+                        Err(Error::Timeout)
                     }
-                    Err(Error::Class("Pending" | "Sealed")) => Err(Error::Timeout),
                     result => result,
                 };
-                let (result, forgot) = engine.settle_received(&welcome, &taken, result).await;
+                let (result, forgot) = engine
+                    .settle_received(&one.welcome, &one.taken, result)
+                    .await;
+                let Pending { mut copies, .. } = checks.pending.remove(index);
                 if forgot {
                     self.unpresent(&space);
                 }
-                if result.is_ok() && engine.erasing().await.contains(&space) {
-                    engine.refetch_erased(&space).await?;
-                    self.settle_refetched(space).await;
-                }
+                let result = match result {
+                    Ok(()) if engine.erasing().await.contains(&space) => {
+                        match engine.refetch_erased(&space).await {
+                            Ok(()) => {
+                                self.settle_refetched(space).await;
+                                Ok(())
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    result => result,
+                };
                 // A welcome that rests on the grants the space was forgotten
                 // under: an earlier copy of another event may not.
                 let rested = matches!(
@@ -403,9 +434,11 @@ impl Device {
                 if rested
                     && let Some(next) = self
                         .take_next(url, &mut copies, &mut reports, &mut progress)
-                        .await?
+                        .await
                 {
-                    still.push((next, copies, Duration::ZERO, 0));
+                    checks
+                        .pending
+                        .push(Pending::new(engine, next, copies).await);
                     continue;
                 }
                 let report = SpaceAdmission {
@@ -416,14 +449,10 @@ impl Device {
                 progress(&report);
                 reports.push(report);
             }
-            pending = still;
-            if pending.is_empty() {
+            if checks.pending.is_empty() {
                 break;
             }
             self.sleep(POLL_EVERY).await;
-            for (_, _, waited, _) in &mut pending {
-                *waited += POLL_EVERY;
-            }
         }
         Ok(reports)
     }
@@ -433,42 +462,105 @@ impl Device {
     /// Welcomes, "Taking a welcome"), and presents its space, or for a
     /// space being restored after the device's erasure connects to that
     /// peer again for it. A welcome whose wrap does not open is reported,
-    /// and the next tried. `None` once none is taken.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Connection`] when the peer does not answer again.
+    /// and the next tried; one whose peer does not answer again is settled
+    /// at once and reported. `None` once none is taken.
     async fn take_next(
         &self,
         url: &str,
         copies: &mut Vec<Welcome>,
         reports: &mut Vec<SpaceAdmission>,
         progress: &mut impl FnMut(&SpaceAdmission),
-    ) -> Result<Option<(Welcome, crate::received::Taken)>> {
+    ) -> Option<(Welcome, crate::received::Taken)> {
         let engine = self.engine();
         while let Some(welcome) = copies.pop() {
-            match engine.take_received(&welcome, Route::Mailbox).await {
-                Ok(Some(taken)) => {
-                    if taken.restoring {
-                        self.reconnect_for_welcome(url).await?;
-                    } else {
-                        self.present(taken.space);
-                    }
-                    return Ok(Some((welcome, taken)));
+            let error = match engine.take_received(&welcome, Route::Mailbox).await {
+                Ok(Some(taken)) if !taken.restoring => {
+                    self.present(taken.space);
+                    return Some((welcome, taken));
                 }
-                Ok(None) => return Ok(None),
-                Err(error) => {
-                    let report = SpaceAdmission {
-                        space: SpaceId::of(EventId(welcome.space)),
-                        granted: false,
-                        result: Err(error),
-                    };
-                    progress(&report);
-                    reports.push(report);
+                Ok(Some(taken)) => match self.reconnect_for_welcome(url).await {
+                    Ok(()) => return Some((welcome, taken)),
+                    // A space being restored stays as it is.
+                    Err(error) => {
+                        let (result, _) =
+                            engine.settle_received(&welcome, &taken, Err(error)).await;
+                        let report = SpaceAdmission {
+                            space: SpaceId::of(taken.space),
+                            granted: false,
+                            result,
+                        };
+                        progress(&report);
+                        reports.push(report);
+                        return None;
+                    }
+                },
+                Ok(None) => return None,
+                Err(error) => error,
+            };
+            let report = SpaceAdmission {
+                space: SpaceId::of(EventId(welcome.space)),
+                granted: false,
+                result: Err(error),
+            };
+            progress(&report);
+            reports.push(report);
+        }
+        None
+    }
+}
+
+/// A welcome collected from a mailbox being checked: the welcome, its check,
+/// the earlier copies of its space not yet tried, and the check's clock.
+struct Pending {
+    welcome: Welcome,
+    taken: crate::received::Taken,
+    copies: Vec<Welcome>,
+    waiting: crate::received::Waiting,
+}
+
+impl Pending {
+    async fn new(
+        engine: &crate::device::Engine,
+        (welcome, taken): (Welcome, crate::received::Taken),
+        copies: Vec<Welcome>,
+    ) -> Self {
+        let waiting = engine.begin_waiting(&taken.space).await;
+        Self {
+            welcome,
+            taken,
+            copies,
+            waiting,
+        }
+    }
+}
+
+/// The checks a collection took and has not settled. A collection dropped
+/// before they settle, as when its caller stops waiting, settles each on
+/// the device's tasks as one out of time, as a check a restart cuts short
+/// ends: no space stays followed only for a check nothing decides.
+struct Unsettled {
+    device: Device,
+    pending: Vec<Pending>,
+}
+
+impl Drop for Unsettled {
+    fn drop(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let device = self.device.clone();
+        let _ = self.device.try_spawn(Box::pin(async move {
+            for one in pending {
+                let (_, forgot) = device
+                    .engine()
+                    .settle_received(&one.welcome, &one.taken, Err(Error::Timeout))
+                    .await;
+                if forgot {
+                    device.unpresent(&one.taken.space);
                 }
             }
-        }
-        Ok(None)
+        }));
     }
 }
 
@@ -489,6 +581,53 @@ fn unknown_by_space(collected: Vec<(Welcome, bool)>) -> BTreeMap<EventId, Vec<We
         copies.push(welcome);
     }
     found
+}
+
+#[cfg(test)]
+mod unsettled {
+    use super::{Pending, Unsettled};
+    use crate::received::{Route, forged};
+    use crate::{Device, Options, Storage};
+    use frasil_events::EventId;
+
+    /// A collection dropped while it waits on a check, as when its caller
+    /// stops waiting, still settles that check: the space followed only
+    /// for it does not stay hidden and refused with nothing to decide it.
+    #[tokio::test]
+    async fn a_dropped_collection_settles_its_checks() {
+        let options = || Options::new().never_restored();
+        let device = Device::open_with(Storage::Memory, &[61; 32], options())
+            .await
+            .unwrap();
+        let other = Device::open_with(Storage::Memory, &[62; 32], options())
+            .await
+            .unwrap();
+        let engine = device.engine();
+        let space = EventId([63; 32]);
+        let welcome = forged(engine, space.0, other.engine());
+        let taken = engine
+            .take_received(&welcome, Route::Mailbox)
+            .await
+            .unwrap()
+            .unwrap();
+        let checks = Unsettled {
+            device: device.clone(),
+            pending: vec![Pending::new(engine, (welcome, taken), Vec::new()).await],
+        };
+        drop(checks);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while engine.read(&space, |_| ()).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the space forgotten");
+        assert!(!engine.is_checking(&space).await);
+        assert!(!engine.lock().await.vault.has_log(&space.0));
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

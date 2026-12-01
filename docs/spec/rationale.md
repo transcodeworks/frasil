@@ -1248,23 +1248,38 @@ side, since a welcome is checked over an attach of its own. What is
 dropped comes again on the next connection or from a peer.
 
 That a welcome comes again is what makes dropping it, or forgetting a
-space whose check timed out, safe. So the signer no longer ends a waiting
-welcome when the newcomer attaches the space: an attach is only the
+space whose check timed out, safe. So an attach of the space by the
+newcomer does not end the signer's waiting welcome: an attach is only the
 check's fetch, which can still time out on a slow link, be cut short by a
 restart, or lose to the connection closing. The signer ends it once the
 newcomer signs in the space after the grant, which shows it holds the
 space, and a copy handed over meanwhile to a device that holds the space
 costs that device nothing, since it takes no welcome for a space it holds.
-The deadline starts again whenever more of the space arrives, so a large
-space on a slow link is not forgotten while it is still arriving; a
-sender that trickles events to keep a check alive costs the receiver no
-more than the space itself, and only while the connection lasts.
+The deadline starts again whenever more of the space arrives, events or
+the parts of a snapshot, so a large space on a slow link is not forgotten
+while it is still arriving. That alone would let a sender keep a check
+alive for ever by trickling events into a space it administers: a check
+from the mailbox outlives any connection, and one over a member
+connection outlives it too, holding one of its eight places. So a check
+also ends ten deadlines after it began, whatever arrived: ten minutes
+fetch a space of any size an honest signer hands over on a working link,
+and bound what one false welcome costs, one hidden space at rest and one
+place, to that. The checks of a mailbox collection are waited on apart
+from the collection itself, so that even a check at its limit holds up no
+later collection.
 
 A check settles its own space, whatever became of the connection, and
 only while it still decides it. Everything the check followed is marked
 at rest as followed only for it, so a restart in the middle cannot turn a
 space that was never checked into one the device holds, nor bring back a
-space on the forgotten list. A route of the device's own that takes the
+space on the forgotten list. A device that closes settles nothing more,
+for the same reason the other way round: a check of the run that ended
+must not forget a space the device, opened again on the same store, has
+since kept. The mark is the log's kind rather than a key of its `state`
+record, because a client that predates it treats a `log` record of an
+unknown kind as missing and so holds nothing of a space under check, where
+an unknown key would cost it the whole `state` record of a log it would
+then hold as a space. A route of the device's own that takes the
 space up meanwhile, which the user asked for, ends the check, so that a
 false welcome cannot forget a space the user is joining. Until its checks
 pass, the space is no space of the application's, and the device signs

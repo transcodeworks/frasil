@@ -477,10 +477,11 @@ pub async fn serve_setup(
     let space = EventId(body.log);
     // A route of the device's own (admission.md, 3.10 Welcomes, "Taking a
     // welcome").
-    let _taking = device.take_up(space).await?;
+    let taking = device.take_up(space).await?;
     crate::admitting::keep_as_offered(device, space, &body.offer).await?;
     let received = receive_snapshot(connection, space).await?;
     device.follow(space).await;
+    taking.followed().await?;
     if let Some(snapshot) = &received.snapshot {
         device
             .adopt_snapshot(space, snapshot, received.parts.clone())
@@ -610,13 +611,14 @@ where
     }
     // A route of the device's own (admission.md, 3.10 Welcomes, "Taking a
     // welcome").
-    let _taking = device.take_up(space).await?;
+    let taking = device.take_up(space).await?;
     // A guest that keeps nothing at rest keeps the space in memory only
     // before anything of it is adopted (ext-guests.md, "Nothing at rest").
     crate::admitting::keep_as_offered(device, space, &host.offer).await?;
     // The space's events, on the object stream the host opened.
     let received = receive_snapshot(connection, space).await?;
     device.follow(space).await;
+    taking.followed().await?;
     if let Some(snapshot) = &received.snapshot {
         device
             .adopt_snapshot(space, snapshot, received.parts.clone())

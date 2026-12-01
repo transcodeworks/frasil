@@ -737,10 +737,9 @@ impl Engine {
         recipients: Vec<Recipient>,
     ) -> Result<EventId> {
         let mut state = self.lock().await;
+        // Not in a space followed only to check a welcome.
+        Self::check_may_sign(&state, &space)?;
         self.publish_own_lists(&mut state, space).await?;
-        if !state.vault.head().may_sign(&space.0) {
-            return Err(Error::SyncBeforeWriting);
-        }
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("key events need write"));
@@ -858,10 +857,9 @@ impl Engine {
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
         let mut state = self.lock().await;
+        // Not in a space followed only to check a welcome.
+        Self::check_may_sign(&state, &space)?;
         self.publish_own_lists(&mut state, space).await?;
-        if !state.vault.head().may_sign(&space.0) {
-            return Err(Error::SyncBeforeWriting);
-        }
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("key events need write"));

@@ -356,6 +356,24 @@
       "record": "01de267c428ba1319ede15840f12508c1c81f8bdab8296b85ee736299253b0d1a6cc9f75dcb396eb9638ce8a466ab1802b64358a1bbcc21ce03d055eb9d3f1897ccf3c59fa1f9f1593d10e6fc9024f507ff6bb3e0572056901e0ec776689d9dd3e6a67fa50a331d19275ab5e3edf"
     },
     {
+      "name": "the log key of a space followed only to check a welcome",
+      "table": 1,
+      "table_name": "log",
+      "log": null,
+      "item": "3c7031c9c4af2031340e7e1f65b61a7f696b5cc1df68a760e56f7996ee3db380",
+      "value": "0313260fc55f42324273370fa04bdb08938b6e0b2b396ca211ddfde20c9e99e2f5",
+      "opened": {
+        "kind": 3,
+        "log_key": "13260fc55f42324273370fa04bdb08938b6e0b2b396ca211ddfde20c9e99e2f5"
+      },
+      "address": "0000000000000000000000000000000001ce24515f9ae2596616deb82f896f3c46",
+      "plaintext": "000000203c7031c9c4af2031340e7e1f65b61a7f696b5cc1df68a760e56f7996ee3db3800313260fc55f42324273370fa04bdb08938b6e0b2b396ca211ddfde20c9e99e2f5",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f7631010000000000000000000000000000000001ce24515f9ae2596616deb82f896f3c46",
+      "nonce": "e5176afd1a0aca97a05858754dfa86b74385dbd000224f40",
+      "record": "01e5176afd1a0aca97a05858754dfa86b74385dbd000224f40559aa2708fb8cb38ab66aaa889ab90e5be52d5b2cb26b0d08b5d51b54d4da4b8748a7e5386fbf1b8782f6a9a62ffa325ad5165d998483bd5153645f38e78ba327d6544e0b4e4899d34f3a1f6c891cfa4870d66b9f0",
+      "note": "admission.md, \"Taking a welcome\": a log of kind 3 when the device opens is forgotten, and its forgotten record kept; the commit that keeps the space puts the record again as kind 1 with the same log key"
+    },
+    {
       "name": "the timeline's last reading",
       "table": 2,
       "table_name": "timeline",
@@ -985,23 +1003,6 @@
       "note": "roster.md, section 3.15.6: the event ID of the kept checkpoint"
     },
     {
-      "name": "the log's state: a space followed only to check a welcome",
-      "table": 22,
-      "table_name": "state",
-      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
-      "item": "",
-      "value": "a10a5820044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891",
-      "opened": {
-        "10": "044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891"
-      },
-      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
-      "plaintext": "00000000a10a5820044c064132461784d20da7d59975c65068320a80ef3d24f320e72b8d3f03f891",
-      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
-      "nonce": "e1b82577245a496a1c9aabdbff3b85af5b06c6c7b8176f2b",
-      "record": "01e1b82577245a496a1c9aabdbff3b85af5b06c6c7b8176f2b88871714385e40093eb0f9b1a167e18141c3e36f66d48597931785c6b8fd000bc96e7c91ca3fc692905dbf8ab9d00d71b2c8dfbbc68052ce",
-      "note": "admission.md, \"Taking a welcome\": the event the welcome names; a log that names one when the device opens is forgotten, and its forgotten record kept"
-    },
-    {
       "name": "a dropped space event, held and forgotten",
       "table": 33,
       "table_name": "dropped",
@@ -1517,15 +1518,6 @@
       "reason": "key 9 is a residue's, alone"
     },
     {
-      "name": "a state whose welcome being checked is not an event ID",
-      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
-      "record": "01891017987f692212f7898575886808ed77844c00cd499933e1dfee30a2d98f8a7e46f9ab84cab9c9770b47051bc75601f11efa40befe074d3f8d85ca2a113261a2b6fe2273be269404847576e34313",
-      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
-      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
-      "error": "Malformed",
-      "reason": "key 10 is an event ID, 32 bytes"
-    },
-    {
       "name": "a dropped record of origin 2 with a height",
       "address": "64679c30bfabf30f9ae6377aa7b8306e2123fd7d662da0eac3bf17e50dd3d12014",
       "record": "016400e3057afeec02e976af1e9f7267617ac2f1828452f32e7c41291ce4e892e7c087522cf83fb36b3e56d8eac96cd0057528d70f78e2dd303ac01c88bda7ab5df03a48568da477761406ed5ca1a20a64e037",
@@ -1812,6 +1804,15 @@
       "log_key": null,
       "error": "Malformed",
       "reason": "the item is a space ID, 32 bytes"
+    },
+    {
+      "name": "a log record of an unknown kind",
+      "address": "0000000000000000000000000000000001ce24515f9ae2596616deb82f896f3c46",
+      "record": "016a6e42d7cb6d9102810f2e7d7cdf78fc18dd661b81efae12f24027be40a4235d6dce3b5423475d2c66ddae845dea09b17573b7d5f52f27662fa9f6d2f0ebf195292dcc8fb6e6962e2fffd77397adf49d3c812e1c3881bb28cdb436b62f62546c51b4197bbae558403fdfa79574",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a log is of kind 1, 2 or 3"
     },
     {
       "name": "a retention record whose item is not an object ID",

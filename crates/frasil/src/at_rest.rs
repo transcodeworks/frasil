@@ -363,6 +363,38 @@ impl Vault {
         self.logs.contains_key(log)
     }
 
+    /// The kind of a log the device keeps.
+    pub fn log_kind(&self, log: &[u8; 32]) -> Option<LogKind> {
+        self.logs.get(log).map(|(kind, _)| *kind)
+    }
+
+    /// Puts a log's `log` record again with another kind and the same log
+    /// key, in the batch: a space followed only to check a welcome is
+    /// kept (at-rest.md, "Tables", `log`). A log the device does not keep
+    /// is left as it is. [`Self::kept_log_kind`] notes the kind once the
+    /// batch is committed.
+    pub fn set_log_kind(&self, batch: &mut Batch, log: &[u8; 32], kind: LogKind) -> Result<()> {
+        let Some((_, keys)) = self.logs.get(log) else {
+            return Ok(());
+        };
+        let value = TableValue::Log(LogRecord {
+            kind,
+            log_key: Secret::new(*keys.log_key()),
+        })
+        .encode();
+        let (address, record) = self.seal(None, Table::Log, log, &value)?;
+        batch.puts.push((address, record));
+        Ok(())
+    }
+
+    /// Notes a log's kind once the commit that put its `log` record again
+    /// with [`Self::set_log_kind`] returned.
+    pub fn kept_log_kind(&mut self, log: &[u8; 32], kind: LogKind) {
+        if let Some((held, _)) = self.logs.get_mut(log) {
+            *held = kind;
+        }
+    }
+
     async fn read_head(&self) -> Result<Option<Head>> {
         let address = self
             .keys

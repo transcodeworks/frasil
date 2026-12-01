@@ -296,9 +296,6 @@ pub fn opened_json(value: &TableValue) -> Json {
             if let Some(checkpoint) = &state.kept_checkpoint {
                 out["7"] = hex(checkpoint);
             }
-            if let Some(event) = &state.checking {
-                out["10"] = hex(event);
-            }
             if let Some(devices) = &state.erasing {
                 out["9"] = Json::Array(
                     devices

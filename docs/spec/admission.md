@@ -859,7 +859,10 @@ space, and keeps it only once its own resolution finds, in order:
 The device forgets a space whose checks fail, or whose event has not
 arrived and resolved by the time `welcome_check_deadline`
 ([overview.md](overview.md), "Every timer"), 60 seconds, has passed on
-its timeline with nothing more of the space arriving, unless the space's
+its timeline with nothing more of the space arriving, neither an event
+placed nor a part of the snapshot the welcome names, or by the time
+`welcome_check_limit`, 10 minutes, has passed on its timeline since it
+followed the space, whatever arrived meanwhile, unless the space's
 roster reaches the device all the same, as when a stale welcome names a delivery
 that another grant has replaced; a space on its forgotten list it forgets
 whatever its roster says, when any check fails. Forgetting it leaves nothing of the welcome
@@ -870,27 +873,39 @@ welcome came over ends (`done`). A welcome that fails ends nothing else:
 the device judges no member connection, and no peer, by it, since an
 honest welcome fails too, as when a removal crosses its hand-over. A
 device takes no welcome for a space it holds, nor for one it is checking
-a welcome for, nor over a member connection for a space an attach of
-that connection carries or is offering.
+a welcome for, nor for an ID whose log it keeps as another kind of log,
+such as a person's device list ([at-rest.md](at-rest.md), "Tables",
+`log`), nor over a member connection for a space an attach of that
+connection carries or is offering.
 
 Until a welcome's checks pass, the device follows its space only to
 check it, and the space is not yet one of the device's: the device lists
 it to the application nowhere, opens it for none, signs nothing in it,
-offers it on no member connection but the one the welcome came over, and
-presents it to peers only to fetch a welcome collected from a peer. It
-puts the space's `log` record with a mark that the log is followed only
-for the check, in one commit as it follows the space, and deletes the
-mark in the commit that keeps it ([at-rest.md](at-rest.md), "Tables",
-`state` key 10). A device that opens and finds a log so marked forgets
-it, as for a check that failed, and keeps its space on the forgotten list
-(below) if it was there: a check a restart cuts short ends nothing else,
-and the welcome comes again. Only the check that followed a space settles
-it: a route of the device's own that takes the space up while the check
-runs, such as an exchange's Result, a compared code, an invite link, a
-space file, a recovery or a batch admission, ends that check, drops what
-it followed and starts afresh, and the check's outcome then changes
-nothing. While such a route is taking a space up, the device takes no
-welcome for it. A device that dropped a space for its own erasure takes a
+delivers no key in it, writes no recovery entry for it, offers it on no
+member connection but the one the welcome came over, answers an offer of
+it on none, announces it on no local network and listens there for no
+announcement of it ([transport.md](transport.md), "Member
+announcements"), and presents it to peers only to fetch a welcome
+collected from a peer. It puts the space's `log` record as kind 3, a log
+followed only for the check, in one commit as it follows the space, and
+puts it again as kind 1, a space, in the commit that keeps it
+([at-rest.md](at-rest.md), "Tables", `log`). A device that opens and
+finds a log of kind 3 forgets it, as for a check that failed, and keeps
+its space on the forgotten list (below) if it was there: a check a
+restart cuts short ends nothing else, and the welcome comes again. A
+device that closes settles no check from then on, so that a check of a
+run that ended never acts on the store the device opens again: such a
+check ends as one a restart cuts short. Only the check that followed a
+space settles it: a route of the device's own that takes the space up
+while the check runs, such as an exchange's Result, a compared code, an
+invite link, a space file, a recovery or a batch admission, ends that
+check, drops what it followed and starts afresh, and the check's outcome
+then changes nothing; a check that restores a space after the device's
+erasure leaves the erasure's residue, which the route then uses. While
+such a route is taking a space up, the device takes no welcome for it,
+and the space leaves the forgotten list (below) once the route has
+followed it, not before: a route that fails first leaves the list as it
+was. A device that dropped a space for its own erasure takes a
 welcome for that space from its device mailbox only, and only once it
 has asked for one ([peers.md](peers.md), "A device's own erasure"), and
 once it forgets the space at the end of that erasure it takes no welcome
@@ -899,7 +914,10 @@ for it until it next opens.
 From its device mailbox, the device takes, for each space, the latest of
 the welcomes in the mailbox that its forgotten list (below) does not
 know, and collects the mailbox again from its start when it retries, so
-that a welcome it collected before is not lost. When that welcome rests
+that a welcome it collected before is not lost. It collects the mailbox
+at one peer at a time, from collecting to taking the welcomes, and waits
+on the checks it took apart from that, so that no check holds up a later
+collection; a check it took settles however the collection ends. When that welcome rests
 on the grants the space was forgotten under, it takes the latest before
 it of another event, and so on, so that an old copy deposited late does
 not hide a new admission. Over a
@@ -908,7 +926,7 @@ member connection, it takes a welcome only from the welcome's approver
 
 | What | Bound | Past it |
 |---|---|---|
-| Welcomes of one connection being checked at once, each from following its space to keeping or forgetting it | 8 | the next waits its turn |
+| Welcomes of one connection being checked at once, each from following its space to keeping or forgetting it, at most `welcome_check_limit` each | 8 | the next waits its turn |
 | Welcomes of one connection waiting their turn, in the order they arrived | 4,096 | dropped |
 | The sealed welcomes waiting on one connection | 16 MiB | dropped |
 | Welcomes of one space on one connection, waiting or being checked | 1 | dropped |
@@ -933,7 +951,12 @@ handing it a welcome for it over a member connection: a device that
 takes the welcome attaches the space on the connection, and one that
 holds the space, is checking a welcome for it, or whose forgotten list
 knows the welcome, does not. Any member can make such a welcome, since
-it needs only the space's ID and the device's public keys.
+it needs only the space's ID and the device's public keys. A welcome
+deposited in the device's mailbox shows the same to the peer the device
+collects it from, and to whoever that peer tells: a device that takes it
+presents the space there to fetch it ([transport.md](transport.md), 3.12
+What a peer learns of a device) until the check ends, and one that does
+not take it presents nothing new.
 
 **The forgotten list.** Forgetting a space does not leave its roster: a
 signer still hands over, and a peer still holds, the welcome of the grant

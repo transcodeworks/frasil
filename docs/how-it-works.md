@@ -227,10 +227,13 @@ space.admit_member_administrator(known.id(), device_id, rank).await?;
   signed, so any device that shares a space with this one could make one
   for a space that never granted it; the device forgets such a space,
   and one whose event has not arrived after 60 seconds with nothing more
-  of the space arriving, and keeps nothing of it, whether or not the
-  connection is still open. A restart during the check forgets the space
-  too. Until the checks pass, the space is not listed, cannot be opened,
-  is not signed in and goes over that connection only. A space the
+  of the space arriving, or after 10 minutes whatever arrived, and keeps
+  nothing of it, whether or not the connection is still open. A restart
+  or a close during the check forgets the space too, as the device next
+  opens. Until the checks pass, the space is not listed, cannot be
+  opened, is not signed in, and goes over the connection the welcome came
+  over only; one collected from a peer's mailbox is fetched from peers. A
+  space the
   application joins by another route meanwhile, such as a compared code
   or an invite link, is that route's, and the check no longer decides
   it. The device checks at most 8 welcomes of one connection at a time;

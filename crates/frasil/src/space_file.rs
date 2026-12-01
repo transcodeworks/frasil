@@ -618,8 +618,9 @@ impl Engine {
         }
         // A route of the device's own (admission.md, 3.10 Welcomes, "Taking
         // a welcome").
-        let _taking = self.take_up(space).await?;
+        let taking = self.take_up(space).await?;
         self.follow(space).await;
+        taking.followed().await?;
         let keeping = self.keep_content_keys(space, secrets).await;
         let placed = match keeping {
             Ok(()) => self.take_in(space, read, true).await,

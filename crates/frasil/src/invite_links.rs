@@ -529,6 +529,10 @@ impl Engine {
             replica.await_snapshot(snapshot);
         }
         state.outboxes.entry(space).or_default();
+        // Followed by a route of the device's own: the space leaves the
+        // forgotten list (admission.md, 3.10 Welcomes, "The forgotten
+        // list").
+        crate::forgotten::take_off(&mut state, &space).await?;
         state.invites.claiming.insert(
             space,
             Claiming {

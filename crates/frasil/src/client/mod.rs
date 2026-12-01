@@ -636,7 +636,8 @@ pub(crate) struct Inner {
     /// that one administration connection at a time carries them.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     administering: tokio::sync::Mutex<()>,
-    /// One collection of welcomes at a peer at a time.
+    /// One collection of welcomes at a peer at a time, from collecting to
+    /// taking; the checks that follow are waited on without it.
     #[cfg_attr(
         not(any(feature = "server", feature = "iroh", feature = "server-socket")),
         allow(dead_code)
@@ -1268,6 +1269,9 @@ impl Device {
     /// The store's.
     pub async fn close(&self) -> Result<()> {
         self.inner.closed.store(true, Ordering::SeqCst);
+        // A welcome's check settles nothing from now on, so that none acts
+        // on the store once the application opens it again.
+        self.inner.engine.close_checks();
         // Lent documents: what the window holds reaches a unit.
         #[cfg(feature = "adapter-loro")]
         self.inner.engine.flush_all_lent().await?;
@@ -1719,7 +1723,6 @@ async fn collect_mailboxes(device: &Device) {
             let device = device.clone();
             let url = peer.url().to_owned();
             device.clone().spawn(Box::pin(async move {
-                let _one = device.inner.receiving.lock().await;
                 let _ = device.receive_welcomes_via_peer(&url, |_| {}).await;
             }));
         }

@@ -134,7 +134,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | Code | Table | Scope | Item | Value |
 |---|---|---|---|---|
 | `0x00` | `head` | device | empty | section 2.5 |
-| `0x01` | `log` | device | log ID (32) | `u8(log kind) \|\| L (32)`: kind 1 a space, 2 a device list |
+| `0x01` | `log` | device | log ID (32) | `u8(log kind) \|\| L (32)`: kind 1 a space, 2 a device list, 3 a space this device follows only to check a welcome ([admission.md](admission.md), "Taking a welcome") |
 | `0x02` | `timeline` | device | empty | the last kept reading ([overview.md](overview.md), section 6.3) |
 | `0x03` | `epoch` | The device starts its next run at an epoch it already used, or one below it (section 3.3). A receiver that accepted a higher epoch of the device refuses everything it sends in this run as `Replayed`. One that accepted the same epoch refuses its ephemeral slot values, and its ephemeral messages but those within the 64-counter window it never accepted, until the device's counter passes the highest it accepted ([ext-ephemeral.md](ext-ephemeral.md), section 3.2). Each later start uses one more, so the loss ends once the device is past the highest epoch it used. Nonces stay random, so nothing is sealed twice under one nonce. | `Replayed` at receivers; nothing at the device |
 | `0x04` | `next_endpoint` | device | empty | 32 bytes: the seed of the member endpoint key this device announced as its next ([ext-next-endpoints.md](ext-next-endpoints.md)) |
@@ -148,7 +148,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x13` | `outbox` | log | author (32) `\|\| u64be(seq)` | the ID (32) of an event this device signed that is not yet durable ([units.md](units.md)) |
 | `0x14` | `ack` | log | the peer's ID (32) | 1 to 256 event IDs, strictly ascending: the heads that peer last acknowledged |
 | `0x15` | `listing` | log | the peer's ID (32) | `{1: bytes, 2: T}`: a cache of the `StreamHeads` a peer served, and when |
-| `0x16` | `state` | log | empty | `{1: base heads, 2: base stubs, 3: last completed sync, 4: left, 5: personal, 6: claiming, 7: kept checkpoint, 8: expressed again, 9: erasing, 10: checking}`, at least one key, key 9 only alone: the log's base ([units.md](units.md)); the event ID (32) of the kept checkpoint of a log whose frame before it this device forgot ([roster.md](roster.md), section 3.15.6); the sync of [ext-guests.md](ext-guests.md)'s online-only policy; the grants a leave request this device sent named, 1 to 64 event IDs, strictly ascending ([ext-guests.md](ext-guests.md)); `1` in the person's personal space ([identity.md](identity.md)), once this device founded it or recovered into it; the invite entry, bytes(32), of a claim this device began in the log and has not signed ([ext-invite-links.md](ext-invite-links.md)); the incarnations this device expressed again, 1 or more pairs `[stream (bytes 16), incarnation (unsigned, at least 1)]`, strictly ascending by stream then incarnation, absent when there are none: each a Loro incarnation of this device's own ([adapter-loro.md](adapter-loro.md), section 2.2, key 3) whose refused units it does not re-submit, since it wrote their text again under a later one ([units.md](units.md), "Re-submission"); in the residue of this device's own erasure, the administering devices of its view at the drop, 1 to 64 pairs `[device ID (bytes 32), X-Wing key (bytes 1,216)]`, strictly ascending by device ID, to which it sends a welcome request ([peers.md](peers.md), "A device's own erasure"); the event ID (32) a welcome names, in a log the device follows only to check that welcome ([admission.md](admission.md), "Taking a welcome") |
+| `0x16` | `state` | log | empty | `{1: base heads, 2: base stubs, 3: last completed sync, 4: left, 5: personal, 6: claiming, 7: kept checkpoint, 8: expressed again, 9: erasing}`, at least one key, key 9 only alone: the log's base ([units.md](units.md)); the event ID (32) of the kept checkpoint of a log whose frame before it this device forgot ([roster.md](roster.md), section 3.15.6); the sync of [ext-guests.md](ext-guests.md)'s online-only policy; the grants a leave request this device sent named, 1 to 64 event IDs, strictly ascending ([ext-guests.md](ext-guests.md)); `1` in the person's personal space ([identity.md](identity.md)), once this device founded it or recovered into it; the invite entry, bytes(32), of a claim this device began in the log and has not signed ([ext-invite-links.md](ext-invite-links.md)); the incarnations this device expressed again, 1 or more pairs `[stream (bytes 16), incarnation (unsigned, at least 1)]`, strictly ascending by stream then incarnation, absent when there are none: each a Loro incarnation of this device's own ([adapter-loro.md](adapter-loro.md), section 2.2, key 3) whose refused units it does not re-submit, since it wrote their text again under a later one ([units.md](units.md), "Re-submission"); in the residue of this device's own erasure, the administering devices of its view at the drop, 1 to 64 pairs `[device ID (bytes 32), X-Wing key (bytes 1,216)]`, strictly ascending by device ID, to which it sends a welcome request ([peers.md](peers.md), "A device's own erasure") |
 | `0x17` | `pseudonym` | log | an administrator slot's reference ([peers.md](peers.md)) | `{1: token, 2: Ed25519 seed, 3: ML-DSA-65 seed}`, bytes(32) each; 2 and 3 together; at least one key |
 | `0x18` | `invite` | log | invite entry (32) | `space ID (32) \|\| invite entry (32) \|\| secret (32)`: an invite this device made ([ext-invite-links.md](ext-invite-links.md)) |
 | `0x19` | `claim` | log | invite entry (32) | as `invite`: a link this device claimed |
@@ -217,8 +217,8 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   secret, as a `log` record does. The device puts it in a commit before
   the one that deletes the space's `log` record (section 3.4), and when
   it opens it deletes a `forgotten` record of a space whose `log` record
-  it holds, as one a restart between the two commits leaves, unless that
-  log's `state` record has key 10. It keeps at
+  it holds, as one a restart between the two commits leaves, once it has
+  forgotten each log of kind 3. It keeps at
   most 4,096: one put past the bound deletes the oldest by key 2, then by
   item, in the same commit. A welcome that rests on the grants of key 1
   puts its event at the end of key 3, the oldest out past 16. The device
@@ -226,16 +226,33 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   of its own, or the application takes the space off the list. A space
   kept in memory only (section 3.7) has no `forgotten` record: its entry
   is kept in memory.
-- A `state` record's key 10 marks a log the device follows only to check
+- A **client without the `forgotten` table** never opens one of its
+  records: the table's code is unknown to it (section 3.2, step 1), it
+  uses no record it cannot open and deletes none on its own. It knows no
+  forgotten list, and follows a welcome for a space on the list as it
+  follows any other. When a client that knows the table opens the store
+  again, it deletes the record of a space whose `log` record it finds, as
+  one the other client took up again, and keeps the others.
+- A `log` record of kind 3 marks a log the device follows only to check
   a welcome ([admission.md](admission.md), "Taking a welcome"). The
-  device puts the space's `log` record and a `state` record with key 10
-  in one commit as it follows the space, before anything else of the log,
-  and puts the `state` record again without key 10 in the commit that
-  keeps the space. A log whose `state` record has key 10 when the device
-  opens is forgotten (section 3.4), and a `forgotten` record of its
-  space is kept: a check a restart cut short ends as one that failed,
+  device puts it in a commit of its own as it follows the space, before
+  anything else of the log, and puts the record again as kind 1, with the
+  same log key, in the commit that keeps the space. A log of kind 3 when
+  the device opens is forgotten (section 3.4), and a `forgotten` record of
+  its space is kept: a check a restart cut short ends as one that failed,
   and the welcome comes again. A space being restored after the device's
-  erasure, and one kept in memory only, has no key 10.
+  erasure, whose `log` record is its residue's, and one kept in memory
+  only, are never of kind 3.
+- A **client without kind 3** finds the `log` record of such a log
+  `Malformed` (section 3.2, step 7), reports it and treats it as missing:
+  it holds nothing of the log, opens none of its other records, which
+  need the log key, and deletes none on its own. A space under check is
+  therefore no space of its own. Should it follow the same space by a
+  route of its own, it puts the `log` record again as kind 1 under a new
+  log key, and the records the check left, sealed under the old one, no
+  longer open (`Decrypt`) and stay until the log is forgotten. When a
+  client that knows kind 3 opens the store again, a `log` record of kind 3
+  is forgotten as above, and one of kind 1 is a space as any.
 
 ### 2.5 The head, events and keys
 
@@ -1156,10 +1173,10 @@ finds it held or not held; neither fails.
   forgotten past with its frozen capabilities, one name in both modes,
   and its attribution with labels (keys 6 and 7), one whose content its
   adapter refused, still attributed, and one the write rule voids, with
-  the events that void it (key 8); a `state` record with the
-  incarnations expressed again (key 8), one of an erasure's residue
-  with its administering devices (key 9), and one of a space followed
-  only to check a welcome (key 10); `dropped` records
+  the events that void it (key 8); a `log` record of a space followed
+  only to check a welcome (kind 3); a `state` record with the
+  incarnations expressed again (key 8), and one of an erasure's residue
+  with its administering devices (key 9); `dropped` records
   of origin 1,
   with and without a height, and of origin 2; a `retention` record of each
   state, one of state 2 whose last read is no multiple of 3,600, and one
@@ -1174,8 +1191,8 @@ finds it held or not held; neither fails.
   records with a height beside origin 2 and of height 0, `state`
   records whose key 8 is empty or out of order, and `event` records with
   both keys 7 and 8, an attribution out of order, and an empty label,
-  a `state` record whose key 9 is not alone, one whose key 10 is not an
-  event ID, and `retention` records of
+  a `state` record whose key 9 is not alone, a `log` record of kind 4,
+  and `retention` records of
   an unknown state, of state 1 with a last read, of state 2 without one,
   of state 3 with a last read, of state 1 and of state 2 with key 3, of
   state 3 with a key 3 of 0 and of 2,

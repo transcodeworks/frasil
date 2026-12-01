@@ -746,8 +746,9 @@ impl Device {
         let space = space_id(&space)?;
         let device = self.inner.clone();
         Ok(promise(async move {
-            let _taking = device.engine().take_up(event(space)).await.js()?;
+            let taking = device.engine().take_up(event(space)).await.js()?;
             device.engine().follow(event(space)).await;
+            taking.followed().await.js()?;
             Ok(Space::from(device.space(space).await.js()?).into())
         }))
     }

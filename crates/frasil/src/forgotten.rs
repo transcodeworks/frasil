@@ -136,7 +136,7 @@ impl Engine {
     /// Loads the forgotten list from the store as the device opens. First
     /// it forgets each log it followed only to check a welcome, which the
     /// load set aside: a check a restart cut short ends as one that failed
-    /// (at-rest.md, "Tables", `state` key 10). Then it deletes, in one
+    /// (at-rest.md, "Tables", `log` kind 3). Then it deletes, in one
     /// commit, the record of a space whose log the device holds, as a
     /// restart between the record's commit and the forget leaves
     /// (`forgotten`), and the oldest past the bound.
