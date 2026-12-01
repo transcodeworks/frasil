@@ -386,6 +386,8 @@ pub use client::Document;
 pub use client::Guest;
 #[cfg(feature = "iroh")]
 pub use client::Invitation;
+#[cfg(feature = "iroh")]
+pub use client::InvitationCanceller;
 /// Durable storage for resealed device keys, configured with [Options::keep_keys].
 pub use client::KeepKeys;
 pub use client::PersonId;

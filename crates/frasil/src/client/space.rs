@@ -440,7 +440,10 @@ impl Space {
     /// after its admission, files put before it included only once they
     /// are put again; [`Space::invite_with`] can admit it "with history"
     /// instead. A device hosts one invitation at a time; a new one
-    /// replaces the last.
+    /// replaces the last. [`Invitation::cancel`](super::Invitation::cancel)
+    /// withdraws one, from any task through its
+    /// [`canceller`](super::Invitation::canceller); dropping the invitation
+    /// does not, and the device goes on hosting it.
     ///
     /// # Errors
     ///
