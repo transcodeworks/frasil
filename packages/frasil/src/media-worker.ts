@@ -242,6 +242,10 @@ function named(page: Page, port: MessagePort, server: string): void {
   if (before !== undefined) drop(page, before);
   page.servers.set(server, port);
   for (const waits of [...page.waiting]) if (waits.server === server) waits.resolve(port);
+  // Every server of the page is known now: a request that still waits is for one the page has
+  // not, unless its first message is still on its way.
+  if (page.unnamed.size > 0) return;
+  for (const waits of [...page.waiting]) setTimeout(() => waits.resolve(undefined), PORT_GRACE);
 }
 
 /** Forgets a port, and fails the requests that went over it. */
@@ -271,14 +275,15 @@ async function prune(): Promise<void> {
 /**
  * The port of the server `server` of the page `client`, or the status to answer with when there
  * is none. A page this start of the worker holds no port of is asked for its ports, and the
- * request waits for the server's: `503` if it does not come. Where the worker holds ports of the
- * page and not this server's, the request waits for the servers that have not named themselves,
- * and a moment when all have: `404` then, for a URL no server of the page minted.
+ * request waits for the server's. Where the worker holds ports of the page and not this
+ * server's, the request waits for the servers that have not named themselves. Either wait ends a
+ * moment after every server of the page has named itself: `404` then, for a URL no server of
+ * the page minted. `503` if the page sends no port, or one of its servers never names itself.
  */
 async function portOf(client: string, server: string): Promise<MessagePort | number> {
   const held = pages.get(client)?.servers.get(server);
   if (held !== undefined) return held;
-  let page = pages.get(client);
+  const page = pages.get(client);
   const asks = page === undefined || page.servers.size + page.unnamed.size === 0;
   if (asks) {
     const target = await scope.clients.get(client);
@@ -288,20 +293,22 @@ async function portOf(client: string, server: string): Promise<MessagePort | num
     if (target === undefined) return 503;
     target.postMessage({ frasilMedia: "connect", instance });
   }
-  page = pageOf(client);
-  const unnamed = page.unnamed.size > 0;
+  const waiting = pageOf(client);
+  const unnamed = waiting.unnamed.size > 0;
   const waited = await new Promise<MessagePort | undefined>((resolve) => {
     const waits: Waiting = {
       server,
       resolve: (port) => {
-        page.waiting.delete(waits);
+        waiting.waiting.delete(waits);
         resolve(port);
       },
     };
-    page.waiting.add(waits);
+    waiting.waiting.add(waits);
     setTimeout(() => waits.resolve(undefined), asks || unnamed ? PORT_WAIT : PORT_GRACE);
   });
-  return waited ?? (asks || unnamed ? 503 : 404);
+  if (waited !== undefined) return waited;
+  // The page's servers as they are now, not as they were when the wait began.
+  return waiting.servers.size > 0 && waiting.unnamed.size === 0 ? 404 : 503;
 }
 
 /** The headers of an answer: the page's, a media type from the list, and the guard's. */
