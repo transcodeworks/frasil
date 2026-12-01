@@ -703,7 +703,9 @@ const received = await recipient.receiveSpacesViaPeer(peerUrl, ownerId, delivere
 ```
 
 This grants new members `Administer` with history, promotes existing members
-without changing their history boundary, checks authority per space, and uses
+without changing their history boundary or `via`, records `via` = `none` on
+each new grant (the device's original `via`, such as `code`, stays on its
+grant in `knownSpace`), checks authority per space, and uses
 ordinary sealed welcomes in the device mailbox instead of new code
 exchanges. Select `deviceId` and `ownerId` by their previously authenticated
 identities. Each report is `{ space, granted, error? }`: delivery can fail

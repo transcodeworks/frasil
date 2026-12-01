@@ -311,6 +311,8 @@ export class Device extends Handle<raw.Device> {
    * at `rank` (at most this device's own in each), with history. Reports each atomic grant and its mailbox delivery independently. Retry failed
    * or unfinished spaces after reconnecting, even when `granted` is true. Select the device by
    * its authenticated ID. The recipient calls receiveSpacesViaPeer; no new code exchange is needed.
+   * Each new grant records `via` = `none`; the device's original `via`, such as `code`, stays on
+   * its grant in `knownSpace`. A promoted member keeps the `via` it was granted with.
    */
   admitSpacesViaPeer(
     url: string,

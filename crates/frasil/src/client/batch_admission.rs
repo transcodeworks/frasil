@@ -11,7 +11,7 @@ use frasil_admission::welcome::Welcome;
 use frasil_base::errors::Class;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
-use frasil_space::{Change, HistoryMode, Level, MemberRef, Status};
+use frasil_space::{Change, HistoryMode, Level, MemberRef, Status, Via};
 use frasil_transport::mailbox::{Kind, address};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -71,6 +71,15 @@ impl Device {
     /// spaces: an existing member is promoted, or simply receives another
     /// delivery when it already administers. An existing member retains
     /// its history boundary; a new member is granted with history.
+    ///
+    /// Each new grant records `via` = `none`, whatever the known space's
+    /// grant records: no code was compared for the target, which rests on
+    /// the known space's roster (admission.md, 2.1 The admission event). A
+    /// device admitted to `known_space` by a compared code shows `code`
+    /// there and `none` in each space this call grants it. A promoted
+    /// member keeps the `via` it was granted with in that space, and a
+    /// redelivery changes nothing in the roster.
+    ///
     /// Success means the peer holds the grant
     /// and its sealed welcome, not that the recipient has collected it.
     ///
@@ -88,17 +97,19 @@ impl Device {
         mut progress: impl FnMut(&SpaceAdmission),
     ) -> Result<Vec<SpaceAdmission>> {
         let identity = DeviceId(*member.as_bytes());
-        // The new grants rest on the grant in the known space: its keys,
-        // and its `via`, so that a device admitted by lookup or by no step
-        // is not shown as admitted by a compared code (admission.md, 2.1
-        // The admission event).
-        let (keys, via) = self
+        // Only the keys come from the known space's grant. Each new grant
+        // rests on that roster, not on the step that admitted the device
+        // there, so it is `via` = `none` whatever the known space's grant
+        // carries; a raise of an existing member carries no `via` and keeps
+        // the one it was granted with (admission.md, 2.1 The admission
+        // event; roster.md, 2.3 Changes).
+        let keys = self
             .engine()
             .read(&known_space.event(), |replica| {
                 replica
                     .roster()
                     .state(&MemberRef::device(identity))
-                    .and_then(|state| Some((state.keys.clone()?, state.via)))
+                    .and_then(|state| state.keys.clone())
             })
             .await?
             .ok_or(Error::NotAllowed(
@@ -146,7 +157,7 @@ impl Device {
                             (*keys).clone(),
                             rank,
                             HistoryMode::WithHistory,
-                            via,
+                            Via::None,
                         )
                     };
                     Some(self.engine().sign_roster_with(id, vec![change]).await?)
@@ -545,7 +556,6 @@ async fn verify_welcome(device: &Device, welcome: &Welcome, approver: MemberId) 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use frasil_space::Via;
 
     #[tokio::test]
     async fn a_welcome_needs_its_exact_wrap_a_valid_delivery_and_an_administrator() {

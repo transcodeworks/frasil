@@ -1138,6 +1138,11 @@ a failed welcome delivery can be retried by promoting an existing member or
 redelivering its keys. The sender distinguishes commitment from delivery,
 while the receiver checks each welcome against its resolved roster.
 Applications supply the selected authenticated identities and expected space IDs.
+Each new grant is `via` = `none`, not the `via` of the known space's grant:
+no code was compared, no link claimed and no account asked for the target,
+and copying the known space's `via` would show an admission by code in a
+space where none took place. The known space's grant keeps its own `via`,
+so an application that shows how a member was admitted shows it there.
 
 A batch prepares all grants before waiting for durability and starts all
 welcomed spaces fetching before waiting for verification. Sync connections
