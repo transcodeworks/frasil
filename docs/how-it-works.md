@@ -295,6 +295,13 @@ sequenceDiagram
   sent a Cancel, and its `join` fails with `Cancelled`. Nothing is signed.
   Once the host's person has confirmed the code, the admission goes ahead
   and cancelling has no effect.
+- A guest reads what is shared from its admission on, and the files put
+  after it. `Guest::with_history` admits one that reads what the space
+  held before too, its files included, which it fetches from the host.
+  Ending the session removes it either way. A guest that keeps nothing at
+  rest (`Guest::nothing_at_rest`) is admitted from now on only on a nearby
+  connection, as here; `Space::admit_guest`, through a peer's exchange
+  mailbox, admits it with history.
 - Changes move only while both devices are connected:
   `Space::connected_members` says who is connected now. An always-on peer
   is what keeps changes for someone who is away.

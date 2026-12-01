@@ -490,7 +490,11 @@ reader.close().await?;
   names. Where the entry names a state whose key it holds, a header that
   names another is not the blob's: the device takes no such header from
   a party, and a reader that finds one held from before asks again and
-  reads the blob once a chunk that opens arrives.
+  reads the blob once a chunk that opens arrives. A device admitted from
+  now on, as a guest is by default, lists the blobs put before its
+  admission and reads none of them: they fail with `Sealed`. A device
+  admitted with history (`Space::invite_with`, `Guest::with_history`)
+  reads them.
 - The size the stream's entry shows is what its writer wrote, and the
   header decides what is read. A reader tells the application of an entry
   whose key or size is not the header's with `Event::EntryMismatch`.
