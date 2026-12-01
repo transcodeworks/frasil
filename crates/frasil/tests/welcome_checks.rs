@@ -844,14 +844,43 @@ async fn an_unblocked_space_comes_back_on_the_next_connection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A genuine welcome whose event has not arrived when its granter closes
-/// times out like any other: the newcomer forgets the space. The granter
-/// keeps the welcome waiting at rest, so once it opens again it hands the
-/// welcome over on the next member connection, and the newcomer keeps the
-/// space.
+/// Copies the store of a closed device from `from` to `to`.
+fn copy_store(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file(), "{entry:?}");
+        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// A device whose store is `dir`, on the system clock and on tasks that
+/// run nothing: it meets no member.
+async fn alone(dir: &Path, key: u8) -> Device {
+    Device::open_with(
+        Storage::Directory(dir.to_owned()),
+        &[key; 32],
+        Options::new()
+            .loopback()
+            .never_restored()
+            .tasks(Arc::new(Idle)),
+    )
+    .await
+    .expect("a device")
+}
+
+/// A genuine welcome whose event does not arrive times out like any other:
+/// the newcomer forgets the space. Its granter hands it over first from a
+/// store that does not hold the space yet, so nothing of the space arrives.
+/// The granter keeps the welcome waiting at rest, so once it opens again
+/// with the space it hands the welcome over on the next member connection,
+/// and the newcomer keeps the space. The newcomer stays open throughout, so
+/// the granter dials it where it listens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_genuine_welcome_that_times_out_comes_again() {
     let granter_dir = dir("timeout-granter");
+    let before_dir = dir("timeout-granter-before");
     let victim_dir = dir("timeout-victim");
     let clock = clock();
     let granter = on_system_clock(&granter_dir, 122).await;
@@ -859,14 +888,17 @@ async fn a_genuine_welcome_that_times_out_comes_again() {
     let known = known_space(&granter, &victim).await;
     let known_id = known.id();
     let id = victim.id();
-    victim.close().await.unwrap();
-    drop(victim);
-    // A space whose history takes a while to fetch, the grant last. Its ID
-    // sorts after the known space's: a dial that leads with a space the
-    // other side does not hold ends at its first attach, which finds no
-    // common state, and the granter, which keeps the newcomer's
-    // endpoint in both spaces once the check attached this one, dials
-    // with them in that order.
+    drop(known);
+    granter.close().await.unwrap();
+    drop(granter);
+    copy_store(&granter_dir, &before_dir);
+
+    // A space whose history takes a while to fetch, the grant last, made
+    // by the granter while it meets no member. Its ID sorts after the
+    // known space's: a dial that leads with a space the other side does
+    // not hold ends at its first attach, which finds no common state, and
+    // the granter dials with them in that order.
+    let granter = alone(&granter_dir, 122).await;
     let space = loop {
         let space = slow_space_after(&granter, ev(known_id)).await;
         if let Some(space) = space {
@@ -875,38 +907,55 @@ async fn a_genuine_welcome_that_times_out_comes_again() {
     };
     space.admit_member(known_id, id, Level::Read).await.unwrap();
     let space = space.id();
-    drop(known);
+    let sealed = granter
+        .engine()
+        .waiting_sealed(&device_of(id), &ev(space))
+        .expect("a waiting welcome");
+    granter.close().await.unwrap();
+    drop(granter);
 
-    let victim = stored(&victim_dir, 123, &clock).await;
+    // The same device, from its store before the space: it keeps the
+    // welcome waiting, opens, hands it over and serves nothing of the
+    // space.
+    let before = alone(&before_dir, 122).await;
+    before
+        .engine()
+        .keep_unchecked_welcome(device_of(id), ev(known_id), sealed)
+        .await
+        .unwrap();
+    before.close().await.unwrap();
+    drop(before);
+    let before = on_system_clock(&before_dir, 122).await;
     until("the space followed to check it", async || {
         follows(&victim, space).await
     })
     .await;
-    granter.close().await.unwrap();
-    drop(granter);
     assert!(!holds(&victim, space).await, "the grant not arrived");
     advance_until(&clock, "the check timed out", async || {
         victim.engine().welcome_counts_now().3 == 0
     })
     .await;
+    before.close().await.unwrap();
+    drop(before);
     assert!(!follows(&victim, space).await, "forgotten");
 
     // The granter opens again and dials the newcomer, leading with the
     // known space: the next member connection between the two hands the
-    // welcome over again. The newcomer's timeline moves on a second at a
-    // time, well within a check's deadline.
+    // welcome over again. The newcomer's timeline moves on at the pace of
+    // real time, as a check's deadline and limit assume.
     let granter = on_system_clock(&granter_dir, 122).await;
     assert_eq!(granter.waiting_welcomes().len(), 1, "still waiting");
-    let waited = tokio::time::timeout(DEADLINE, async {
+    let waited = tokio::time::timeout(3 * DEADLINE, async {
         while !holds(&victim, space).await {
             clock.advance(1);
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })
     .await;
     assert!(waited.is_ok(), "not within the deadline: the space held");
     granter.close().await.unwrap();
     victim.close().await.unwrap();
-    let _ = std::fs::remove_dir_all(&granter_dir);
-    let _ = std::fs::remove_dir_all(&victim_dir);
+    for dir in [granter_dir, before_dir, victim_dir] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
