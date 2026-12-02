@@ -200,7 +200,7 @@ async fn a_space_made_after_pairing_reaches_the_persons_other_device_with_no_pee
     note.edit(|doc| doc.get_text("body").insert(0, "Cue 1"))
         .await
         .unwrap();
-    let regis_note = within(async {
+    let carols_note = within(async {
         loop {
             if let Ok(found) = carol.space(space.id()).await
                 && let Ok(document) = found.document(note.id()).await
@@ -217,7 +217,7 @@ async fn a_space_made_after_pairing_reaches_the_persons_other_device_with_no_pee
     assert!(desktop.peers().is_empty() && carol.peers().is_empty());
 
     // And back.
-    regis_note
+    carols_note
         .edit(|doc| doc.get_text("body").insert(5, ", go"))
         .await
         .unwrap();

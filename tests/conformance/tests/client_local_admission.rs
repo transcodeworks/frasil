@@ -36,9 +36,9 @@ async fn a_new_device_joins_its_person_with_no_peer() {
         .unwrap();
 
     let seen = Arc::new(Mutex::new(String::new()));
-    let loges_code = seen.clone();
+    let desktops_code = seen.clone();
     let invitation = within(desktop.invite_device("Desktop", move |code, newcomer| {
-        *loges_code.lock().unwrap() = code;
+        *desktops_code.lock().unwrap() = code;
         async move { newcomer == "Carol" }
     }))
     .await
@@ -46,14 +46,14 @@ async fn a_new_device_joins_its_person_with_no_peer() {
 
     let carol = device(2).await;
     let shown = Arc::new(Mutex::new(String::new()));
-    let regis_code = shown.clone();
+    let carols_code = shown.clone();
     let spaces = within(carol.join_person(
         invitation.text(),
         person,
         "Carol",
         &[2; 32],
         move |code, other| {
-            *regis_code.lock().unwrap() = code;
+            *carols_code.lock().unwrap() = code;
             async move { other == "Desktop" }
         },
     ))
@@ -81,7 +81,7 @@ async fn a_new_device_joins_its_person_with_no_peer() {
     // The new device reads what the other wrote, and writes back over the
     // member connection.
     let carol_space = carol.space(space.id()).await.unwrap();
-    let regis_note = within(async {
+    let carols_note = within(async {
         loop {
             if let Ok(found) = carol_space.document(note.id()).await
                 && found.text("body").await.unwrap() == "Hello"
@@ -92,7 +92,7 @@ async fn a_new_device_joins_its_person_with_no_peer() {
         }
     })
     .await;
-    regis_note
+    carols_note
         .edit(|doc| doc.get_text("body").insert(5, ", Carol"))
         .await
         .unwrap();
