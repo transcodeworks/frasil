@@ -98,6 +98,36 @@ pub(crate) async fn move_step(space: &[u8; 32], library: &str, step: MoveStep) {
     }
 }
 
+type FailingReadings = std::sync::Mutex<std::collections::HashSet<u64>>;
+
+fn failing_readings() -> &'static FailingReadings {
+    static FAILING: std::sync::OnceLock<FailingReadings> = std::sync::OnceLock::new();
+    FAILING.get_or_init(FailingReadings::default)
+}
+
+/// Has the cluster node `node` fail, while `fail` holds, each reading
+/// again of what no one shard keeps as it takes shards up (crate
+/// `cluster`), as when that reading cannot reach the bucket, while its
+/// shards' own records are read and written as ever.
+pub fn fail_readings(node: u64, fail: bool) {
+    let mut failing = failing_readings()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fail {
+        failing.insert(node);
+    } else {
+        failing.remove(&node);
+    }
+}
+
+/// Whether a test has the cluster node `node` fail its readings.
+pub(crate) fn readings_fail(node: u64) -> bool {
+    failing_readings()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&node)
+}
+
 /// The acknowledgements of events stored in a space that a test has the
 /// peer withhold, as when the connection that stored them ends before the
 /// device reads them: the events are stored and executed as ever.

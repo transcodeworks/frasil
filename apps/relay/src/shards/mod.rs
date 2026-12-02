@@ -470,6 +470,26 @@ impl Shards {
         self.ownership.as_ref().is_none_or(|o| o.owns(name))
     }
 
+    /// Whether this node keeps a shard and answers for it: always on one
+    /// node; in a cluster, the shards it owns whose state no one shard
+    /// keeps it has read since another node owned them
+    /// ([`Ownership::answers`]).
+    pub fn answers_shard(&self, name: &str) -> bool {
+        self.ownership.as_ref().is_none_or(|o| o.answers(name))
+    }
+
+    /// [`Self::answers_shard`] for the shard of a space's records.
+    pub fn answers_space(&self, space: &[u8; 32]) -> bool {
+        self.space(space)
+            .is_some_and(|name| self.answers_shard(&name))
+    }
+
+    /// [`Self::answers_shard`] for the shard of an address of a hashed
+    /// family, as [`Self::keeps_address`] names it.
+    pub fn answers_address(&self, family_name: &str, address: &[u8; 32]) -> bool {
+        self.answers_shard(&hashed(family_name, address, HASHED))
+    }
+
     /// The node that keeps a hashed shard this one does not, in a cluster.
     fn remote(&self, name: &str) -> Option<&Arc<dyn Ownership>> {
         self.ownership

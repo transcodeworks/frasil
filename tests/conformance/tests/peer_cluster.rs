@@ -15,9 +15,14 @@
 //! space, with no delivery missed or repeated; an overloaded node moves a
 //! few devices at a time; a drained node hands its shards over before its
 //! devices reconnect; leases keep renewing while one node is down and
-//! another rejoins; and a node restarted within its lease joins again.
+//! another rejoins; a node restarted within its lease joins again; nodes
+//! whose readings of the state no one shard keeps fail answer for the
+//! shards they kept and wait for those they gained, across epochs; and a
+//! reader that only listens moves to an owner whose reading came late.
 //! With the extensions: two creates of one space through two shards keep
-//! one, and a drop placed through one node is served by every node. And
+//! one; a library's next owner, and its owner removed and joined again,
+//! answer for it only once they read its attachments; and a drop placed
+//! through one node is served by every node. And
 //! answers larger than a frame of the links between nodes cross them
 //! whole, beside other traffic, without closing a link.
 
@@ -1220,6 +1225,194 @@ async fn a_gateway_refuses_busy_while_the_next_owner_cannot_open_the_space() {
     .await;
 }
 
+/// How long a gateway keeps asking an owner that does not answer:
+/// twice `ended_after` and two seconds (crate `cluster`, module `route`).
+fn gateway_wait() -> Duration {
+    TIMING.ended_after() * 2 + Duration::from_secs(2)
+}
+
+/// Sends `written` again, as a device does after `busy`, until another
+/// answer or `within`.
+async fn store_until_answered(
+    writer: &mut PeerClient,
+    space: EventId,
+    written: &[u8],
+    within: Duration,
+) -> Option<Result<(), String>> {
+    let deadline = Instant::now() + within;
+    loop {
+        let answer = writer
+            .store_answer(space, written, Duration::from_secs(5))
+            .await;
+        let busy = answer
+            .as_ref()
+            .is_none_or(|answer| answer.as_ref().is_err_and(|code| code == "busy"));
+        if !busy || Instant::now() >= deadline {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Nodes whose readings of the state no one shard keeps fail, through two
+/// epochs: each answers all along for a space whose shard it kept, and
+/// for one whose shard it gained only once a reading succeeds, which is
+/// made at the later epoch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failing_readings_hold_a_gained_shard_and_not_a_kept_one_across_epochs() {
+    within(async {
+        let gained = History::skeleton();
+        let mut kept = History::credentials();
+        let (gained_space, kept_space) = (gained.space(), kept.space());
+        // A cluster that places the two spaces on different nodes.
+        let mut seed = 59;
+        let (mut cluster, owner, keeper) = loop {
+            let cluster = TestCluster::start(4, TIMING, seed)
+                .await
+                .expect("four nodes form a cluster");
+            let owner = cluster.owner_of_space(gained_space.as_bytes()).unwrap();
+            let keeper = cluster.owner_of_space(kept_space.as_bytes()).unwrap();
+            if owner != keeper {
+                break (cluster, owner, keeper);
+            }
+            cluster.shutdown().await;
+            seed += 1;
+        };
+        let next = next_owner(&cluster, owner, gained_space);
+        // A node that owns neither space before or after `owner` dies.
+        let spare = (0..4).find(|n| ![owner, keeper, next].contains(n)).unwrap();
+        let mut keeping = founder_on(cluster.node(keeper), &kept).await;
+        let all = events(&kept)[1..].to_vec();
+        assert_eq!(
+            keeping.store(kept_space, all.clone(), DEADLINE).await.len(),
+            all.len()
+        );
+        keeping.close().await;
+        let mut keeping = writer_on(cluster.node(keeper), &kept).await;
+        let mut gaining = founder_on(cluster.node(keeper), &gained).await;
+
+        for n in others(&cluster, owner) {
+            frasil_relay::testing::fail_readings(cluster.node(n).id, true);
+        }
+        cluster.kill(owner).await;
+        cluster.settle(TAKEOVER).await.expect("the cluster settles");
+        assert!(
+            keeping
+                .store_one(kept_space, &unit(&mut kept, 0), DEADLINE)
+                .await,
+            "a kept shard is answered while readings fail"
+        );
+        let written = gained.signed(&gained.order[1]);
+        // The gateway refuses it `busy` once its wait ends; the window
+        // leaves room for a loaded machine.
+        let answer = gaining
+            .store_answer(gained_space, &written, gateway_wait() * 4)
+            .await;
+        assert_eq!(answer, Some(Err("busy".into())), "a gained one waits");
+
+        // Another epoch, while readings still fail.
+        cluster.kill(spare).await;
+        cluster.settle(TAKEOVER).await.expect("the cluster settles");
+        assert!(
+            keeping
+                .store_one(kept_space, &unit(&mut kept, 1), DEADLINE)
+                .await,
+            "a kept shard is answered at the next epoch too"
+        );
+        for n in others(&cluster, owner) {
+            if cluster.nodes[n].is_some() {
+                frasil_relay::testing::fail_readings(cluster.node(n).id, false);
+            }
+        }
+        let answer = store_until_answered(&mut gaining, gained_space, &written, TAKEOVER).await;
+        assert_eq!(answer, Some(Ok(())), "a gained shard is answered once read");
+        gaining.close().await;
+        keeping.close().await;
+        cluster.shutdown().await;
+    })
+    .await;
+}
+
+/// The next owner of a space cannot read the state no one shard keeps for
+/// longer than a gateway asks it to take a reader's subscription. Once it
+/// reads, the gateway moves the reader there within a lease, though the
+/// reader only listens, and the reader receives what is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listening_reader_moves_once_the_next_owner_reads() {
+    within(async {
+        let mut cluster = TestCluster::start(3, TIMING, 61)
+            .await
+            .expect("three nodes form a cluster");
+        let mut history = History::credentials();
+        let space = history.space();
+        let owner = cluster.owner_of_space(space.as_bytes()).unwrap();
+        let next = next_owner(&cluster, owner, space);
+        let gateway = others(&cluster, owner)
+            .into_iter()
+            .find(|&n| n != next)
+            .unwrap();
+        let mut founder = founder_on(cluster.node(gateway), &history).await;
+        let all = events(&history)[1..].to_vec();
+        assert_eq!(
+            founder.store(space, all.clone(), DEADLINE).await.len(),
+            all.len()
+        );
+        founder.close().await;
+        let mut reader = PeerClient::ws(&cluster.node(gateway).peer, Purpose::SpaceTraffic).await;
+        reader
+            .present(
+                space,
+                Credential::Read,
+                &history.read_seed("V rotates, citing W's rotation"),
+            )
+            .await
+            .expect("a live read credential");
+        let _ = reader
+            .exchange(
+                space,
+                UnitMessage::Subscribe {
+                    streams: Vec::new(),
+                },
+            )
+            .await;
+        let _ = reader
+            .exchange(
+                space,
+                UnitMessage::Heads {
+                    heads: Vec::new(),
+                    vector: None,
+                    streams: Vec::new(),
+                },
+            )
+            .await;
+
+        let failing = cluster.node(next).id;
+        frasil_relay::testing::fail_readings(failing, true);
+        cluster.kill(owner).await;
+        cluster.settle(TAKEOVER).await.expect("the cluster settles");
+        // The gateway asks the next owner for as long as it waits for one,
+        // and stops.
+        tokio::time::sleep(gateway_wait() + Duration::from_secs(1)).await;
+        frasil_relay::testing::fail_readings(failing, false);
+        let mut writer = writer_on(cluster.node(next), &history).await;
+        let written = unit(&mut history, 0);
+        let answer = store_until_answered(&mut writer, space, &written, TAKEOVER).await;
+        assert_eq!(answer, Some(Ok(())), "stored once the owner reads");
+        let id = frasil_events::decode(&written).unwrap().id();
+        let received = reader
+            .wait_for(TIMING.lease * 5, |message| {
+                let unit = PeerClient::unit_message(message, space)?;
+                PeerClient::events_of(&[unit]).contains(&id).then_some(())
+            })
+            .await;
+        assert!(received.is_some(), "the listening reader receives the unit");
+        writer.close().await;
+        reader.close().await;
+        cluster.shutdown().await;
+    })
+    .await;
+}
+
 /// A node holding more than its share of devices asks a few at a time to
 /// reconnect elsewhere (transport.md, 3.10, "Reconnecting elsewhere").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1466,17 +1659,16 @@ fn the_default_timing_is_sound() {
     assert_eq!(TIMING.check(), None);
 }
 
-/// Two creates of one space through two shards that different nodes own
-/// (peers.md, 3.1 Hosting a space, "One peer on several machines"): the
-/// space index names it once, both genesis stores are acknowledged, and
-/// every event either device then stores is at the one owner.
+/// ext-libraries.md in a cluster: spaces created by a library's ticket,
+/// kept in that library's shard.
 #[cfg(feature = "ext-libraries")]
-mod racing_creates {
+mod libraries {
     use super::*;
     use frasil_libraries::{
         Issuer, LibraryAttach, LibraryId, Purpose as TicketPurpose, Ticket, TrustedIssuers,
     };
     use frasil_relay::Settings;
+    use frasil_relay::cluster::placement;
     use frasil_relay::libraries::LibrarySettings;
 
     fn issuer() -> Issuer {
@@ -1524,17 +1716,26 @@ mod racing_creates {
         device
     }
 
+    /// Settings that trust [`issuer`]'s tickets.
+    fn settings() -> Settings {
+        Settings {
+            libraries: LibrarySettings {
+                issuers: TrustedIssuers::new([*issuer().public()]).unwrap(),
+                ..LibrarySettings::default()
+            },
+            ..frasil_conformance::settings()
+        }
+    }
+
+    /// Two creates of one space through two shards that different nodes
+    /// own (peers.md, 3.1 Hosting a space, "One peer on several
+    /// machines"): the space index names it once, both genesis stores are
+    /// acknowledged, and every event either device then stores is at the
+    /// one owner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_creates_of_one_space_through_two_shards_keep_one() {
         within(async {
-            let settings = Settings {
-                libraries: LibrarySettings {
-                    issuers: TrustedIssuers::new([*issuer().public()]).unwrap(),
-                    ..LibrarySettings::default()
-                },
-                ..frasil_conformance::settings()
-            };
-            let cluster = TestCluster::start_with(3, TIMING, 7, settings)
+            let cluster = TestCluster::start_with(3, TIMING, 7, settings())
                 .await
                 .expect("three nodes form a cluster");
             let mut history = History::credentials();
@@ -1628,6 +1829,197 @@ mod racing_creates {
             }
             a.close().await;
             b.close().await;
+            cluster.shutdown().await;
+        })
+        .await;
+    }
+
+    /// The next owner of a library's shard cannot read the bucket as it
+    /// takes the shard over, so it cannot read the library's attachments.
+    /// It answers for the shard only once it has read them: a unit stored
+    /// through a gateway is refused `busy` meanwhile, and once the bucket
+    /// is back the same unit sent again is acknowledged, never refused
+    /// `no_library`, which would be final.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_next_owner_answers_for_a_library_once_it_read_its_attachments() {
+        within(async {
+            let mut cluster = TestCluster::start_with(3, TIMING, 53, settings())
+                .await
+                .expect("three nodes form a cluster");
+            let mut history = History::credentials();
+            let space = history.space();
+            let library = "project:takeover";
+            let placed = cluster.node(0).cluster.membership().placed();
+            let owner = placement::owner(&shard(library), &placed).unwrap();
+            let next = placement::owner(
+                &shard(library),
+                &placed
+                    .iter()
+                    .copied()
+                    .filter(|(id, _)| *id != owner)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let (owner, next) = (
+                cluster.index_of(owner).unwrap(),
+                cluster.index_of(next).unwrap(),
+            );
+            let gateway = (0..3).find(|n| *n != owner && *n != next).unwrap();
+
+            let mut founder = attached(cluster.node(gateway), space, library, 1).await;
+            let genesis = history.signed(&history.order[0]);
+            assert!(founder.store_one(space, &genesis, DEADLINE).await);
+            founder
+                .present(
+                    space,
+                    Credential::Upload,
+                    &history.upload_seed(&history.order[0]),
+                )
+                .await
+                .expect("the genesis's upload key");
+            let all = events(&history)[1..].to_vec();
+            assert_eq!(
+                founder.store(space, all.clone(), DEADLINE).await.len(),
+                all.len()
+            );
+            founder.close().await;
+            let mut writer = writer_on(cluster.node(gateway), &history).await;
+
+            cluster.bucket_of(next).set_down(true);
+            cluster.kill(owner).await;
+            let written = unit(&mut history, 0);
+            let answer = writer.store_answer(space, &written, TAKEOVER * 2).await;
+            assert_eq!(answer, Some(Err("busy".into())), "refused for now");
+
+            // Sent again, as a device does after `busy`, until another
+            // answer.
+            cluster.bucket_of(next).set_down(false);
+            let answer = store_until_answered(&mut writer, space, &written, TAKEOVER).await;
+            assert_eq!(
+                answer,
+                Some(Ok(())),
+                "the same unit sent again is acknowledged"
+            );
+            writer.close().await;
+            cluster.shutdown().await;
+        })
+        .await;
+    }
+
+    /// The owner of a library's shard is cut off, removed, and joined
+    /// again, and the shard is placed on it again as before. Meanwhile the
+    /// next owner kept the shard and attached a new space to the library.
+    /// The node that joined again cannot read the state no one shard keeps:
+    /// it answers for the shard only once it has, so a unit of the new
+    /// space is refused `busy`, never `no_library`, and is acknowledged
+    /// once the node reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_removed_and_joined_again_answers_for_its_shard_once_it_read() {
+        within(async {
+            let cluster = TestCluster::start_with(3, TIMING, 67, settings())
+                .await
+                .expect("three nodes form a cluster");
+            let mut history = History::credentials();
+            let space = history.space();
+            let library = "project:rejoin";
+            let placed = cluster.node(0).cluster.membership().placed();
+            let owner = placement::owner(&shard(library), &placed).unwrap();
+            let next = placement::owner(
+                &shard(library),
+                &placed
+                    .iter()
+                    .copied()
+                    .filter(|(id, _)| *id != owner)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let (owner, next) = (
+                cluster.index_of(owner).unwrap(),
+                cluster.index_of(next).unwrap(),
+            );
+            let gateway = (0..3).find(|n| *n != owner && *n != next).unwrap();
+            let id = cluster.node(owner).id;
+            let joined = cluster.node(owner).cluster.lease().joined();
+
+            cluster.isolate(owner);
+            assert!(
+                until(TAKEOVER, || {
+                    let state = cluster.node(gateway).cluster.membership();
+                    !state.nodes.contains_key(&id) && state.settled()
+                })
+                .await,
+                "the others remove it"
+            );
+            // A space attached to the library meanwhile, at the next owner.
+            let deadline = Instant::now() + TAKEOVER;
+            let mut founder = loop {
+                let mut device =
+                    PeerClient::ws(&cluster.node(gateway).peer, Purpose::SpaceTraffic).await;
+                let request = device.request();
+                let message = LibraryAttach {
+                    request,
+                    space: *space.as_bytes(),
+                    purpose: TicketPurpose::Create,
+                    signed: ticket(library, 1),
+                }
+                .encode();
+                match device.request_answer(request, &message).await {
+                    Ok(_) => break device,
+                    Err(code) if Instant::now() < deadline => {
+                        assert_eq!(code, "busy", "refused for now only");
+                        device.close().await;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    Err(code) => panic!("the create is refused {code}"),
+                }
+            };
+            let genesis = history.signed(&history.order[0]);
+            assert!(founder.store_one(space, &genesis, DEADLINE).await);
+            founder
+                .present(
+                    space,
+                    Credential::Upload,
+                    &history.upload_seed(&history.order[0]),
+                )
+                .await
+                .expect("the genesis's upload key");
+            let all = events(&history)[1..].to_vec();
+            assert_eq!(
+                founder.store(space, all.clone(), DEADLINE).await.len(),
+                all.len()
+            );
+            founder.close().await;
+            let mut writer = writer_on(cluster.node(gateway), &history).await;
+
+            // It comes back, finds itself no member, and joins again; the
+            // shard is its own again.
+            frasil_relay::testing::fail_readings(id, true);
+            cluster.faults.reconnect(id);
+            assert!(
+                until(TAKEOVER, || {
+                    let node = cluster.node(owner);
+                    node.cluster.lease().joined() > joined && node.cluster.serving()
+                })
+                .await,
+                "the node joins again"
+            );
+            cluster.settle(TAKEOVER).await.expect("the cluster settles");
+            assert_eq!(
+                cluster.node(gateway).cluster.owner(&shard(library)),
+                Some(id)
+            );
+            let written = unit(&mut history, 0);
+            let answer = writer.store_answer(space, &written, TAKEOVER * 2).await;
+            assert_eq!(answer, Some(Err("busy".into())), "refused for now");
+
+            frasil_relay::testing::fail_readings(id, false);
+            let answer = store_until_answered(&mut writer, space, &written, TAKEOVER).await;
+            assert_eq!(
+                answer,
+                Some(Ok(())),
+                "the same unit sent again is acknowledged"
+            );
+            writer.close().await;
             cluster.shutdown().await;
         })
         .await;

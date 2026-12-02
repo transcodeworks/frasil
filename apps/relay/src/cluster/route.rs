@@ -39,7 +39,11 @@
 //!   connection would hold no grant there. The gateway keeps the
 //!   connection where it was and makes the presents and the subscribe
 //!   again on its next try, for as long as a takeover takes, and answers
-//!   the connection's message `busy` if no try succeeds by then.
+//!   the connection's message `busy` if no try succeeds by then. Every
+//!   lease, a gateway tries once more each route whose owner is not its
+//!   shard's owner, so that a connection that only listens reaches an
+//!   owner that answers late, as one whose reading of what no one shard
+//!   keeps failed at first.
 //! - A gateway forwards one message of a device connection at a time, as
 //!   the connection hands them over: what one device connection has in
 //!   flight between the nodes is that message and one part of its answer
@@ -227,6 +231,19 @@ pub(crate) struct Gateway {
     unindexed: Lapsing,
     /// Spaces an owner found unknown lately.
     unknown: Lapsing,
+    /// Counts the routes made, and those moved to another shard: what may
+    /// name an owner that is not its shard's ([`Cluster::reroute_stale`]).
+    routes_changed: AtomicU64,
+    /// The epoch and that count at the last pass of
+    /// [`Cluster::reroute_stale`] that found no route stale.
+    clean: Mutex<Option<(u64, u64)>>,
+}
+
+impl Gateway {
+    /// A route made, or moved to another shard.
+    fn route_changed(&self) {
+        self.routes_changed.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// Spaces remembered for [`UNKNOWN_FOR`], at most [`UNKNOWN_KEPT`] at once.
@@ -856,12 +873,15 @@ impl Cluster {
                     .as_ref()
                     .filter(|_| grants_present(&out))
                     .map(|_| (message.bytes.clone(), token));
-                let route = routes.spaces.entry(space).or_insert_with(|| Route {
-                    shard: shard.clone(),
-                    hosted,
-                    owner: Some(owner),
-                    replay: Vec::new(),
-                    subscribe: None,
+                let route = routes.spaces.entry(space).or_insert_with(|| {
+                    self.gateway.route_changed();
+                    Route {
+                        shard: shard.clone(),
+                        hosted,
+                        owner: Some(owner),
+                        replay: Vec::new(),
+                        subscribe: None,
+                    }
                 });
                 route.replay.extend(replay);
                 lock(&self.gateway.held)
@@ -948,6 +968,9 @@ impl Cluster {
         let Some(route) = routes.spaces.get_mut(&space) else {
             return Ok(Forwarded::here(busy(message)));
         };
+        if route.shard != shard {
+            self.gateway.route_changed();
+        }
         route.shard = shard;
         route.hosted = hosted;
         let Some(answer) = self
@@ -1131,6 +1154,7 @@ impl Cluster {
                         // name the space's shard now, after a move.
                         let (shard, hosted) = self.resolve_fresh(space, route.shard.clone()).await;
                         if hosted && shard != route.shard {
+                            self.gateway.route_changed();
                             route.shard = shard;
                             route.hosted = true;
                         }
@@ -1712,15 +1736,98 @@ impl Cluster {
         }
     }
 
-    /// Every lease: tells each owner this gateway's connections that reach
-    /// it, and forgets the forwarded connections no gateway named for three
-    /// leases.
+    /// Each connection's spaces whose route names another node than their
+    /// shard's owner, as one that did not answer yet as the epoch changed
+    /// and that the device sent nothing to since: presented and subscribed
+    /// again at the owner, once each. A connection busy forwarding is
+    /// passed over, since the forward moves it, and judged at the next
+    /// pass.
+    ///
+    /// The placement is taken once a pass, and each shard's owner found
+    /// once. A pass is made only while a route may be stale: the epoch
+    /// changed, or a route was made or moved to another shard, since the
+    /// last pass that found none, or the last pass found some. It yields
+    /// between connections.
+    ///
+    /// While the owner refuses, `busy` as while its reading of what no one
+    /// shard keeps fails, each pass tries again, and so keeps the
+    /// connection moving in the space ([`Held::moving`]): the events
+    /// delivered to it there are counted, so that the catch-up passes over
+    /// them, [`RECENT`] at most per route. What a route holds stays
+    /// bounded, however long the owner refuses.
+    async fn reroute_stale(self: &Arc<Self>) {
+        let state = self.membership();
+        let changed = self.gateway.routes_changed.load(Ordering::SeqCst);
+        if *lock(&self.gateway.clean) == Some((state.epoch, changed)) {
+            return;
+        }
+        let placed = state.placed();
+        let mut owners: HashMap<String, Option<NodeId>> = HashMap::new();
+        let mut owner_of = |shard: &str| {
+            if let Some(owner) = owners.get(shard) {
+                return *owner;
+            }
+            let owner = super::placement::owner(shard, &placed);
+            owners.insert(shard.to_owned(), owner);
+            owner
+        };
+        let all: Vec<Arc<tokio::sync::Mutex<Routes>>> =
+            lock(&self.gateway.links).values().cloned().collect();
+        let mut clean = true;
+        for routes in all {
+            let stale: Vec<([u8; 32], NodeId)> = match routes.try_lock() {
+                Ok(held) => held
+                    .spaces
+                    .iter()
+                    .filter_map(|(space, route)| {
+                        let owner = owner_of(&route.shard)?;
+                        (route.owner != Some(owner)).then_some((*space, owner))
+                    })
+                    .collect(),
+                Err(_) => {
+                    clean = false;
+                    Vec::new()
+                }
+            };
+            if !stale.is_empty() {
+                clean = false;
+                let cluster = self.clone();
+                tokio::spawn(async move {
+                    let Ok(mut routes) = routes.try_lock() else {
+                        return;
+                    };
+                    let Some(connection) = routes.connection.clone() else {
+                        return;
+                    };
+                    for (space, owner) in stale {
+                        let Some(route) = routes.spaces.get_mut(&space) else {
+                            continue;
+                        };
+                        if route.owner != Some(owner) {
+                            let deadline = Instant::now() + cluster.takeover();
+                            cluster
+                                .rehome(&connection, space, route, owner, deadline)
+                                .await;
+                        }
+                    }
+                });
+            }
+            tokio::task::yield_now().await;
+        }
+        *lock(&self.gateway.clean) = clean.then_some((state.epoch, changed));
+    }
+
+    /// Every lease: moves the routes whose owner changed and that are not
+    /// moved yet ([`Self::reroute_stale`]), tells each owner this gateway's
+    /// connections that reach it, and forgets the forwarded connections no
+    /// gateway named for three leases.
     pub(crate) async fn live_loop(self: Arc<Self>) {
         let lease = self.config.timing.lease;
         let mut interval = tokio::time::interval(lease);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
+            self.reroute_stale().await;
             let all: Vec<(u64, Arc<tokio::sync::Mutex<Routes>>)> = lock(&self.gateway.links)
                 .iter()
                 .map(|(link, routes)| (*link, routes.clone()))
@@ -2167,6 +2274,9 @@ impl Cluster {
                 let Some(route) = routes.spaces.get_mut(space.as_bytes()) else {
                     return;
                 };
+                if route.shard != shard {
+                    cluster.gateway.route_changed();
+                }
                 route.shard = shard;
                 route.hosted = true;
                 let Some(owner) = cluster.owner(&route.shard) else {

@@ -29,7 +29,7 @@
 use crate::records::{KeptDrop, Records};
 use crate::space::Space;
 use crate::state::{Core, Grant, Items, Outgoing, lock, refused};
-use crate::util::log;
+use crate::util::{Noted, Touched, log};
 use crate::writer::made;
 use frasil_base::time::Reading;
 use frasil_events::EventId;
@@ -51,9 +51,9 @@ pub(crate) const DROP_ITEM: [u8; 16] = [0; 16];
 pub(crate) struct Drops {
     store: DropStore,
     kept: BTreeMap<[u8; 32], KeptDrop>,
-    /// Counts the changes made in memory, so that a reading of the records
-    /// replaces memory only if none was made meanwhile.
-    pub(crate) changes: u64,
+    /// The drops placed or let go of while the records are read again
+    /// ([`Self::since_read`]).
+    touched: Touched<[u8; 32]>,
 }
 
 /// When a kept drop goes, on the peer's timeline.
@@ -66,23 +66,74 @@ fn until(kept: &KeptDrop) -> u64 {
 impl Drops {
     /// The drops kept at rest, each placed again as it was.
     pub(crate) fn open(records: &Records) -> Result<Self, StoreError> {
-        let mut drops = Self::default();
-        for kept in records.drops()? {
-            let placed = PlacedDrop {
-                address: kept.address,
-                space: kept.space,
-                drop: &kept.drop,
-                lifetime: kept.lifetime,
-            };
-            if drops
-                .store
-                .put(&placed, Some(kept.entry), u64::MAX, kept.placed)
-                .is_ok()
-            {
-                drops.kept.insert(kept.address, kept);
+        Ok(Self::placed(records.drops()?))
+    }
+
+    /// A reading again of the records begins: each drop memory places or
+    /// lets go of from now on is noted, for [`Self::since_read`].
+    pub(crate) fn reading(&mut self) {
+        self.touched.begin();
+    }
+
+    /// The reading ends: the drops memory changed since it began.
+    pub(crate) fn read_ends(&mut self) -> Noted<[u8; 32]> {
+        self.touched.end()
+    }
+
+    /// Takes the drops a reading of the records found, `read`, with what
+    /// memory changed while it read: each drop `touched` names, placed or
+    /// let go of, stays as memory has it, since the reading may predate
+    /// the change; every other one is as the reading found it. Only the
+    /// drops named are placed or taken out again.
+    pub(crate) fn since_read(&mut self, touched: Noted<[u8; 32]>, mut read: Self) {
+        let now = &*self;
+        for address in touched.keys {
+            if let Some(old) = read.kept.remove(&address) {
+                let _ = read.store.delete(&address, &old.space, Some(&old.entry), 0);
+            }
+            if let Some(kept) = now.kept.get(&address) {
+                read.place(kept.clone());
             }
         }
-        Ok(drops)
+        *self = read;
+    }
+
+    /// Each drop placed again as it was kept.
+    fn placed(all: impl IntoIterator<Item = KeptDrop>) -> Self {
+        let mut drops = Self::default();
+        for kept in all {
+            drops.place(kept);
+        }
+        drops
+    }
+
+    /// A drop placed again as it was kept.
+    fn place(&mut self, kept: KeptDrop) {
+        let placed = PlacedDrop {
+            address: kept.address,
+            space: kept.space,
+            drop: &kept.drop,
+            lifetime: kept.lifetime,
+        };
+        if self
+            .store
+            .put(&placed, Some(kept.entry), u64::MAX, kept.placed)
+            .is_ok()
+        {
+            self.kept.insert(kept.address, kept);
+        }
+    }
+
+    /// Keeps a drop placed here.
+    fn keep(&mut self, kept: KeptDrop) {
+        self.touched.note(kept.address);
+        self.kept.insert(kept.address, kept);
+    }
+
+    /// Lets go of the drop at an address.
+    fn forget(&mut self, address: &[u8; 32]) {
+        self.touched.note(*address);
+        self.kept.remove(address);
     }
 
     /// The drops a space holds at `now`, and their bytes.
@@ -174,8 +225,7 @@ impl Core {
                 )
                 .expecting(&locator, None),
             );
-            drops.kept.insert(put.address, kept);
-            drops.changes += 1;
+            drops.keep(kept);
             (pending, entry)
         };
         let (pending, entry) = pending;
@@ -186,8 +236,7 @@ impl Core {
                 log(format_args!("a drop was not kept: {error}"));
             }
             let mut drops = lock(&self.drops);
-            drops.kept.remove(&put.address);
-            drops.changes += 1;
+            drops.forget(&put.address);
             let _ = drops
                 .store
                 .delete(&put.address, &put.space, Some(&entry), now.timeline);
@@ -235,8 +284,7 @@ impl Core {
             if let Err(refusal) = answer {
                 return refused(delete.request, refusal.name());
             }
-            drops.kept.remove(&delete.address);
-            drops.changes += 1;
+            drops.forget(&delete.address);
             self.writer.submit(Commit::new(
                 Vec::new(),
                 vec![
@@ -261,28 +309,33 @@ impl Core {
     }
 
     /// Forgets the drops past their time, and counts each open space's
-    /// drops again. Only the drops of the spaces this node keeps go at rest
-    /// too: another node places, sweeps and serves the others.
+    /// drops again. Only the drops of the spaces this node sweeps go at
+    /// rest too: another node places, sweeps and serves the others. Those
+    /// of a space whose shard this node keeps but does not sweep yet stay
+    /// until it does, so that their records go with them
+    /// ([`Core::sweeps_space`]).
     pub(crate) async fn sweep_drops(&self, now: Reading) {
         let now = now.timeline;
         let pending = {
             let mut drops = lock(&self.drops);
             drops.store.expire(now);
-            let gone: Vec<KeptDrop> = drops
+            let gone: Vec<(KeptDrop, bool)> = drops
                 .kept
                 .values()
                 .filter(|kept| until(kept) <= now)
-                .cloned()
+                .filter_map(|kept| {
+                    let space = EventId(kept.space);
+                    let sweeps = self.sweeps_space(&space);
+                    (sweeps || !self.keeps_space(&space)).then(|| (kept.clone(), sweeps))
+                })
                 .collect();
-            for kept in &gone {
-                drops.kept.remove(&kept.address);
-            }
-            if !gone.is_empty() {
-                drops.changes += 1;
+            for (kept, _) in &gone {
+                drops.forget(&kept.address);
             }
             let deletes: Vec<Vec<u8>> = gone
                 .iter()
-                .filter(|kept| self.keeps_space(&EventId(kept.space)))
+                .filter(|(_, sweeps)| *sweeps)
+                .map(|(kept, _)| kept)
                 .flat_map(|kept| {
                     [
                         Records::drop_address(&kept.space, &kept.address),
@@ -313,11 +366,8 @@ impl Core {
             .filter(|kept| kept.space == *space.as_bytes())
             .cloned()
             .collect();
-        if !gone.is_empty() {
-            drops.changes += 1;
-        }
         for kept in gone {
-            drops.kept.remove(&kept.address);
+            drops.forget(&kept.address);
             let _ = drops
                 .store
                 .delete(&kept.address, &kept.space, Some(&kept.entry), 0);
@@ -336,5 +386,47 @@ impl Core {
             Some(drop) if after.is_none() => vec![(DROP_ITEM, drop.to_vec())],
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(n: u8, placed: u64) -> KeptDrop {
+        KeptDrop {
+            space: [9; 32],
+            address: [n; 32],
+            entry: [n; 32],
+            placed,
+            lifetime: 3_600,
+            drop: vec![n],
+        }
+    }
+
+    /// A reading of the records taken while memory changed: a drop placed
+    /// and one deleted meanwhile stay as memory has them, as does one
+    /// deleted and placed again with the same fields, whose deletion the
+    /// reading found; one another node placed is taken, served as the
+    /// others are, and one another node deleted goes.
+    #[test]
+    fn a_reading_keeps_the_drops_memory_changed_meanwhile() {
+        let mut held = Drops::placed([kept(1, 10), kept(2, 10), kept(5, 10), kept(6, 10)]);
+        held.reading();
+        held.forget(&[1; 32]);
+        held.keep(kept(4, 20));
+        held.forget(&[5; 32]);
+        held.keep(kept(5, 10));
+        // The reading found drop 5 deleted, drop 3 placed and drop 6
+        // deleted by another node.
+        let read = Drops::placed([kept(1, 10), kept(2, 10), kept(3, 15)]);
+        let touched = held.read_ends();
+        held.since_read(touched, read);
+        let kept: Vec<u8> = held.kept.keys().map(|address| address[0]).collect();
+        assert_eq!(kept, [2, 3, 4, 5]);
+        assert!(held.store.get(&[3; 32], 30).is_some());
+        assert!(held.store.get(&[5; 32], 30).is_some());
+        assert!(held.store.get(&[1; 32], 30).is_none());
+        assert!(held.store.get(&[6; 32], 30).is_none());
     }
 }

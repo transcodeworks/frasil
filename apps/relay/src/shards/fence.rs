@@ -77,6 +77,14 @@ pub trait Ownership: Send + Sync {
     /// Whether this node owns the shard under the membership's epoch.
     fn owns(&self, shard: &str) -> bool;
 
+    /// Whether this node answers for a shard it owns: one whose state no
+    /// one shard keeps it has read since another node last owned the
+    /// shard, so that it may act on what its memory holds of the shard, as
+    /// a sweep does. Every shard it owns, unless the node says otherwise.
+    fn answers(&self, shard: &str) -> bool {
+        self.owns(shard)
+    }
+
     /// Waits, a few seconds at most, until this node may open a shard it
     /// owns: until every node that kept it under an earlier epoch has given
     /// it up, or its lease has ended. Blocking.

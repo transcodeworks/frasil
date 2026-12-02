@@ -30,7 +30,11 @@ pub mod records;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod reading_tests;
+
 use crate::config::ConfigError;
+use crate::util::{Noted, Touched};
 use frasil_base::time::{Reading, lower};
 use frasil_deposit_tokens::settings::DepositSettings;
 use frasil_events::EventId;
@@ -652,6 +656,35 @@ pub struct Libraries {
     /// ext-deposit-tokens.md: the deposit grants used, with their library's
     /// hash and `not_after`.
     grants: BTreeMap<TicketId, ([u8; 32], u64)>,
+    /// The records changed while the records are read again
+    /// ([`Self::since_read`]).
+    touched: Touched<Key>,
+}
+
+/// A record of [`Libraries`], by its table and key, as a reading again of
+/// the records counts what memory changed meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Key {
+    /// A library's settings.
+    Library(LibraryId),
+    /// A space's attachment.
+    Attachment(EventId),
+    /// A ticket ID used.
+    Used(TicketId),
+    /// A space the operator deleted.
+    Deleted(EventId),
+    /// A space detached.
+    Detached(EventId),
+    /// A hold, by holding space and locator.
+    Hold(EventId, [u8; 64]),
+    /// A copy, by library and locator.
+    Copy(LibraryId, [u8; 64]),
+    /// A library being handed over, with the spaces it froze.
+    Handing(LibraryId),
+    /// A library's allowance window.
+    Window(LibraryId),
+    /// A deposit grant used.
+    Grant(TicketId),
 }
 
 /// What `check_ticket` reads of the peer's libraries, at the peer's wall
@@ -754,6 +787,7 @@ impl Libraries {
             deposit: None,
             windows: BTreeMap::new(),
             grants: BTreeMap::new(),
+            touched: Touched::default(),
         }
     }
 
@@ -798,10 +832,12 @@ impl Libraries {
     fn apply(&mut self, record: Record) {
         match record {
             Record::Library(id, library) => {
+                self.touched.note(Key::Library(id.clone()));
                 self.libraries.insert(id, library);
             }
             Record::Attachment(space, attachment) => {
                 let space = EventId(space);
+                self.touched.note(Key::Attachment(space));
                 self.unlink(&space);
                 self.members
                     .entry(attachment.library.clone())
@@ -810,30 +846,38 @@ impl Libraries {
                 self.attachments.insert(space, attachment);
             }
             Record::Ticket(id, not_after) => {
+                self.touched.note(Key::Used(id));
                 self.used.insert(id, not_after);
             }
             Record::Deleted(space) => {
+                self.touched.note(Key::Deleted(EventId(space)));
                 self.deleted.insert(EventId(space));
             }
             Record::Detached(space, at) => {
+                self.touched.note(Key::Detached(EventId(space)));
                 self.detached.insert(EventId(space), at);
             }
             Record::Hold(space, locator, hold) => {
+                self.touched.note(Key::Hold(EventId(space), locator));
                 self.holds.insert((EventId(space), locator), hold);
             }
             Record::Copy(locator, library, copy) => {
+                self.touched.note(Key::Copy(library.clone(), locator));
                 self.copies.insert((library, locator), copy);
             }
             Record::HandingOver(library, spaces) => {
+                self.touched.note(Key::Handing(library.clone()));
                 self.handing.insert(library.clone());
                 self.frozen
                     .insert(library, spaces.into_iter().map(EventId).collect());
             }
             // ext-deposit-tokens.md's records, only while it is on.
             Record::Window(library, window) if self.deposit.is_some() => {
+                self.touched.note(Key::Window(library.clone()));
                 self.windows.insert(library, window);
             }
             Record::Grant(hash, id, not_after) if self.deposit.is_some() => {
+                self.touched.note(Key::Grant(id));
                 self.grants.insert(id, (hash, not_after));
             }
             Record::Window(..) | Record::Grant(..) => {}
@@ -843,6 +887,82 @@ impl Libraries {
     /// Takes in a record another node wrote, as reading it again would.
     pub fn learn(&mut self, record: Record) {
         self.apply(record);
+    }
+
+    /// A reading again of the records begins: each record memory changes
+    /// from now on is noted, for [`Self::since_read`].
+    pub(crate) fn reading(&mut self) {
+        self.touched.begin();
+    }
+
+    /// The reading ends: the records memory changed since it began.
+    pub(crate) fn read_ends(&mut self) -> Noted<Key> {
+        self.touched.end()
+    }
+
+    /// Replaces memory whole with `libraries`, as read from the records:
+    /// while a reading runs, every record counts as changed, so that the
+    /// reading keeps this one.
+    pub(crate) fn replace(&mut self, libraries: Self) {
+        let touched = std::mem::take(&mut self.touched).replaced();
+        *self = libraries;
+        self.touched = touched;
+    }
+
+    /// Takes the libraries a reading of the records found, `read`, with
+    /// what memory changed while it read: each record `touched` names
+    /// stays as memory has it, present or absent, since the reading may
+    /// predate the change, and every other record is as the reading found
+    /// it. So a reading taken while this peer changes its libraries is
+    /// never lost, and a change made meanwhile, even one undone, never
+    /// undone by it. Memory replaced whole meanwhile is kept whole, and the
+    /// caller reads again. Each
+    /// library's spaces follow the attachments, changed only where an
+    /// attachment is. The operator's settings are memory's.
+    pub(crate) fn since_read(&mut self, touched: Noted<Key>, mut read: Self) {
+        use crate::util::{since_read as map, since_read_set as set};
+        if touched.every {
+            return;
+        }
+        let now = &*self;
+        for key in touched.keys {
+            match key {
+                Key::Library(id) => map([id], &now.libraries, &mut read.libraries),
+                Key::Attachment(space) => {
+                    read.unlink(&space);
+                    match now.attachments.get(&space) {
+                        Some(attachment) => {
+                            read.members
+                                .entry(attachment.library.clone())
+                                .or_default()
+                                .insert(space);
+                            read.attachments.insert(space, attachment.clone());
+                        }
+                        None => {
+                            read.attachments.remove(&space);
+                        }
+                    }
+                }
+                Key::Used(id) => map([id], &now.used, &mut read.used),
+                Key::Deleted(space) => set([space], &now.deleted, &mut read.deleted),
+                Key::Detached(space) => map([space], &now.detached, &mut read.detached),
+                Key::Hold(space, locator) => map([(space, locator)], &now.holds, &mut read.holds),
+                Key::Copy(library, locator) => {
+                    map([(library, locator)], &now.copies, &mut read.copies);
+                }
+                Key::Handing(library) => {
+                    set([library.clone()], &now.handing, &mut read.handing);
+                    map([library], &now.frozen, &mut read.frozen);
+                }
+                Key::Window(library) => map([library], &now.windows, &mut read.windows),
+                Key::Grant(id) => map([id], &now.grants, &mut read.grants),
+            }
+        }
+        read.settings = now.settings.clone();
+        read.erasure_timeout = now.erasure_timeout;
+        read.deposit = now.deposit;
+        read.touched = Touched::default();
+        *self = read;
     }
 
     /// Takes a space out of its library's members.
@@ -862,6 +982,7 @@ impl Libraries {
     /// Marks a library as being handed over, with the spaces its shard
     /// keeps now. Returns its record.
     pub fn begin_handing(&mut self, library: &LibraryId, spaces: &BTreeSet<EventId>) -> Record {
+        self.touched.note(Key::Handing(library.clone()));
         self.handing.insert(library.clone());
         self.frozen.insert(library.clone(), spaces.clone());
         Record::HandingOver(
@@ -877,6 +998,7 @@ impl Libraries {
 
     /// Ends a library's hand-over. Returns the address of its record.
     pub fn end_handing(&mut self, library: &LibraryId) -> (u8, Vec<u8>) {
+        self.touched.note(Key::Handing(library.clone()));
         self.handing.remove(library);
         self.frozen.remove(library);
         (records::HANDING_OVER, library.as_str().as_bytes().to_vec())
@@ -972,6 +1094,7 @@ impl Libraries {
 
     /// Keeps a copy. Returns its record.
     pub fn add_copy(&mut self, library: LibraryId, locator: [u8; 64], copy: Copy) -> Record {
+        self.touched.note(Key::Copy(library.clone(), locator));
         self.copies.insert((library.clone(), locator), copy.clone());
         Record::Copy(locator, library, copy)
     }
@@ -980,6 +1103,9 @@ impl Libraries {
     pub fn drop_copies(&mut self, gone: &[(LibraryId, [u8; 64])]) -> Vec<(u8, Vec<u8>)> {
         gone.iter()
             .filter(|key| self.copies.remove(key).is_some())
+            .inspect(|(library, locator)| {
+                self.touched.note(Key::Copy(library.clone(), *locator));
+            })
             .map(|(library, locator)| {
                 (
                     records::COPY,
@@ -1121,6 +1247,8 @@ impl Libraries {
         for record in &out {
             self.apply(record.clone());
         }
+        self.touched.note(Key::Detached(space));
+        self.touched.note(Key::Deleted(space));
         self.detached.remove(&space);
         self.deleted.remove(&space);
         out
@@ -1179,6 +1307,7 @@ impl Libraries {
     /// delete, or `None` for a space attached to no library.
     pub fn detach(&mut self, space: &EventId, at: Reading) -> Option<(Record, (u8, Vec<u8>))> {
         self.attachments.get(space)?;
+        self.touched.note(Key::Attachment(*space));
         self.unlink(space);
         self.attachments.remove(space);
         let record = Record::Detached(*space.as_bytes(), at);
@@ -1200,6 +1329,8 @@ impl Libraries {
     /// peer and keeps its ID, so that a later create of it is `Erased`.
     /// Returns the record to write and the keys to delete.
     pub fn delete(&mut self, space: &EventId) -> (Record, Vec<(u8, Vec<u8>)>) {
+        self.touched.note(Key::Attachment(*space));
+        self.touched.note(Key::Detached(*space));
         self.unlink(space);
         self.attachments.remove(space);
         self.detached.remove(space);
@@ -1219,6 +1350,8 @@ impl Libraries {
         if self.members(library).next().is_some() {
             return None;
         }
+        self.touched.note(Key::Library(library.clone()));
+        self.touched.note(Key::Window(library.clone()));
         self.members.remove(library);
         self.libraries.remove(library)?;
         let key = library.as_str().as_bytes().to_vec();
@@ -1302,6 +1435,7 @@ impl Libraries {
         let mut deletes: Vec<(u8, Vec<u8>)> = old
             .into_iter()
             .map(|id| {
+                self.touched.note(Key::Used(id));
                 self.used.remove(&id);
                 (records::TICKET, id.to_vec())
             })
@@ -1313,6 +1447,7 @@ impl Libraries {
             .map(|(id, (hash, _))| (*id, *hash))
             .collect();
         for (id, hash) in grants {
+            self.touched.note(Key::Grant(id));
             self.grants.remove(&id);
             deletes.push((records::GRANT, [&hash[..], &id[..]].concat()));
         }
@@ -1325,11 +1460,13 @@ impl Libraries {
         let mut deletes = Vec::new();
         for space in gone {
             if self.attachments.contains_key(space) {
+                self.touched.note(Key::Attachment(*space));
                 self.unlink(space);
                 self.attachments.remove(space);
                 deletes.push((records::ATTACHMENT, space.as_bytes().to_vec()));
             }
             if self.detached.remove(space).is_some() {
+                self.touched.note(Key::Detached(*space));
                 deletes.push((records::DETACHED, space.as_bytes().to_vec()));
             }
         }
@@ -1457,6 +1594,7 @@ impl Libraries {
     pub fn drop_holds(&mut self, gone: &[(EventId, [u8; 64])]) -> Vec<(u8, Vec<u8>)> {
         gone.iter()
             .filter(|key| self.holds.remove(key).is_some())
+            .inspect(|(space, locator)| self.touched.note(Key::Hold(*space, *locator)))
             .map(|(space, locator)| (records::HOLD, records::hold_key(space.as_bytes(), locator)))
             .collect()
     }
@@ -1540,6 +1678,7 @@ impl Libraries {
 
     /// Forgets a library's window, as a record read again finds none.
     pub fn drop_window(&mut self, library: &LibraryId) {
+        self.touched.note(Key::Window(library.clone()));
         self.windows.remove(library);
     }
 

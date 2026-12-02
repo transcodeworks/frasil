@@ -468,7 +468,8 @@ impl Core {
 
     /// Keeps each space's departure record and forgets the library: its
     /// spaces' records, index entries and pieces, its copies and its own
-    /// record (peers.md, 3.1 Hosting a space, "Hand-over").
+    /// record (peers.md, 3.1 Hosting a space, "Hand-over"). The caller
+    /// reads what no one shard keeps again afterwards.
     async fn depart(&self, library: &LibraryId) -> Result<(usize, Vec<String>), Answer> {
         if !lock(&self.libraries).handing().contains(library) {
             // A step re-sent after its answer was lost: it was made.
@@ -546,9 +547,6 @@ impl Core {
             while departed.len() > REMEMBERED_DEPARTURES {
                 departed.pop_first();
             }
-        }
-        if let Err(error) = crate::spaces::blocking_here(|| self.reload_shared()) {
-            log(format_args!("the shared state was not read again: {error}"));
         }
         Ok((spaces.len(), pieces))
     }
@@ -662,6 +660,9 @@ pub(crate) async fn step_here(
                 Ok(gone) => gone,
                 Err(refused) => return refused,
             };
+            if let Err(error) = read_shared(shared).await {
+                log(format_args!("the shared state was not read again: {error}"));
+            }
             for key in &pieces {
                 if let Err(error) = shared.blobs.delete(key).await {
                     log(format_args!("an object piece was not deleted: {error}"));
@@ -675,12 +676,22 @@ pub(crate) async fn step_here(
             json(&serde_json::json!({ "library": library.as_str(), "spaces": spaces }))
         }
         step::IMPORT => core.take_in(library, reading, rows).await,
-        step::IMPORTED => match crate::spaces::blocking_here(|| core.reload_shared()) {
+        step::IMPORTED => match read_shared(shared).await {
             Ok(()) => json(&serde_json::json!({ "library": library.as_str() })),
             Err(error) => store_failed(&error),
         },
         _ => reason(400, "malformed"),
     }
+}
+
+/// Reads again what no one shard keeps, after a hand-over's step changed
+/// it, on a blocking thread, whatever the runtime: never on one of its
+/// workers. One reading runs at a time, so this one first waits for a
+/// reading under way, such as a node's after a takeover, which ends once
+/// each of its parts is read or fails (`Core::reload_parts`).
+async fn read_shared(shared: &Arc<Shared>) -> Result<(), StoreError> {
+    let shared = shared.clone();
+    blocking(move || shared.core.reload_shared()).await
 }
 
 /// One step at the owner of the library's shard, here or on another node.
@@ -950,7 +961,7 @@ pub(crate) async fn import(
         return done;
     }
     if shared.cluster.get().is_some()
-        && let Err(error) = crate::spaces::blocking_here(|| core.reload_shared())
+        && let Err(error) = read_shared(shared).await
     {
         log(format_args!("the shared state was not read again: {error}"));
     }
