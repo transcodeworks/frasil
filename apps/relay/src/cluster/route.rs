@@ -31,6 +31,15 @@
 //! - An owner that does not own the space's shard at its epoch, or not
 //!   yet, answers "not mine" with its epoch, and the gateway tries again
 //!   once its own view has moved on, for as long as a takeover takes.
+//! - When the owner changes, the gateway presents and subscribes again at
+//!   the new owner what the connection did at the old one, and moves the
+//!   connection there once the new owner took every message. A present
+//!   the new owner refuses `busy` or `rate_limited`, as when it cannot
+//!   open the space because its storage fails, is not taken: the
+//!   connection would hold no grant there. The gateway keeps the
+//!   connection where it was and makes the presents and the subscribe
+//!   again on its next try, for as long as a takeover takes, and answers
+//!   the connection's message `busy` if no try succeeds by then.
 //! - A gateway forwards one message of a device connection at a time, as
 //!   the connection hands them over: what one device connection has in
 //!   flight between the nodes is that message and one part of its answer
@@ -579,6 +588,20 @@ fn refused_no_library(out: &[Outgoing]) -> bool {
                 .filter(|message| message.kind == MessageType::Refused)
                 .and_then(|message| frasil_transport::messages::Refused::read(&message).ok())
                 .is_some_and(|refused| refused.code == frasil_peers::Code::NoLibrary.name()))
+    })
+}
+
+/// Whether an answer refuses a request for now, `busy` or `rate_limited`:
+/// the owner judged nothing of it, and it may be made again.
+fn refused_for_now(out: &[Out]) -> bool {
+    out.iter().any(|out| {
+        matches!(out, Out::Control(bytes)
+        if control_of(bytes)
+            .filter(|message| message.kind == MessageType::Refused)
+            .and_then(|message| frasil_transport::messages::Refused::read(&message).ok())
+            .is_some_and(|refused| {
+                refused.code == "busy" || refused.code == frasil_peers::Code::RateLimited.name()
+            }))
     })
 }
 
@@ -1176,7 +1199,8 @@ impl Cluster {
 
     /// Presents and subscribes again at `owner` what the connection did in
     /// the space at its owner before, and tells that one to forget it.
-    /// Whether the new owner took every message.
+    /// Whether the new owner took every message: one it refused `busy` or
+    /// `rate_limited` is not taken, and is made again on the next try.
     async fn rehome(
         self: &Arc<Self>,
         connection: &Connection,
@@ -1214,8 +1238,9 @@ impl Cluster {
                     deadline,
                 )
                 .await;
-            if !matches!(answer, Ok(ForwardAnswer::Answered { .. })) {
-                return false;
+            match answer {
+                Ok(ForwardAnswer::Answered { out, .. }) if !refused_for_now(&out) => {}
+                _ => return false,
             }
         }
         if catch_up
