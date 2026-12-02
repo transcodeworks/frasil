@@ -210,8 +210,12 @@ the peer the change, so a change a peer acknowledged to this device
 normally has its bytes there. In a space with no always-on peer, or whose
 peer this device has not heard since it opened, a member's acknowledgement
 makes the change durable, and a member fetches a blob's bytes only when it
-reads the blob. An application may conclude from a durable put that
-another device knows of the blob. It may not conclude that anyone else
+reads the blob. A member acknowledges once both devices have admitted each
+other on their connection, and a member admitted from now on only once it
+has verified the snapshot it started from and the member that sent it,
+which may be before it has fetched its documents' state. An
+application may conclude from a durable put that another device knows of
+the blob. It may not conclude that anyone else
 holds the bytes, and it must not delete its source file because a put is
 durable. `blobs.local(id)` answers that: a blob this device put is kept
 until an always-on peer that has acknowledged the change answers that it

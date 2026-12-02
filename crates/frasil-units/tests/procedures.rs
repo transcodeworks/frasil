@@ -1,6 +1,6 @@
 //! `units.json`: `compaction`, `stub_confirmation`, `statement_outcomes`,
-//! `settled` and `partial_replica` (units.md, sections 3.5, 3.6, 3.9, 3.13
-//! and 3.15).
+//! `settled`, `held_acknowledgements` and `partial_replica` (units.md,
+//! sections 3.5, 3.6, 3.9, 3.13, 3.14 and 3.15).
 
 mod common;
 
@@ -11,8 +11,8 @@ use frasil_events::{Event, EventId, Log, Placement};
 use frasil_units::body::{Compacts, Cover, Stub};
 use frasil_units::compaction::{boundary_stubs, check_stub, cover_set, covers};
 use frasil_units::decisions::{
-    PartialVerdict, StatementOutcome, StubDecision, confirm_stub, partial_verdict, settled,
-    statement_outcome,
+    BaseUse, HeldAs, PartialVerdict, StatementOutcome, StubDecision, acknowledges_held,
+    confirm_stub, partial_verdict, settled, statement_outcome,
 };
 use frasil_units::unit::Unit;
 use frasil_units::{StreamId, UnitClass};
@@ -263,6 +263,46 @@ fn statement_outcomes() {
             StatementOutcome::BadStatement => "BadStatement, against the statement's author",
         };
         assert_eq!(expected, text(&row["outcome"]));
+    }
+}
+
+#[test]
+fn held_acknowledgements() {
+    let rows = family("held_acknowledgements");
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 19);
+    for row in rows {
+        let heads: Vec<HeldAs> = row["heads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|held| match text(held) {
+                "placed" => HeldAs::Placed,
+                "pending on a parent" => HeldAs::Pending,
+                "waiting for the genesis" => HeldAs::AwaitingGenesis,
+                "waiting for the system stream" => HeldAs::AwaitingSystemStream,
+                "witnessed" => HeldAs::Witnessed,
+                "a stub of the base" => HeldAs::BaseStub,
+                "absent" => HeldAs::Absent,
+                other => panic!("held as {other}"),
+            })
+            .collect();
+        let base = match text(&row["base"]) {
+            "none" => BaseUse::None,
+            "in use" => BaseUse::InUse,
+            "not in use" => BaseUse::NotInUse,
+            other => panic!("base {other}"),
+        };
+        let acks = acknowledges_held(
+            row["toward_member"].as_bool().unwrap(),
+            row["admitted_each_other"].as_bool().unwrap(),
+            row["under_check"].as_bool().unwrap(),
+            base,
+            &heads,
+            row["on_unjudged_stub"].as_bool().unwrap(),
+            row["acknowledged_on_connection"].as_bool().unwrap(),
+        );
+        assert_eq!(acks, text(&row["outcome"]) == "Ack", "{row}");
     }
 }
 

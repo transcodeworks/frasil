@@ -1,6 +1,7 @@
 //! Decisions a replica takes from what it holds: settling a snapshot
 //! (units.md, section 3.6), confirming a stub (section 3.9), whom a missing
-//! head is reported against (section 3.13), and a partial replica's verdict
+//! head is reported against (section 3.13), whether heads another side sent
+//! are acknowledged (section 3.14), and a partial replica's verdict
 //! on a unit (section 3.15).
 
 use crate::body::Stub;
@@ -106,6 +107,71 @@ pub fn statement_outcome(
     } else {
         StatementOutcome::NotReported
     }
+}
+
+/// How a replica holds a head that the other side sent in `Heads` (section
+/// 3.14, step 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAs {
+    /// Placed (events.md, "Placement and order"), and so stored as the
+    /// device stores the log.
+    Placed,
+    /// Pending on a parent.
+    Pending,
+    /// Waiting for the genesis.
+    AwaitingGenesis,
+    /// At a partial replica, waiting for the system stream.
+    AwaitingSystemStream,
+    /// Witnessed, not placed (section 3.15).
+    Witnessed,
+    /// A stub of the base the replica started from.
+    BaseStub,
+    /// Not held at all.
+    Absent,
+}
+
+/// Whether a replica started from a space snapshot, and whether its base
+/// is in use (section 3.13, "An acknowledgement from a base").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BaseUse {
+    /// The replica holds no base.
+    None,
+    /// Its base is in use: the snapshot is no longer provisional and its
+    /// sender reaches the space.
+    InUse,
+    /// Its base is not yet in use.
+    NotInUse,
+}
+
+/// Section 3.14, step 5: whether a device sends `Ack` of heads the other
+/// side last sent, though nothing arrives for it to store. Only toward a
+/// member (`toward_member`), once both sides have sent `Admit` for the
+/// attach (`admitted_each_other`), not while the device follows the space
+/// only to check a welcome (`under_check`), and not while its base is not
+/// in use (`base`); only when there are heads and each is placed, or is a
+/// stub of a base in use, none placed against a stub of a unit not yet
+/// judged (`on_unjudged_stub`); and only once on a connection: not when
+/// each head was acknowledged there before, or lies in the past of heads
+/// that were (`acknowledged_on_connection`).
+pub fn acknowledges_held(
+    toward_member: bool,
+    admitted_each_other: bool,
+    under_check: bool,
+    base: BaseUse,
+    heads: &[HeldAs],
+    on_unjudged_stub: bool,
+    acknowledged_on_connection: bool,
+) -> bool {
+    toward_member
+        && admitted_each_other
+        && !under_check
+        && base != BaseUse::NotInUse
+        && !heads.is_empty()
+        && heads.iter().all(|held| {
+            *held == HeldAs::Placed || (*held == HeldAs::BaseStub && base == BaseUse::InUse)
+        })
+        && !on_unjudged_stub
+        && !acknowledged_on_connection
 }
 
 /// A partial replica's verdict on a unit `u` whose writer's removal `r` it

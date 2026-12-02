@@ -11,7 +11,9 @@
 //! 3. Each side places what arrives. An event that stays pending names
 //!    parents to ask for by ID.
 //! 4. A side asked for an event it does not hold says so in `Missing`.
-//! 5. Once it has stored what it received durably, a side sends `Ack`.
+//! 5. Once it has stored what it received durably, a side sends `Ack`;
+//!    toward a member, so does a side whose replica holds every head the
+//!    member last sent, as soon as it does and once per set of heads.
 //!
 //! A [`SyncSession`] is one side of this for one space on one connection.
 //! It turns what arrives into [`Action`]s; the device places events, stores
@@ -23,6 +25,7 @@ use frasil_adapter::Locator;
 use frasil_crypto::device::DeviceId;
 use frasil_events::{EventId, Log, kind};
 use frasil_transport::roster::Serving;
+use frasil_units::decisions::{BaseUse, HeldAs, acknowledges_held};
 use frasil_units::limits::{MAX_MESSAGE_BYTES, MAX_MESSAGE_ITEMS};
 use frasil_units::messages::{Message, SyncMessage, VectorEntry};
 use frasil_units::stream::StreamId;
@@ -200,6 +203,34 @@ pub struct SyncSession {
     /// Whether this side acknowledges what it stores: toward a member, not
     /// toward a peer.
     acknowledges: bool,
+    /// The heads this side last acknowledged on this session: heads the
+    /// other side restates that are among them, or in their past, call for
+    /// no second `Ack` (units.md, 3.14 "Sync", step 5). The other side
+    /// keeps only the last `Ack` of this side, and so does this.
+    acked: BTreeSet<EventId>,
+    /// The heads the other side last sent in `Heads`, toward a member,
+    /// until this side has acknowledged them or found them acknowledged:
+    /// looked at again whenever the device may have come to hold them
+    /// ([`SyncSession::acknowledge_due`]).
+    held: Vec<EventId>,
+    /// Whether both sides have sent `Admit` for the attach: until then
+    /// this side sends no `Ack` (transport.md, 3.9 "Sync, head statements,
+    /// list events and adapter sync").
+    admitted_each_other: bool,
+    /// Whether the device follows the space only to check a welcome: this
+    /// side sends no `Ack` meanwhile (units.md, 3.14 "Sync", step 5).
+    under_check: bool,
+    /// Whether this side held back an `Ack` of what it stored: sent, of
+    /// its heads then, once it may acknowledge.
+    owed: bool,
+    /// Whether the last look for `Ack`s due found that this side may not
+    /// send one yet: a connection's tick looks again, as a base comes into
+    /// use or a welcome's check ends with nothing placed.
+    gated: bool,
+    /// The stubs of units the replica had yet to judge when the last look
+    /// found `held` placed against one of them: the log is walked again
+    /// for `held` only once that set changes, or `held` or `acked` do.
+    stub_wait: Option<BTreeSet<EventId>>,
 }
 
 impl SyncSession {
@@ -233,6 +264,13 @@ impl SyncSession {
             their_streams: None,
             withheld: BTreeSet::new(),
             acknowledges: true,
+            acked: BTreeSet::new(),
+            held: Vec::new(),
+            admitted_each_other: true,
+            under_check: false,
+            owed: false,
+            gated: false,
+            stub_wait: None,
         }
     }
 
@@ -240,6 +278,21 @@ impl SyncSession {
     /// device acknowledges to members, never to a peer.
     pub fn set_acknowledges(&mut self, acknowledges: bool) {
         self.acknowledges = acknowledges;
+    }
+
+    /// Sets whether both sides have sent `Admit` for the attach, as a
+    /// member connection learns it; a new session counts them admitted.
+    /// Until they have, this side sends no `Ack`, and sends the ones it
+    /// held back once they have ([`SyncSession::acknowledge_due`]).
+    pub fn set_admitted_each_other(&mut self, admitted: bool) {
+        self.admitted_each_other = admitted;
+    }
+
+    /// Sets whether the device follows the space only to check a welcome
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome"): while it does,
+    /// this side sends no `Ack`.
+    pub fn set_under_check(&mut self, under_check: bool) {
+        self.under_check = under_check;
     }
 
     /// Sets whether the other side's `Heads` show its whole state, which
@@ -860,6 +913,10 @@ impl SyncSession {
     fn on_heads(&mut self, replica: &Replica, heads: Vec<EventId>) -> Vec<Action> {
         self.known.extend(heads.iter().copied());
         self.theirs = Some(heads.clone());
+        if self.acknowledges {
+            self.held.clone_from(&heads);
+            self.stub_wait = None;
+        }
         let mut actions = Vec::new();
         let lacking: Vec<EventId> = heads
             .iter()
@@ -882,8 +939,144 @@ impl SyncSession {
             let missing = self.narrowed(replica, after(replica, &held));
             actions.extend(self.events(replica, missing));
         }
+        actions.extend(self.acknowledge_due(replica));
         actions.extend(self.ask_peer_stated(replica));
         actions
+    }
+
+    /// Whether this side may send `Ack` now: toward a member, once both
+    /// sides have sent `Admit`, not while the space is under a welcome's
+    /// check, and not while the replica's base is not in use (units.md,
+    /// 3.13 "Heads, acknowledgements and durability"; 3.14 "Sync", step 5).
+    fn may_acknowledge(&self, replica: &Replica) -> bool {
+        self.acknowledges
+            && self.admitted_each_other
+            && !self.under_check
+            && replica.base_use() != BaseUse::NotInUse
+    }
+
+    /// Whether an `Ack` waits for this side to come to hold something or
+    /// to be allowed to send it: the other side's heads not yet
+    /// acknowledged, or an `Ack` of what it stored that it held back.
+    pub fn acknowledgement_due(&self) -> bool {
+        self.owed || !self.held.is_empty()
+    }
+
+    /// Whether an `Ack` due waits on what no placement of events shows:
+    /// this side may not send it yet, and may come to as a base comes
+    /// into use or a welcome's check ends; or the heads wait on a stub's
+    /// judgement. A connection's tick looks again for these; the device
+    /// looks again for the rest whenever it places events of the space.
+    pub fn acknowledgement_waits(&self) -> bool {
+        self.acknowledgement_due() && (self.gated || self.stub_wait.is_some())
+    }
+
+    /// The `Ack`s due now (units.md, 3.14 "Sync", step 5): the one of what
+    /// this side stored that it held back, of its heads now; and toward a
+    /// member, of the heads it last sent once this side holds them. The
+    /// device calls it whenever that may have changed: when it places
+    /// events of the space from any route, when both sides have sent
+    /// `Admit`, and on a connection's tick while
+    /// [`SyncSession::acknowledgement_waits`], which sees a base come into
+    /// use, a welcome's check end or a stub judged.
+    pub fn acknowledge_due(&mut self, replica: &Replica) -> Vec<Action> {
+        self.gated = !self.may_acknowledge(replica);
+        if self.gated {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if std::mem::take(&mut self.owed) {
+            actions.extend(self.ack(replica.heads()));
+        }
+        actions.extend(self.acknowledge_held(replica));
+        actions
+    }
+
+    /// Toward a member, `Ack` of the heads it last sent once this side
+    /// holds them, though nothing arrives for it to store: it may hold them
+    /// from another route, such as the connection that admitted it, and
+    /// place them after the `Heads` arrived. Each must be placed, or a stub
+    /// of a base in use; not for a head held only pending, waiting for the
+    /// genesis or the system stream, or witnessed, which waits until it is
+    /// placed; nor for heads placed against a stub not yet judged; nor for
+    /// heads acknowledged on this session already, or in the past of heads
+    /// that were, which are dropped (units.md, 3.14 "Sync", step 5).
+    fn acknowledge_held(&mut self, replica: &Replica) -> Vec<Action> {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let Some(log) = replica.log() else {
+            return Vec::new();
+        };
+        let base = replica.base_use();
+        let held: Vec<HeldAs> = self.held.iter().map(|id| replica.held_as(*id)).collect();
+        let decide = |unjudged: bool, acknowledged: bool| {
+            acknowledges_held(
+                self.acknowledges,
+                self.admitted_each_other,
+                self.under_check,
+                base,
+                &held,
+                unjudged,
+                acknowledged,
+            )
+        };
+        // The checks that walk the log run only for heads all held as an
+        // `Ack` may assert, and once per set of stubs not yet judged.
+        if !decide(false, false) {
+            return Vec::new();
+        }
+        let unjudged: BTreeSet<EventId> = log.provisional_stubs().collect();
+        if self.stub_wait.as_ref() == Some(&unjudged) {
+            return Vec::new();
+        }
+        self.stub_wait = None;
+        if self.acknowledged_before(log, &self.held) {
+            self.held.clear();
+            return Vec::new();
+        }
+        if !decide(on_unjudged_stub(log, &self.held, &unjudged), false) {
+            self.stub_wait = Some(unjudged);
+            return Vec::new();
+        }
+        let heads = std::mem::take(&mut self.held);
+        self.ack(heads)
+    }
+
+    /// `Ack` of `heads`, noted as the heads this side last acknowledged.
+    fn ack(&mut self, heads: Vec<EventId>) -> Vec<Action> {
+        if heads.is_empty() {
+            return Vec::new();
+        }
+        let actions = heads
+            .chunks(MAX_MESSAGE_ITEMS)
+            .map(|chunk| {
+                Action::Send(SyncMessage {
+                    space: self.space,
+                    message: Message::Ack {
+                        heads: chunk.to_vec(),
+                    },
+                })
+            })
+            .collect();
+        self.acked = heads.into_iter().collect();
+        self.stub_wait = None;
+        actions
+    }
+
+    /// Whether each of `heads` was acknowledged on this session, or lies in
+    /// the past of heads that were.
+    fn acknowledged_before(&self, log: &Log, heads: &[EventId]) -> bool {
+        if heads.iter().all(|id| self.acked.contains(id)) {
+            return true;
+        }
+        let mut covered: BTreeSet<EventId> = BTreeSet::new();
+        for head in self.acked.iter().filter(|id| log.contains(**id)) {
+            covered.extend(log.past(*head));
+        }
+        heads
+            .iter()
+            .all(|id| self.acked.contains(id) || covered.contains(id))
     }
 
     /// Toward a peer, `Want` for the head statements' heads asked of their
@@ -942,7 +1135,9 @@ impl SyncSession {
     /// After the device placed and stored what arrived: `Want` for every
     /// parent still missing, and at a partial replica for what it fetches
     /// to learn heights, `PathWant` for the orders its pending units wait
-    /// on (units.md, "Partial replicas"), and `Ack` of its heads.
+    /// on (units.md, "Partial replicas"), and `Ack` of its heads, or, while
+    /// this side may not send it, a note to send it once it may
+    /// ([`SyncSession::acknowledge_due`]).
     pub fn stored(&mut self, replica: &Replica) -> Vec<Action> {
         let wanted: Vec<EventId> = replica
             .wanted()
@@ -962,15 +1157,14 @@ impl SyncSession {
                 message: Message::PathWant { from, to },
             }));
         }
-        let heads = replica.heads();
-        if self.acknowledges && !heads.is_empty() {
-            for chunk in heads.chunks(MAX_MESSAGE_ITEMS) {
-                actions.push(Action::Send(SyncMessage {
-                    space: self.space,
-                    message: Message::Ack {
-                        heads: chunk.to_vec(),
-                    },
-                }));
+        if self.acknowledges {
+            self.gated = !self.may_acknowledge(replica);
+            if self.gated {
+                self.owed = true;
+            } else {
+                self.owed = false;
+                actions.extend(self.ack(replica.heads()));
+                actions.extend(self.acknowledge_held(replica));
             }
         }
         actions
@@ -1173,6 +1367,23 @@ pub fn vector(log: &Log) -> Vec<VectorEntry> {
     out.sort();
     out.truncate(MAX_MESSAGE_ITEMS);
     out
+}
+
+/// Whether one of `heads`, all placed, or an event in their past, is
+/// placed against one of `provisional`, the stubs of units the replica has
+/// yet to judge (units.md, 3.9 "Placing against stubs").
+fn on_unjudged_stub(log: &Log, heads: &[EventId], provisional: &BTreeSet<EventId>) -> bool {
+    if provisional.is_empty() {
+        return false;
+    }
+    let mut placed: BTreeSet<EventId> = heads.iter().copied().collect();
+    for head in heads {
+        placed.extend(log.past(*head));
+    }
+    placed.iter().any(|id| {
+        log.event(*id)
+            .is_some_and(|event| event.parents().iter().any(|p| provisional.contains(p)))
+    })
 }
 
 /// Every event the replica holds outside the past of `heads`, which it

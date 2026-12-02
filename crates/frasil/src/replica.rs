@@ -1358,6 +1358,54 @@ impl Replica {
             })
     }
 
+    /// How the replica holds an event another side named as a head
+    /// (units.md, 3.14 "Sync", step 5): placed, or held some other way that
+    /// an `Ack` cannot assert.
+    pub(crate) fn held_as(&self, id: EventId) -> frasil_units::decisions::HeldAs {
+        use frasil_units::decisions::HeldAs;
+        if let Some(log) = &self.log {
+            if log.contains(id) {
+                return HeldAs::Placed;
+            }
+            if log.is_pending(id) {
+                return HeldAs::Pending;
+            }
+            if log.witnessed(id).is_some() {
+                return HeldAs::Witnessed;
+            }
+        }
+        if self.staged.contains_key(&id) {
+            HeldAs::AwaitingGenesis
+        } else if self.undecided.iter().any(|event| event.id() == id) {
+            HeldAs::AwaitingSystemStream
+        } else if self
+            .base
+            .as_ref()
+            .is_some_and(|base| base.stubs.contains_key(&id))
+        {
+            HeldAs::BaseStub
+        } else {
+            HeldAs::Absent
+        }
+    }
+
+    /// Whether the replica started from a space snapshot, and whether its
+    /// base is in use (units.md, 3.13 "Heads, acknowledgements and
+    /// durability", an acknowledgement from a base): the snapshot is no
+    /// longer provisional and its sender is shown to reach the space
+    /// ([`Replica::snapshot_unconfirmed`]). Stream entries whose objects it
+    /// still fetches do not hold the base out of use.
+    pub(crate) fn base_use(&self) -> frasil_units::decisions::BaseUse {
+        use frasil_units::decisions::BaseUse;
+        if self.base.is_none() {
+            BaseUse::None
+        } else if self.snapshot_unconfirmed() {
+            BaseUse::NotInUse
+        } else {
+            BaseUse::InUse
+        }
+    }
+
     /// Whether the replica holds an event it cannot place yet: pending on
     /// a parent, or waiting for the genesis.
     pub(crate) fn is_pending(&self, id: &EventId) -> bool {
@@ -7973,3 +8021,6 @@ mod key_ring_tests;
 
 #[cfg(test)]
 mod base_tests;
+
+#[cfg(test)]
+mod held_ack_tests;

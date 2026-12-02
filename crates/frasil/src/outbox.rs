@@ -399,7 +399,9 @@ impl Outbox {
     /// log holds are durable at `by`. A peer's acknowledgement makes them
     /// durable; a member's does when `members_count` (a space with no
     /// always-on peer). Returns the outbox entries now durable, which the
-    /// device deletes from the store.
+    /// device deletes from the store. The heads are kept as `by`'s last
+    /// acknowledged, unless `by` is a member and each is among those kept
+    /// for it or in their past.
     ///
     /// Heads the log does not hold yet, such as an event the acknowledger
     /// signed after it stored this device's, wait until they are placed
@@ -419,7 +421,16 @@ impl Outbox {
         if held.is_empty() {
             return Vec::new();
         }
-        self.acks.insert(by, held.clone());
+        // A member's `Ack` of heads in the past of those kept for it, as
+        // on a new connection, leaves the newer ones kept.
+        let older = matches!(by, Acknowledger::Member(_))
+            && self.acknowledged(&by).is_some_and(|kept| {
+                let past = past_of(log, kept);
+                held.iter().all(|head| past.contains(head))
+            });
+        if !older {
+            self.acks.insert(by, held.clone());
+        }
         if matches!(by, Acknowledger::Member(_)) && !members_count {
             return Vec::new();
         }

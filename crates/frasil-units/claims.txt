@@ -23,6 +23,7 @@ units.json statement_outcomes
 units.json stub_confirmation
 units.json messages
 units.json settled
+units.json held_acknowledgements
 units.json partial_replica
 # ext-restricted-spaces.md, sections 2.4 and 3.7: the move record, late
 # writes and their re-application: tests/ext_restricted_spaces.rs
