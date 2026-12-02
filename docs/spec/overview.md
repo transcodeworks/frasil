@@ -696,6 +696,8 @@ value is a policy field that every replica checks (section 6.7).
 | `present_retry` | presenting a refused read credential again | 1 | 1 to 30 | the implementation | monotonic | [transport.md](transport.md) |
 | `reconnect_wait` | the random wait before the first attempt after a `reconnect` close | 5 | fixed | protocol | monotonic | [transport.md](transport.md) |
 | `reconnect_wait_cap` | the bound of that wait, doubled after each failed attempt | 60 | fixed | protocol | monotonic | [transport.md](transport.md) |
+| `refused_wait` | the random wait before an event a peer refused `busy` or `rate_limited` is sent again, at its first such refusal | 1 | fixed | protocol | monotonic | [peers.md](peers.md) |
+| `refused_wait_cap` | the bound of that wait, doubled at each further refusal of the event | 30 | fixed | protocol | monotonic | [peers.md](peers.md) |
 | `reconnect_drain` | a stopping peer's wait for an import or a pending create before it drops the connection | 60 | 0 to 600 | the operator | monotonic | [transport.md](transport.md) |
 | `pairing_deadline` | nearby pairing | 90 | fixed | protocol | monotonic | [transport.md](transport.md) |
 | `mailbox_retention` | a person's or a device's mailbox | the operator's | at most 30 days | the operator | the peer's timeline | [transport.md](transport.md) |

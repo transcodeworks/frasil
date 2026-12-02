@@ -862,6 +862,17 @@ large space or a fetch of many object chunks, crosses between the nodes
 in pieces of 1 MiB, with the nodes' other traffic between them; one larger
 than 1 GiB is refused rather than sent, and is not asked for again.
 
+While a crashed node's shards wait for another node to take them, a
+device's node holds what the device sends in their spaces, one message at
+a time, and passes it on once the new holder answers. If no node has taken
+the space by the end of that hold, the device's node answers the held
+message `busy`, which refuses each of its events `busy`. The device keeps
+such an event and sends it again by itself on the same connection, after a
+random wait whose bound starts at one second and doubles at each refusal
+to 30 seconds, until a node stores it, so a write made during a takeover
+is stored once the takeover ends, however long it takes, with nothing
+asked of the application.
+
 The links between the nodes send the cluster's own traffic, its Raft log,
 lease renewals and shard writes, before the devices' traffic, and answer
 each under a budget of its own, so that devices never delay a renewal. A

@@ -88,7 +88,7 @@ SPACE_TRAFFIC, ADMINISTRATION = 1, 2
 CODES = {"quota_exceeded": 507, "no_library": 507, "library_closed": 507, "stream_limit": 507,
          "released": 410, "erased": 410, "recovery_entries_full": 507,
          "credential_refused": 403, "not_authorized": 403, "conflict": 409,
-         "object_mismatch": 422, "rate_limited": 429, "too_large": 413,
+         "object_mismatch": 422, "rate_limited": 429, "busy": 503, "too_large": 413,
          "moved": 421, "extension_required": 422}
 
 # What a peer refuses for the event itself ("What a peer checks before it

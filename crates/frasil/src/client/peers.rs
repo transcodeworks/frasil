@@ -330,8 +330,10 @@ pub struct PeerStatus {
     /// `moved` was handed over to another peer, and is no longer presented
     /// on this connection (peers.md, "Refusal codes").
     pub refused: Vec<(SpaceId, String)>,
-    /// How many of this device's changes the peer refused to keep. They
-    /// stay unacknowledged, and are offered again.
+    /// How many refusals of this device's changes the peer sent on this
+    /// connection, each time it refused one, so a change refused and sent
+    /// again counts at each refusal. A refused change stays
+    /// unacknowledged, and is offered again.
     pub refused_changes: usize,
     /// How many fetch keys the peer registered as recovery entries on this
     /// connection: a recovery sheet or a passkey reaches the spaces they

@@ -1031,7 +1031,11 @@ export interface PeerStatus {
    * another peer, and is no longer presented on this connection.
    */
   readonly refused: { space: SpaceId; code: string }[];
-  /** How many of this device's changes the peer refused to keep; they are offered again. */
+  /**
+   * How many refusals of this device's changes the peer sent on this connection, each time it
+   * refused one, so a change refused and sent again counts at each refusal. A refused change is
+   * offered again.
+   */
   readonly refusedChanges: number;
   /**
    * How many fetch keys the peer registered as recovery entries on this connection: a recovery

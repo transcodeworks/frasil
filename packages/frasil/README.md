@@ -79,7 +79,10 @@ difference: admission by code is not available in browsers yet (see
 - **Sync.** Each peer connection syncs every space the device holds, both ways
   and live. Spaces the device creates or follows later are presented too.
 - **Durability.** A peer acknowledges what it keeps; until then a change is
-  offered again, and kept at rest across reloads. `space.isDurable()` says
+  offered again, and kept at rest across reloads. A change a peer refuses
+  `busy` or `rate_limited`, which says only that it did not keep it then, is
+  sent again on the same connection after a random wait of up to a second, the
+  bound doubling at each further refusal to 30 seconds. `space.isDurable()` says
   whether every change has been acknowledged, and `space.flush()` waits until
   it has, such as before a browser that changed who administers closes.
   `space.waitDurable(withinMs)` resolves as soon as the changes are

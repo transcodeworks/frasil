@@ -335,6 +335,11 @@ pub enum Timer {
     ReconnectWait,
     /// The cap on that bound, doubled after each failed attempt.
     ReconnectWaitCap,
+    /// The bound of the random wait before an event a peer refused
+    /// `busy` or `rate_limited` is sent again, at its first such refusal.
+    RefusedWait,
+    /// The cap on that bound, doubled at each further refusal of the event.
+    RefusedWaitCap,
     /// A stopping peer's wait for an import or a pending create.
     ReconnectDrain,
     /// Nearby pairing.
@@ -392,10 +397,10 @@ pub const POLICY_VALUES: [Timer; 4] = [
 
 impl Timer {
     /// Every timer, in the table's order.
-    pub const ALL: [Timer; 42] = {
-        let mut all = [Timer::AdmissionCodeLifetime; 42];
+    pub const ALL: [Timer; 44] = {
+        let mut all = [Timer::AdmissionCodeLifetime; 44];
         let mut index = 0;
-        while index < 42 {
+        while index < 44 {
             all[index] = TIMERS[index].timer;
             index += 1;
         }
@@ -450,7 +455,7 @@ const fn row(
 
 /// overview.md's "Every timer", in seconds, one row per [`Timer`] in its
 /// order.
-pub const TIMERS: [TimerSpec; 42] = [
+pub const TIMERS: [TimerSpec; 44] = [
     row(
         Timer::AdmissionCodeLifetime,
         "admission_code_lifetime",
@@ -718,6 +723,30 @@ pub const TIMERS: [TimerSpec; 42] = [
         SetBy::Protocol,
         Some("monotonic"),
         &["transport.md"],
+        None,
+    ),
+    row(
+        Timer::RefusedWait,
+        "refused_wait",
+        "the random wait before an event a peer refused busy or rate_limited is sent again, at its first such refusal",
+        Some(1),
+        Some(1),
+        Some(1),
+        SetBy::Protocol,
+        Some("monotonic"),
+        &["peers.md"],
+        None,
+    ),
+    row(
+        Timer::RefusedWaitCap,
+        "refused_wait_cap",
+        "the bound of that wait, doubled at each further refusal of the event",
+        Some(30),
+        Some(30),
+        Some(30),
+        SetBy::Protocol,
+        Some("monotonic"),
+        &["peers.md"],
         None,
     ),
     row(

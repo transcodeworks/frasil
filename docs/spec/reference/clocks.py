@@ -88,6 +88,11 @@ PARAMETERS = [
        5, 5, "protocol", "monotonic", ["transport.md"]),
     _t("reconnect_wait_cap", "the bound of that wait, doubled after each failed attempt", 60,
        60, 60, "protocol", "monotonic", ["transport.md"]),
+    _t("refused_wait", "the random wait before an event a peer refused busy or rate_limited "
+       "is sent again, at its first such refusal", 1, 1, 1, "protocol", "monotonic",
+       ["peers.md"]),
+    _t("refused_wait_cap", "the bound of that wait, doubled at each further refusal of the "
+       "event", 30, 30, 30, "protocol", "monotonic", ["peers.md"]),
     _t("reconnect_drain", "a stopping peer's wait for an import or a pending create before it "
        "drops the connection", 60, 0, 600, "the operator", "monotonic", ["transport.md"]),
     _t("pairing_deadline", "nearby pairing", 90, 90, 90, "protocol", "monotonic",

@@ -289,6 +289,9 @@ pub enum Code {
     ObjectMismatch,
     /// A rate, or `pending_cap`.
     RateLimited,
+    /// The peer cannot store an event now, for a cause of its own that
+    /// judges nothing of the event; the device sends it again.
+    Busy,
     /// An event or object over its limit.
     TooLarge,
     /// The peer handed the space over to another peer; answered only to a
@@ -298,7 +301,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order of peers.md's table.
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Self::QuotaExceeded,
         Self::NoLibrary,
         Self::Moved,
@@ -313,6 +316,7 @@ impl Code {
         Self::Conflict,
         Self::ObjectMismatch,
         Self::RateLimited,
+        Self::Busy,
         Self::TooLarge,
     ];
 
@@ -332,6 +336,7 @@ impl Code {
             Self::Conflict => "conflict",
             Self::ObjectMismatch => "object_mismatch",
             Self::RateLimited => "rate_limited",
+            Self::Busy => "busy",
             Self::TooLarge => "too_large",
             Self::Moved => "moved",
         }
@@ -355,6 +360,7 @@ impl Code {
             Self::Conflict => 409,
             Self::ObjectMismatch | Self::ExtensionRequired => 422,
             Self::RateLimited => 429,
+            Self::Busy => 503,
             Self::TooLarge => 413,
             Self::Moved => 421,
         }

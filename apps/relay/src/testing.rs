@@ -145,6 +145,74 @@ pub(crate) fn acknowledgement_withheld(space: &[u8; 32]) -> bool {
     true
 }
 
+/// Events stored in a space that a test has the peer refuse with a code
+/// that judges nothing of them, such as `busy` when its storage fails for
+/// a moment: the events are not stored.
+#[derive(Debug)]
+pub struct EventRefusals {
+    code: &'static str,
+    remaining: std::sync::atomic::AtomicUsize,
+    refused: std::sync::Mutex<Vec<[u8; 32]>>,
+}
+
+impl EventRefusals {
+    /// The ID of each event refused, in order, once per refusal.
+    pub fn refused(&self) -> Vec<[u8; 32]> {
+        self.refused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Refuses the next `times` events of the space, and stores the rest.
+    pub fn set_remaining(&self, times: usize) {
+        self.remaining
+            .store(times, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+type RefusedSpaces = std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EventRefusals>>>;
+
+fn refused_spaces() -> &'static RefusedSpaces {
+    static REFUSED: std::sync::OnceLock<RefusedSpaces> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(RefusedSpaces::default)
+}
+
+/// Has every peer of the process refuse with `code` the next `times`
+/// events stored in `space`, before it opens the space for them.
+pub fn refuse_events(space: [u8; 32], code: &'static str, times: usize) -> Arc<EventRefusals> {
+    let refusals = Arc::new(EventRefusals {
+        code,
+        remaining: std::sync::atomic::AtomicUsize::new(times),
+        refused: std::sync::Mutex::new(Vec::new()),
+    });
+    refused_spaces()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(space, refusals.clone());
+    refusals
+}
+
+/// The code a test has the event `id` stored in `space` refused with, if
+/// any.
+pub(crate) fn event_refused(space: &[u8; 32], id: &[u8; 32]) -> Option<&'static str> {
+    use std::sync::atomic::Ordering;
+    let refused = refused_spaces()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let refusals = refused.get(space)?;
+    refusals
+        .remaining
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .ok()?;
+    refusals
+        .refused
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(*id);
+    Some(refusals.code)
+}
+
 /// Makes each page of a move between libraries hold one record or copy,
 /// in every node of the process, so that a test's small move spans
 /// several pages.
