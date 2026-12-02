@@ -3193,6 +3193,8 @@ impl Engine {
 
     /// Takes an acknowledgement (units.md, "Heads, acknowledgements and
     /// durability"): the outbox entries it covers are deleted once durable.
+    /// One that repeats the heads kept for `by` and makes nothing durable
+    /// writes nothing.
     ///
     /// # Errors
     ///
@@ -3218,7 +3220,11 @@ impl Engine {
             return Ok(());
         };
         let outbox = outboxes.entry(space).or_default();
+        let kept = outbox.acknowledged(&by).map(<[EventId]>::to_vec);
         let durable = outbox.acknowledge(log, by, heads, members_count);
+        if durable.is_empty() && outbox.acknowledged(&by) == kept.as_deref() {
+            return Ok(());
+        }
         let mut batch = Batch::default();
         for ((author, seq), _) in &durable {
             let mut item = author.0.to_vec();
@@ -4026,6 +4032,23 @@ impl Engine {
             out.extend(announced);
         }
         Ok(out)
+    }
+
+    /// The `Ack`s due on a session ([`SyncSession::acknowledge_due`]):
+    /// held back until this side may send them, or of heads the other side
+    /// sent that the device has come to hold (units.md, 3.14 "Sync", step
+    /// 5).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    pub async fn sync_acknowledge(&self, session: &mut SyncSession) -> Result<Vec<SyncMessage>> {
+        let state = self.lock().await;
+        let replica = state
+            .replicas
+            .get(&session.space())
+            .ok_or(Error::UnknownSpace)?;
+        Ok(sends(session.acknowledge_due(replica)))
     }
 
     /// `ObjectWant` for objects the application asked for that this device

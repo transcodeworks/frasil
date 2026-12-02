@@ -1427,6 +1427,68 @@ def statement_outcome(peer_serves: bool, author_supplies: bool, peer_acknowledge
     return "not reported"
 
 
+HELD_AS = ("placed", "pending on a parent", "waiting for the genesis",
+           "waiting for the system stream", "witnessed", "a stub of the base", "absent")
+BASES = ("none", "in use", "not in use")
+
+
+def held_acknowledgement(toward_member: bool, admitted_each_other: bool, under_check: bool,
+                         base: str, heads: list, on_unjudged_stub: bool,
+                         acknowledged_on_connection: bool) -> str:
+    """units.md, 3.14 "Sync", step 5: whether a device that already holds
+    the heads the other side last sent in `Heads` acknowledges them.
+    `admitted_each_other`, that both sides have sent `Admit` for the
+    attach; `under_check`, that the device follows the space only to check
+    a welcome; `base`, whether the replica started from a space snapshot
+    and whether that base is in use (BASES, section 3.13); `heads` says how
+    the device holds each one (HELD_AS); `on_unjudged_stub`, that one is
+    placed against a stub of a unit it has yet to judge;
+    `acknowledged_on_connection`, that each was acknowledged on this
+    connection before, or lies in the past of heads that were."""
+    if not toward_member:
+        return "none: a device never acknowledges to a peer"
+    if not admitted_each_other:
+        return "none: not both sides have sent Admit"
+    if under_check:
+        return "none: the space is followed only to check a welcome"
+    if base == "not in use":
+        return "none: the base is not in use"
+    if not heads:
+        return "none: no heads"
+    for held in heads:
+        if held != "placed" and not (held == "a stub of the base" and base == "in use"):
+            return "none: not every head is placed or a stub of a base in use"
+    if on_unjudged_stub:
+        return "none: placed against a stub not yet judged"
+    if acknowledged_on_connection:
+        return "none: acknowledged on this connection"
+    return "Ack"
+
+
+def held_acknowledgement_vectors() -> list:
+    # toward_member, admitted_each_other, under_check, base, heads,
+    # on_unjudged_stub, acknowledged_on_connection
+    rows = [(True, True, False, "none", ["placed"], False, False),
+            (True, True, False, "none", ["placed", "placed"], False, False),
+            (False, True, False, "none", ["placed"], False, False),
+            (True, True, False, "none", [], False, False)]
+    rows += [(True, True, False, "none", ["placed", held], False, False)
+             for held in HELD_AS[1:]]
+    rows += [(True, True, False, "none", ["placed"], True, False),
+             (True, True, False, "none", ["placed"], False, True),
+             (True, False, False, "none", ["placed"], False, False),
+             (True, True, True, "none", ["placed"], False, False),
+             (True, True, False, "in use", ["placed"], False, False),
+             (True, True, False, "in use", ["a stub of the base"], False, False),
+             (True, True, False, "in use", ["placed", "a stub of the base"], False, False),
+             (True, True, False, "not in use", ["placed"], False, False),
+             (True, True, False, "not in use", ["a stub of the base"], False, False)]
+    return [{"toward_member": m, "admitted_each_other": e, "under_check": c, "base": b,
+             "heads": list(h), "on_unjudged_stub": s, "acknowledged_on_connection": a,
+             "outcome": held_acknowledgement(m, e, c, b, list(h), s, a)}
+            for m, e, c, b, h, s, a in rows]
+
+
 def settled(stable: bool, first_sight: int, now: int, gap_key_timeout: int) -> str:
     """units.md, "Checking, using and settling a snapshot": stable, or at
     least gap_key_timeout since first sight, on the lower estimate."""
@@ -2408,6 +2470,7 @@ def units_vectors() -> dict:
          "outcome": settled(s, f, n, t)}
         for s, f, n in ((True, 0, 10), (False, 0, t - 1), (False, 0, t), (False, 100, t + 101))]
     out["partial_replica"] = partial_vectors()
+    out["held_acknowledgements"] = held_acknowledgement_vectors()
     return out
 
 

@@ -1103,7 +1103,34 @@ rule, as a unit.
   every event in the past of the named heads, or collected it under a
   stable snapshot. It is about the sender's storage alone, unsigned, and
   decides no validity, order or stability. A device keeps, per space, the
-  heads each peer last acknowledged.
+  heads each peer last acknowledged; an `Ack` of heads it already keeps
+  for its sender changes nothing, and neither does a member's `Ack` whose
+  heads are each among those kept for that member or in their past.
+- **An acknowledgement from a memory-only log.** A device that keeps a
+  log in memory only ([at-rest.md](at-rest.md), section 3.7) acknowledges
+  what it holds in memory: its `Ack` asserts no storage at rest.
+- **An acknowledgement from a base.** A replica that started from a space
+  snapshot holds the past of its base only as that base (section 3.9, "A
+  base"): its stubs, and the history-free state of the streams whose
+  entries the snapshot carried (section 3.10), with nothing of a stream
+  its sender left out. Its `Ack` says that the events in the past of the
+  named heads that are not in the past of its base are stored as the
+  device stores that log; what is in the past of its base it holds as the
+  base it started from, of which it may still be fetching the stream
+  snapshot objects, and of a stream the sender left out it holds nothing.
+  It sends `Ack` only while its base is **in use**: the space snapshot is
+  no longer provisional (section 3.10, "Using it", step 3), and its view
+  shows the snapshot's sender reaching the space. A stream entry whose
+  object it has not loaded yet does not hold an `Ack` back. So a device
+  that counts a unit durable on such an `Ack` counts, for a unit before
+  the acknowledger's base, on a base whose objects the acknowledger may
+  not hold yet. A base is discarded only before it is in use, and so was
+  never acknowledged on. Neither the snapshot's provisional state nor its
+  sender's check is kept at rest: after a restart the replica counts its
+  base in use, though it was not before, acknowledges on it, and no longer
+  discards it. A base that the replica later finds contradicted stays in
+  use (section 3.9, "A base"), and an `Ack` sent on it asserted the base
+  as its sender gave it.
 - **Durable.** A device counts its own event durable once an always-on peer
   of the space has acknowledged it, or, in a space with no always-on peer,
   once another member has; an application MAY require more. Until then the
@@ -1211,6 +1238,30 @@ frame's. A receiver refuses a message that breaks its type's shape as
    whose cover holds it and whose stubs carry it; if none exists, it still
    holds the unit (section 3.9).
 5. Once it has stored what it received durably, a side sends `Ack`.
+   Toward a member, a device also acknowledges what it already holds.
+   When every head the member last sent in `Heads` is placed in its
+   replica ([events.md](events.md), "Placement and order"), and so stored
+   as the device stores that log, or is a stub of its base, and none is
+   placed against a stub of a unit it has yet to judge (section 3.9), it
+   sends that member `Ack` of those heads as soon as that holds, though
+   nothing arrives for it to store: it may hold them from another route,
+   such as the connection that admitted it, and may place them after the
+   `Heads` arrived, from any route. A head held only pending on a parent,
+   waiting for the genesis or for the system stream, or witnessed, is not
+   placed, and calls for no such `Ack` while it stays so. This `Ack`
+   asserts what one sent once it stored what arrived asserts (section
+   3.13). A device sends it once per set of heads on a connection: when
+   the member restates heads that the device has acknowledged on that
+   connection, or that lie in the past of heads it acknowledged there, it
+   sends none. A device never acknowledges to a peer.
+
+   A device with a base sends neither `Ack` until its base is in use
+   (section 3.13). On a member connection, it sends neither until both
+   sides have sent `Admit` for the attach ([transport.md](transport.md),
+   section 3.9), nor while it follows the space only to check a welcome
+   ([admission.md](admission.md), 3.10 Welcomes, "Taking a welcome"). An
+   `Ack` of what it stored that it held back for any of these, it sends
+   once none holds any longer, of its heads then.
 
 A peer verifies each event's envelope and the Ed25519 half of its signature,
 places it, and runs section 3.1 on units before it stores them. A second
@@ -1757,6 +1808,14 @@ gives every intermediate value:
 - `messages`: each of the eighteen types, an ignorable type the reader
   does not know, eight refusals, and a `Path` that checks.
 - `settled`: section 3.6 at and around `gap_key_timeout`.
+- `held_acknowledgements`: section 3.14's step 5 for heads a member sent
+  that the device already holds: an `Ack` when each is placed, or is a
+  stub of a base in use; and none toward a peer, for no heads, before
+  both sides have sent `Admit`, while the space is followed only to check
+  a welcome, for a base not in use, for a head held pending, waiting for
+  the genesis or the system stream, or witnessed, for one placed against
+  a stub not yet judged, or for heads acknowledged on the connection
+  before.
 - `partial_replica`: a partial and a full replica's verdicts on a unit
   before, after and concurrent with its writer's removal, each with what
   the partial replica has proven: the removal in the unit's past, or the

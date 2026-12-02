@@ -158,6 +158,7 @@ const FAMILIES: [(&str, &[&str]); 26] = [
             "messages",
             "settled",
             "partial_replica",
+            "held_acknowledgements",
             "record_objects",
             "stubs_with_cuts",
             "snapshot_checkpoint",

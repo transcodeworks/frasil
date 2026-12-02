@@ -332,11 +332,20 @@ struct Shared {
     sent: Vec<(DeviceId, Ticket)>,
 }
 
+/// A sync session for an attach: no `Ack` goes on it until both sides
+/// have sent `Admit` (transport.md, 3.9 "Sync, head statements, list
+/// events and adapter sync"), which [`Driver::note_gates`] notes.
+pub(crate) fn member_sync(space: EventId) -> SyncSession {
+    let mut sync = SyncSession::new(space);
+    sync.set_admitted_each_other(false);
+    sync
+}
+
 impl Attach {
     fn new(space: EventId, offers: usize) -> Self {
         Self {
             space,
-            sync: SyncSession::new(space),
+            sync: member_sync(space),
             sender: None,
             queued: Vec::new(),
             early: Vec::new(),
@@ -395,6 +404,51 @@ struct Driver {
     /// delivered on the ephemeral channel (ext-ephemeral.md, "Relaying").
     #[cfg(feature = "ephemeral")]
     ephemeral_connection: u64,
+    /// Roster checks held back by [`hooks::CHECK_AFTER_HEADS`], with the
+    /// device each is of.
+    #[cfg(test)]
+    deferred_checks: Vec<(u32, DeviceId)>,
+}
+
+/// Hooks a test sets on a device's member connections, to fix the order
+/// in which what the other side sends is taken. Each names devices by ID,
+/// so that tests running at once do not meet.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use frasil_crypto::device::DeviceId;
+    use frasil_events::EventId;
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    /// Devices whose roster check of the other side of an attach waits
+    /// until the attach's sync stream carried `Heads`, so that they take
+    /// those `Heads` as messages that came before the check.
+    pub(crate) static CHECK_AFTER_HEADS: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Pairs of a device and another whose `Events` it drops on member
+    /// connections, so that what it holds of the other's comes by another
+    /// route.
+    pub(crate) static DROP_EVENTS: Mutex<BTreeSet<(DeviceId, DeviceId)>> =
+        Mutex::new(BTreeSet::new());
+
+    /// Pairs of a device and another, admitted each by the other, to which
+    /// it looked for an `Ack` due, as `Heads` arrived or later, and sent
+    /// none.
+    pub(crate) static HELD_BACK: Mutex<BTreeSet<(DeviceId, DeviceId)>> =
+        Mutex::new(BTreeSet::new());
+
+    /// The `Ack`s a device took on a member connection: by whom, and of
+    /// which heads.
+    pub(crate) static ACKS_TAKEN: Mutex<BTreeSet<(DeviceId, DeviceId, Vec<EventId>)>> =
+        Mutex::new(BTreeSet::new());
+
+    pub(crate) fn has<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
+        set.lock().unwrap_or_else(|e| e.into_inner()).contains(item)
+    }
+
+    pub(crate) fn add<T: Ord>(set: &Mutex<BTreeSet<T>>, item: T) {
+        set.lock().unwrap_or_else(|e| e.into_inner()).insert(item);
+    }
 }
 
 /// `reannounce_interval`: how often at most a connection announces again
@@ -594,6 +648,8 @@ pub(crate) async fn run_member_led(
         reannounce: Reannounce::default(),
         #[cfg(feature = "ephemeral")]
         ephemeral_connection: crate::ephemeral::ephemeral_connection(),
+        #[cfg(test)]
+        deferred_checks: Vec::new(),
     };
     let ended = drive(&mut driver, &mut inbox, &mut outgoing, &mut further).await;
     // The ephemeral slot values this connection delivered go with it
@@ -908,6 +964,8 @@ impl Driver {
             Incoming::Stream(Err(_)) => Ok(true),
             Incoming::Sync(attach, Ok(Some(message))) => {
                 self.on_sync(attach, &message).await?;
+                #[cfg(test)]
+                self.deferred_check(attach).await?;
                 Ok(true)
             }
             Incoming::Sync(_, _) => Ok(true),
@@ -1017,6 +1075,7 @@ impl Driver {
                         }
                         self.share(attach).await?;
                         self.sources_known(attach).await?;
+                        self.acknowledge(attach).await?;
                     }
                     Event::Detached { attach, .. } => {
                         let space = self.attaches.get(&attach).map(|state| state.space);
@@ -1088,7 +1147,7 @@ impl Driver {
             .entry(attach)
             .or_insert_with(|| Attach::new(space, 0));
         entry.space = space;
-        entry.sync = SyncSession::new(space);
+        entry.sync = member_sync(space);
         // Being made: it takes the space's requests once it has started.
         entry.sync.expect(self.device.fetches());
         // What the other side holds is known once it admits this side.
@@ -1124,6 +1183,10 @@ impl Driver {
         let Some(space) = self.attaches.get(&attach).map(|a| a.space) else {
             return Ok(Vec::new());
         };
+        #[cfg(test)]
+        if self.defers_check(attach, device) {
+            return Ok(Vec::new());
+        }
         let standing = self.device.standing(&space, device).await;
         let now = self.opened.elapsed().as_secs();
         let verdict = match self.attaches.get(&attach).map(|a| a.local) {
@@ -1134,6 +1197,53 @@ impl Driver {
             _ => check(standing),
         };
         self.apply(attach, verdict).await
+    }
+
+    /// Whether [`hooks::CHECK_AFTER_HEADS`] holds back the roster check of
+    /// an attach, as none of what its sync stream carried so far is
+    /// `Heads`; the check is noted to run once some are.
+    #[cfg(test)]
+    fn defers_check(&mut self, attach: u32, device: &DeviceId) -> bool {
+        if !hooks::has(&hooks::CHECK_AFTER_HEADS, &self.device.device_id()) {
+            return false;
+        }
+        let Some(state) = self.attaches.get(&attach) else {
+            return false;
+        };
+        let is_heads = |message: &Message| {
+            Sync::read(message, ConnectionKind::Member)
+                .ok()
+                .and_then(|sync| crate::intake::read_sync(&sync.message).ok().flatten())
+                .is_some_and(|units| matches!(units.message, UnitMessage::Heads { .. }))
+        };
+        if state.local != Local::Pending || state.early.iter().any(is_heads) {
+            return false;
+        }
+        if !self.deferred_checks.iter().any(|(held, _)| *held == attach) {
+            self.deferred_checks.push((attach, *device));
+        }
+        true
+    }
+
+    /// Runs a roster check [`Driver::defers_check`] held back, once the
+    /// attach's sync stream carried `Heads`.
+    #[cfg(test)]
+    async fn deferred_check(&mut self, attach: u32) -> Result<()> {
+        let Some(at) = self
+            .deferred_checks
+            .iter()
+            .position(|(held, _)| *held == attach)
+        else {
+            return Ok(());
+        };
+        let (_, device) = self.deferred_checks[at];
+        if self.defers_check(attach, &device) {
+            return Ok(());
+        }
+        self.deferred_checks.remove(at);
+        let events = self.check(attach, &device).await?;
+        self.handle(events).await?;
+        Ok(())
     }
 
     async fn apply(&mut self, attach: u32, verdict: Verdict) -> Result<Vec<Event>> {
@@ -1196,7 +1306,9 @@ impl Driver {
             _ => self.uncount(attach),
         }
         self.state_heads(attach).await?;
-        // What the sync stream carried before this outcome.
+        // What the sync stream carried before this outcome, taken under
+        // this outcome's gates.
+        self.note_gates(attach).await;
         let early = self
             .attaches
             .get_mut(&attach)
@@ -1206,7 +1318,50 @@ impl Driver {
             self.on_sync(attach, message).await?;
         }
         self.sources_known(attach).await?;
+        self.acknowledge(attach).await?;
         Ok(events)
+    }
+
+    /// Sends the `Ack`s due on an attach (units.md, 3.14 "Sync", step 5),
+    /// after noting whether both sides have sent `Admit` for it and whether
+    /// the device follows its space only to check a welcome: no `Ack` goes
+    /// before the one or during the other, and those held back go once
+    /// neither holds.
+    async fn acknowledge(&mut self, attach: u32) -> Result<()> {
+        self.note_gates(attach).await;
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return Ok(());
+        };
+        if !state.sync.acknowledgement_due() {
+            return Ok(());
+        }
+        let acks = self.device.sync_acknowledge(&mut state.sync).await?;
+        #[cfg(test)]
+        if acks.is_empty()
+            && state.local == Local::Admitted
+            && state.remote_admitted
+            && let Some(remote) = self.session.remote_device()
+        {
+            hooks::add(&hooks::HELD_BACK, (self.device.device_id(), *remote));
+        }
+        self.queue(attach, acks).await
+    }
+
+    /// Notes on an attach's session whether both sides have sent `Admit`
+    /// for it and whether the device follows its space only to check a
+    /// welcome, the gates of its `Ack`s.
+    async fn note_gates(&mut self, attach: u32) {
+        let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
+            return;
+        };
+        let checking = self.device.is_checking(&space).await;
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return;
+        };
+        state
+            .sync
+            .set_admitted_each_other(state.local == Local::Admitted && state.remote_admitted);
+        state.sync.set_under_check(checking);
     }
 
     /// The other side admitted this side for an attach this side started,
@@ -1721,6 +1876,20 @@ impl Driver {
             };
             taken
         };
+        #[cfg(test)]
+        let me = self.device.device_id();
+        #[cfg(test)]
+        if matches!(units_message.message, UnitMessage::Events { .. })
+            && hooks::has(&hooks::DROP_EVENTS, &(me, remote))
+        {
+            return Ok(());
+        }
+        #[cfg(test)]
+        let heads = matches!(units_message.message, UnitMessage::Heads { .. });
+        #[cfg(test)]
+        if let UnitMessage::Ack { heads } = &units_message.message {
+            hooks::add(&hooks::ACKS_TAKEN, (me, remote, heads.clone()));
+        }
         if let Local::Probation(probation) = &mut state.local
             && let frasil_units::messages::Message::Events { events } = &units_message.message
         {
@@ -1734,6 +1903,16 @@ impl Driver {
                 units_message,
             )
             .await?;
+        #[cfg(test)]
+        if heads
+            && state.local == Local::Admitted
+            && state.remote_admitted
+            && !replies
+                .iter()
+                .any(|reply| matches!(reply.message, UnitMessage::Ack { .. }))
+        {
+            hooks::add(&hooks::HELD_BACK, (me, remote));
+        }
         self.queue(attach, replies).await
     }
 
@@ -1773,6 +1952,9 @@ impl Driver {
                 );
             }
             self.queue(attach, messages).await?;
+            // Heads the other side sent that the device placed now, from
+            // any route.
+            self.acknowledge(attach).await?;
             self.state_heads(attach).await?;
         }
         Ok(())
@@ -2002,6 +2184,8 @@ impl Driver {
             }
             let messages = self.device.sync_start(&mut state.sync).await?;
             self.queue(attach, messages).await?;
+            // Heads the other side sent that the device placed unnoticed.
+            self.acknowledge(attach).await?;
         }
         Ok(())
     }
@@ -2049,6 +2233,15 @@ impl Driver {
         for attach in admitted {
             self.state_heads(attach).await?;
             self.share(attach).await?;
+            // A base that came into use, a welcome's check that ended, or
+            // a stub judged.
+            if self
+                .attaches
+                .get(&attach)
+                .is_some_and(|state| state.sync.acknowledgement_waits())
+            {
+                self.acknowledge(attach).await?;
+            }
         }
         self.announce_all().await?;
         self.announce_whole().await?;

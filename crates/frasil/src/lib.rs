@@ -307,6 +307,8 @@ mod lists;
 mod maintenance;
 #[cfg(feature = "iroh")]
 mod member;
+#[cfg(all(test, feature = "iroh", feature = "adapter-loro"))]
+mod member_ack_tests;
 #[cfg(feature = "ext-next-endpoints")]
 mod next_endpoints;
 #[cfg(feature = "iroh")]
