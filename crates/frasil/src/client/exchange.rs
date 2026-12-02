@@ -480,7 +480,7 @@ async fn welcomed(device: &Device, welcome: &Welcome, host: &ResponseBody) -> Re
     let engine = device.engine();
     crate::admitting::keep_as_offered(engine, frasil_events::EventId(welcome.space), &host.offer)
         .await?;
-    let space = engine.begin_welcomed(welcome).await?;
+    let space = engine.begin_welcomed(welcome, true).await?;
     device.present(space);
     let mut waited = Duration::ZERO;
     let tick = Duration::from_millis(250);
@@ -512,6 +512,11 @@ pub(super) async fn admit<F>(
 where
     F: Future<Output = bool>,
 {
+    space
+        .refuse_unhosted(
+            "admission through a peer's exchange mailbox needs a peer that holds the space",
+        )
+        .await?;
     // An administrator is admitted at the rank the caller names, at most
     // this device's own (roster.md, 2.3 Changes, "Ranks"), checked before
     // any code is exchanged; no other level carries one.
@@ -722,6 +727,7 @@ where
                                 .welcome_hints(&id, std::slice::from_ref(&qr.location))
                                 .await,
                             snapshot,
+                            unhosted: engine.is_unhosted(&id).await,
                         };
                         let result = approver
                             .result_with(

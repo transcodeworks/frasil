@@ -154,6 +154,16 @@ impl Engine {
         if !state.vault.has_log(&space.0) {
             return Ok(false);
         }
+        // No peer is kept for an unhosted space (ext-unhosted-spaces.md,
+        // "Retention"): a welcome to one names none, and a hint from a
+        // sender that named one anyway is not kept.
+        if state
+            .replicas
+            .get(space)
+            .is_some_and(crate::replica::Replica::is_unhosted)
+        {
+            return Ok(false);
+        }
         let mut kept = read_kept(&state.vault, space).await?;
         let before = kept.clone();
         match change {
@@ -283,6 +293,11 @@ impl Engine {
     }
 
     async fn welcome_hints_now(&self, space: &EventId, also: &[String]) -> Vec<String> {
+        // A welcome to an unhosted space names no peer
+        // (ext-unhosted-spaces.md, "Admission and welcomes").
+        if self.is_unhosted(space).await {
+            return Vec::new();
+        }
         let home = self.kept_peers(space).await.unwrap_or_default().home;
         let syncing: Vec<String> = self
             .syncing()

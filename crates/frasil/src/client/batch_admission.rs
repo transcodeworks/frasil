@@ -86,7 +86,8 @@ impl Device {
     /// # Errors
     ///
     /// A missing source space or directly granted device, or a connection
-    /// failure before the batch starts. Per-space errors are in the report.
+    /// failure before the batch starts; [`Error::Unhosted`] at once when
+    /// any of `spaces` is unhosted. Per-space errors are in the report.
     pub async fn admit_spaces_via_peer(
         &self,
         url: &str,
@@ -97,6 +98,16 @@ impl Device {
         mut progress: impl FnMut(&SpaceAdmission),
     ) -> Result<Vec<SpaceAdmission>> {
         let identity = DeviceId(*member.as_bytes());
+        // An unhosted space is never admitted through a peer, and the
+        // batch is refused whole before anything is signed or sent
+        // (ext-unhosted-spaces.md, "What is refused").
+        for space in spaces {
+            if self.engine().is_unhosted(&space.event()).await {
+                return Err(Error::Unhosted(
+                    "a space admitted through a peer must be one that peers hold",
+                ));
+            }
+        }
         // Only the keys come from the known space's grant. Each new grant
         // rests on that roster, not on the step that admitted the device
         // there, so it is `via` = `none` whatever the known space's grant
@@ -190,6 +201,7 @@ impl Device {
                         .welcome_hints(&id, &[url.trim_end_matches('/').to_owned()])
                         .await,
                     snapshot: None,
+                    unhosted: self.engine().is_unhosted(&id).await,
                 };
                 self.present(id);
                 let sealed = welcome
@@ -342,7 +354,7 @@ impl Device {
                     continue;
                 }
                 let started = pending.get(&space).map_or(waited, |(_, started)| *started);
-                match self.engine().begin_welcomed(&welcome).await {
+                match self.engine().begin_welcomed(&welcome, true).await {
                     Ok(id) => {
                         fetching.push(id);
                         pending.insert(space, (welcome, started));
@@ -605,8 +617,9 @@ mod tests {
             approver: alice.engine().device_id(),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         };
-        bob.engine().begin_welcomed(&welcome).await.unwrap();
+        bob.engine().begin_welcomed(&welcome, true).await.unwrap();
         bob.engine()
             .ingest(id, alice.engine().events(&id).await)
             .await

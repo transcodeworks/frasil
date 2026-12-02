@@ -302,6 +302,12 @@ impl Engine {
         let mut own = Vec::new();
         let mut alone = Vec::new();
         for (space, replica) in &state.replicas {
+            // An unhosted space is never the personal space, whose
+            // recovery entries peers hold (ext-unhosted-spaces.md, "The
+            // client's rule").
+            if replica.is_unhosted() {
+                continue;
+            }
             let records = replica
                 .system_contents(RECOVERY_ENTRY)
                 .iter()
@@ -524,7 +530,10 @@ impl Engine {
         }
         let mut written = Vec::new();
         for (space, _) in self.spaces_granting(&person).await {
-            if space == personal || covered.contains(&space.0) {
+            // An unhosted space has no recovery entry: a recovering device
+            // would present its fetch key to a peer (ext-unhosted-spaces.md,
+            // "The client's rule").
+            if space == personal || covered.contains(&space.0) || self.is_unhosted(&space).await {
                 continue;
             }
             let seed = self.platform().draw::<32>()?;
@@ -567,7 +576,7 @@ impl Engine {
         }
         let space = member.personal_space;
         let taking = self.take_up(space).await?;
-        self.follow(space).await;
+        self.follow_from_peers(space).await;
         self.lock().await.recovering = Some(Recovering {
             member,
             seeds: BTreeMap::new(),
@@ -682,7 +691,7 @@ impl Engine {
         let mut takings = Vec::new();
         for (space, seed) in others {
             let taking = self.take_up(space).await?;
-            self.follow(space).await;
+            self.follow_from_peers(space).await;
             if let Some(recovering) = self.lock().await.recovering.as_mut() {
                 recovering.seeds.insert(space, seed);
             }

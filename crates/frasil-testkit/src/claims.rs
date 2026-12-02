@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub const REQUIRE_EVERY_FAMILY_CLAIMED: bool = true;
 
 /// The features a claim may name, each with whether this build has it.
-pub const FEATURES: [(&str, bool); 8] = [
+pub const FEATURES: [(&str, bool); 9] = [
     ("ext-file-versions", cfg!(feature = "ext-file-versions")),
     ("ext-guests", cfg!(feature = "ext-guests")),
     ("ext-invite-links", cfg!(feature = "ext-invite-links")),
@@ -44,6 +44,7 @@ pub const FEATURES: [(&str, bool); 8] = [
         "ext-restricted-spaces",
         cfg!(feature = "ext-restricted-spaces"),
     ),
+    ("ext-unhosted-spaces", cfg!(feature = "ext-unhosted-spaces")),
     ("space-files", cfg!(feature = "space-files")),
 ];
 

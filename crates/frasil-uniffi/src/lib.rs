@@ -59,12 +59,19 @@ pub enum FrasilError {
         /// What went wrong, and what to do.
         reason: String,
     },
+    /// The space is unhosted and the call needs an always-on peer, or a
+    /// member connection that is not there: nothing was signed, sent or
+    /// kept, and nothing waited on a peer.
+    Unhosted {
+        /// What was refused, and what to do instead.
+        reason: String,
+    },
 }
 
 impl core::fmt::Display for FrasilError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Failed { reason } => f.write_str(reason),
+            Self::Failed { reason } | Self::Unhosted { reason } => f.write_str(reason),
         }
     }
 }
@@ -82,8 +89,10 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FrasilError {
 
 impl From<frasil::Error> for FrasilError {
     fn from(error: frasil::Error) -> Self {
-        Self::Failed {
-            reason: format!("{error:#}"),
+        let reason = format!("{error:#}");
+        match error {
+            frasil::Error::Unhosted(_) => Self::Unhosted { reason },
+            _ => Self::Failed { reason },
         }
     }
 }
@@ -1128,6 +1137,24 @@ impl Device {
         Ok(self.space_of(space))
     }
 
+    /// Creates a space this device administers that no always-on peer
+    /// ever hosts: members' devices sync it over member connections, and
+    /// this device never shows it to a peer, after a restart too. Calls
+    /// that need a peer fail at once with [`FrasilError::Unhosted`].
+    pub async fn create_unhosted_space(&self) -> Result<Arc<Space>> {
+        let device = self.inner.clone();
+        let space = run(async move { device.create_unhosted_space().await }).await?;
+        Ok(self.space_of(space))
+    }
+
+    /// [`Device::create_unhosted_space`], with a descriptor that names the
+    /// space's `kind`, 1 to 255 bytes, for the application's own use.
+    pub async fn create_unhosted_space_of_kind(&self, kind: String) -> Result<Arc<Space>> {
+        let device = self.inner.clone();
+        let space = run(async move { device.create_unhosted_space_of_kind(&kind).await }).await?;
+        Ok(self.space_of(space))
+    }
+
     /// A space this device holds, by its ID.
     pub async fn space(&self, id: String) -> Result<Arc<Space>> {
         let id = parse(&id)?;
@@ -1664,6 +1691,13 @@ impl Space {
         self.inner.is_sync_paused()
     }
 
+    /// Whether the space is unhosted: no always-on peer hosts it, and this
+    /// device shows it to none.
+    pub async fn is_unhosted(&self) -> bool {
+        let space = self.inner.clone();
+        run(async move { space.is_unhosted().await }).await
+    }
+
     /// Creates a blob stream; it exists in the space from its first blob.
     pub fn create_blobs(&self) -> Result<Arc<Blobs>> {
         Ok(self.blobs_of(self.inner.create_blobs()?))
@@ -1869,7 +1903,24 @@ impl Blobs {
 
 #[cfg(test)]
 mod tests {
-    use super::CheckpointPolicy;
+    use super::{CheckpointPolicy, FrasilError};
+
+    /// A refusal in an unhosted space crosses as its own case, with the
+    /// crate's description; every other failure as `Failed`.
+    #[test]
+    fn an_unhosted_refusal_crosses_as_its_own_case() {
+        let refused = frasil::Error::Unhosted("an invite link's drop is kept at peers");
+        assert_eq!(
+            FrasilError::from(refused.clone()),
+            FrasilError::Unhosted {
+                reason: format!("{refused:#}"),
+            }
+        );
+        assert!(matches!(
+            FrasilError::from(frasil::Error::Timeout),
+            FrasilError::Failed { .. }
+        ));
+    }
 
     /// The record's defaults, which the generated Swift and Kotlin glue
     /// carries as literals, are the crate's default policy.

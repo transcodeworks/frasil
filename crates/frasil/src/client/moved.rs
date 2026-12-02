@@ -127,9 +127,12 @@ impl Space {
     ///
     /// [`Error::Invalid`](crate::Error::Invalid) for a URL that is not an
     /// origin's: `https`, with no path, query or credentials (plain `http`
-    /// only on loopback); the store's.
+    /// only on loopback); [`Error::Unhosted`](crate::Error::Unhosted) in
+    /// an unhosted space, which no peer hosts; the store's.
     #[cfg(feature = "ext-libraries")]
     pub async fn set_home_peer(&self, url: &str) -> Result<()> {
+        self.refuse_unhosted("no peer is ever the home of an unhosted space")
+            .await?;
         if !crate::hints::is_peer_url(url) {
             return Err(crate::error::Error::Invalid(
                 "not the URL of a peer's origin",
@@ -285,6 +288,12 @@ impl Device {
                     return;
                 };
                 let device = Device { inner };
+                // A space shown to no peer is looked for at none
+                // (ext-unhosted-spaces.md, "The client's rule").
+                if !device.engine().shown_to_peers(&space).await {
+                    lock(&device.inner.moves.following).remove(&space);
+                    return;
+                }
                 let report = match device.find_moved(space).await {
                     Looked::Found => false,
                     Looked::Report => true,

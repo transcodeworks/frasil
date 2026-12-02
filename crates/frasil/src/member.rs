@@ -211,6 +211,19 @@ fn spawn_check(
             }
         };
         if let Some(result) = result {
+            #[cfg(test)]
+            hooks::add(
+                &hooks::CHECKED,
+                (
+                    device.device_id(),
+                    taken.space,
+                    match &result {
+                        Ok(()) => "ok",
+                        Err(Error::Class(class)) => class,
+                        Err(_) => "other",
+                    },
+                ),
+            );
             let _ = device.settle_received(&welcome, &taken, result).await;
         }
         device
@@ -296,6 +309,20 @@ const EARLY_MESSAGES: usize = 16;
 /// attach hold.
 const EARLY_BYTES: usize = 64 * 1024;
 
+/// How long an attach of an unhosted space stays after this device removed
+/// itself, for a member to hold the removal (ext-unhosted-spaces.md,
+/// "Leaving"): as long as a leave waits for it.
+const LEAVING_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a connection whose last attach this side detached for a
+/// membership of an unhosted space that ended stays open for the other
+/// side to close it, so that what this side sent before the `Detach`, the
+/// removal or the `Ack` of it, reaches the other side; and how long a
+/// device whose attach of an unhosted space the other side detached so
+/// still takes what its sync stream carries (ext-unhosted-spaces.md,
+/// "Leaving").
+const LEAVING_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// One attach of the connection.
 struct Attach {
     space: EventId,
@@ -319,6 +346,24 @@ struct Attach {
     /// The next key this side last announced on the attach.
     #[cfg(feature = "ext-next-endpoints")]
     announced: Option<[u8; 32]>,
+    /// When this device learned that it removed itself from the space, an
+    /// unhosted one, while the removal was not yet durable, or when the
+    /// other side detached it from an unhosted space for a membership that
+    /// ended: the attach stays for a member to hold the removal, or for
+    /// this device to learn of it (ext-unhosted-spaces.md, "Leaving").
+    leaving: Option<Instant>,
+    /// The other side detached while this device was leaving, or detached
+    /// it for a membership of an unhosted space that ended: the attach
+    /// takes only what may still come on its sync stream, which the other
+    /// side sent before it detached, the `Ack` of the removal or the
+    /// removal itself.
+    remote_detached: bool,
+    /// When this side began to serve, as in probation, a device whose
+    /// membership of the space, an unhosted one, ended, on an attach it
+    /// offered after: for [`LEAVING_LINGER`], so that the device receives
+    /// the removal it lacks before it is detached (ext-unhosted-spaces.md,
+    /// "Leaving").
+    telling: Option<Instant>,
 }
 
 /// What a side last listed in `Addresses` on an attach.
@@ -357,6 +402,9 @@ impl Attach {
             shared: Shared::default(),
             #[cfg(feature = "ext-next-endpoints")]
             announced: None,
+            leaving: None,
+            remote_detached: false,
+            telling: None,
         }
     }
 }
@@ -365,6 +413,17 @@ impl Attach {
 struct Driver {
     device: Engine,
     connection: Arc<Connection>,
+    /// When this side last detached a device whose membership of an
+    /// unhosted space ended: a close the session asks for within
+    /// [`LEAVING_LINGER`] of it waits for the other side to close the
+    /// connection, until that much time has passed, so that what this side
+    /// sent just before, the removal or the `Ack` of it, reaches it
+    /// (ext-unhosted-spaces.md, "Leaving").
+    linger: Option<Instant>,
+    /// The close the session asked for while an attach the other side
+    /// detached still waits for what its sync stream may carry, or while
+    /// this side lingers: made once neither holds.
+    close_after: Option<Code>,
     session: MemberSession<Attached>,
     control: FrameSender,
     attaches: BTreeMap<u32, Attach>,
@@ -441,6 +500,33 @@ pub(crate) mod hooks {
     /// which heads.
     pub(crate) static ACKS_TAKEN: Mutex<BTreeSet<(DeviceId, DeviceId, Vec<EventId>)>> =
         Mutex::new(BTreeSet::new());
+
+    /// The welcomes a device checked over member connections: of which
+    /// space, and the class its check ended with, `ok` when it passed.
+    pub(crate) static CHECKED: Mutex<BTreeSet<(DeviceId, EventId, &'static str)>> =
+        Mutex::new(BTreeSet::new());
+
+    /// The welcomes devices handed over nearby or on a direct connection,
+    /// in the order sent: by the approver, of which space, whether it
+    /// carries key 10, and whether it names a peer.
+    pub(crate) static WELCOMED: Mutex<Vec<(DeviceId, EventId, bool, bool)>> =
+        Mutex::new(Vec::new());
+
+    /// Notes a welcome handed over in [`WELCOMED`].
+    pub(crate) fn welcomed(welcome: &frasil_admission::welcome::Welcome) {
+        WELCOMED.lock().unwrap_or_else(|e| e.into_inner()).push((
+            welcome.approver,
+            EventId(welcome.space),
+            welcome.unhosted,
+            !welcome.peers.is_empty(),
+        ));
+    }
+
+    /// Devices that sign in a space this build holds as needing a later
+    /// version, and hand a new device of their person such a space, as a
+    /// build that implements that version signs and hands it: the approver
+    /// of a test of a build that lacks an extension.
+    pub(crate) static SIGNS_LATER: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     pub(crate) fn has<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
         set.lock().unwrap_or_else(|e| e.into_inner()).contains(item)
@@ -631,6 +717,8 @@ pub(crate) async fn run_member_led(
     let mut driver = Driver {
         device: device.clone(),
         connection,
+        linger: None,
+        close_after: None,
         session,
         control,
         attaches: BTreeMap::new(),
@@ -1077,7 +1165,22 @@ impl Driver {
                         self.sources_known(attach).await?;
                         self.acknowledge(attach).await?;
                     }
-                    Event::Detached { attach, .. } => {
+                    Event::Detached { attach, code } => {
+                        // An unhosted space: what the other side sent
+                        // before its `Detach` may still be on the sync
+                        // stream, read after it: the member's `Ack` of
+                        // this device's own removal, which it has yet to
+                        // see held, or the removal by another device that
+                        // ended this device's membership, which it has yet
+                        // to learn of.
+                        if let Some(space) = self.attaches.get(&attach).map(|state| state.space)
+                            && self.takes_after_detach(&space, code).await
+                            && let Some(state) = self.attaches.get_mut(&attach)
+                        {
+                            state.remote_detached = true;
+                            state.leaving = Some(Instant::now());
+                            continue;
+                        }
                         let space = self.attaches.get(&attach).map(|state| state.space);
                         self.remove_attach(attach);
                         // Unless another attach still carries the space.
@@ -1086,6 +1189,14 @@ impl Driver {
                         {
                             self.declined.insert(space);
                         }
+                    }
+                    // An unhosted space's removal or its `Ack` may still be
+                    // on its way on an attach's sync stream: the close
+                    // waits for it, in this side's ticks.
+                    Event::Close(code)
+                        if self.attaches.values().any(|a| a.remote_detached) || self.lingers() =>
+                    {
+                        self.close_after = Some(code);
                     }
                     Event::Close(code) => {
                         self.connection.close(code);
@@ -1196,7 +1307,30 @@ impl Driver {
             },
             _ => check(standing),
         };
+        if verdict == Verdict::Detach(Code::MembershipEnded) && self.tells(attach, &space).await {
+            return self.apply(attach, Verdict::Probation).await;
+        }
         self.apply(attach, verdict).await
+    }
+
+    /// Whether a device whose membership of `space` ended is served, as in
+    /// probation, rather than detached: in an unhosted space, on an attach
+    /// it offered after the removal, which no member else can tell it of,
+    /// for [`LEAVING_LINGER`] from the first check. It takes its removal
+    /// among the space events served, and detaches itself; past the time,
+    /// it is detached (ext-unhosted-spaces.md, "Leaving").
+    async fn tells(&mut self, attach: u32, space: &EventId) -> bool {
+        let fresh = self
+            .attaches
+            .get(&attach)
+            .is_some_and(|state| state.local == Local::Pending || state.telling.is_some());
+        if !fresh || !self.device.is_unhosted(space).await {
+            return false;
+        }
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return false;
+        };
+        state.telling.get_or_insert_with(Instant::now).elapsed() < LEAVING_LINGER
     }
 
     /// Whether [`hooks::CHECK_AFTER_HEADS`] holds back the roster check of
@@ -1291,6 +1425,10 @@ impl Driver {
                 }
                 #[cfg(not(feature = "ext-next-endpoints"))]
                 let _ = code;
+                let space = state.space;
+                if code == Code::MembershipEnded && self.device.is_unhosted(&space).await {
+                    self.linger = Some(Instant::now());
+                }
                 self.remove_attach(attach);
                 return Ok(events);
             }
@@ -1819,6 +1957,13 @@ impl Driver {
         if self.device.read(&space, |_| ()).await.is_err() {
             return self.end_unfollowed().await;
         }
+        if self
+            .attaches
+            .get(&attach)
+            .is_some_and(|state| state.remote_detached)
+        {
+            return self.on_last_ack(space, &sync.message).await;
+        }
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
         };
@@ -1924,7 +2069,33 @@ impl Driver {
             .filter(|(_, a)| a.space == notice.space)
             .map(|(n, _)| *n)
             .collect();
+        // In an unhosted space only a member can tell a device of its
+        // removal: the space events placed go on each attach before the
+        // re-check, so that one whose membership they end receives them
+        // before its `Detach` (ext-unhosted-spaces.md, "Leaving").
+        let told = if notice.placed.is_empty() || !self.device.is_unhosted(&notice.space).await {
+            Vec::new()
+        } else {
+            self.device
+                .space_events_of(&notice.space, &notice.placed)
+                .await
+        };
         for attach in attaches {
+            if !told.is_empty()
+                && let Some(state) = self.attaches.get_mut(&attach)
+                && state.started
+                && !state.remote_detached
+            {
+                let messages = self.device.sync_offer(&mut state.sync, &told).await?;
+                self.queue(attach, messages).await?;
+            }
+            if self
+                .attaches
+                .get(&attach)
+                .is_some_and(|state| state.remote_detached)
+            {
+                continue;
+            }
             self.recheck(attach).await?;
             let Some(state) = self.attaches.get_mut(&attach) else {
                 continue;
@@ -1932,10 +2103,13 @@ impl Driver {
             if !state.started {
                 continue;
             }
-            let mut messages = self
-                .device
-                .sync_offer(&mut state.sync, &notice.placed)
-                .await?;
+            let rest: Vec<EventId> = notice
+                .placed
+                .iter()
+                .filter(|id| !told.contains(id))
+                .copied()
+                .collect();
+            let mut messages = self.device.sync_offer(&mut state.sync, &rest).await?;
             if !notice.wanted.is_empty() {
                 messages.extend(
                     self.device
@@ -2148,10 +2322,11 @@ impl Driver {
             return Ok(());
         }
         let me = self.device.device_id();
-        if matches!(
-            self.device.standing(&space, &me).await,
-            Standing::Ended(_) | Standing::Forked
-        ) {
+        let standing = self.device.standing(&space, &me).await;
+        if matches!(standing, Standing::Ended(_)) && self.stays_for_removal(attach, &space).await {
+            return Ok(());
+        }
+        if matches!(standing, Standing::Ended(_) | Standing::Forked) {
             let events = self.apply(attach, SELF_REMOVED).await?;
             self.handle(events).await?;
             return Ok(());
@@ -2162,6 +2337,95 @@ impl Driver {
         let events = self.check(attach, &remote).await?;
         self.handle(events).await?;
         Ok(())
+    }
+
+    /// A sync message of an attach of an unhosted space the other side
+    /// detached ([`Self::takes_after_detach`]): only an `Ack`, which makes
+    /// this device's own removal durable, and `Events`, which carry the
+    /// removal another device signed, count (ext-unhosted-spaces.md,
+    /// "Leaving"). The events are judged as any.
+    async fn on_last_ack(&mut self, space: EventId, message: &[u8]) -> Result<()> {
+        let Some(remote) = self.session.remote_device().copied() else {
+            return Ok(());
+        };
+        let Ok(Some(units)) = crate::intake::read_sync(message) else {
+            return Ok(());
+        };
+        if units.space != space {
+            return Ok(());
+        }
+        match units.message {
+            frasil_units::messages::Message::Ack { heads } => {
+                self.device
+                    .acknowledge(space, Acknowledger::Member(remote.0), &heads)
+                    .await?;
+            }
+            frasil_units::messages::Message::Events { events } => {
+                self.device.ingest(space, events).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether an attach of an unhosted space stays although this device
+    /// was removed: it removed itself, and no member the space still
+    /// grants holds the removal yet. The attach stays until one has
+    /// acknowledged it, and for at most [`LEAVING_HOLD`]
+    /// (ext-unhosted-spaces.md, "Leaving"). A removal by another device
+    /// detaches at once, as in any space.
+    async fn stays_for_removal(&mut self, attach: u32, space: &EventId) -> bool {
+        if !self.device.is_unhosted(space).await
+            || !self.device.is_leaving(space).await
+            || self.device.removal_held(space).await
+        {
+            return false;
+        }
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return false;
+        };
+        let since = *state.leaving.get_or_insert_with(Instant::now);
+        since.elapsed() < LEAVING_HOLD
+    }
+
+    /// Whether an attach of `space` that the other side detached with
+    /// `code` stays to take what its sync stream still carries: in an
+    /// unhosted space, while this device is leaving and no member holds
+    /// its removal yet, for the `Ack` of it, or when the other side ended
+    /// this device's membership, which this device has yet to learn of,
+    /// for the removal (ext-unhosted-spaces.md, "Leaving").
+    async fn takes_after_detach(&self, space: &EventId, code: Code) -> bool {
+        if !self.device.is_unhosted(space).await {
+            return false;
+        }
+        if self.device.is_leaving(space).await {
+            return !self.device.removal_held(space).await;
+        }
+        let me = self.device.device_id();
+        code == Code::MembershipEnded
+            && !matches!(self.device.standing(space, &me).await, Standing::Ended(_))
+    }
+
+    /// Whether an attach the other side detached, kept since `since` to
+    /// take what its sync stream still carries, ends: a leaving device's
+    /// once a member holds its removal, or [`LEAVING_HOLD`] after; another
+    /// device's once it learned of its removal, or [`LEAVING_LINGER`]
+    /// after.
+    async fn remote_detach_ends(&self, space: &EventId, since: Option<Instant>) -> bool {
+        let waited = since.map_or(Duration::MAX, |since| since.elapsed());
+        if self.device.is_leaving(space).await {
+            return self.device.removal_held(space).await || waited >= LEAVING_HOLD;
+        }
+        let me = self.device.device_id();
+        matches!(self.device.standing(space, &me).await, Standing::Ended(_))
+            || waited >= LEAVING_LINGER
+    }
+
+    /// Whether this side detached a device from an unhosted space for a
+    /// membership that ended less than [`LEAVING_LINGER`] ago, so that a
+    /// close waits for the other side.
+    fn lingers(&self) -> bool {
+        self.linger.is_some_and(|at| at.elapsed() < LEAVING_LINGER)
     }
 
     /// After a lagged notice stream: offer each attach everything.
@@ -2220,6 +2484,35 @@ impl Driver {
             .collect();
         for attach in probations {
             self.recheck(attach).await?;
+        }
+        // An attach kept for this device's own removal ends once a member
+        // holds it, or once the hold passes.
+        let leaving: Vec<u32> = self
+            .attaches
+            .iter()
+            .filter(|(_, a)| a.leaving.is_some())
+            .map(|(n, _)| *n)
+            .collect();
+        for attach in leaving {
+            let Some(state) = self.attaches.get(&attach) else {
+                continue;
+            };
+            if state.remote_detached {
+                let (space, since) = (state.space, state.leaving);
+                if self.remote_detach_ends(&space, since).await {
+                    self.remove_attach(attach);
+                }
+                continue;
+            }
+            self.recheck(attach).await?;
+        }
+        if let Some(code) = self.close_after {
+            if !self.attaches.values().any(|a| a.remote_detached) && !self.lingers() {
+                self.connection.close(code);
+                return Ok(false);
+            }
+            // The session closed: nothing more is offered.
+            return Ok(true);
         }
         let admitted: Vec<u32> = self.attaches.keys().copied().collect();
         for attach in admitted {
@@ -2398,6 +2691,7 @@ mod tests {
             approver: DeviceId([2; 32]),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         }
     }
 
@@ -2451,6 +2745,7 @@ mod tests {
             approver: engine.device_id(),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         };
         theirs
             .welcome_counts()

@@ -240,6 +240,10 @@
 //! - `ext-next-endpoints`: each device tells the members it is connected
 //!   to the member endpoint key it takes next, so members with no peer,
 //!   such as a host and its guest, meet again after both rotate.
+//! - `ext-unhosted-spaces`: `Device::create_unhosted_space`, a space that
+//!   no always-on peer ever hosts: its members' devices sync it over member
+//!   connections and show it to no peer, and what needs a peer returns
+//!   `Error::Unhosted` at once (`docs/unhosted-spaces.md`).
 //! - `ext-deposit-tokens` (with `ext-libraries`): the device draws
 //!   anonymous deposit tokens ahead of need at each peer where it holds a
 //!   grant (`Device::give_deposit_grant`) or writes a space the peer
@@ -305,6 +309,8 @@ mod later_version_tests;
 mod links;
 mod lists;
 mod maintenance;
+#[cfg(all(test, feature = "iroh"))]
+mod mark_route_tests;
 #[cfg(feature = "iroh")]
 mod member;
 #[cfg(all(test, feature = "iroh", feature = "adapter-loro"))]
@@ -323,8 +329,12 @@ mod pairing;
 mod parallel;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod peer;
+#[cfg(all(test, feature = "server-socket", feature = "ext-unhosted-spaces"))]
+mod peer_unhosted_tests;
 mod persons;
 mod platform;
+#[cfg(test)]
+mod presentation_tests;
 mod public_keys;
 mod reading;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
@@ -354,6 +364,8 @@ mod tasks;
 #[cfg(feature = "adapter-loro")]
 pub(crate) mod text;
 mod top_ups;
+#[cfg(all(test, feature = "ext-unhosted-spaces", feature = "adapter-blobs"))]
+mod unhosted_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
 mod writer;

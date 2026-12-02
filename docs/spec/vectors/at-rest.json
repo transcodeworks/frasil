@@ -981,6 +981,23 @@
       "note": "peers.md, \"A device's own erasure\": the administering devices of its view at the drop, to which it sends a welcome request when a peer answers that the erasure is late"
     },
     {
+      "name": "the log's state: a space fetched from peers before its mark is read",
+      "table": 22,
+      "table_name": "state",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "",
+      "value": "a10a01",
+      "opened": {
+        "10": 1
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "plaintext": "00000000a10a01",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "nonce": "5c4d389aaa7d7fb8d29491855361442946ebbf97e142b5df",
+      "record": "015c4d389aaa7d7fb8d29491855361442946ebbf97e142b5df50a3aa23413acf05c08d16ccb1e31213db3409d43fb98c",
+      "note": "ext-unhosted-spaces.md, \"Before the genesis\": the device presents the space to the peers it fetches it from again after a restart, until it reads the mark"
+    },
+    {
       "name": "the log's state: the kept checkpoint of a log that forgot",
       "table": 22,
       "table_name": "state",
@@ -1516,6 +1533,15 @@
       "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
       "error": "Malformed",
       "reason": "key 9 is a residue's, alone"
+    },
+    {
+      "name": "a state whose route from peers is not 1",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "record": "0105e8784965611306bda2f21c83b49d74592769afce62b343160e28649f678465389d779e6cafad706e68292ac70eb5",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 10, when present, is the unsigned integer 1"
     },
     {
       "name": "a dropped record of origin 2 with a height",

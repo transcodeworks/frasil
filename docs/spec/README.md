@@ -71,6 +71,7 @@ point after the overview.
 | [ext-drive.md](ext-drive.md) | Drives: folders, files and documents of a space in one Loro document, their moves, trash and purge; a file's versions, heads and conflicts |
 | [ext-space-files.md](ext-space-files.md) | Space files: one space in a file, verified as a peer's answers are, with a way in: rotation secrets, invite fragments or nothing, sealed or in the clear |
 | [ext-next-endpoints.md](ext-next-endpoints.md) | Announced next endpoints: members with no always-on peer find each other again after their member endpoint keys rotate |
+| [ext-unhosted-spaces.md](ext-unhosted-spaces.md) | Unhosted spaces: a space no always-on peer hosts, marked in its descriptor, which its members' devices sync among themselves |
 | [ext-file-versions.md](ext-file-versions.md) | File versions at a peer: the supersession a unit carries, and the retention by which a peer keeps a bounded number of a file's old versions and collects the rest |
 | **Adapters** | |
 | [adapter-loro.md](adapter-loro.md) | The Loro adapter: Loro documents, peer IDs bound to writers, suggestions |

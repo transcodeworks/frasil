@@ -70,6 +70,12 @@ pub(super) async fn deposit_welcomes(device: &Device) {
             .map(|(_, record, _)| (&record.address, record.item.as_slice()))
             .collect();
         for welcome in waiting {
+            // A welcome to an unhosted space, or to any space this device
+            // shows no peer, goes over member connections only
+            // (ext-unhosted-spaces.md, "Admission and welcomes").
+            if !engine.shown_to_peers(&welcome.space).await {
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(entry) = outboxes.entry(welcome.space)
             {
                 entry.insert(engine.outbox(&welcome.space).await);
@@ -184,7 +190,7 @@ impl Device {
 
     /// Refreshes the space credentials without replaying the device mailbox.
     async fn reconnect_for_welcome(&self, url: &str) -> Result<()> {
-        let spaces = self.engine().presentable_spaces().await;
+        let spaces = self.engine().spaces_for_peers().await;
         let fresh = self.open_connection(url, spaces).await?;
         let mut peers = self
             .inner
@@ -233,6 +239,12 @@ impl Device {
             return Ok(true);
         }
         let (space, keys) = engine.welcome_request_member(&opened.body).await?;
+        // A welcome request reached this device through a peer: one for a
+        // space it shows no peer, an unhosted one, is taken and answered
+        // through none (ext-unhosted-spaces.md, "The client's rule").
+        if !engine.shown_to_peers(&space).await {
+            return Ok(true);
+        }
         let (event, wraps) = engine.deliver_returning_member(space, &keys).await?;
         let wrap = wraps
             .get(&keys.device_id())
@@ -257,6 +269,7 @@ impl Device {
             approver: engine.device_id(),
             peers: engine.welcome_hints(&space, &[url.to_owned()]).await,
             snapshot: Some(snapshot),
+            unhosted: engine.is_unhosted(&space).await,
         };
         let sealed = welcome
             .seal_with(&keys, &*engine.platform().draw::<64>()?)
@@ -773,6 +786,7 @@ mod picking {
             approver: DeviceId([2; 32]),
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         }
     }
 
@@ -1381,6 +1395,81 @@ mod tests {
         assert_eq!(granter.waiting_deposits().await, 0);
 
         for device in [granter, member] {
+            device.close().await.unwrap();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "ext-unhosted-spaces"))]
+mod unhosted_requests {
+    use crate::{Device, HistoryMode, Level, Options, Storage};
+    use frasil_admission::welcome_request::WelcomeRequest;
+    use frasil_events::EventId;
+    use frasil_space::Via;
+    use frasil_transport::mailbox::{item_info, item_plaintext};
+
+    /// A welcome request for an unhosted space, which a conforming member
+    /// never deposits, reaches its administrator through a peer all the
+    /// same: it is taken and answered through none. No delivery is signed,
+    /// no snapshot published, and no welcome waits to be deposited
+    /// (ext-unhosted-spaces.md, "The client's rule").
+    #[tokio::test]
+    async fn a_welcome_request_for_an_unhosted_space_is_answered_through_no_peer() {
+        let options = || Options::new().never_restored();
+        let admin = Device::open_with(Storage::Memory, &[64; 32], options())
+            .await
+            .unwrap();
+        let member = Device::open_with(Storage::Memory, &[65; 32], options())
+            .await
+            .unwrap();
+        let space = admin.create_unhosted_space().await.unwrap();
+        let event = EventId(*space.id().as_bytes());
+        admin
+            .engine()
+            .grant_device(
+                event,
+                member.engine().public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let signed = WelcomeRequest {
+            space: event.0,
+            device: member.engine().device_id(),
+            request: [66; 16],
+        }
+        .sign(member.engine().signer());
+        let admins = admin.engine().device_id();
+        let item = frasil_crypto::wrap::seal_wrap_with(
+            &admin.engine().public_keys().keys.xwing().unwrap()[..],
+            &item_info(&admins),
+            &item_plaintext("frasil/welcome-request", &signed),
+            &[67; 64],
+        )
+        .unwrap();
+        let before = admin.engine().events(&event).await;
+        assert!(
+            admin
+                .answer_welcome_request("https://peer.example", &item)
+                .await
+                .unwrap(),
+            "taken"
+        );
+        assert_eq!(
+            admin.engine().events(&event).await,
+            before,
+            "nothing signed"
+        );
+        assert!(
+            admin
+                .engine()
+                .waiting_sealed(&member.engine().device_id(), &event)
+                .is_none(),
+            "no welcome waits"
+        );
+        for device in [admin, member] {
             device.close().await.unwrap();
         }
     }

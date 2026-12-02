@@ -530,6 +530,18 @@ secure: it is what the grant trusts. Its keys may come from anywhere, since a
 grant takes only keys that hash to the ID it names, and whoever holds the keys
 of the ID it grants can read the space. Show and compare devices by their ID.
 
+## A space that stays off every peer
+
+`device.createUnhostedSpace()` (or `createUnhostedSpaceOfKind(kind)`)
+creates a space that no always-on peer ever hosts: the device never presents
+it to a peer it uses for its other spaces, after a reload too, and
+`space.isUnhosted()` says so. A browser has no member connections, so such a
+space stays in this browser: it is written, read and kept at rest here, and
+goes nowhere else. `space.admitMember` and `space.grantPerson` reject with
+`unhosted`, as does every call that needs a peer, such as `space.admit` and
+`space.inviteLink`. Native devices sync such spaces among themselves; see
+[Spaces with no peer](https://github.com/transcodeworks/frasil/blob/main/docs/unhosted-spaces.md).
+
 ## Storage
 
 `Storage.indexedDb(name)` keeps the device in an IndexedDB database of its

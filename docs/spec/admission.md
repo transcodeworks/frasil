@@ -261,7 +261,7 @@ in lower-case hex, 22 characters.
 welcome = CBOR {1: 1, 2: space ID (32), 3: event ID (32), 4: key name (bytes),
                 5: grant key name (bytes; empty if none), 6: bundle wrap (1,236),
                 7: approver (32), 8: [peer hints: 0 to 8 texts of 1 to 512 bytes],
-                9: snapshot (64; optional)}
+                9: snapshot (64; optional), 10: unhosted (1; optional)}
 
 sealed welcome = 0x01 || u16be(0x647a) || enc (1,120) || ciphertext
 (enc, ciphertext) = HPKE-Seal(device's X-Wing key,
@@ -279,7 +279,19 @@ or through that origin's discovery ([transport.md](transport.md), "The
 server binding"). The approver names
 the peers it syncs the space with; where it knows the space's home peer
 ([ext-libraries.md](ext-libraries.md), "The home peer"), that peer's URL
-comes first. A newcomer ignores a hint that is not such a URL. A member
+comes first. A newcomer ignores a hint that is not such a URL.
+`unhosted`, of 1, is present exactly when the space's genesis's
+descriptor carries key 5 ([roster.md](roster.md), "The space descriptor";
+[ext-unhosted-spaces.md](ext-unhosted-spaces.md)): its signer sets it
+from that descriptor, never from anything else, and a welcome that
+carries it names no peer. Every client reads it, and presents nothing of
+a space whose welcome carries it to a peer (ext-unhosted-spaces.md,
+section 3.2). A client that reads keys 1 to 9 only refuses such a
+welcome as `Malformed`, and so never follows the space. Once the newcomer
+reads the genesis, a welcome whose key 10 disagrees with its descriptor,
+present for a space whose descriptor lacks key 5 or absent for one whose
+descriptor carries it, is refused (`MarkMismatch`), as a welcome whose
+other checks fail is. A member
 MAY keep the hints it was welcomed with, in its `peers` table
 ([at-rest.md](at-rest.md), "Tables"), and try them when a peer answers
 `moved` ([peers.md](peers.md), "Refusal codes"). A sealed
@@ -336,6 +348,7 @@ of sort decision:
 | `BadList`, `ListMismatch` | a person joiner's list that is not a valid list, or not the committed one |
 | `WrongApprover`, `WrongSpace`, `NotFollowing`, `WrongMember`, `OfferMismatch` | a grant or `add` other than the one the code authenticated |
 | `Forgotten` | a welcome of a space the device forgot, which rests on the admission it forgot the space under (section 3.10, "The forgotten list") |
+| `MarkMismatch` | a welcome whose key 10 disagrees with its space's genesis (section 2.10) |
 | `WrongPerson`, `NotInList` | a ctx `0x01` Response or Result for another person than the one expected, or a Result whose `add` is not valid |
 | `Cancelled` | at J, I's Cancel of the exchange; at I, J's Cancel before the code is shown (section 3.2, "While the person compares"); or a peer's refusal of a message for an exchange mailbox a Cancel marked (section 3.6) |
 | `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
@@ -597,10 +610,12 @@ the admitting event, and checks, in order:
    replaces and expires_at are the offer's, and via is code.          else OfferMismatch
 6. A replaces grant comes with the removal of that person, and an
    offer from now on comes in a rotation that breaks.                 else OfferMismatch
-7. Its own resolution of the space finds the event valid.             else the event's verdict
+7. The welcome's key 10 agrees with the descriptor of the space's
+   genesis (section 2.10).                                            else MarkMismatch
+8. Its own resolution of the space finds the event valid.             else the event's verdict
 ```
 
-Until step 7 can run, the grant is held, never relied on. A joiner that
+Until steps 7 and 8 can run, the grant is held, never relied on. A joiner that
 refuses a grant tells its person and keeps nothing of the space. So the
 code pins the newcomer's view: a relay cannot hand it another space, or an
 older roster.
@@ -630,7 +645,10 @@ check alone (`NotCommitted`), so step 7 refuses it.
 
 J then reaches the person's spaces as each person grant covers it. I
 publishes the new list events into each space it writes in, as list units
-([units.md](units.md)), and sends J a welcome for each.
+([units.md](units.md)), and sends J a welcome for each. J refuses a
+welcome whose key 10 disagrees with the descriptor of its space's genesis
+(section 2.10, `MarkMismatch`) once it holds that genesis, before it
+relies on its own resolution of the space, on either route.
 
 **Over a direct connection.** Two devices that share no always-on peer,
 such as two applications on one machine or two machines on a local
@@ -643,7 +661,10 @@ before it signs the `add` signs nothing (section 3.2, "While the person
 compares").
 
 After the Result, I hands J the person's spaces on the same connection.
-For each space whose delivery reaches J, in turn, it sends:
+For each space whose delivery reaches J, in turn, those whose welcome
+carries key 10 last (section 2.10): a J that reads welcome keys 1 to 9
+only refuses the first of those, and its exchange ends there, so the
+welcomes of every other space reach it first. For each, I sends:
 
 1. a Welcome message, whose body is the welcome (section 2.10) naming that
    delivery and J's wrap in it, with no peer hints and no snapshot, in a
@@ -889,7 +910,8 @@ wrap with the welcome's key names, derives the read credential, fetches the
 log, finds the event, and checks that it holds exactly this wrap. A welcome
 handed over a member connection by its approver is fetched from there: the
 newcomer attaches the space on that connection with the state the wrap
-holds. A device takes a welcome over a member connection only from the
+holds, and, when the welcome names peers and lacks key 10, presents that
+state to peers too, as for a welcome collected from a peer. A device takes a welcome over a member connection only from the
 welcome's approver, so the device that signed the admission, or a later
 delivery, is the one that hands it over; no other member carries it.
 Nothing in a welcome is trusted: the event and the roster decide.
@@ -1044,13 +1066,15 @@ space, and keeps it only once its own resolution finds, in order:
 
 ```text
 1. The event is a space event of the welcome's space, valid.          else that verdict
-2. Its author is the welcome's approver, which administered the
+2. The welcome's key 10 agrees with the descriptor of the space's
+   genesis (section 2.10).                                            else MarkMismatch
+3. Its author is the welcome's approver, which administered the
    space at the event's place.                                        else WrongApprover
-3. The event's delivery holds exactly the welcome's wrap.             else Malformed
-4. The roster grants the newcomer: directly, or through a person
+4. The event's delivery holds exactly the welcome's wrap.             else Malformed
+5. The roster grants the newcomer: directly, or through a person
    whose list holds it.                                               else WrongMember
-5. The space is not on the device's forgotten list (below), or a
-   grant of step 4 is not among those its entry names.                else Forgotten
+6. The space is not on the device's forgotten list (below), or a
+   grant of step 5 is not among those its entry names.                else Forgotten
 ```
 
 The device forgets a space whose checks fail, or whose event has not
@@ -1062,7 +1086,11 @@ placed nor a part of the snapshot the welcome names, or by the time
 followed the space, whatever arrived meanwhile, unless the space's
 roster reaches the device all the same, as when a stale welcome names a delivery
 that another grant has replaced; a space on its forgotten list it forgets
-whatever its roster says, when any check fails. Forgetting it leaves nothing of the welcome
+whatever its roster says, when any check fails. A space that stays though
+its welcome failed a check, step 2's included, is one of the device's as
+any: from the genesis on, its descriptor alone decides whether the device
+presents it to a peer ([ext-unhosted-spaces.md](ext-unhosted-spaces.md),
+section 3.2), never the welcome. Forgetting it leaves nothing of the welcome
 behind: the replica, the state the wrap holds, what the device stored
 of the space, and the logs along the grant path that the space's snapshot
 carried while the check ran (below) go ([at-rest.md](at-rest.md),
@@ -1090,8 +1118,10 @@ delivers no key in it, writes no recovery entry for it, offers it on no
 member connection but the one the welcome came over, answers an offer of
 it on none, announces it on no local network and listens there for no
 announcement of it ([transport.md](transport.md), "Member
-announcements"), and presents it to peers only to fetch a welcome
-collected from a peer. It puts the space's `log` record as kind 3, a log
+announcements"), and presents it to peers only to fetch it from them: for
+a welcome collected from a peer, and for one handed over a member
+connection that names peers (key 8) and lacks key 10, which it fetches
+from those peers as well as over that connection. It puts the space's `log` record as kind 3, a log
 followed only for the check, in one commit as it follows the space, and
 puts it again as kind 1, a space, in the commit that keeps it
 ([at-rest.md](at-rest.md), "Tables", `log`). Each log along the grant

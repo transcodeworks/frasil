@@ -92,7 +92,8 @@ impl PutVersion {
 
     /// Only once a connected peer holds every chunk: otherwise the put is
     /// `Missing`, and nothing reaches the stream. A member takes no object
-    /// before a unit names it, so this needs a peer. Unpublished, a held
+    /// before a unit names it, so this needs a peer: in an unhosted space
+    /// the put returns [`Error::Unhosted`](crate::Error::Unhosted) at once. Unpublished, a held
     /// file saved over before a peer or a member took it loses this
     /// version's bytes, though its unit still reaches peers.
     #[must_use]
@@ -188,6 +189,11 @@ mod blobs {
         /// As [`Blobs::put_from_published`] when published, or else as
         /// [`Blobs::put_from`].
         pub async fn put_version_from(&self, token: &[u8], how: &PutVersion) -> Result<BlobId> {
+            if how.published {
+                self.space()
+                    .refuse_unhosted("a published put waits for a peer to hold the bytes")
+                    .await?;
+            }
             let engine = self.space().device.engine();
             let space = self.space().id().event();
             let handle = engine.platform().nonce::<16>()?;
@@ -214,6 +220,11 @@ mod blobs {
         /// `Missing` when published and no connected peer took every chunk;
         /// then as [`Blobs::put`].
         pub async fn put_version(&self, bytes: &[u8], how: &PutVersion) -> Result<BlobId> {
+            if how.published {
+                self.space()
+                    .refuse_unhosted("a published put waits for a peer to hold the bytes")
+                    .await?;
+            }
             let engine = self.space().device.engine();
             let space = self.space().id().event();
             let handle = engine.platform().nonce::<16>()?;

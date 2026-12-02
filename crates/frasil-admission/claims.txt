@@ -12,6 +12,9 @@ admission.json new_device
 admission.json setup
 # admission.md, sections 2.10, 3.3 and 3.10: tests/welcome.rs
 admission.json welcome
+# admission.md, section 2.10, key 10, which every client reads:
+# tests/unhosted_welcome.rs
+ext-unhosted-spaces.json welcome_key
 # admission.md, sections 3.11 and 3.12: tests/top_up.rs
 admission.json top_up
 # admission.md, sections 2.11, 2.12, 3.9 and 3.14: tests/records.rs

@@ -4,7 +4,7 @@
 //! welcome = CBOR {1: 1, 2: space ID (32), 3: event ID (32), 4: key name (bytes),
 //!                 5: grant key name (bytes; empty if none), 6: bundle wrap (1,236),
 //!                 7: approver (32), 8: [peer hints: 0 to 8 texts of 1 to 512 bytes],
-//!                 9: snapshot locator (64; optional)}
+//!                 9: snapshot locator (64; optional), 10: unhosted (1; optional)}
 //!
 //! sealed welcome = 0x01 || u16be(0x647a) || enc (1,120) || ciphertext
 //! (enc, ciphertext) = HPKE-Seal(device's X-Wing key,
@@ -25,6 +25,9 @@ use frasil_crypto::sizes::XWING_SEED;
 use frasil_crypto::wrap::{ENCAPSULATION_RANDOMNESS, WrapUse, open_wrap, seal_wrap_with};
 use frasil_events::EventId;
 use frasil_keys::limits::WRAP_BYTES;
+
+/// Key 10 of the welcome, `unhosted` (admission.md, "The welcome").
+pub const UNHOSTED_KEY: u64 = 10;
 
 /// A welcome.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,6 +50,26 @@ pub struct Welcome {
     /// For an admission "from now on", the locator of the newcomer's
     /// snapshot at those peers ("The newcomer's snapshot").
     pub snapshot: Option<[u8; 64]>,
+    /// Key 10: the space's genesis marks it unhosted
+    /// (ext-unhosted-spaces.md). Its signer sets it from that descriptor;
+    /// every client reads it and presents nothing of such a space to a
+    /// peer, and one that reads keys 1 to 9 only refuses the welcome.
+    pub unhosted: bool,
+}
+
+/// admission.md, "The welcome": key 10 against the genesis's descriptor,
+/// once the newcomer reads it. A welcome whose key 10 disagrees with it is
+/// refused, as a welcome whose other checks fail is.
+///
+/// # Errors
+///
+/// `MarkMismatch`.
+pub fn check_mark(welcome_unhosted: bool, genesis_unhosted: bool) -> Result<(), AdmissionClass> {
+    if welcome_unhosted == genesis_unhosted {
+        Ok(())
+    } else {
+        Err(AdmissionClass::MarkMismatch)
+    }
 }
 
 impl Welcome {
@@ -64,6 +87,9 @@ impl Welcome {
         if let Some(snapshot) = &self.snapshot {
             map.insert(9, Value::from(&snapshot[..]));
         }
+        if self.unhosted {
+            map.insert(UNHOSTED_KEY, Value::Unsigned(1));
+        }
         Value::Map(map).encode()
     }
 
@@ -72,10 +98,16 @@ impl Welcome {
     /// # Errors
     ///
     /// `Malformed` for anything but the table's keys, version 1, a nonempty
-    /// key name, a 1,236-byte wrap and a 64-byte snapshot locator.
+    /// key name, a 1,236-byte wrap, a 64-byte snapshot locator and key 10
+    /// of 1.
     pub fn read(data: &[u8]) -> Result<Self, AdmissionClass> {
         let required = [1, 2, 3, 4, 5, 6, 7, 8];
-        let map = read_map(data, &[1, 2, 3, 4, 5, 6, 7, 8, 9], &required)?;
+        let map = read_map(data, &[1, 2, 3, 4, 5, 6, 7, 8, 9, UNHOSTED_KEY], &required)?;
+        let unhosted = match map.get(&UNHOSTED_KEY) {
+            Some(_) if number_at(&map, UNHOSTED_KEY)? == 1 => true,
+            Some(_) => return Err(malformed()),
+            None => false,
+        };
         if number_at(&map, 1)? != u64::from(VERSION) {
             return Err(malformed());
         }
@@ -96,6 +128,7 @@ impl Welcome {
                 Some(_) => Some(array_at(&map, 9)?),
                 None => None,
             },
+            unhosted,
         })
     }
 

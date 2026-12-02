@@ -523,6 +523,8 @@ impl Engine {
             .entry(space)
             .or_insert_with(|| Replica::new(space));
         replica.keep_bootstrap_state(named, Zeroizing::new(content));
+        // Fetched from the peers that keep the drop.
+        replica.fetch_from_peers();
         // An invite "from now on": the snapshot for K comes first
         // ("Claiming", step 4).
         if let Some(snapshot) = plain.snapshot {
@@ -558,6 +560,13 @@ impl Engine {
         }
         let mut log_state = crate::device::log_state(&state.vault, &space.0).await?;
         log_state.claiming = Some(entry.0);
+        // Fetched from peers before its mark is read, after a restart too
+        // (ext-unhosted-spaces.md, "Before the genesis").
+        let record_fetch = state
+            .replicas
+            .get(&space)
+            .is_some_and(crate::replica::Replica::fetch_to_record);
+        log_state.fetches_from_peers |= record_fetch;
         state.vault.put(
             &mut batch,
             &space.0,
@@ -566,6 +575,9 @@ impl Engine {
             &TableValue::State(log_state),
         )?;
         state.vault.commit(batch).await?;
+        if record_fetch && let Some(replica) = state.replicas.get_mut(&space) {
+            replica.note_fetch_recorded();
+        }
         Ok(space)
     }
 
@@ -582,7 +594,8 @@ impl Engine {
     ///
     /// `WrongInvite`, `NotInRoster`, `InviteUsed`, `InviteRevoked`,
     /// `InviteRaced`, `Expired`; [`Error::UnknownSpace`] when no claim is
-    /// made there.
+    /// made there; [`Error::Unhosted`] once the space's genesis is read and
+    /// marks it unhosted.
     pub async fn claim_status(&self, space: &EventId) -> Result<ClaimStatus> {
         let state = self.lock().await;
         let wall = self.platform().clock.wall();
@@ -788,6 +801,11 @@ impl Engine {
             .values()
             .filter_map(|kept| {
                 let replica = state.replicas.get(&kept.space)?;
+                // Nothing of a space no peer is shown goes to a peer's
+                // mailbox (ext-unhosted-spaces.md, "The client's rule").
+                if !replica.shown_to_peers() {
+                    return None;
+                }
                 let successor = successor_of(replica, &kept.key)?;
                 Some((kept.space, *replica.first_sight(&successor)?))
             })
@@ -981,6 +999,14 @@ fn claim_status(state: &State, space: &EventId, wall: Option<u64>) -> Result<Cla
         return Err(Error::UnknownSpace);
     };
     let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+    // A space whose genesis marks it unhosted is never claimed by link,
+    // whether or not the invite entry has arrived (ext-unhosted-spaces.md,
+    // "What is refused"): nothing is signed or handed over.
+    if replica.is_unhosted() {
+        return Err(Error::Unhosted(
+            "an invite link of an unhosted space is never claimed",
+        ));
+    }
     let key = claiming.keys.device_id().0;
     // 5, once the invite entry and its past are held: the space resolved
     // with the entry decided, so the rotation its delivery names is held.
@@ -1615,6 +1641,67 @@ mod tests {
         assert_eq!(level, Some(Level::Read));
         let text = bob.document(&space, &doc.stream()).await.unwrap();
         assert_eq!(text.get_text("body").to_string(), "after the claim");
+    }
+
+    /// A link of an unhosted space, made by a device that breaks
+    /// ext-unhosted-spaces.md, is refused with `Unhosted` as soon as the
+    /// claimant reads the genesis's mark: no successor is signed, no list is handed over, nothing of the
+    /// space is shown to a peer, and dropping the claim leaves nothing of
+    /// the space (ext-unhosted-spaces.md, "What is refused").
+    #[cfg(feature = "ext-unhosted-spaces")]
+    #[tokio::test]
+    async fn a_link_of_an_unhosted_space_is_refused_at_the_genesis() {
+        use frasil_space::{Descriptor, DescriptorKind, Policy};
+        let alice = device(1).await;
+        let bob = device(2).await;
+        let space = alice
+            .create_space_unchecked(
+                Policy::default(),
+                Descriptor {
+                    kind: DescriptorKind::Unhosted,
+                    parent: None,
+                    application: None,
+                },
+            )
+            .await
+            .unwrap();
+        let made = alice
+            .make_invite(
+                space,
+                Level::Write,
+                HistoryMode::WithHistory,
+                Claimant::Device,
+                3600,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bob.begin_claim(&made.fragment, &made.drop).await, Ok(space));
+        // Fetched from the peers that keep the drop until the mark is read.
+        assert!(bob.spaces_for_peers().await.contains(&space));
+        // The genesis alone does not open with the state the drop names:
+        // the claim waits, and the space is still fetched from peers.
+        let events = alice.events(&space).await;
+        bob.ingest(space, events[..1].to_vec()).await.unwrap();
+        assert!(!bob.is_unhosted(&space).await);
+        assert_eq!(bob.claim_status(&space).await, Ok(ClaimStatus::Waiting));
+        assert!(bob.spaces_for_peers().await.contains(&space));
+        // With the invite entry the genesis opens, and its mark refuses the
+        // claim: nothing is signed.
+        bob.ingest(space, events).await.unwrap();
+        assert!(bob.is_unhosted(&space).await);
+        assert!(!bob.spaces_for_peers().await.contains(&space));
+        assert!(matches!(
+            bob.claim_status(&space).await,
+            Err(Error::Unhosted(_))
+        ));
+        assert!(matches!(bob.claim(space).await, Err(Error::Unhosted(_))));
+        assert!(bob.claims_signed().await.is_empty());
+        assert!(!bob.spaces_for_peers().await.contains(&space));
+        bob.abandon_claim(&space).await.unwrap();
+        assert!(bob.pending_claims().await.is_empty());
+        assert!(!bob.spaces().await.contains(&space));
+        assert!(bob.events(&space).await.is_empty());
     }
 
     /// The engine refuses to raise a person to `administer`, a change that

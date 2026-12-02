@@ -357,6 +357,9 @@ sequenceDiagram
 - Sharing one document of a larger space works the same way: carve the
   document out (`Document::carve_out`) and invite the guest into the space
   it moved to.
+- A space made with `Device::create_unhosted_space` never reaches a peer,
+  even on a device that uses a peer for its other spaces: its members sync
+  it only among themselves ([Spaces with no peer](unhosted-spaces.md)).
 
 ## Removing a member
 

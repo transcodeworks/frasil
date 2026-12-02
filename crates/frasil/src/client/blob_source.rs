@@ -132,6 +132,11 @@ impl Blobs {
         how: &PutVersion,
         on_progress: impl FnMut(u64, Option<u64>) + MaybeSend,
     ) -> Result<BlobId> {
+        if how.is_published() {
+            self.space()
+                .refuse_unhosted("a published put waits for a peer to hold the bytes")
+                .await?;
+        }
         let engine = self.space().device.engine();
         let space = self.space().id().event();
         let handle = engine.platform().nonce::<16>()?;

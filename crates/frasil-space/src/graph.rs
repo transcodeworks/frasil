@@ -128,7 +128,7 @@ pub fn edge_verdicts(spaces: &BTreeMap<EventId, SpaceGrants>) -> Verdicts {
                 {
                     Err(SpaceClass::GrantOfRestricted)
                 }
-                Some(target) if target.kind.is_reserved() => Err(SpaceClass::GrantOfReserved),
+                Some(target) if target.kind.never_granted() => Err(SpaceClass::GrantOfReserved),
                 Some(_) if to == from => Err(SpaceClass::GrantCycle),
                 Some(_) => {
                     live.push(edge);

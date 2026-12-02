@@ -15,13 +15,15 @@
 //!    replaces and expires_at are the offer's, and via is code.          else OfferMismatch
 //! 6. A replaces grant comes with the removal of that person, and an
 //!    offer from now on comes in a rotation that breaks.                 else OfferMismatch
-//! 7. Its own resolution of the space finds the event valid.             else the event's verdict
+//! 7. The welcome's key 10 agrees with the descriptor of the space's
+//!    genesis (section 2.10).                                            else MarkMismatch
+//! 8. Its own resolution of the space finds the event valid.             else the event's verdict
 //! ```
 //!
-//! Step 7 is the caller's: it resolves the space with `frasil-space` and
-//! the keys the grant gave it. Until step 7 can run, the grant is held,
-//! never relied on. A device grant whose keys do not give its member ID
-//! is `NotCommitted` there.
+//! Steps 7 and 8 are the caller's: it reads the genesis and resolves the
+//! space with `frasil-space` and the keys the grant gave it. Until they
+//! can run, the grant is held, never relied on. A device grant whose keys
+//! do not give its member ID is `NotCommitted` there.
 
 use crate::bodies::RevealBody;
 use crate::offer::Offer;

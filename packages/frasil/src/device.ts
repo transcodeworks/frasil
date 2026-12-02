@@ -466,6 +466,32 @@ export class Device extends Handle<raw.Device> {
     );
   }
 
+  /**
+   * Creates a space that no always-on peer ever hosts (ext-unhosted-spaces.md). The mark is in the
+   * space's first event: it never changes, and this device never presents the space to a peer,
+   * whatever it is connected to. A browser has no member connections, so such a space stays on this
+   * device: it is written and read here and goes nowhere else, and {@link Space.admitMember} and
+   * {@link Space.grantPerson} reject with `unhosted`, as does every call that needs a peer.
+   */
+  async createUnhostedSpace(): Promise<Space> {
+    return Space.wrap(
+      await callAsync(() => this.raw().createUnhostedSpace() as Promise<raw.Space>),
+      this,
+    );
+  }
+
+  /**
+   * {@link Device.createUnhostedSpace}, with a descriptor that names `kind`, as
+   * {@link Device.createSpaceOfKind} does. Rejects with `invalid` for a kind that is empty or longer
+   * than 255 bytes.
+   */
+  async createUnhostedSpaceOfKind(kind: string): Promise<Space> {
+    return Space.wrap(
+      await callAsync(() => this.raw().createUnhostedSpaceOfKind(kind) as Promise<raw.Space>),
+      this,
+    );
+  }
+
   /** Creates a space that this device administers, and presents it to every connected peer. */
   async createSpace(): Promise<Space> {
     return Space.wrap(await callAsync(() => this.raw().createSpace() as Promise<raw.Space>), this);

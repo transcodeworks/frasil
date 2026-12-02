@@ -188,3 +188,19 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
         _ = try await Device.openInMemory(unlockKey: Data())
     }
 }
+
+@Test func anUnhostedSpaceKeepsItsMark() async throws {
+    let device = try await Device.openInMemory(
+        unlockKey: Data(repeating: 2, count: 32), options: DeviceOptions())
+    let unhosted = try await device.createUnhostedSpace()
+    #expect(await unhosted.isUnhosted())
+    let hosted = try await device.createSpace()
+    #expect(await hosted.isUnhosted() == false)
+    let kinded = try await device.createUnhostedSpaceOfKind(kind: "takes")
+    #expect(await kinded.isUnhosted())
+    // Its blobs are kept until the application drops them, which it may.
+    let blobs = try unhosted.createBlobs()
+    let blob = try await blobs.put(name: "take.wav", bytes: Data("take".utf8))
+    #expect(try await blobs.local(id: blob).state == .kept)
+    try await blobs.dropLocal(id: blob)
+}

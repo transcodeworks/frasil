@@ -273,10 +273,17 @@ roster part. It never changes.
 | 2 | `kind` | 1, a restricted space; 2, a carve-out; absent for an ordinary space |
 | 3 | `parent` | bytes(32): the parent's space ID, present exactly when key 2 is |
 | 4 | `application` | text of 1 to 255 bytes: what kind of space the application made it, such as `"notes"`; optional |
+| 5 | `unhosted` | 1: no always-on peer hosts the space; optional |
 
-Kinds 1 and 2 are [ext-restricted-spaces.md](ext-restricted-spaces.md)'s.
-Descriptor kinds from 3, and descriptor keys from 5, are reserved for later
-documents. A replica that does not implement the document that defines one,
+Kinds 1 and 2 are [ext-restricted-spaces.md](ext-restricted-spaces.md)'s,
+and key 5 is [ext-unhosted-spaces.md](ext-unhosted-spaces.md)'s.
+Descriptor kinds from 3, and descriptor keys from 6, are reserved for later
+documents; to a replica that does not implement ext-unhosted-spaces.md,
+key 5 is a later document's too. Every client recognises key 5 all the
+same, whatever its value and whatever else the descriptor carries, and
+applies ext-unhosted-spaces.md's section 3.2 to the space: it presents
+nothing of it to an always-on peer. A replica that does not implement the
+document that defines one,
 once it has read the descriptor, checks nothing more of it, holds every
 event of the space after the genesis as `ExtensionRequired`, signs nothing
 in the space, and tells the application that the space needs a version it
@@ -323,7 +330,9 @@ Reading a descriptor or a policy, in order:
 3. A descriptor: every key an unsigned integer; key 2, when present, an
    unsigned integer from 1. A key 2 from 3, or a key from 5, is a later
    document's: an implementation that lacks it reads nothing more, and
-   holds the space (above). Otherwise keys 1 to 4 only; key 3 present
+   holds the space (above). An implementation of
+   [ext-unhosted-spaces.md](ext-unhosted-spaces.md) reads key 5 by that
+   document's section 2.1 instead. Otherwise keys 1 to 4 only; key 3 present
    exactly when key 2 is, and 32 bytes; key 4, when present, text of 1 to
    255 bytes. A policy: keys 1 to 6 only,
    each an unsigned integer that `check_policy` accepts
@@ -677,7 +686,9 @@ members reach X through it. Which edges **count**, in order:
    counts (`GrantOfRestricted`): a restriction is never widened. Nor does
    an edge to a space whose descriptor is of a kind from 3 or carries a key
    from 5 (`GrantOfReserved`, section 2.5), at every implementation,
-   whether or not it implements the document that defines it. An edge
+   whether or not it implements the document that defines it: an unhosted
+   space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md)) is never a
+   member of another space. An edge
    from a space to itself never counts (`GrantCycle`).
 2. **Cycles.** While some counted edges lie on a cycle, the one among them
    with the highest granting space ID stops counting (`GrantCycle`). Ties
@@ -2391,12 +2402,14 @@ view says which events of each list it holds.
   back with their defaults, and refused ones with their class (an empty
   application kind, one of 256 bytes and one in bytes, and a text key,
   among them); descriptors a later document defines, of kind 3 and with
-  keys 5 and 7, read and held (`held`).
+  keys 6 and 7, read and held (`held`).
 - `held_spaces`: a genesis with descriptor kind 3, and one with descriptor
-  key 5, each with a grant and an anchor after it, held
+  key 6, each with a grant and an anchor after it, held
   `ExtensionRequired` while the genesis is valid; and grant edges to a
-  space of kind 3, and to an ordinary space whose descriptor carries key 5,
-  that never count (`GrantOfReserved`).
+  space of kind 3, and to an ordinary space whose descriptor carries key 6,
+  that never count (`GrantOfReserved`). Key 5 is
+  [ext-unhosted-spaces.md](ext-unhosted-spaces.md)'s, whose vectors show
+  what an implementation that lacks that document does with it.
 - `refused_events`: a base history and the events refused alone or at their
   place, with their class: roster-part shapes, a device grant without an
   ML-DSA-65 key, a device grant whose keys do not give its member ID

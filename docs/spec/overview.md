@@ -760,6 +760,7 @@ reading order; [rationale.md](rationale.md), informative, the reasons.
 | [ext-drive.md](ext-drive.md) | Drives: folders, files and documents of a space in one Loro document; a file's versions, heads and conflicts |
 | [ext-space-files.md](ext-space-files.md) | Space files: a space's events, units and objects in one file, with a way in: rotation secrets, invite fragments or nothing |
 | [ext-file-versions.md](ext-file-versions.md) | File versions at a peer: the supersession a unit carries, and the retention by which a peer keeps a bounded number of old versions |
+| [ext-unhosted-spaces.md](ext-unhosted-spaces.md) | Unhosted spaces: a space no always-on peer hosts, marked in its descriptor |
 | [adapter-loro.md](adapter-loro.md), [adapter-records.md](adapter-records.md), [adapter-blobs.md](adapter-blobs.md) | The built-in adapters |
 
 `overview.json` gives section 6.8's table in seconds, timelines with jumps,

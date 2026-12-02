@@ -60,6 +60,7 @@ OUTPUTS = [
     ("ext-space-files.json", "ext_space_files", "ext_space_files_vectors"),
     ("ext-file-versions.json", "ext_file_versions", "ext_file_versions_vectors"),
     ("ext-next-endpoints.json", "ext_next_endpoints", "ext_next_endpoints_vectors"),
+    ("ext-unhosted-spaces.json", "ext_unhosted", "ext_unhosted_spaces_vectors"),
     ("adapter-loro.json", "adapters", "adapter_loro_vectors"),
     ("adapter-records.json", "adapters", "adapter_records_vectors"),
     ("adapter-blobs.json", "adapters", "adapter_blobs_vectors"),
@@ -72,7 +73,7 @@ MODULES = [
     "guests", "ephemeral", "handshakes", "signed_request", "at_rest",
     "ext_invite_links", "ext_restricted", "ext_drive", "ext_space_files",
     "ext_file_versions", "ext_next_endpoints", "voprf", "ext_deposit_tokens", "checkpoints",
-    "list_checkpoints", "skeleton_cuts",
+    "list_checkpoints", "skeleton_cuts", "ext_unhosted",
 ]
 
 

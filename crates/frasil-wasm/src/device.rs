@@ -284,6 +284,26 @@ impl Device {
         )
     }
 
+    /// Creates a space that no always-on peer ever hosts
+    /// (ext-unhosted-spaces.md). A browser has no member connections, so
+    /// the space stays on this device: it is written and read here, never
+    /// presented to a peer, and no other device joins it from here.
+    #[wasm_bindgen(js_name = createUnhostedSpace)]
+    pub fn create_unhosted_space(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move { Ok(Space::from(device.create_unhosted_space().await.js()?).into()) })
+    }
+
+    /// `createUnhostedSpace`, with a descriptor that names `kind`;
+    /// `invalid` for a kind that is empty or longer than 255 bytes.
+    #[wasm_bindgen(js_name = createUnhostedSpaceOfKind)]
+    pub fn create_unhosted_space_of_kind(&self, kind: String) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            Ok(Space::from(device.create_unhosted_space_of_kind(&kind).await.js()?).into())
+        })
+    }
+
     /// A 32-byte key for the application's own data on this device, one
     /// per `purpose` (at-rest.md, "Application keys").
     #[wasm_bindgen(js_name = deriveKey)]

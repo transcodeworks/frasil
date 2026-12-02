@@ -170,17 +170,20 @@ impl Space {
     /// is sent a welcome over a member connection, and in its device
     /// mailbox at this device's peers once they hold the grant, where a
     /// device connected only through a peer collects it
-    /// ([`Device::receive_welcomes_via_peer`]).
+    /// ([`Device::receive_welcomes_via_peer`]). In an unhosted space the
+    /// welcomes go over member connections only.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for `administer`, which only a device holds;
     /// [`Error::NotAllowed`] unless this device administers the space, or
-    /// when it holds no list of the person.
+    /// when it holds no list of the person; [`Error::Unhosted`] in an
+    /// unhosted space, in a build without member connections.
     pub async fn grant_person(&self, person: PersonId, level: Level) -> Result<()> {
         if level == Level::Administer {
             return Err(Error::Invalid("a person is granted read or write"));
         }
+        self.refuse_without_member_connections().await?;
         let engine = self.device.engine();
         let space = self.id().event();
         engine
@@ -249,7 +252,9 @@ impl Space {
     /// person), when the device is a guest there, when its grant there has
     /// no effect or the device forked there, when this space reaches the
     /// device already, and when it is restricted and its parent does not
-    /// reach the device.
+    /// reach the device; [`Error::Unhosted`] in an unhosted space, in a
+    /// build without member connections (no `iroh` feature), where no
+    /// welcome reaches the device.
     pub async fn admit_member(
         &self,
         known_space: SpaceId,
@@ -289,6 +294,7 @@ impl Space {
         level: Level,
         rank: Option<u8>,
     ) -> Result<()> {
+        self.refuse_without_member_connections().await?;
         self.device
             .engine()
             .admit_member(

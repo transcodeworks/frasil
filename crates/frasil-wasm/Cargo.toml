@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 # session, and the writer's decision. Space files (ext-space-files.md):
 # a space exported to bytes and imported from them. Deposit tokens
 # (ext-deposit-tokens.md): grants, drawing ahead of need, paid deposits.
-frasil = { path = "../frasil", default-features = false, features = ["browser", "server-socket", "adapter-loro", "adapter-records", "adapter-blobs", "ext-guests", "ext-invite-links", "ext-restricted-spaces", "ephemeral", "ext-app-requests", "ext-libraries", "ext-deposit-tokens", "ext-drive", "ext-file-versions", "space-files"] }
+frasil = { path = "../frasil", default-features = false, features = ["browser", "server-socket", "adapter-loro", "adapter-records", "adapter-blobs", "ext-guests", "ext-invite-links", "ext-restricted-spaces", "ephemeral", "ext-app-requests", "ext-libraries", "ext-deposit-tokens", "ext-drive", "ext-file-versions", "space-files", "ext-unhosted-spaces"] }
 frasil-adapter-blobs = { path = "../frasil-adapter-blobs" }
 frasil-adapter-loro = { path = "../frasil-adapter-loro" }
 frasil-base = { path = "../frasil-base" }

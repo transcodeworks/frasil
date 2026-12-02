@@ -286,6 +286,14 @@ export class Space extends Handle<raw.Space> {
   }
 
   /**
+   * Whether the space is unhosted (ext-unhosted-spaces.md): no always-on peer hosts it, and this
+   * device shows it to none. See {@link Device.createUnhostedSpace}.
+   */
+  isUnhosted(): Promise<boolean> {
+    return callAsync(() => this.#raw().isUnhosted() as Promise<boolean>);
+  }
+
+  /**
    * Whether this device keeps nothing of the space at rest: a guest whose grant carries
    * `frasil.nothing-at-rest`. Its content stays in memory only; keep none of it in the
    * application's own storage or caches either.

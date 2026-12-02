@@ -1061,6 +1061,10 @@ pub struct LogState {
     pub expressed_again: Option<crate::expressed_again::ExpressedAgain>,
     /// Key 9, alone: administering device IDs and X-Wing keys kept by an erasure residue.
     pub erasing: Option<Vec<([u8; 32], Vec<u8>)>>,
+    /// Key 10, `1`: the device follows the space by a route that fetches it
+    /// from peers, and presents it to them before it has read the mark in
+    /// its genesis (ext-unhosted-spaces.md, "Before the genesis").
+    pub fetches_from_peers: bool,
 }
 
 /// A `pseudonym` record's value: `{1: token, 2: Ed25519 seed, 3: ML-DSA-65
@@ -1679,11 +1683,12 @@ impl TableValue {
                 })
             }
             Table::State => {
-                let map = map_with(value, &[], &[1, 2, 3, 4, 5, 6, 7, 8, 9])?;
+                let map = map_with(value, &[], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
                 if map.is_empty()
-                    || map
-                        .get(&5)
-                        .is_some_and(|v| !matches!(v.as_unsigned(), Ok(1)))
+                    || [5, 10].iter().any(|key| {
+                        map.get(key)
+                            .is_some_and(|v| !matches!(v.as_unsigned(), Ok(1)))
+                    })
                 {
                     return Err(malformed);
                 }
@@ -1746,6 +1751,7 @@ impl TableValue {
                     last_sync: map.get(&3).map(reading).transpose()?,
                     left,
                     personal: map.contains_key(&5),
+                    fetches_from_peers: map.contains_key(&10),
                     claiming: map.get(&6).map(Value::as_byte_array).transpose()?,
                     kept_checkpoint: map.get(&7).map(Value::as_byte_array).transpose()?,
                     expressed_again: map
@@ -2098,6 +2104,9 @@ impl TableValue {
                 }
                 if let Some(expressed) = state.expressed_again.as_ref().filter(|e| !e.is_empty()) {
                     map.insert(8, expressed.value());
+                }
+                if state.fetches_from_peers {
+                    map.insert(10, 1u64.into());
                 }
                 Value::Map(map).encode()
             }

@@ -40,21 +40,35 @@ MAX_APPLICATION_BYTES = 255
 
 
 def encode_descriptor(kind: int, parent: bytes | None = None,
-                      application: str | None = None) -> bytes:
+                      application: str | None = None, unhosted: bool = False) -> bytes:
     pairs = [(1, kg.c_uint(VERSION))]
     if kind != KIND_SPACE:
         pairs.append((2, kg.c_uint(kind)))
         pairs.append((3, cbor_bytes(parent)))
     if application is not None:
         pairs.append((4, cbor_text(application)))
+    if unhosted:
+        pairs.append((UNHOSTED_KEY, kg.c_uint(1)))
     return kg.c_map(pairs)
 
 
 RESERVED_KIND, RESERVED_KEY = 3, 5
+# ext-unhosted-spaces.md, "The descriptor key": key 5, `unhosted`.
+UNHOSTED_KEY = 5
 
 
-def read_descriptor(data: bytes) -> dict:
-    """roster.md, "The space descriptor": reading a descriptor, in order."""
+def marks_unhosted(data: bytes) -> bool:
+    """roster.md, "The space descriptor": every client recognises key 5,
+    whatever its value and whatever else the descriptor carries, and keeps
+    the space off every peer (ext-unhosted-spaces.md, section 3.2)."""
+    value = kg.decode_cbor(data, text=True)
+    return isinstance(value, dict) and value.get(1) == VERSION and UNHOSTED_KEY in value
+
+
+def read_descriptor(data: bytes, unhosted_spaces: bool = False) -> dict:
+    """roster.md, "The space descriptor": reading a descriptor, in order.
+    With `unhosted_spaces`, as an implementation of ext-unhosted-spaces.md
+    reads it (its section 2.1, step 3')."""
     value = kg.decode_cbor(data, text=True)
     if not isinstance(value, dict) or not isinstance(value.get(1), int):
         raise SpecError("Malformed")
@@ -66,10 +80,20 @@ def read_descriptor(data: bytes) -> dict:
     if 2 in value and not (isinstance(kind, int) and kind >= 1):
         raise SpecError("Malformed")
     # roster.md, "The space descriptor": a kind from 3, or a key from 5, is
-    # a later document's. This implementation defines none: it checks
-    # nothing more, and holds the space's other events (ExtensionRequired).
-    if kind >= RESERVED_KIND or any(k >= RESERVED_KEY for k in value):
-        return {"kind": kind, "parent": None, "application": None, "reserved": True}
+    # a later document's: checks nothing more, and holds the space's other
+    # events (ExtensionRequired). ext-unhosted-spaces.md defines key 5 when
+    # it stands without key 2; keys from 6 stay later documents'.
+    later = kind >= RESERVED_KIND or any(k > UNHOSTED_KEY for k in value)
+    if UNHOSTED_KEY in value and (not unhosted_spaces or 2 in value):
+        later = True
+    if later:
+        return {"kind": kind, "parent": None, "application": None, "unhosted": False,
+                "reserved": True}
+    unhosted = UNHOSTED_KEY in value
+    if unhosted and not (isinstance(value[UNHOSTED_KEY], int)
+                         and not isinstance(value[UNHOSTED_KEY], bool)
+                         and value[UNHOSTED_KEY] == 1):
+        raise SpecError("Malformed")
     parent = value.get(3)
     if (kind == KIND_SPACE) != (parent is None):
         raise SpecError("Malformed")
@@ -80,7 +104,7 @@ def read_descriptor(data: bytes) -> dict:
             not isinstance(application, str)
             or not 1 <= len(application.encode()) <= MAX_APPLICATION_BYTES):
         raise SpecError("Malformed")
-    return {"kind": kind, "parent": parent, "application": application}
+    return {"kind": kind, "parent": parent, "application": application, "unhosted": unhosted}
 
 
 # ---------------------------------------------------------------------------
@@ -227,9 +251,12 @@ class Space:
     kind: int = KIND_SPACE
     parent: str | None = None
     grants: list = dc_field(default_factory=list)
-    # A descriptor carrying a key from 5, whatever its kind (roster.md,
+    # A descriptor carrying a key from 6, whatever its kind (roster.md,
     # "The space descriptor").
     reserved_key: bool = False
+    # Descriptor key 5 (ext-unhosted-spaces.md): to every implementation, a
+    # space no grant reaches.
+    unhosted: bool = False
 
     @property
     def id(self) -> bytes:
@@ -271,7 +298,8 @@ def effective_edges(spaces: dict) -> dict:
                 verdict[g.event] = "UnknownSpace"
             elif spaces[g.target].kind == KIND_RESTRICTED:
                 verdict[g.event] = "GrantOfRestricted"
-            elif spaces[g.target].kind >= RESERVED_KIND or spaces[g.target].reserved_key:
+            elif (spaces[g.target].kind >= RESERVED_KIND or spaces[g.target].reserved_key
+                  or spaces[g.target].unhosted):
                 # roster.md, 3.3: a space whose descriptor a later document
                 # defines is never reached through a grant, at every
                 # implementation.
@@ -971,7 +999,7 @@ def format_vectors() -> dict:
     for name, data in [
         ("kind 3, with keys this document does not define",
          kg.c_map([(1, kg.c_uint(1)), (2, kg.c_uint(3)), (9, cbor_bytes(parent))])),
-        ("a space with key 5", kg.c_map([(1, kg.c_uint(1)), (5, kg.c_uint(0))])),
+        ("a space with key 6", kg.c_map([(1, kg.c_uint(1)), (6, kg.c_uint(0))])),
         ("a restricted space with key 7 and no parent",
          kg.c_map([(1, kg.c_uint(1)), (2, kg.c_uint(1)), (7, cbor_text("x"))])),
     ]:
@@ -1043,40 +1071,45 @@ def format_vectors() -> dict:
             "streams": streams, "moves": moves, "move_negative": bad_moves}
 
 
+def held_genesis(name: str, data: bytes) -> dict:
+    """A genesis whose descriptor a later document defines, with a grant and
+    an anchor after it, at an implementation that lacks that document: the
+    genesis is read, every later event is held (ExtensionRequired)."""
+    import roster as R
+    tag = name.replace(" ", "-")
+    r = R.Roster("P", f"spaces/held/{tag}", descriptor=data)
+    r.grant("P", "B", R.WRITE)
+    r.sync("P", "B")
+    r.anchor("B", "B anchors")
+    sp = R.Space(r.log, keys=r.keyring())
+    verdicts = {r.name(i): ("valid" if v[0] else v[1])
+                for i, v in sorted(sp.status.items(), key=lambda kv: r.log.order_key(kv[0]))}
+    assert all(v == "ExtensionRequired" for n, v in verdicts.items()
+               if n != "P creates the space"), verdicts
+    return {"name": name, "descriptor": h(data), "history_prefix": f"spaces/held/{tag}",
+            "events": r.hist.describe(), "verdicts": verdicts}
+
+
 def held_space_vectors() -> dict:
     """roster.md, "The space descriptor": a genesis whose descriptor is of a
-    kind from 3, or carries a key from 5, at an implementation that lacks the
+    kind from 3, or carries a key from 6, at an implementation that lacks the
     document defining it: the genesis is read, every later event is held
     (ExtensionRequired); and a grant of such a space never counts."""
-    import roster as R
-    out = []
-    for name, data in [
+    out = [held_genesis(name, data) for name, data in [
             ("descriptor kind 3", kg.c_map([(1, kg.c_uint(1)), (2, kg.c_uint(3))])),
-            ("descriptor key 5", kg.c_map([(1, kg.c_uint(1)), (5, kg.c_uint(1))]))]:
-        tag = name.replace(" ", "-")
-        r = R.Roster("P", f"spaces/held/{tag}", descriptor=data)
-        r.grant("P", "B", R.WRITE)
-        r.sync("P", "B")
-        r.anchor("B", "B anchors")
-        sp = R.Space(r.log, keys=r.keyring())
-        verdicts = {r.name(i): ("valid" if v[0] else v[1])
-                    for i, v in sorted(sp.status.items(), key=lambda kv: r.log.order_key(kv[0]))}
-        assert all(v == "ExtensionRequired" for n, v in verdicts.items()
-                   if n != "P creates the space"), verdicts
-        out.append({"name": name, "descriptor": h(data), "history_prefix": f"spaces/held/{tag}",
-                    "events": r.hist.describe(), "verdicts": verdicts})
+            ("descriptor key 6", kg.c_map([(1, kg.c_uint(1)), (6, kg.c_uint(1))]))]]
     X = Space("X", grants=[Grant(_eid("X/Z"), "space", "Z", WRITE),
                            Grant(_eid("X/K"), "space", "K", WRITE)])
     Z = Space("Z", 3)
-    K = Space("K", reserved_key=True)  # an ordinary kind, with descriptor key 5
+    K = Space("K", reserved_key=True)  # an ordinary kind, with descriptor key 6
     edges = effective_edges({"X": X, "Z": Z, "K": K})
     assert edges[_eid("X/Z")] == edges[_eid("X/K")] == "GrantOfReserved"
     return {"genesis": out,
             "grant": {"name": "a grant of a space of descriptor kind 3 never counts, at every "
                               "implementation",
                       "edge": h(_eid("X/Z")), "verdict": edges[_eid("X/Z")]},
-            "grant_key_5": {"name": "a grant of an ordinary space whose descriptor carries key "
-                                    "5 never counts either",
+            "grant_key_6": {"name": "a grant of an ordinary space whose descriptor carries key "
+                                    "6 never counts either",
                             "edge": h(_eid("X/K")), "verdict": edges[_eid("X/K")]}}
 
 
@@ -1119,7 +1152,11 @@ def self_test() -> None:
             if other is not new:
                 assert not other.startswith(new) and not new.startswith(other), (new, other)
     assert read_descriptor(encode_descriptor(KIND_SPACE)) == {"kind": KIND_SPACE, "parent": None,
-                                                              "application": None}
+                                                              "application": None,
+                                                              "unhosted": False}
+    unhosted = encode_descriptor(KIND_SPACE, unhosted=True)
+    assert read_descriptor(unhosted)["reserved"]
+    assert read_descriptor(unhosted, unhosted_spaces=True)["unhosted"]
     spaces = reference_spaces()
     n = effective(spaces, PERSONS, "N")
     assert n["g-tablet"].level == WRITE and not n["g-tablet"].propagates

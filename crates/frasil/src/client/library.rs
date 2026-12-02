@@ -60,6 +60,7 @@ impl Space {
     ///
     /// # Errors
     ///
+    /// [`Error::Unhosted`] in an unhosted space, which no peer hosts;
     /// [`Error::Invalid`] for bytes that are no ticket; the peer's
     /// refusal, as a class such as `QuotaExceeded`, `TicketExpired` or
     /// `SpaceExists`; [`Error::Timeout`] when no peer has answered in time.
@@ -71,6 +72,8 @@ impl Space {
     /// ticket used. A ticket still unanswered then goes to the device's
     /// other connections.
     pub async fn attach_library(&self, ticket: &[u8]) -> Result<()> {
+        self.refuse_unhosted("a library bills a space that a peer hosts")
+            .await?;
         if library::purpose_of(ticket).is_none() {
             return Err(Error::Invalid("not a library ticket"));
         }

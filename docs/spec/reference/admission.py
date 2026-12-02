@@ -645,7 +645,8 @@ def check_grant(event: events.Event, decoded: roster.Decoded, log: events.Log, r
                 joiner: Joiner, *, via: int = roster.VIA_CODE) -> None:
     """admission.md, "Accepting a grant", steps 1 to 6, in order: the joiner
     accepts only the grant the code authenticated. Its own resolution of the
-    space (step 7) comes on top."""
+    space (steps 7 and 8: the welcome's key 10 against the genesis, then the
+    space's resolution) comes on top."""
     if event.author != response["approver"]:
         raise SpecError("WrongApprover")
     if event.log != response["log"]:
@@ -1339,27 +1340,44 @@ def own_bundle(event: events.Event, device: bytes, hybrid_seed: bytes) -> dict:
 
 
 def welcome_plain(space: bytes, event_id: bytes, key_name: bytes, grant_name: bytes,
-                  wrap: bytes, approver: bytes, peers=(), snapshot=None) -> bytes:
+                  wrap: bytes, approver: bytes, peers=(), snapshot=None,
+                  unhosted: bool = False) -> bytes:
     """Key 9, the newcomer's snapshot locator, only for an admission from
-    now on."""
+    now on; key 10, of 1, exactly for a space whose genesis's descriptor
+    carries key 5 (ext-unhosted-spaces.md)."""
     m = {1: VERSION, 2: space, 3: event_id, 4: key_name, 5: grant_name, 6: wrap,
          7: approver, 8: list(peers)}
     if snapshot is not None:
         m[9] = snapshot
+    if unhosted:
+        m[10] = 1
     return cbor(m)
 
 
-def read_welcome(plain: bytes) -> dict:
-    v = _map(plain, set(range(1, 10)), set(range(1, 9)))
+WELCOME_UNHOSTED_KEY = 10
+
+
+def read_welcome(plain: bytes, keys: int = WELCOME_UNHOSTED_KEY) -> dict:
+    """The welcome's map. `keys` is the greatest key the reader knows: a
+    client that reads keys 1 to 9 only refuses a welcome that carries key
+    10 as Malformed."""
+    v = _map(plain, set(range(1, keys + 1)), set(range(1, 9)))
     if v[1] != VERSION or not is_bytes(v[2], 32) or not is_bytes(v[3], 32) \
             or not is_bytes(v[4]) or not 1 <= len(v[4]) or not is_bytes(v[5]) \
             or not is_bytes(v[6], kg.WRAP_BYTES) or not is_bytes(v[7], 32) \
             or not isinstance(v[8], list) or len(v[8]) > MAX_HINTS \
             or not all(_text_ok(p, MAX_LOCATION) for p in v[8]) \
-            or (9 in v and not is_bytes(v[9], 64)):
+            or (9 in v and not is_bytes(v[9], 64)) \
+            or (10 in v and (isinstance(v[10], bool) or v[10] != 1)):
         raise SpecError("Malformed")
     return {"space": v[2], "event": v[3], "key": v[4], "grant": v[5], "wrap": v[6],
-            "approver": v[7], "peers": v[8], "snapshot": v.get(9)}
+            "approver": v[7], "peers": v[8], "snapshot": v.get(9), "unhosted": 10 in v}
+
+
+def welcome_mark(welcome_unhosted: bool, genesis_unhosted: bool) -> str:
+    """admission.md, "The welcome": key 10 against the genesis's descriptor,
+    once the newcomer reads it. A welcome that disagrees is refused."""
+    return "taken" if welcome_unhosted == genesis_unhosted else "MarkMismatch"
 
 
 def welcome_info(recipient: bytes) -> bytes:

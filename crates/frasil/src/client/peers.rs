@@ -104,6 +104,11 @@ pub(super) async fn administer(
     url: &str,
     space: EventId,
 ) -> Result<bool> {
+    // Not even the application's connector is asked for a space shown to
+    // no peer (ext-unhosted-spaces.md, "The client's rule").
+    if !engine.shown_to_peers(&space).await {
+        return Ok(false);
+    }
     if let Some(connect) = connect {
         return connect
             .administer(engine.clone(), url.to_owned(), space)
@@ -169,8 +174,15 @@ impl super::Device {
     /// twin, so the peer acknowledges it only once it holds the twin
     /// (peers.md, "The skeleton").
     pub(super) async fn administer(&self, space: EventId) {
-        let _one = self.inner.administering.lock().await;
         let engine = self.engine();
+        // Skeleton events of a space shown to no peer, such as an unhosted
+        // one, go to members only: no administration connection is opened
+        // for it, and nothing waits on one (ext-unhosted-spaces.md, "The
+        // client's rule").
+        if !engine.shown_to_peers(&space).await {
+            return;
+        }
+        let _one = self.inner.administering.lock().await;
         for peer in self.peers_of(&space) {
             if !peer.status().connected || !engine.skeleton_pending(&space).await {
                 continue;

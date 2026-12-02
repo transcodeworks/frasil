@@ -25,6 +25,8 @@
  *   member at the other end runs another revision; update one of them). {@link isOtherRevision}
  *   tells both. `needs_later_version` (the space uses a document of a later version than this
  *   build: nothing was signed, and nothing more is signed there; update the app).
+ * - `unhosted`: the space is unhosted (ext-unhosted-spaces.md), and the call needs an always-on
+ *   peer, or a member connection this device does not have. Nothing was signed, sent or kept.
  * - Why this device may not write in a space now (ext-guests.md, "The writer's decision"): `left`
  *   (it asked to leave), `session_ended` (its guest session is over), `window_elapsed` (it has
  *   not heard from another member within the space's bounded window), `not_online` (it has not
@@ -52,6 +54,7 @@ export type KnownErrorCode =
   | "incompatible_data"
   | "other_revision"
   | "needs_later_version"
+  | "unhosted"
   | "left"
   | "session_ended"
   | "window_elapsed"

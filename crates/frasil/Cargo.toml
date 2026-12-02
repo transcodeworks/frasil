@@ -97,6 +97,11 @@ ext-guests = [
 # device takes it, so members with no always-on peer meet again after both
 # rotate.
 ext-next-endpoints = ["iroh", "frasil-transport/ext-next-endpoints"]
+# Unhosted spaces (ext-unhosted-spaces.md): a space marked in its genesis so
+# that no always-on peer ever hosts it. Its members' devices sync it over
+# member connections, present it to no peer and deposit nothing of it in a
+# peer's mailbox; what needs a peer is refused at once.
+ext-unhosted-spaces = ["frasil-space/ext-unhosted-spaces"]
 # Partial replicas (units.md, "Partial replicas"): `Options::partial`, a
 # device that holds each space's frame and the streams it opens.
 partial-replicas = []
@@ -130,7 +135,7 @@ index-diesel = ["index", "dep:diesel", "frasil-index-derive?/diesel"]
 # SQLite3 Multiple Ciphers.
 index-vendored-openssl = ["index", "rusqlite?/bundled-sqlcipher-vendored-openssl"]
 # Every binding, adapter and extension this crate implements.
-p1-full = ["sqlite", "iroh", "server", "server-socket", "browser", "ephemeral", "adapter-loro", "adapter-records", "adapter-blobs", "ext-invite-links", "ext-recovery-agent", "ext-restricted-spaces", "ext-guests", "ext-next-endpoints", "ext-app-requests", "ext-libraries", "ext-deposit-tokens", "ext-drive", "ext-file-versions", "partial-replicas", "space-files", "index", "index-diesel"]
+p1-full = ["sqlite", "iroh", "server", "server-socket", "browser", "ephemeral", "adapter-loro", "adapter-records", "adapter-blobs", "ext-invite-links", "ext-recovery-agent", "ext-restricted-spaces", "ext-guests", "ext-next-endpoints", "ext-unhosted-spaces", "ext-app-requests", "ext-libraries", "ext-deposit-tokens", "ext-drive", "ext-file-versions", "partial-replicas", "space-files", "index", "index-diesel"]
 
 [dependencies]
 frasil-adapter = { path = "../frasil-adapter", version = "0.1.0" }

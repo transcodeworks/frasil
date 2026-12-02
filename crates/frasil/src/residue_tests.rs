@@ -732,3 +732,107 @@ async fn a_returning_snapshot_does_not_publish_under_a_replaced_delivery_state()
     );
     assert_eq!(admin.events(&space).await, before);
 }
+
+/// A store whose commits fail once those it still allows are spent.
+#[cfg(feature = "ext-unhosted-spaces")]
+struct Failing {
+    inner: MemoryStore,
+    allowed: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "ext-unhosted-spaces")]
+impl Store for Failing {
+    fn get<'a>(
+        &'a self,
+        address: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Option<Vec<u8>>, frasil_store::StoreError>> {
+        self.inner.get(address)
+    }
+
+    fn scan<'a>(
+        &'a self,
+        prefix: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Vec<(Vec<u8>, Vec<u8>)>, frasil_store::StoreError>>
+    {
+        self.inner.scan(prefix)
+    }
+
+    fn commit<'a>(
+        &'a self,
+        commit: &'a frasil_store::Commit,
+    ) -> frasil_store::BoxFuture<'a, Result<bool, frasil_store::StoreError>> {
+        use std::sync::atomic::Ordering;
+        if self
+            .allowed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_err()
+        {
+            return Box::pin(async { Err(frasil_store::StoreError::new("stopped")) });
+        }
+        self.inner.commit(commit)
+    }
+}
+
+/// An unhosted space is forgotten for its erasure in one step and keeps no
+/// residue (ext-unhosted-spaces.md, "Erasure"): when the store takes one
+/// commit of the drop and fails the rest, as when the application stops
+/// there, nothing of the space is left that a peer could be shown, before
+/// a restart or after it.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test]
+async fn an_erased_unhosted_space_leaves_no_residue_when_the_store_stops() {
+    use std::sync::atomic::Ordering;
+    let store = Arc::new(Failing {
+        inner: MemoryStore::new(),
+        allowed: std::sync::atomic::AtomicUsize::new(usize::MAX),
+    });
+    let slot = Arc::new(MemorySlot::new());
+    let platform = || {
+        Platform::new(
+            Arc::clone(&store) as Arc<dyn Store>,
+            Arc::clone(&slot) as Arc<dyn DeviceBoundSlot>,
+        )
+    };
+    let registry = AdapterRegistry::with_builtins();
+    let (alice, sealed) = Engine::create(platform(), &[7; 32], registry.clone())
+        .await
+        .unwrap();
+    let space = alice
+        .create_space_as(
+            frasil_space::Policy::default(),
+            frasil_space::Descriptor {
+                kind: frasil_space::DescriptorKind::Unhosted,
+                parent: None,
+                application: None,
+            },
+        )
+        .await
+        .unwrap();
+    alice
+        .sign_skeleton(space, &frasil_peers::body::StorageBody::Erase)
+        .await
+        .unwrap();
+    // The drop as a device makes it, its steps each as far as the store
+    // lets them.
+    store.allowed.store(1, Ordering::SeqCst);
+    let _ = alice.drop_for_erasure(&space).await;
+    let _ = alice.give_up_erasure(&space).await;
+    assert!(alice.erasing().await.is_empty(), "no residue");
+    assert!(!alice.spaces_for_peers().await.contains(&space));
+    drop(alice);
+    store.allowed.store(usize::MAX, Ordering::SeqCst);
+    let again = Engine::open(platform(), &sealed, &[7; 32], registry)
+        .await
+        .unwrap();
+    assert!(
+        again.erasing().await.is_empty(),
+        "no residue after a restart"
+    );
+    assert!(!again.spaces_for_peers().await.contains(&space));
+    assert!(
+        again.administration(&space, |_| Vec::new()).await.is_none(),
+        "no administration connection"
+    );
+}

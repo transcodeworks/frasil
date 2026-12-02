@@ -131,6 +131,11 @@ pub struct Genesis {
     /// Key 5: the system stream's ID, sealed: to a peer it is one more
     /// stream ID.
     pub system_stream: [u8; SYSTEM_STREAM_BYTES],
+    /// Whether the descriptor carries key 5, the mark of an unhosted space
+    /// (ext-unhosted-spaces.md), read in every build: one without the
+    /// `ext-unhosted-spaces` feature reads the descriptor as a later
+    /// document's and holds the space, and still keeps it off every peer.
+    pub unhosted: bool,
 }
 
 /// An update's roster part.
@@ -219,6 +224,7 @@ impl Genesis {
             policy,
             descriptor: Descriptor::ORDINARY,
             system_stream,
+            unhosted: false,
         }
     }
 
@@ -368,6 +374,7 @@ fn read_genesis(map: &Map, context: &PartContext<'_>) -> Result<Genesis, SpaceCl
         return Err(SpaceClass::UnknownPolicy);
     }
     let policy = Policy::read(policy)?;
+    let unhosted = Descriptor::marks_unhosted(descriptor);
     let descriptor = Descriptor::read(descriptor)?;
     Ok(Genesis {
         founder,
@@ -375,6 +382,7 @@ fn read_genesis(map: &Map, context: &PartContext<'_>) -> Result<Genesis, SpaceCl
         policy,
         descriptor,
         system_stream,
+        unhosted,
     })
 }
 

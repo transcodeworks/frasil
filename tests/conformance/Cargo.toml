@@ -71,6 +71,9 @@ ext-guests = ["frasil/ext-guests"]
 # ext-next-endpoints.md: members with no peer meet again after both
 # rotate.
 ext-next-endpoints = ["frasil/ext-next-endpoints"]
+# ext-unhosted-spaces.md: devices that use the peer for other spaces never
+# show it an unhosted one.
+ext-unhosted-spaces = ["frasil/ext-unhosted-spaces"]
 # The client's partial replicas (units.md, "Partial replicas").
 partial-replicas = ["frasil/partial-replicas"]
 # ext-ephemeral.md's channel, relayed through a peer.

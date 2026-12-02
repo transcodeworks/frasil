@@ -660,6 +660,7 @@ mod with_guests {
             approver: host,
             peers: Vec::new(),
             snapshot: None,
+            unhosted: false,
         };
         let opened =
             open_admitting_event(&event, &welcome, &guest.device_id(), &guest.xwing_seed).unwrap();
