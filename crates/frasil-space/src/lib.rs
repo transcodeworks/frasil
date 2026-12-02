@@ -132,9 +132,12 @@ pub use errors::{RosterClass, SpaceClass};
 pub use frasil_crypto::device::{DeviceId, DeviceKeys, KeySource};
 pub use member::{Capability, CapabilityMode, HistoryMode, Level, MemberRef, MemberType, Via};
 pub use part::{CheckpointPart, Genesis, RosterPart, Update};
+#[cfg(feature = "oracle")]
+#[doc(hidden)]
+pub use policy::as_lacking_unhosted;
 pub use policy::{
     Descriptor, DescriptorKind, MAX_APPLICATION_BYTES, Policy, RESERVED_DESCRIPTOR_KEY,
-    RESERVED_DESCRIPTOR_KIND, UNHOSTED_DESCRIPTOR_KEY, as_lacking_unhosted,
+    RESERVED_DESCRIPTOR_KIND, UNHOSTED_DESCRIPTOR_KEY,
 };
 pub use screen::{Body, Keyring, Opened, ScreenedLog, Signature};
 pub use space::{

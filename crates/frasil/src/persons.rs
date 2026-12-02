@@ -590,11 +590,10 @@ impl Engine {
         for space in spaces {
             let grants = self
                 .read(&space, |replica| {
-                    replica
-                        .roster()
-                        .members_in()
-                        .any(|(member, _)| member.kind == MemberType::Person && member.id == person)
-                        && replica.level_of(&self.device_id()) >= Some(Level::Write)
+                    (replica.roster().members_in().any(|(member, _)| {
+                        member.kind == MemberType::Person && member.id == person
+                    }) && replica.level_of(&self.device_id()) >= Some(Level::Write))
+                        || (self.signs_later() && replica.needs_later_version())
                 })
                 .await?;
             if !grants {

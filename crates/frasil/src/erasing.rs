@@ -190,7 +190,8 @@ impl Engine {
     /// "A device's own erasure"; at-rest.md, 3.4): in one commit every
     /// record of the space goes but its `pseudonym` records and its
     /// erasure's own `event` record, beside its `log` record and its tips,
-    /// and nothing of its content stays readable. Until each always-on peer
+    /// and nothing of its content stays readable. An unhosted space is
+    /// forgotten instead, with no residue. Until each always-on peer
     /// it reaches answers `erased` ([`Self::erasure_answered`]), or the
     /// application gives the space up ([`Self::give_up_erasure`]), the
     /// device presents its erasure there.
@@ -211,6 +212,17 @@ impl Engine {
         let mut state = self.lock().await;
         if state.erasing.contains_key(space) && !state.replicas.contains_key(space) {
             return Ok(());
+        }
+        // No peer ever held an unhosted space, so none is asked: the space
+        // is forgotten in one step and leaves no residue, which a peer could
+        // be shown (ext-unhosted-spaces.md, "Erasure").
+        if state
+            .replicas
+            .get(space)
+            .is_some_and(crate::replica::Replica::is_unhosted)
+        {
+            state.ignored_erasure_welcomes.insert(*space);
+            return self.forget_in(&mut state, space).await;
         }
         let erasure = Self::own_erasure(&state, space);
         let Some((id, signed, first_sight)) =
@@ -625,7 +637,8 @@ impl Engine {
             }
             own_chain
         };
-        self.follow(*space).await;
+        // Fetched again from the peers that hold the space.
+        self.follow_from_peers(*space).await;
         if let Some(signed) = own_chain {
             self.ingest(*space, vec![signed]).await?;
         }

@@ -131,22 +131,29 @@ impl DescriptorKind {
     }
 }
 
+#[cfg(feature = "oracle")]
 std::thread_local! {
     /// Set while [`as_lacking_unhosted`] runs on this thread.
     static LACKING_UNHOSTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// Whether descriptors read here implement ext-unhosted-spaces.md: with
-/// the `ext-unhosted-spaces` feature, outside [`as_lacking_unhosted`].
+/// the `ext-unhosted-spaces` feature, outside [`as_lacking_unhosted`] where
+/// the `oracle` feature builds it.
 fn implements_unhosted() -> bool {
-    cfg!(feature = "ext-unhosted-spaces") && !LACKING_UNHOSTED.with(core::cell::Cell::get)
+    #[cfg(feature = "oracle")]
+    if LACKING_UNHOSTED.with(core::cell::Cell::get) {
+        return false;
+    }
+    cfg!(feature = "ext-unhosted-spaces")
 }
 
 /// Runs `f` with descriptors read, on this thread, as an implementation
 /// that lacks ext-unhosted-spaces.md reads them, whatever this build's
 /// features: key 5 is a later document's. It lets the `lacking` vectors
-/// of ext-unhosted-spaces.json be proven in every build; an implementation
-/// has no other use for it.
+/// of ext-unhosted-spaces.json be proven in every build. Only the `oracle`
+/// feature, which this crate's tests turn on, builds it.
+#[cfg(feature = "oracle")]
 #[doc(hidden)]
 pub fn as_lacking_unhosted<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);

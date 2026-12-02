@@ -1790,6 +1790,15 @@ impl Engine {
                 {
                     state.personal_space = Some(EventId(log));
                 }
+                // Key 10: followed by a route that fetches the space from
+                // peers, which the device presents to them again until it
+                // reads the mark (ext-unhosted-spaces.md, "Before the
+                // genesis").
+                if let TableValue::State(log_state) = &value
+                    && log_state.fetches_from_peers
+                {
+                    replica.note_fetch_recorded();
+                }
                 // The record keys, dropped IDs and kept envelopes of a log
                 // that forgot its past or started from a checkpoint, in
                 // records of their own.
@@ -2180,11 +2189,37 @@ impl Engine {
             .extend(removals.iter().copied());
     }
 
-    /// Whether this device removed itself from the space in this run
-    /// ([`Engine::note_leaving`]).
+    /// Forgets that this device is leaving the space: its removal was not
+    /// signed after all, or the space is forgotten.
+    pub(crate) async fn end_leaving(&self, space: &EventId) {
+        self.lock().await.leaving.remove(space);
+    }
+
+    /// Whether this device is leaving the space: it noted so in this run
+    /// ([`Engine::note_leaving`]), or the space is unhosted and its log
+    /// holds a removal of this device that this device signed, so that a
+    /// restart changes nothing (ext-unhosted-spaces.md, "Leaving").
     #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
     pub(crate) async fn is_leaving(&self, space: &EventId) -> bool {
-        self.lock().await.leaving.contains_key(space)
+        let me = self.device_id();
+        let state = self.lock().await;
+        if state.leaving.contains_key(space) {
+            return true;
+        }
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        let Some(log) = replica.log() else {
+            return false;
+        };
+        replica.is_unhosted()
+            && matches!(
+                replica.roster().standing(&MemberRef::device(me)),
+                Some(frasil_space::Standing::Out { removed_by })
+                    if removed_by
+                        .iter()
+                        .any(|id| log.event(*id).is_some_and(|event| *event.author() == me))
+            )
     }
 
     /// Whether a device that the space still grants, other than this one,
@@ -2264,6 +2299,24 @@ impl Engine {
             Some(replica) => replica.shown_to_peers(),
             None => state.erasing.contains_key(space),
         }
+    }
+
+    /// The space events among `ids` the device holds of `space`, in the
+    /// order given.
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
+    pub(crate) async fn space_events_of(&self, space: &EventId, ids: &[EventId]) -> Vec<EventId> {
+        let state = self.lock().await;
+        let Some(replica) = state.replicas.get(space) else {
+            return Vec::new();
+        };
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                replica
+                    .event(*id)
+                    .is_some_and(|event| event.kind() == kind::SPACE)
+            })
+            .collect()
     }
 
     /// Whether this device knows the space to be unhosted: it holds the
@@ -2555,6 +2608,7 @@ impl Engine {
         state.outboxes.remove(space);
         state.pseudonyms.remove(space);
         state.erasing.remove(space);
+        state.leaving.remove(space);
         // Its waiting welcomes went with its log (at-rest.md, "Tables",
         // `welcome`).
         self.links().forget_welcomes(space);
@@ -2649,6 +2703,15 @@ impl Engine {
         policy: Policy,
         descriptor: frasil_space::Descriptor,
     ) -> Result<EventId> {
+        // A build without the extension makes no unhosted space: it would
+        // hold it as a later document's (ext-unhosted-spaces.md, "A core
+        // implementation that lacks this extension").
+        #[cfg(not(feature = "ext-unhosted-spaces"))]
+        if descriptor.kind.is_unhosted() {
+            return Err(Error::Unhosted(
+                "this build lacks ext-unhosted-spaces and makes no unhosted space",
+            ));
+        }
         // A restricted space or carve-out under an unhosted space is not
         // made, by any route of this crate, `frasil::advanced` included
         // (ext-unhosted-spaces.md, "Creating").
@@ -2660,6 +2723,17 @@ impl Engine {
             ));
         }
         // Keep creation temporaries out of the caller's future.
+        Box::pin(self.create_space_as_inner(policy, descriptor)).await
+    }
+
+    /// [`Self::create_space_as`] with none of its refusals, as a device
+    /// that breaks them makes a space. For tests.
+    #[cfg(test)]
+    pub(crate) async fn create_space_unchecked(
+        &self,
+        policy: Policy,
+        descriptor: frasil_space::Descriptor,
+    ) -> Result<EventId> {
         Box::pin(self.create_space_as_inner(policy, descriptor)).await
     }
 
@@ -2997,12 +3071,25 @@ impl Engine {
         // one that does not reach the space loses its base (units.md, "The
         // space snapshot", "Using it"). A base discarded is not kept.
         replica.check_snapshot_sender(&self.device_id());
-        if replica.take_base_discarded() {
+        // Key 10: a space fetched from peers whose mark is not read yet is
+        // presented to them again after a restart (ext-unhosted-spaces.md,
+        // "Before the genesis").
+        let record_fetch = replica.fetch_to_record();
+        let discarded = replica.take_base_discarded();
+        if discarded || record_fetch {
             let kept = log_state(vault, &space.0).await?;
+            let without = if discarded {
+                LogState {
+                    base_heads: None,
+                    base_stubs: None,
+                    ..kept
+                }
+            } else {
+                kept
+            };
             let without = LogState {
-                base_heads: None,
-                base_stubs: None,
-                ..kept
+                fetches_from_peers: without.fetches_from_peers || record_fetch,
+                ..without
             };
             if without == LogState::default() {
                 vault.delete(&mut batch, &space.0, Table::State, &[]);
@@ -3109,6 +3196,9 @@ impl Engine {
             crate::objects::delete_object_records(vault, &mut batch, &space, locator, stored);
         }
         vault.commit(batch).await?;
+        if record_fetch && let Some(replica) = state.replicas.get_mut(&space) {
+            replica.note_fetch_recorded();
+        }
         // What was found out about bytes that were not the object's goes
         // with them; how the device retains the object stays.
         for (locator, _) in &forgotten {
@@ -4653,6 +4743,19 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether this device signs as a build with a later version would, in
+    /// a test that stands one in (`member::hooks::SIGNS_LATER`).
+    pub(crate) fn signs_later(&self) -> bool {
+        #[cfg(all(test, feature = "iroh"))]
+        {
+            crate::member::hooks::has(&crate::member::hooks::SIGNS_LATER, &self.device_id())
+        }
+        #[cfg(not(all(test, feature = "iroh")))]
+        {
+            false
+        }
+    }
+
     /// Commits an event this device signed, places it, and judges the space
     /// again. Nothing is sent before the commit returns.
     pub(crate) async fn commit_own(
@@ -4701,6 +4804,7 @@ impl Engine {
             .replicas
             .get(&space)
             .is_some_and(Replica::needs_later_version)
+            && !self.signs_later()
         {
             return Err(Error::NeedsLaterVersion);
         }

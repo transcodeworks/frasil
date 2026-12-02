@@ -76,6 +76,11 @@ These routes need no peer, and work in an unhosted space:
   `Space::grant_person`. The welcome waits on the granting device until the
   two devices next connect; nothing is deposited at a peer.
 
+A person's new device admitted through a peer (`Device::admit_device` on
+the approver, `Device::join_person_via_peer` on the new device) receives the person's hosted spaces through that peer at
+once, and each unhosted one over a member connection, the next time it
+connects to the approving device.
+
 ## What is refused
 
 A call that needs a peer returns `Error::Unhosted` at once, before it signs,
@@ -128,7 +133,9 @@ it pauses sync with peers, which an unhosted space never has.
   member: the space is read-only on it. It waits up to 30 seconds for that
   member to hold the removal, and then forgets the space; if none does in
   time, it returns an error and keeps the space, still read-only, and
-  calling `Space::leave` again finishes once a member holds the removal.
+  calling `Space::leave` again finishes once a member holds the removal,
+  after a restart too: from then on each connection to a member hands it
+  the removal, before or after the call.
   A member that does not administer (with the `ext-guests` and `ephemeral`
   features) sends its leave request to the administrators connected at
   that moment; with none connected the call returns `Error::Unhosted`,
@@ -145,6 +152,16 @@ it pauses sync with peers, which an unhosted space never has.
   content as it does for any erasure, once the erasure is stable in its
   view or after the gap key timeout, and passes the erasure on; a member
   it never reaches keeps the space.
+
+## Removing a member
+
+A removed device learns of its removal only from another member, since no
+peer holds the space. A member that removes a device, or receives its
+removal, sends it the removal on their member connection before it
+detaches it; a removed device that connects later to a member that holds
+the removal is served it for a few seconds before it is detached. The
+removed device then reports `Event::Removed`, as in any space. A removed
+device that never meets a member again keeps the space as it was.
 
 ## Space files
 
@@ -170,10 +187,24 @@ creating unhosted spaces and taking part in them. A build without it reads
 the space as a later version's: it holds the space, signs nothing in it,
 reports `Event::NeedsLaterVersion`, and is never admitted.
 
-A client that predates the mark entirely reads welcomes that carry it as
-malformed, and so never follows an unhosted space from a welcome; a person
-admitting a new device on a direct connection hands over the unhosted
-spaces last, so such a device takes every other space first. Such a client
+A build without the feature that joins a person over a direct connection
+(`Device::join_person`), from a device that has it, takes the person's
+hosted spaces first, since the unhosted ones come last. At the first
+unhosted space `join_person` returns `Error::Class("ExtensionRequired")`.
+By then the device is on the person's list and holds every hosted space at
+its grant's level; it holds that unhosted space as a later version's,
+admitted to nothing and shown to no peer, takes none of the unhosted spaces
+after it, and has not connected to the approving device as a join that
+completes does. The approving device's `DeviceInvitation::admitted`
+succeeds.
+
+A client that lacks the mark entirely, reading welcome keys 1 to 9 only,
+reads welcomes that carry it as malformed, and so never follows an
+unhosted space from a welcome; a person admitting a new device on a direct
+connection hands over the unhosted spaces last, so such a device takes
+every other space first, then fails its join at the first unhosted one: it
+is on the person's list and holds the hosted spaces, but none of the
+unhosted ones. Such a client
 can still learn an unhosted space another way: from a space file of it, or
 from a welcome whose sender left the mark out. It then shows the space's
 ID to its own peers, may spend a ticket it holds for creating spaces on it,

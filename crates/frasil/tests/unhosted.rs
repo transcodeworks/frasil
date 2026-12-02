@@ -467,3 +467,85 @@ async fn a_device_of_the_leaving_person_holds_no_removal() {
     laptop.close().await.unwrap();
     phone.close().await.unwrap();
 }
+
+/// Waits until `events` reports `space`'s removal of this device.
+async fn removed(events: &mut frasil::Events, space: frasil::SpaceId) {
+    within(async {
+        loop {
+            if let Some(frasil::Event::Removed { space: at }) = events.next().await
+                && at == space
+            {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
+/// A member an administrator removes learns of its removal over their
+/// member connection, before the administrator detaches it: no peer could
+/// tell it (ext-unhosted-spaces.md, "Leaving").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_member_learns_of_its_removal_from_the_remover() {
+    let alice = device(40).await;
+    let bob = device(41).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    let mut events = bob.events();
+    space.remove(bob.id()).await.unwrap();
+    removed(&mut events, space.id()).await;
+    assert_eq!(bobs.level().await, None, "read-only from the removal on");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// A member removed while it was away learns of its removal from the
+/// member it meets next, which serves it its removal for a few seconds
+/// before it detaches it (ext-unhosted-spaces.md, "Leaving").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removed_while_away_learns_of_it_when_it_reconnects() {
+    let dir = std::env::temp_dir().join(format!("frasil-unhosted-removed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || {
+        Device::open_with(
+            Storage::Directory(dir.clone()),
+            &[43; 32],
+            Options::new().loopback().never_restored(),
+        )
+    };
+    let alice = device(42).await;
+    let bob = open().await.unwrap();
+    let space = alice.create_unhosted_space().await.unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    within(bobs.wait_durable(DEADLINE)).await.unwrap();
+    bob.close().await.unwrap();
+    drop(bobs);
+    drop(bob);
+    until(|| async { space.connected_members().is_empty() }).await;
+
+    space.remove(bob_id(&alice, &space).await).await.unwrap();
+    let bob = open().await.unwrap();
+    let mut events = bob.events();
+    let bobs = bob.space(space.id()).await.unwrap();
+    assert_eq!(bobs.level().await, Some(Level::Write), "not told yet");
+    removed(&mut events, space.id()).await;
+    assert_eq!(bobs.level().await, None);
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The one member of `space` other than `device`.
+async fn bob_id(device: &Device, space: &Space) -> frasil::MemberId {
+    space
+        .members()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|member| member.id)
+        .find(|id| *id != device.id())
+        .unwrap()
+}

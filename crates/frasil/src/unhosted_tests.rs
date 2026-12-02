@@ -147,7 +147,7 @@ mod leaving {
     /// device counts as connected never takes it: the call fails after 30
     /// seconds, the space stays, read-only. Once Alice is connected again,
     /// leaving again finishes.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test]
     async fn a_leave_no_member_holds_in_time_fails_and_a_later_one_finishes() {
         let dir =
             std::env::temp_dir().join(format!("frasil-unhosted-leave-{}", std::process::id()));
@@ -167,7 +167,11 @@ mod leaving {
         // Alice counts as connected on Bob's side, and takes nothing.
         let event = EventId(*space.id().as_bytes());
         bob.engine().links().attach(event, Some(alice_id));
+        // Nothing crosses a network while the leave waits out its 30
+        // seconds, which the paused clock passes at once.
+        tokio::time::pause();
         let failed = within(bobs.leave()).await;
+        tokio::time::resume();
         assert!(matches!(failed, Err(Error::Connection(_))), "{failed:?}");
         assert!(bob.space(space.id()).await.is_ok(), "the space stays");
         assert_eq!(bobs.level().await, None, "read-only from the removal on");
@@ -190,6 +194,91 @@ mod leaving {
         alice.close().await.unwrap();
         bob.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bob, an administrator, signs his removal and no member holds it in
+    /// time; he restarts, connects to Alice, and only then leaves again.
+    /// His log says he is leaving, so after the restart each attach of the
+    /// space stays for his removal, as before it: Alice takes the removal
+    /// and acknowledges it there, and the leave finishes well within its
+    /// 30 seconds (ext-unhosted-spaces.md, "Leaving").
+    #[tokio::test]
+    async fn a_leave_after_a_restart_and_a_connection_finishes() {
+        use frasil_transport::ticket::TicketKind;
+        let root = std::env::temp_dir().join(format!(
+            "frasil-unhosted-leave-restart-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (alice_dir, bob_dir) = (root.join("alice"), root.join("bob"));
+        std::fs::create_dir_all(&alice_dir).unwrap();
+        std::fs::create_dir_all(&bob_dir).unwrap();
+        let alice = open(Storage::Directory(alice_dir.clone()), 33).await;
+        let bob = open(Storage::Directory(bob_dir.clone()), 34).await;
+        let space = alice.create_unhosted_space().await.unwrap();
+        let bobs = joined(&space, &bob).await;
+        // A hosted space both hold, whose attach says they are connected.
+        let shared = alice.create_space().await.unwrap();
+        let bob_shared = joined(&shared, &bob).await;
+        space.raise(bob.id(), 1).await.unwrap();
+        until(|| async { bobs.level().await == Some(Level::Administer) }).await;
+        within(space.wait_durable(DEADLINE)).await.unwrap();
+        within(shared.wait_durable(DEADLINE)).await.unwrap();
+        let alice_id = DeviceId(*alice.id().as_bytes());
+        alice.close().await.unwrap();
+        drop((space, shared));
+        until(|| async { bobs.connected_members().is_empty() }).await;
+        let event = EventId(*bobs.id().as_bytes());
+        bob.engine().links().attach(event, Some(alice_id));
+        tokio::time::pause();
+        let failed = within(bobs.leave()).await;
+        tokio::time::resume();
+        assert!(matches!(failed, Err(Error::Connection(_))), "{failed:?}");
+        bob.engine().links().detach(&event, Some(alice_id));
+        let (id, shared_id) = (bobs.id(), bob_shared.id());
+        bob.close().await.unwrap();
+        drop((bobs, bob_shared, bob));
+
+        // Both open again, and Bob connects to Alice before he leaves.
+        let alice = open(Storage::Directory(alice_dir.clone()), 33).await;
+        let bob = open(Storage::Directory(bob_dir.clone()), 34).await;
+        let spaces = alice.space(id).await.unwrap();
+        let bobs = bob.space(id).await.unwrap();
+        assert_eq!(bobs.level().await, None, "still read-only");
+        // Leaving still, from his log: each attach of the space stays for
+        // the removal, as before the restart.
+        assert!(bob.engine().is_leaving(&event).await);
+        let ticket = alice.node().await.unwrap().ticket(TicketKind::Member);
+        bob.node()
+            .await
+            .unwrap()
+            .dial(&ticket, vec![event, EventId(*shared_id.as_bytes())])
+            .await
+            .unwrap();
+        let bob_shared = bob.space(shared_id).await.unwrap();
+        until(|| async { bob_shared.connected_members().contains(&alice.id()) }).await;
+        // The connection offers the space again, and Alice takes the
+        // removal on it before Bob calls.
+        until(|| async {
+            spaces
+                .members()
+                .await
+                .unwrap()
+                .iter()
+                .all(|member| member.id != bob.id())
+        })
+        .await;
+        let started = std::time::Instant::now();
+        within(bobs.leave()).await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(25),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(bob.space(id).await.is_err(), "Bob forgot the space");
+        alice.close().await.unwrap();
+        bob.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -261,10 +350,16 @@ async fn a_new_device_on_a_direct_connection_takes_unhosted_spaces_last() {
 }
 
 /// Every writer of a welcome to an unhosted space sets key 10 and names no
-/// peer (admission.md, "The welcome"): the nearby code's Result, and the
-/// welcome a grant with no code keeps waiting for a member connection.
-/// The direct new-device route is checked beside its order above; the
-/// routes through a peer refuse an unhosted space before they write one.
+/// peer (admission.md, "The welcome"), even where the device keeps a peer
+/// hint for the space. Of the seven writers, this checks the nearby and
+/// setup codes' Result, and the waiting welcome that a grant with no code
+/// seals, which a grant of a person and a person's new device admitted
+/// through a peer seal too (`Engine::seal_welcomes`). The direct
+/// new-device route is checked beside its order above. The three routes
+/// through a peer write none: the exchange through a peer's mailbox and the
+/// batch through a peer refuse the space (`calls_that_need_a_peer_refuse_at_once`
+/// in `tests/unhosted.rs`), and a welcome request for it is answered
+/// through no peer (`client::person_grants::unhosted_requests`).
 #[cfg(all(feature = "iroh", feature = "adapter-loro"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_welcome_to_an_unhosted_space_carries_key_10_and_names_no_peer() {
@@ -345,6 +440,57 @@ async fn every_welcome_to_an_unhosted_space_carries_key_10_and_names_no_peer() {
     assert!(welcome.unhosted, "the waiting welcome carries key 10");
     assert!(welcome.peers.is_empty(), "and names no peer");
     for device in [alice, bob, carol] {
+        device.close().await.unwrap();
+    }
+}
+
+/// A space file of an unhosted space, read by keys: the device follows the
+/// space by a route that presents nothing to a peer before it has read the
+/// genesis the file carries, and nothing after (ext-unhosted-spaces.md,
+/// "Before the genesis" and "Space files").
+#[cfg(all(feature = "space-files", feature = "adapter-loro"))]
+#[tokio::test]
+async fn a_space_file_is_imported_by_a_route_that_shows_peers_nothing() {
+    use crate::space_files::{Export, Opened};
+    use crate::{Space, SpaceFile, SpaceFileFormat};
+
+    struct Notes;
+    impl SpaceFileFormat for Notes {
+        const KIND: &'static str = "example.notes";
+        type Opened = Space;
+        async fn open(space: Space) -> crate::Result<Space> {
+            Ok(space)
+        }
+    }
+
+    let alice = device(75).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "carried"))
+        .await
+        .unwrap();
+    let file = SpaceFile::<Notes>::export(&space, Export::default())
+        .await
+        .unwrap();
+    let dan = device(76).await;
+    let Opened::Reading(dans) = SpaceFile::<Notes>::import_bytes(&dan, file.bytes(), None)
+        .await
+        .unwrap()
+    else {
+        panic!("a reader by keys");
+    };
+    let event = EventId(*space.id().as_bytes());
+    let shown: Vec<bool> = crate::space_file::SHOWN_BEFORE_EVENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| *at == event)
+        .map(|(_, shown)| *shown)
+        .collect();
+    assert_eq!(shown, vec![false], "nothing shown before the genesis");
+    assert!(dans.is_unhosted().await);
+    assert!(!dan.engine().spaces_for_peers().await.contains(&event));
+    for device in [alice, dan] {
         device.close().await.unwrap();
     }
 }

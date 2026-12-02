@@ -11,7 +11,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-# Tree-based record reader used by conformance and fuzz checks.
+# Tree-based record reader used by conformance and fuzz checks, and
+# `as_lacking_unhosted`, which reads descriptors as an implementation that
+# lacks ext-unhosted-spaces.md for the vector checks. Only tests and fuzz
+# targets turn it on.
 oracle = []
 # ext-invite-links.md: member type 3, the succeed op, change keys 13 (on a
 # grant of type 3) and 14, the race rule, and how an invite key counts in

@@ -132,7 +132,7 @@ impl Engine {
     /// The welcome naming `event`, which holds `wraps`, for each device
     /// of `recipients` the delivery wraps for, this one aside, sealed to
     /// its keys (admission.md, "The welcome"), with `hints` as its peer
-    /// hints and kept at `since`.
+    /// hints, or none in an unhosted space, and kept at `since`.
     ///
     /// # Errors
     ///
@@ -166,7 +166,9 @@ impl Engine {
                     .unwrap_or_default(),
                 wrap: wrap.wrap.clone(),
                 approver: me,
-                peers: hints.to_vec(),
+                // A welcome to an unhosted space names no peer
+                // (admission.md, "The welcome").
+                peers: if unhosted { Vec::new() } else { hints.to_vec() },
                 snapshot: None,
                 unhosted,
             };
@@ -183,6 +185,37 @@ impl Engine {
             });
         }
         Ok(sealed)
+    }
+
+    /// Welcomes a person's new device, admitted through a peer, to each of
+    /// the person's unhosted spaces among `reached` (the space, the
+    /// delivery and the device's wrap in it): each welcome waits, at rest,
+    /// for a member connection with the device, and is deposited at no
+    /// peer (ext-unhosted-spaces.md, "Admission and welcomes").
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoRandomness`]; the store's.
+    pub(crate) async fn welcome_over_members(
+        &self,
+        keys: &DeviceKeys,
+        reached: Vec<(EventId, EventId, WrapOf)>,
+    ) -> Result<()> {
+        let since = self.welcome_time().await;
+        for (space, delivery, wrap) in reached {
+            let wraps = BTreeMap::from([(keys.device_id(), wrap)]);
+            let waiting = self.seal_welcomes(
+                space,
+                delivery,
+                &wraps,
+                std::slice::from_ref(keys),
+                &[],
+                true,
+                since,
+            )?;
+            self.keep_welcomes(space, waiting).await?;
+        }
+        Ok(())
     }
 
     /// Welcomes whose records a commit has kept: they wait, and the

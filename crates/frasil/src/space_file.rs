@@ -229,6 +229,14 @@ fn object_records(locator: &Locator, stored: &[u8]) -> Result<Vec<Record>> {
     Ok(out)
 }
 
+/// Each space a file is taken into, and whether the device showed it to
+/// peers before the file's events were placed: an import presents nothing
+/// before it reads the genesis the file carries (ext-unhosted-spaces.md,
+/// "Before the genesis").
+#[cfg(test)]
+pub(crate) static SHOWN_BEFORE_EVENTS: std::sync::Mutex<Vec<(EventId, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// The parts of the file's embedded objects, as a fetch carries them.
 fn parts_of_read(read: &Read) -> Vec<ObjectPart> {
     let mut out = Vec::new();
@@ -560,6 +568,14 @@ impl Engine {
     /// device starts from it, then every event placed as a peer's, then
     /// every object kept. Returns how many events were placed.
     async fn take_in(&self, space: EventId, read: &Read, newcomer: bool) -> Result<usize> {
+        #[cfg(test)]
+        {
+            let shown = self.shown_to_peers(&space).await;
+            SHOWN_BEFORE_EVENTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((space, shown));
+        }
         if newcomer && let Some(signed) = &read.snapshot {
             self.adopt_snapshot(space, signed, parts_of_read(read))
                 .await?;

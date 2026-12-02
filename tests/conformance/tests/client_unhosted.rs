@@ -463,7 +463,10 @@ async fn a_new_device_of_a_person_shows_the_peer_none_of_its_unhosted_spaces() {
 
 /// A space file of an unhosted space, imported by a device connected to a
 /// peer: the device reads the space from the file and shows the peer
-/// nothing of it (ext-unhosted-spaces.md, "Space files").
+/// nothing of it (ext-unhosted-spaces.md, "Space files"). The import needs
+/// no rule of its own: what keeps the space off the peer is the client's
+/// rule on every connection, read from the genesis the file carries, which
+/// this checks on the space-file route.
 #[cfg(feature = "space-files")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_space_file_of_an_unhosted_space_is_imported_off_the_peer() {
@@ -510,5 +513,67 @@ async fn a_space_file_of_an_unhosted_space_is_imported_off_the_peer() {
     never_seen(&peer, &watch, &unhosted);
     alice.close().await.unwrap();
     dan.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A person's new device admitted through a peer takes the person's hosted
+/// space through it at once, and the unhosted one over a member connection
+/// once the two devices meet, from a welcome that waited on the approving
+/// device: the peer is never shown the unhosted space
+/// (ext-unhosted-spaces.md, "Admission and welcomes").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_device_admitted_through_a_peer_takes_unhosted_spaces_from_a_member() {
+    let peer = spawn_loopback().await.unwrap();
+    let watch = peer.peer.watch();
+    let open = |key: u8| async move {
+        Device::open_with(Storage::Memory, &[key; 32], options().local_discovery())
+            .await
+            .expect("a device")
+    };
+    let desktop = open(28).await;
+    let person = desktop.make_person(&[28; 32]).await.unwrap();
+    desktop.connect(&peer.origin).await.unwrap();
+    let hosted = desktop.create_space().await.unwrap();
+    write(&hosted, "hosted").await;
+    let unhosted = desktop.create_unhosted_space().await.unwrap();
+    let note = write(&unhosted, "unhosted").await;
+    hosted_at(&watch, &hosted).await;
+
+    let laptop = open(29).await;
+    let joining = within(laptop.join_person_via_peer(
+        &peer.origin,
+        person,
+        "Laptop",
+        &[29; 32],
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    within(desktop.admit_device(joining.text(), "Desktop", |_, _| async { true }))
+        .await
+        .unwrap();
+    let spaces = within(joining.joined()).await.unwrap();
+    assert!(spaces.iter().any(|space| space.id() == hosted.id()));
+    assert!(
+        !spaces.iter().any(|space| space.id() == unhosted.id()),
+        "not through the peer"
+    );
+    let laptops = within(async {
+        loop {
+            if let Ok(space) = laptop.space(unhosted.id()).await
+                && space.level().await.is_some()
+            {
+                return space;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(laptops.is_unhosted().await);
+    until(|| async { text(&laptops, note.id()).await.as_deref() == Some("unhosted") }).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    never_seen(&peer, &watch, &unhosted);
+    desktop.close().await.unwrap();
+    laptop.close().await.unwrap();
     peer.shutdown().await;
 }

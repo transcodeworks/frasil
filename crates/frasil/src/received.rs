@@ -442,11 +442,18 @@ impl Engine {
 
     /// Takes a welcome to be checked, unless it may not be taken
     /// ([`Self::may_take_in`]), all in one step: follows its space, keeps
-    /// the state its wrap holds, which the device presents to peers until
-    /// the space's log arrives when the welcome is fetched from them
-    /// ([`fetched_from_peers`]), and the snapshot it names, which the device
-    /// fetches and uses before the space's events, and records the check
-    /// that decides the space. The space's `log` record goes, of kind 3,
+    /// the state its wrap holds, and the snapshot it names. Before it reads
+    /// the space's genesis, the device presents that state to peers only
+    /// when the welcome is fetched from them ([`fetched_from_peers`]): one
+    /// collected from a peer's mailbox, or one handed over a member
+    /// connection without key 10 that names peers (key 8), which is fetched
+    /// from those peers as well as over that connection. A welcome with key
+    /// 10, or one over a member connection that names no peer, waits on the
+    /// member connection alone (admission.md, 3.10 Welcomes;
+    /// ext-unhosted-spaces.md, "Before the genesis"). The device fetches
+    /// the snapshot the welcome names and uses it before the space's
+    /// events, and records the check that decides the space. The space's
+    /// `log` record goes, of kind 3,
     /// in one commit before anything else of the log (at-rest.md,
     /// "Tables", `log`), unless it is being restored or kept in memory
     /// only. The forgotten list is left as it is: the welcome is

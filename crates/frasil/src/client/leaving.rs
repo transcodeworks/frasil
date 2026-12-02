@@ -148,11 +148,25 @@ impl Space {
                     engine.note_leaving(space, &[]).await;
                 }
                 let mut removals = Vec::new();
-                if let (Some(person), true) = (person, person_in) {
-                    removals.push(engine.remove(space, MemberRef::person(person)).await?);
+                let removed: Result<()> = async {
+                    if let (Some(person), true) = (person, person_in) {
+                        removals.push(engine.remove(space, MemberRef::person(person)).await?);
+                    }
+                    if device_in {
+                        removals.push(engine.remove(space, MemberRef::device(me)).await?);
+                    }
+                    Ok(())
                 }
-                if device_in {
-                    removals.push(engine.remove(space, MemberRef::device(me)).await?);
+                .await;
+                // A removal that failed leaves nothing to wait for, unless
+                // one was signed.
+                if let Err(error) = removed {
+                    if removals.is_empty() {
+                        engine.end_leaving(&space).await;
+                    } else if engine.is_unhosted(&space).await {
+                        engine.note_leaving(space, &removals).await;
+                    }
+                    return Err(error);
                 }
                 if engine.is_unhosted(&space).await {
                     engine.note_leaving(space, &removals).await;

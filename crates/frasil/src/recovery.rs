@@ -302,6 +302,12 @@ impl Engine {
         let mut own = Vec::new();
         let mut alone = Vec::new();
         for (space, replica) in &state.replicas {
+            // An unhosted space is never the personal space, whose
+            // recovery entries peers hold (ext-unhosted-spaces.md, "The
+            // client's rule").
+            if replica.is_unhosted() {
+                continue;
+            }
             let records = replica
                 .system_contents(RECOVERY_ENTRY)
                 .iter()

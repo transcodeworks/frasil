@@ -1,9 +1,10 @@
 //! What a device shows a peer of a space it follows (ext-unhosted-spaces.md,
 //! "The client's rule" and "Before the genesis"), in every build, with or
 //! without the `ext-unhosted-spaces` feature: a space followed over a
-//! member connection is shown to no peer until its genesis is read; one
-//! followed through peers is, unless its welcome says it is unhosted; an
-//! unhosted genesis keeps it off every peer, and a welcome whose key 10
+//! member connection is shown to no peer until its genesis is read, unless
+//! its welcome names peers and lacks key 10; one followed through peers is,
+//! unless its welcome says it is unhosted, after a restart too; once the
+//! genesis is read its mark alone decides, and a welcome whose key 10
 //! disagrees with the genesis is refused. A grant in an unhosted space
 //! needs the feature; the rest runs in every build.
 
@@ -30,7 +31,7 @@ async fn space(founder: &Engine, unhosted: bool) -> EventId {
         DescriptorKind::Space
     };
     founder
-        .create_space_as(
+        .create_space_unchecked(
             Policy::default(),
             Descriptor {
                 kind,
@@ -109,10 +110,107 @@ async fn a_welcome_without_key_10_to_an_unhosted_space_is_refused_once_the_genes
     assert_eq!(shown(true, true, false).await, (true, false, true));
 }
 
-/// Key 10 on a welcome to a hosted space: never shown, and refused.
+/// Key 10 on a welcome to a hosted space: shown to no peer before the
+/// genesis, and refused; once the genesis reads hosted, it alone decides,
+/// and a space that stays though its welcome was refused is shown.
 #[tokio::test]
-async fn a_welcome_with_key_10_to_a_hosted_space_is_refused() {
-    assert_eq!(shown(false, true, true).await, (false, false, true));
+async fn a_welcome_with_key_10_to_a_hosted_space_is_refused_and_the_genesis_decides() {
+    assert_eq!(shown(false, true, true).await, (false, true, true));
+    assert_eq!(shown(false, false, true).await, (false, true, true));
+}
+
+/// A welcome handed over a member connection is fetched from peers as well
+/// when it names peers and lacks key 10, and is shown to them while it is
+/// checked; with key 10, or naming no peer, it is shown to none
+/// (admission.md, 3.10 Welcomes, "Taking a welcome").
+#[tokio::test]
+async fn a_welcome_over_a_member_connection_that_names_peers_is_fetched_from_them() {
+    use crate::received::Route;
+    let peer = "https://peer.example".to_owned();
+    for (peers, key_10, presented) in [
+        (vec![peer.clone()], false, true),
+        (Vec::new(), false, false),
+        (vec![peer], true, false),
+    ] {
+        let founder = engine(20).await;
+        let newcomer = engine(21).await;
+        let space = space(&founder, false).await;
+        let welcome = frasil_admission::welcome::Welcome {
+            peers,
+            unhosted: key_10,
+            ..forged(&newcomer, space.0, &founder)
+        };
+        newcomer
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .expect("taken");
+        assert_eq!(
+            newcomer.spaces_for_peers().await.contains(&space),
+            presented,
+            "{key_10}"
+        );
+    }
+}
+
+/// A space followed by a route that fetches it from peers, whose genesis
+/// the device holds but cannot open yet, is shown to peers again after a
+/// restart: the route is kept at rest (at-rest.md, "Tables", `state` key
+/// 10). One followed by no such route is shown to none, before the
+/// restart or after.
+#[tokio::test]
+async fn a_space_fetched_from_peers_is_shown_to_them_again_after_a_restart() {
+    for fetched in [true, false] {
+        let store = std::sync::Arc::new(frasil_store::MemoryStore::new());
+        let slot = std::sync::Arc::new(frasil_store::MemorySlot::new());
+        let platform = || {
+            Platform::new(
+                std::sync::Arc::clone(&store) as std::sync::Arc<dyn frasil_store::Store>,
+                std::sync::Arc::clone(&slot) as std::sync::Arc<dyn frasil_store::DeviceBoundSlot>,
+            )
+        };
+        let founder = engine(22).await;
+        let space = space(&founder, false).await;
+        let (reader, sealed) =
+            Engine::create(platform(), &[23; 32], AdapterRegistry::with_builtins())
+                .await
+                .unwrap();
+        if fetched {
+            reader.follow_from_peers(space).await;
+        } else {
+            reader.follow(space).await;
+        }
+        reader
+            .ingest(space, founder.events(&space).await)
+            .await
+            .unwrap();
+        let mark = |engine: &Engine| {
+            let engine = engine.clone();
+            async move {
+                engine
+                    .read(&space, crate::replica::Replica::mark)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(mark(&reader).await, crate::replica::Mark::Unreadable);
+        assert_eq!(reader.spaces_for_peers().await.contains(&space), fetched);
+        drop(reader);
+        let again = Engine::open(
+            platform(),
+            &sealed,
+            &[23; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mark(&again).await, crate::replica::Mark::Unreadable);
+        assert_eq!(
+            again.spaces_for_peers().await.contains(&space),
+            fetched,
+            "after a restart"
+        );
+    }
 }
 
 /// A genesis this device holds but cannot open keeps the space off peers,
@@ -178,4 +276,38 @@ async fn an_unhosted_space_is_shown_to_no_peer_after_a_restart() {
             .await
             .is_none()
     );
+}
+
+/// A build without the extension makes no unhosted space, which it would
+/// hold as a later document's (ext-unhosted-spaces.md, "A core
+/// implementation that lacks this extension").
+#[cfg(not(feature = "ext-unhosted-spaces"))]
+#[tokio::test]
+async fn a_build_without_the_extension_makes_no_unhosted_space() {
+    let founder = engine(24).await;
+    let made = founder
+        .create_space_as(
+            Policy::default(),
+            Descriptor {
+                kind: DescriptorKind::Unhosted,
+                parent: None,
+                application: None,
+            },
+        )
+        .await;
+    assert!(matches!(made, Err(crate::Error::Unhosted(_))), "{made:?}");
+    assert!(founder.spaces().await.is_empty());
+}
+
+/// A device that forgets a space it was leaving no longer counts as
+/// leaving it, so that nothing of a later attach of that space is held
+/// for a removal (ext-unhosted-spaces.md, "Leaving").
+#[tokio::test]
+async fn forgetting_a_space_ends_its_leave() {
+    let founder = engine(25).await;
+    let space = space(&founder, false).await;
+    founder.note_leaving(space, &[]).await;
+    assert!(founder.is_leaving(&space).await);
+    founder.forget_space(&space).await.unwrap();
+    assert!(!founder.is_leaving(&space).await);
 }

@@ -146,10 +146,9 @@ impl Space {
         // and drops it in its upkeep. The pseudonym stays until each peer
         // answers `erased` (peers.md, "A device's own erasure").
         if executed || engine.own_erasure_droppable(&space).await {
+            // An unhosted space is forgotten here, with no residue.
             engine.drop_for_erasure(&space).await?;
-            if unhosted {
-                engine.give_up_erasure(&space).await?;
-            } else {
+            if !unhosted {
                 self.device.finish_erasure(space).await?;
             }
         }
@@ -366,11 +365,8 @@ impl super::Device {
         for space in self.engine().presentable_spaces().await {
             let unhosted = self.engine().is_unhosted(&space).await;
             if self.engine().own_erasure_droppable(&space).await {
-                if self.engine().drop_for_erasure(&space).await.is_err() {
-                    continue;
-                }
-                if unhosted {
-                    let _ = self.engine().give_up_erasure(&space).await;
+                // An unhosted space is forgotten, with no residue.
+                if self.engine().drop_for_erasure(&space).await.is_err() || unhosted {
                     continue;
                 }
             }

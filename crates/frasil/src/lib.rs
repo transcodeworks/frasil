@@ -309,6 +309,8 @@ mod later_version_tests;
 mod links;
 mod lists;
 mod maintenance;
+#[cfg(all(test, feature = "iroh"))]
+mod mark_route_tests;
 #[cfg(feature = "iroh")]
 mod member;
 #[cfg(all(test, feature = "iroh", feature = "adapter-loro"))]
@@ -327,6 +329,8 @@ mod pairing;
 mod parallel;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod peer;
+#[cfg(all(test, feature = "server-socket", feature = "ext-unhosted-spaces"))]
+mod peer_unhosted_tests;
 mod persons;
 mod platform;
 #[cfg(test)]

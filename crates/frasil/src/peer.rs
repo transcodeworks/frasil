@@ -2838,6 +2838,11 @@ impl Driver {
         }
         let entries = self.device.recovery_entries().await;
         for space in spaces {
+            // No recovery entry for a space shown to no peer
+            // (ext-unhosted-spaces.md, "The client's rule").
+            if !self.shows(space).await {
+                continue;
+            }
             let keys = entries
                 .iter()
                 .filter(|(s, _)| *s == space)
@@ -4158,6 +4163,11 @@ impl Driver {
     /// on an object stream over iroh (transport.md, section 3.15; units.md,
     /// "Sync", objects).
     async fn upload(&mut self, space: EventId, locator: Locator) -> Result<()> {
+        // Nothing of a space shown to no peer is stored at one
+        // (ext-unhosted-spaces.md, "The client's rule").
+        if !self.shows(space).await {
+            return Ok(());
+        }
         // A reference's object is the source's, which a peer holds for the
         // space: the device registers a hold instead (adapter-blobs.md,
         // "References").
@@ -6532,6 +6542,12 @@ impl Driver {
         let mut ready = Vec::new();
         let mut waiting = Vec::new();
         for ask in std::mem::take(&mut self.holds) {
+            // A hold names both spaces to the peer: neither may be one it
+            // is never shown (ext-unhosted-spaces.md, "The client's rule").
+            if !self.shows(ask.space).await || !self.shows(ask.source).await {
+                holds::answer(self.device.device_id(), &ask, Err(UNHOSTED_CODE.to_owned()));
+                continue;
+            }
             let stores = self
                 .spaces
                 .get(&ask.space)

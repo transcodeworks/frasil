@@ -190,7 +190,7 @@ impl Error {
                 "update this app: the space needs a version of Frasil that this build is not"
             }
             Self::Unhosted(_) => {
-                "do it over a member connection: admit nearby or with Space::admit_member, and have another member's device connected; or use a space that peers host"
+                "the space is unhosted and never reaches a peer, as the message says: do what needs a peer, and make restricted spaces, carve-outs and references, in a space that peers host; put without waiting for a peer to hold the bytes; admit members nearby, or with Space::admit_member in a build with member connections; to leave, connect another member's device first, an administering one for a leave request"
             }
         }
     }

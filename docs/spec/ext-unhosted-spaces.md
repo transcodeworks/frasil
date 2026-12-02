@@ -3,9 +3,9 @@ Protocol 1. Vectors: [ext-unhosted-spaces.json](vectors/ext-unhosted-spaces.json
 
 This extension specifies the **unhosted space**: a space that no always-on
 peer hosts. Its members' devices sync it among themselves over member
-connections, and no device that implements this document presents it to a
-peer or stores anything of it there. Descriptor key 5 marks a space
-unhosted, from its genesis and for good.
+connections, and no client presents it to a peer or stores anything of it
+there ([roster.md](roster.md), "The space descriptor"). Descriptor key 5
+marks a space unhosted, from its genesis and for good.
 
 It extends [roster.md](roster.md) (descriptor key 5),
 [transport.md](transport.md) (what a device presents to a peer, deposits in
@@ -23,8 +23,7 @@ implementation has them, [ext-guests.md](ext-guests.md) (leave requests),
 [ext-deposit-tokens.md](ext-deposit-tokens.md) and
 [adapter-blobs.md](adapter-blobs.md) (references). It uses
 [overview.md](overview.md)'s conventions. A peer implements nothing of it:
-the descriptor travels sealed, and no device that implements it shows the
-space to a peer.
+the descriptor travels sealed, and no client shows the space to a peer.
 
 **A core implementation that lacks this extension:**
 
@@ -32,7 +31,7 @@ space to a peer.
 |---|---|
 | Descriptor key 5 | reads the descriptor as a later document's ([roster.md](roster.md), "The space descriptor"): holds every event of the space after the genesis as `ExtensionRequired`, signs nothing in it, and tells the application that the space needs a version it lacks. The grant that would admit it is held, and accepting a grant needs it valid ([admission.md](admission.md), "Accepting a grant"), so it is never admitted. It still recognises the key as the mark, as roster.md asks of every client |
 | A grant of an unhosted space | never counts (`GrantOfReserved`), as at every implementation |
-| The client's rule (section 3.2) | applies it to a space whose genesis carries key 5, as roster.md asks of every client: it presents nothing of the space to a peer. Section 4, "Devices that lack this document", says what a client that predates that rule does |
+| The client's rule (section 3.2) | applies it to a space whose genesis carries key 5, as roster.md asks of every client: it presents nothing of the space to a peer. Section 4, "Clients that lack the rule", says what a client that lacks that rule does |
 | The class `Unhosted` | never raises it |
 
 ## 1. Overview
@@ -45,10 +44,9 @@ space to a peer.
   same device uses a peer for its other spaces.
 - The mark is in the genesis's descriptor, so it never changes, and every
   member reads it from the space itself. A peer cannot read it: the
-  descriptor is sealed. The rule is therefore the clients': no device that
-  implements this document presents the space to a peer, stores anything
-  of it there, deposits anything of it in a peer's mailbox, or names a
-  peer in a welcome to it. Each device applies the rule from its own
+  descriptor is sealed. The rule is therefore the clients': no client
+  presents the space to a peer, stores anything of it there, deposits
+  anything of it in a peer's mailbox, or names a peer in a welcome to it. Each device applies the rule from its own
   store, on every connection to a peer, including one it opens only to use
   a mailbox.
 - Members reach each other as members with no peer do
@@ -136,8 +134,12 @@ genesis and has read key 5 in its descriptor. It reads the mark from the
 genesis itself, not from a resolution of the space, and keeps the genesis
 at rest with the log, so it knows again after every restart before it
 presents anything. A device that holds the genesis but cannot open its
-roster part treats the space as unhosted until it can, but on a route
-that fetches the space from peers ("Before the genesis", below). A device that
+roster part treats the space as unhosted until it can, unless it follows
+the space by a route that fetches it from peers ("Before the genesis",
+below). Once the device has read the genesis, its mark alone decides: a
+welcome's key 10 then changes nothing, and a space that stays though its
+welcome was refused ([admission.md](admission.md), "Taking a welcome") is
+shown to peers exactly when its genesis lacks key 5. A device that
 knows, or treats, a space as unhosted, on every connection to a peer,
 whatever the connection was opened for:
 
@@ -175,24 +177,35 @@ space from peers:
 |---|---|---|
 | A nearby code or a setup code ([admission.md](admission.md), "Nearby pairing", "Setup") | the connection that admits it | nothing |
 | A person's new device on a direct connection ("A person's new device") | that connection | nothing |
-| A welcome handed over a member connection ("Welcomes") | that connection | nothing |
+| A welcome handed over a member connection ("Welcomes") that carries key 10 or names no peer | that connection | nothing |
+| A welcome handed over a member connection without key 10 that names peers (key 8) | that connection, and the peers the welcome names | the state its wrap holds, to those peers |
 | A space file ([ext-space-files.md](ext-space-files.md)) | the file | nothing |
 | A welcome collected from the device's mailbox at a peer, a code exchanged through a peer's exchange mailbox, a person's new device admitted through a peer | the peers the welcome names | the state its wrap holds, to those peers |
 | An invite link's drop ([ext-invite-links.md](ext-invite-links.md)) | the peers that keep the drop | the fetch key the drop gives |
 | Recovery ([identity.md](identity.md), "Recovery") | the peers that hold its recovery entries | the fetch key the entry gives |
 
-A route of the second kind reveals the space ID to the peers it fetches
-from before the device can read the mark. No such route leads to an
+The device keeps at rest that it follows a space by a route that fetches
+it from peers until it reads the mark ([at-rest.md](at-rest.md),
+"Tables", `state` key 10), so that after a restart it presents the space
+to them again as before. A route that fetches from peers reveals the
+space ID to the peers it fetches from before the device can read the
+mark. No such route leads to an
 unhosted space from a device that implements this document: it deposits
 no welcome to one at a peer and admits through no peer (sections 3.3 and
-3.8), sets key 10 in every welcome to one, makes no invite link of one,
-and registers no recovery entry for one. A device that reaches an
+3.8), sets key 10 and names no peer in every welcome to one, makes no
+invite link of one, and registers no recovery entry for one. A device that reaches an
 unhosted space by such a route anyway, from a sender that broke this
 document, applies the rule from the moment it reads the genesis, and
-refuses the welcome that brought it (`MarkMismatch`).
+refuses the welcome that brought it (`MarkMismatch`). A claimant of an
+invite link of one refuses the claim with `Unhosted` (section 3.8) as
+soon as it reads the mark, whether or not the invite entry has arrived
+([ext-invite-links.md](ext-invite-links.md), "Claiming", steps 4 to 10):
+it signs no successor, hands its list to no one, and forgets the space
+([at-rest.md](at-rest.md), "Forgetting a log, and re-keying"), so that
+it neither follows the space nor keeps anything of it.
 
 The space syncs on member connections as any space does
-([transport.md](transport.md), "The member handshake", and
+([transport.md](transport.md), "The member handshake: the offer", and
 [units.md](units.md), "Sync"). Skeleton events travel between members as
 peers.md, "Between members", says, and nothing waits for a peer: a
 checkpoint vote waits for no peer's acknowledgement
@@ -216,8 +229,8 @@ An unhosted space admits:
 **Welcomes.** A welcome to an unhosted space carries key 10, `unhosted`
 ([admission.md](admission.md), "The welcome"), which its signer sets from
 the genesis's descriptor for every unhosted space, and names no peer: key
-8 is the empty array. A client that reads welcome keys 1 to 9 only, and
-so predates section 3.2, refuses the welcome and never follows the space.
+8 is the empty array. A client that reads welcome keys 1 to 9 only
+refuses the welcome and never follows the space.
 A person's new device on a direct connection takes the welcomes of
 unhosted spaces after all others, so that such a client takes every
 hosted space before it refuses the first unhosted one. A newcomer that
@@ -267,6 +280,25 @@ space, and ignores any it holds.
 
 ### 3.6 Leaving
 
+**A removal another device signs.** A removed device learns of its
+removal only from a member, since no peer holds the space. In an unhosted
+space a member that signs or stores the removal sends its space events on
+each attach of the space, before its re-check, so that a device whose
+membership they end receives them before its `Detach`; after that
+`Detach` it keeps the connection open for at most 5 seconds, until the
+other side closes it, so that what it sent reaches the other side. A
+device that the other side detaches with `membership_ended` from an
+unhosted space whose removal it does not yet hold keeps taking `Events`
+and `Ack` from that attach's sync stream, for at most 5 seconds, until it
+holds the removal; it judges them as any. A member that a device whose
+membership ended attaches to later, on a fresh attach, holds it in
+probation ([transport.md](transport.md), "The roster check") for at most 5
+seconds instead of detaching it at once: it serves it the space events
+that probation serves, its removal among them, and detaches it with
+`membership_ended` once the time has passed, unless the device detached
+itself first on reading its removal. A removed device that meets no
+member again keeps the space as it was, and learns nothing.
+
 **An administrator** leaves by its own removal, as in any space. In an
 unhosted space only a member can hold that removal, so transport.md's
 re-check changes for it. A **holder** is a device, other than the leaving
@@ -282,11 +314,18 @@ person ([roster.md](roster.md), "The event alone").
   a holder has acknowledged its removal and for at most 30 seconds after
   it learned of the removal, so that the removal reaches the holder there
   as any event does. A removal another device signed detaches at once, as
-  in any space.
+  in any space. The device reads that it is leaving from its log, a
+  removal of itself that it signed and that no holder has acknowledged,
+  so after a restart it keeps each attach of the space the same way, each
+  for at most 30 seconds after the attach learned of the removal.
 - A member that stores a removal of the device at the other end of an
-  attach acknowledges it on that attach before it detaches that device;
-  the leaving device takes that `Ack` from the attach's sync stream even
-  when it reads the member's `Detach`, on the control stream, first.
+  attach acknowledges it on that attach before it detaches that device,
+  and then keeps the connection open for at most 5 seconds, as above; the
+  leaving device takes that `Ack` from the attach's sync stream even when
+  it reads the member's `Detach`, on the control stream, first. The `Ack`
+  travels only once both sides have sent `Admit` for the attach
+  ([transport.md](transport.md), "Sync, head statements, list events and
+  adapter sync").
 - The leaving device forgets the space once a holder's acknowledgement
   covers its last event in the space, its removal. An acknowledgement of
   a device that is no holder does not count, though it makes the removal
@@ -359,7 +398,7 @@ does with such a file is section 4's.
 
 ## 4. Security considerations
 
-- **What a peer learns.** From a device that implements this document,
+- **What a peer learns.** From a client that applies section 3.2,
   nothing of an unhosted space: not its ID, not that it exists, and not
   its link to the spaces presented beside it. The device's member
   endpoint still registers with relays, which see endpoints connect, as
@@ -370,7 +409,7 @@ does with such a file is section 4's.
   keys and events, and nothing stops a hostile one from uploading them to
   a peer, which stores them sealed as it stores any space. What a member
   reads, it keeps.
-- **Clients that predate the rule.** A client that applies none of
+- **Clients that lack the rule.** A client that applies none of
   section 3.2, such as one that reads descriptor key 5 as a later
   document's and nothing more, is never admitted, since the grant that
   admits it is held. A welcome from a conforming signer carries key 10,
@@ -389,11 +428,40 @@ does with such a file is section 4's.
   holds sealed events of the space. Only clients that apply section 3.2 keep the
   space off every peer, so an application gives the mark its full meaning
   by admitting only devices that do.
+- **A person's new device that reads welcome keys 1 to 9 only**, admitted
+  on a direct connection, takes every hosted space of the person first,
+  since the welcomes of unhosted spaces come last
+  ([admission.md](admission.md), "A person's new device"). It refuses the
+  first welcome with key 10 as `Malformed`, and its join ends there with
+  `Malformed`, after it adopted the person's list and took the hosted
+  spaces: it is on the person's list and holds those spaces, but follows
+  none of the unhosted ones, and never dials the approver's member
+  ticket, as a join that completes does. It closes the connection, which
+  ends the approver's hand-over of the rest; the `add` stands.
+- **A person's new device that lacks this document** but reads welcome
+  key 10, as admission.md asks of every client, admitted on a direct
+  connection, also takes every hosted space of the person first. At the
+  first unhosted one, the welcome's key 10 agrees with the genesis, and
+  the delivery is held `ExtensionRequired`, since it follows the genesis
+  (the table at the head of this document): its check
+  of that welcome fails ([admission.md](admission.md), 3.4 A person's
+  new device, step 3), and its join ends there with `ExtensionRequired`,
+  as any admission into a space that needs a document it lacks does. It
+  is on the person's list and holds the hosted spaces; it holds that
+  unhosted space as a later document's, admitted to nothing, signs
+  nothing in it and presents nothing of it to a peer (section 3.2); it
+  follows none of the unhosted spaces after it, and never dials the
+  approver's member ticket. The `add` stands.
 - **Senders that break this document.** A client that deposits a welcome
-  to an unhosted space at a peer, or admits to one through a peer, and
-  leaves key 10 out, leads the newcomer to fetch the space from that peer,
-  which then learns its ID before the newcomer can read the mark and
-  refuse the welcome (section 3.2, "Before the genesis").
+  to an unhosted space at a peer, or admits to one through a peer, or
+  hands one over a member connection naming peers, and leaves key 10 out,
+  leads the newcomer to fetch the space from those peers, which then learn
+  its ID before the newcomer can read the mark and refuse the welcome
+  (section 3.2, "Before the genesis").
+- **A removed device.** Only a member tells a removed device of its
+  removal (section 3.6). One that no member holding the removal meets
+  again keeps the space, shows it as its own, and writes changes no member
+  takes, until it meets one.
 - **Loss.** An event is durable once one other member holds it, and that
   member's storage is a device that may be lost too. With no peer, a
   space survives only on its members' devices.

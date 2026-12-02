@@ -280,7 +280,10 @@ where
     let engine = device.engine();
     let space = engine.begin_claim(fragment, &drop).await?;
     device.present(space);
-    // 5 to 10, once the invite entry and the events before it arrive.
+    // 5 to 10, once the invite entry and the events before it arrive. A
+    // space whose genesis marks it unhosted is refused as soon as the mark
+    // is read, and the claim dropped with it (ext-unhosted-spaces.md,
+    // "What is refused").
     let offer = match wait_for_offer(device, space).await {
         Ok(offer) => offer,
         Err(error) => {
@@ -297,7 +300,12 @@ where
         engine.abandon_claim(&space).await?;
         return Err(Error::Class("Declined"));
     }
-    engine.claim(space).await?;
+    if let Err(error) = engine.claim(space).await {
+        if matches!(error, Error::Unhosted(_)) {
+            engine.abandon_claim(&space).await?;
+        }
+        return Err(error);
+    }
     // 11. The successor goes out on every connection, then the claimant's
     // list: published if it writes, otherwise in the device mailbox of each
     // writer device, and again from the device's upkeep until it lands.
@@ -327,8 +335,12 @@ pub(super) fn list_slot(elapsed: u64) -> u32 {
 /// each item [`Engine::hand_over_list`](crate::advanced::Engine) seals
 /// goes to every connected peer, as a deposit kept until a peer takes it.
 /// Records `slot` as handed once a peer was reached, or once nothing is
-/// left to hand.
+/// left to hand. Nothing goes to a peer of a space no peer is shown
+/// (ext-unhosted-spaces.md, "The client's rule").
 async fn hand_over_list(device: &Device, space: EventId, slot: u32) {
+    if !device.engine().shown_to_peers(&space).await {
+        return;
+    }
     let Ok(items) = device.engine().hand_over_list(space).await else {
         return;
     };

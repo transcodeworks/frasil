@@ -790,4 +790,84 @@ mod tests {
         desktop.close().await.unwrap();
         phone.close().await.unwrap();
     }
+
+    /// A build without ext-unhosted-spaces joins a person whose approver
+    /// has it: the approver hands the person's unhosted space last, with
+    /// key 10, as a build with the extension signs and orders it
+    /// (`SIGNS_LATER` stands that build in). The new device adopts the
+    /// person's list and takes every hosted space at its grant's level,
+    /// then holds the unhosted one as a later version's, which admits it to
+    /// nothing, and the join fails there with `ExtensionRequired`, while
+    /// the approver's invitation ends as admitted. No peer is shown the
+    /// unhosted space (ext-unhosted-spaces.md, section 4).
+    #[cfg(not(feature = "ext-unhosted-spaces"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_build_without_the_extension_fails_its_join_at_an_unhosted_space() {
+        use crate::member::hooks;
+        use frasil_space::{Descriptor, DescriptorKind, Policy};
+        let desktop = device(5).await;
+        let person = desktop.make_person(&[5; 32]).await.unwrap();
+        let first = desktop.create_space().await.unwrap().id().event();
+        hooks::add(&hooks::SIGNS_LATER, desktop.engine().device_id());
+        let unhosted = desktop
+            .engine()
+            .create_space_unchecked(
+                Policy::default(),
+                Descriptor {
+                    kind: DescriptorKind::Unhosted,
+                    parent: None,
+                    application: None,
+                },
+            )
+            .await
+            .unwrap();
+        desktop.grant_own_person(unhosted).await.unwrap();
+        // Made after the unhosted space, and handed before it.
+        let second = desktop.create_space().await.unwrap().id().event();
+        let (text, hosted) = hosting(&desktop, WITHIN, |_, _| async { true }).await;
+        let phone = device(6).await;
+        let joined = tokio::time::timeout(
+            WITHIN,
+            phone.join_person(&text, person, "Phone", &[6; 32], |_, _| async { true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            joined.map(|spaces| spaces.len()),
+            Err(Error::Class("ExtensionRequired"))
+        );
+        assert_eq!(
+            tokio::time::timeout(WITHIN, hosted).await.unwrap().unwrap(),
+            Ok(())
+        );
+        assert_eq!(phone.person().await, Some(person));
+        // The unhosted space's welcome, with key 10 and no peer, came last.
+        let approver = desktop.engine().device_id();
+        let welcomed: Vec<_> = hooks::WELCOMED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(by, ..)| *by == approver)
+            .map(|(_, space, key_10, peers)| (*space, *key_10, *peers))
+            .collect();
+        assert_eq!(welcomed.last(), Some(&(unhosted, true, false)));
+        let engine = phone.engine();
+        let me = engine.device_id();
+        for space in [first, second] {
+            let level = engine.read(&space, |r| r.level_of(&me)).await.unwrap();
+            assert_eq!(level, Some(frasil_space::Level::Write));
+            assert!(engine.shown_to_peers(&space).await);
+        }
+        let (level, later) = engine
+            .read(&unhosted, |r| (r.level_of(&me), r.needs_later_version()))
+            .await
+            .unwrap();
+        assert_eq!(level, None);
+        assert!(later);
+        assert!(engine.is_unhosted(&unhosted).await);
+        assert!(!engine.shown_to_peers(&unhosted).await);
+        assert!(!engine.spaces_for_peers().await.contains(&unhosted));
+        desktop.close().await.unwrap();
+        phone.close().await.unwrap();
+    }
 }

@@ -160,7 +160,10 @@ impl Device {
     /// both. `name` is what the new device's screen shows for this device.
     /// The new device then reaches every space this device writes in that
     /// grants the person, as the person's grant there says; it is welcomed
-    /// to those the peer keeps, and fetches them there.
+    /// to those the peer keeps, and fetches them there. An unhosted space
+    /// is never welcomed through the peer: its welcome waits for a member
+    /// connection with the new device (ext-unhosted-spaces.md, "Admission
+    /// and welcomes").
     ///
     /// # Errors
     ///
@@ -573,17 +576,29 @@ where
                         let device_keys = keys.checked().map_err(Error::class)?;
                         let possession = possession.clone().ok_or(Error::Class("Malformed"))?;
                         let new = device_keys.device_id();
+                        let public = PublicKeys {
+                            identity: device_keys.ed,
+                            xwing: Some(keys.xwing.clone()),
+                            mldsa: keys.mldsa.clone(),
+                        };
+                        let recipient = public.device_keys();
                         let (_, reached) = engine
-                            .add_device_reaching(
-                                PublicKeys {
-                                    identity: device_keys.ed,
-                                    xwing: Some(keys.xwing.clone()),
-                                    mldsa: keys.mldsa.clone(),
-                                },
-                                possession,
-                                || Ok(()),
-                            )
+                            .add_device_reaching(public, possession, || Ok(()))
                             .await?;
+                        // The person's unhosted spaces never go through the
+                        // peer: their welcomes wait for a member connection
+                        // with the new device (ext-unhosted-spaces.md,
+                        // "Admission and welcomes").
+                        let mut unhosted = Vec::new();
+                        let mut hosted = Vec::new();
+                        for entry in reached {
+                            if engine.is_unhosted(&entry.0).await {
+                                unhosted.push(entry);
+                            } else {
+                                hosted.push(entry);
+                            }
+                        }
+                        engine.welcome_over_members(&recipient, unhosted).await?;
                         // Each space's delivery at the peer before the
                         // welcome that names it. Only a space the peer keeps
                         // is welcomed, as the new device fetches it there;
@@ -591,7 +606,7 @@ where
                         let kept = peer.status().spaces;
                         let tick = Duration::from_millis(50);
                         let mut waited = Duration::ZERO;
-                        let mut pending: Vec<_> = reached
+                        let mut pending: Vec<_> = hosted
                             .into_iter()
                             .filter(|(space, ..)| kept.contains(&SpaceId::of(*space)))
                             .collect();

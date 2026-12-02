@@ -775,8 +775,10 @@ Granted   = {0: 19, 1: request, 2: rights (array), 3: transfer token (32; server
 - A device MAY present credentials of several spaces on one connection;
   the peer then links those spaces. A device that wants them apart opens
   one connection per space.
-- A device that implements [ext-unhosted-spaces.md](ext-unhosted-spaces.md)
-  presents no credential of an unhosted space, on any connection.
+- Every client presents no credential of a space whose genesis's
+  descriptor carries key 5 ([roster.md](roster.md), "The space
+  descriptor"; [ext-unhosted-spaces.md](ext-unhosted-spaces.md), section
+  3.2), on any connection.
 
 | Right | Code | Given by | Allows |
 |---|---|---|---|

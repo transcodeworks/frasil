@@ -313,6 +313,9 @@ pub fn opened_json(value: &TableValue) -> Json {
                         .collect(),
                 );
             }
+            if state.fetches_from_peers {
+                out["10"] = json!(1);
+            }
             out
         }
         TableValue::Pseudonym(pseudonym) => {
