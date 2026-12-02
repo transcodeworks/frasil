@@ -16,7 +16,8 @@
 //! publishes the newcomer's snapshot at the peer and names it in the
 //! welcome, and the newcomer fetches it, then the space, with the state its
 //! welcome hands it (admission.md, "The newcomer's snapshot"). Either side
-//! stops at the other's Cancel.
+//! stops at the other's Cancel, which it polls for while its person
+//! compares; the approver polls once more before it signs.
 
 use super::{Device, Peer, Space, SpaceId};
 use crate::error::{Error, Result};
@@ -26,12 +27,15 @@ use frasil_admission::bodies::{RequestBody, ResponseBody};
 use frasil_admission::grant::grant_change_ranked;
 use frasil_admission::joiner::{JoinerKeys, JoinerStart, expires_at};
 use frasil_admission::message::read_message;
+use frasil_admission::params::REQUEST_BYTES;
 use frasil_admission::qr::AdmitQr;
 use frasil_admission::welcome::Welcome;
 use frasil_admission::{Approver, Ctx, Joiner, MessageType, Offer};
-use frasil_space::HistoryMode;
+use frasil_events::EventId;
+use frasil_space::{Change, HistoryMode};
 use frasil_store::store::MaybeSend;
 use frasil_transport::mailbox::{Kind, address};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -156,19 +160,138 @@ pub(super) async fn collect(
     mailbox: [u8; 32],
     after: &mut Option<[u8; 16]>,
 ) -> Result<Vec<Vec<u8>>> {
-    let items = ask(
+    let items = poll(device, peer, mailbox, *after).await?;
+    Ok(moved_on(after, items))
+}
+
+/// The mailbox's items after `after`, with their IDs: one poll.
+pub(super) async fn poll(
+    device: &Device,
+    peer: &Peer,
+    mailbox: [u8; 32],
+    after: Option<[u8; 16]>,
+) -> Result<Vec<([u8; 16], Vec<u8>)>> {
+    ask(
         device,
         peer,
         MailboxAsk::Collect {
             address: mailbox,
-            after: *after,
+            after,
         },
     )
-    .await?;
+    .await
+}
+
+/// A poll's items, with `after` moved on to the last of them.
+fn moved_on(after: &mut Option<[u8; 16]>, items: Vec<([u8; 16], Vec<u8>)>) -> Vec<Vec<u8>> {
     if let Some((id, _)) = items.last() {
         *after = Some(*id);
     }
-    Ok(items.into_iter().map(|(_, item)| item).collect())
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Waits for the person's decision, which `ask` asks for, while it polls
+/// the exchange mailbox by `poll`, after `after`, at most once every
+/// [`POLL_EVERY`] (admission.md,
+/// 3.2 The approver, "While the person compares"; 3.6 Exchange
+/// mailboxes, "Without a nearby connection"). A Cancel of `request`, among
+/// the messages collected already in `queue` or collected meanwhile, ends
+/// the exchange with `Cancelled`: the person is not asked, or the
+/// decision's future is dropped. Anything else collected goes to `queue`,
+/// in order, for the step that takes it. A poll that fails meanwhile shows
+/// nothing, and the next one tries again; a poll under way gives way to the
+/// person's answer, and is dropped: `after` moves on only once a poll
+/// completes, and a peer's mailbox keeps what a poll reads. Once
+/// the wall clock passes `expires`, or is not known, polling ends, and so
+/// does the exchange, with `Expired`. With `signs`, as for an approver
+/// whose yes leads to a signature, a yes is followed by one more poll, once
+/// [`POLL_EVERY`] has passed since the last: a Cancel it collects ends the
+/// exchange before anything is signed, and its failure is returned.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn decided<D, P>(
+    device: &Device,
+    poll: impl Fn(Option<[u8; 16]>) -> P,
+    after: &mut Option<[u8; 16]>,
+    request: &[u8; REQUEST_BYTES],
+    expires: u64,
+    queue: &mut VecDeque<Vec<u8>>,
+    signs: bool,
+    ask: impl FnOnce() -> D,
+) -> Result<bool>
+where
+    D: Future<Output = bool>,
+    P: Future<Output = Result<Vec<([u8; 16], Vec<u8>)>>>,
+{
+    let platform = device.engine().platform().clone();
+    let expired = || platform.clock.wall().is_none_or(|now| now > expires);
+    if queue.iter().any(|item| cancels(item, request)) {
+        return Err(Error::Class("Cancelled"));
+    }
+    if expired() {
+        return Err(Error::Class("Expired"));
+    }
+    let mut decision = std::pin::pin!(ask());
+    let mut since = device.sleep(POLL_EVERY);
+    let agreed = loop {
+        let agreed = tokio::select! {
+            biased;
+            () = &mut since => None,
+            agreed = &mut decision => Some(agreed),
+        };
+        if let Some(agreed) = agreed {
+            break agreed;
+        }
+        if expired() {
+            return Err(Error::Class("Expired"));
+        }
+        let polled = tokio::select! {
+            biased;
+            agreed = &mut decision => Err(agreed),
+            items = poll(*after) => Ok(items),
+        };
+        since = device.sleep(POLL_EVERY);
+        match polled {
+            Ok(Ok(items)) => keep_unless_cancelled(queue, moved_on(after, items), request)?,
+            Ok(Err(_)) => {}
+            Err(agreed) => break agreed,
+        }
+    };
+    if agreed && signs {
+        since.await;
+        if expired() {
+            return Err(Error::Class("Expired"));
+        }
+        let items = poll(*after).await?;
+        keep_unless_cancelled(queue, moved_on(after, items), request)?;
+    }
+    Ok(agreed)
+}
+
+/// Whether a peer refused a put because a Cancel marked the exchange
+/// mailbox (admission.md, 3.6 Exchange mailboxes, step 9).
+pub(super) fn refused_as_cancelled(error: &Error) -> bool {
+    matches!(error, Error::Connection(code) if code == "cancelled")
+}
+
+/// Whether a mailbox item is a Cancel of `request`.
+fn cancels(item: &[u8], request: &[u8; REQUEST_BYTES]) -> bool {
+    read_message(item)
+        .is_ok_and(|message| message.kind == MessageType::Cancel && message.request == *request)
+}
+
+/// Adds `items` to `queue`: `Cancelled` when one is a Cancel of `request`.
+fn keep_unless_cancelled(
+    queue: &mut VecDeque<Vec<u8>>,
+    items: Vec<Vec<u8>>,
+    request: &[u8; REQUEST_BYTES],
+) -> Result<()> {
+    for item in items {
+        if cancels(&item, request) {
+            return Err(Error::Class("Cancelled"));
+        }
+        queue.push_back(item);
+    }
+    Ok(())
 }
 
 /// [`Device::join_via_peer`].
@@ -263,14 +386,19 @@ where
     let _ = shown.send(Ok(qr.text()));
     let mut confirm = Some(confirm);
     let mut after = None;
+    let mut queue = VecDeque::new();
     loop {
         if wall().is_none_or(|now| now > expires) {
             return Err(Error::Class("Expired"));
         }
-        for item in collect(device, peer, mailbox, &mut after).await? {
+        queue.extend(collect(device, peer, mailbox, &mut after).await?);
+        while let Some(item) = queue.pop_front() {
             let Ok(message) = read_message(&item) else {
                 continue;
             };
+            if message.request != request {
+                continue;
+            }
             match message.kind {
                 MessageType::Response if joiner.response().is_none() => {
                     let now = wall().ok_or(Error::Class("Expired"))?;
@@ -281,9 +409,22 @@ where
                     };
                     put(device, peer, mailbox, revealed.message.clone()).await?;
                     let host = joiner.response().map(|r| r.display.clone());
+                    // While the person compares, the approver's Cancel ends
+                    // the exchange, and a Result that comes first waits in
+                    // the queue for the person's answer.
                     let agreed = match confirm.take() {
                         Some(confirm) => {
-                            confirm(revealed.code.to_string(), host.unwrap_or_default()).await
+                            decided(
+                                device,
+                                |after| poll(device, peer, mailbox, after),
+                                &mut after,
+                                joiner.request(),
+                                expires,
+                                &mut queue,
+                                false,
+                                || confirm(revealed.code.to_string(), host.unwrap_or_default()),
+                            )
+                            .await?
                         }
                         None => false,
                     };
@@ -440,8 +581,10 @@ where
     let mut expires: Option<u64> = None;
     let mut waited = Duration::ZERO;
     let mut confirm = Some(confirm);
+    let mut queue = VecDeque::new();
     loop {
-        for item in collect(device, &peer, mailbox, &mut after).await? {
+        queue.extend(collect(device, &peer, mailbox, &mut after).await?);
+        while let Some(item) = queue.pop_front() {
             let Ok(message) = read_message(&item) else {
                 continue;
             };
@@ -473,13 +616,42 @@ where
                     else {
                         continue;
                     };
+                    // While the person compares, the newcomer's Cancel ends
+                    // the exchange, and nothing is signed; so does
+                    // `expires_at` passing.
                     let agreed = match confirm.take() {
                         Some(confirm) => {
-                            confirm(
-                                approved.code.to_string(),
-                                approved.reveal.display().to_owned(),
+                            let decision = decided(
+                                device,
+                                |after| poll(device, &peer, mailbox, after),
+                                &mut after,
+                                &qr.request,
+                                expires.unwrap_or(0),
+                                &mut queue,
+                                true,
+                                || {
+                                    confirm(
+                                        approved.code.to_string(),
+                                        approved.reveal.display().to_owned(),
+                                    )
+                                },
                             )
-                            .await
+                            .await;
+                            match decision {
+                                Ok(agreed) => agreed,
+                                Err(error @ Error::Class("Cancelled")) => {
+                                    return Err(error.for_approver());
+                                }
+                                // The last poll before signing failed, or
+                                // the code expired: nothing is signed, and
+                                // the exchange ends with a Cancel, as any
+                                // failure on the way to the Result does.
+                                Err(error) => {
+                                    let cancel = approver.cancel(&approved.request);
+                                    let _ = put(device, &peer, mailbox, cancel).await;
+                                    return Err(error);
+                                }
+                            }
                         }
                         None => false,
                     };
@@ -491,7 +663,9 @@ where
                     // Once the person approved, the newcomer waits for the
                     // Result: a failure on the way to it ends the exchange
                     // with a Cancel, so the newcomer stops at once.
-                    let granted: Result<Vec<u8>> = async {
+                    // The Result, and the grant it names, signed in
+                    // `admitting`.
+                    let granted: Result<(Vec<u8>, Change, EventId)> = async {
                         let change = grant_change_ranked(
                             &offer,
                             &approved.reveal,
@@ -515,7 +689,9 @@ where
                         // A newcomer the roster grants already
                         // (admission.md, 3.2 The approver, "A device in
                         // the roster already").
-                        let (admitting, wraps) = engine.sign_code_grant(id, change).await?;
+                        let signed = change.clone();
+                        let (admitting, wraps) =
+                            engine.sign_code_grant(id, change, || Ok(())).await?;
                         let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(
                             "the grant delivered nothing to the newcomer",
                         ))?;
@@ -555,13 +731,21 @@ where
                                 &*platform.draw::<64>()?,
                             )
                             .map_err(Error::class)?;
-                        Ok(result)
+                        Ok((result, signed, admitting))
                     }
                     .await;
                     match granted {
-                        Ok(result) => {
-                            put(device, &peer, mailbox, result).await?;
-                            return Ok(());
+                        // A Result the peer refuses because the newcomer's
+                        // Cancel came first (admission.md, 3.2 The
+                        // approver, "A Cancel after the Result").
+                        Ok((result, signed, admitting)) => {
+                            return match put(device, &peer, mailbox, result).await {
+                                Ok(()) => Ok(()),
+                                Err(error) if refused_as_cancelled(&error) => {
+                                    Err(engine.cancelled_after_result(id, &signed, admitting).await)
+                                }
+                                Err(error) => Err(error),
+                            };
                         }
                         Err(error) => {
                             let cancel = approver.cancel(&approved.request);
@@ -582,5 +766,54 @@ where
         }
         device.sleep(POLL_EVERY).await;
         waited += POLL_EVERY;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Options, Storage};
+
+    const REQUEST: [u8; REQUEST_BYTES] = [7; REQUEST_BYTES];
+
+    /// A poll the peer never answers, and the person answers meanwhile:
+    /// the answer is taken at once, not after the poll's own deadline.
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_under_way_gives_way_to_the_answer() {
+        let device = Device::open_with(
+            Storage::Memory,
+            &[1; 32],
+            Options::new().loopback().never_restored(),
+        )
+        .await
+        .unwrap();
+        let mut after = None;
+        let mut queue = VecDeque::new();
+        let started = tokio::time::Instant::now();
+        let answer = POLL_EVERY + POLL_EVERY / 2;
+        let decided = tokio::time::timeout(
+            ANSWER_DEADLINE,
+            decided(
+                &device,
+                |_| std::future::pending::<Result<Vec<([u8; 16], Vec<u8>)>>>(),
+                &mut after,
+                &REQUEST,
+                u64::MAX,
+                &mut queue,
+                false,
+                || async move {
+                    tokio::time::sleep(answer).await;
+                    true
+                },
+            ),
+        )
+        .await;
+        assert_eq!(decided, Ok(Ok(true)), "the answer waits for no poll");
+        assert!(
+            started.elapsed() < answer + POLL_EVERY,
+            "answered after {:?}",
+            started.elapsed()
+        );
+        assert_eq!(after, None, "a dropped poll moves nothing on");
     }
 }

@@ -445,6 +445,14 @@ impl Space {
     /// [`canceller`](super::Invitation::canceller); dropping the invitation
     /// does not, and the device goes on hosting it.
     ///
+    /// While this device's person compares the code, the newcomer's
+    /// device still reads, and so does this one: a no from either person
+    /// ends the exchange on both sides at once. When the newcomer's person
+    /// answers no, the `confirm` future is dropped,
+    /// [`Invitation::admitted`](super::Invitation::admitted) is
+    /// `Mismatch`, and nothing is signed (admission.md, 3.2 The approver,
+    /// "While the person compares").
+    ///
     /// A newcomer that holds a grant of the space already, one it never
     /// took because its person answered no or its connection dropped
     /// before the welcome, is removed and granted again when this offer
@@ -626,10 +634,22 @@ impl Space {
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// the code's classes; `CommitmentMismatch` when the mailbox's Request
     /// is not the one the code names; `Mismatch` when this device's person
-    /// did not confirm the code; `Cancelled`, `Expired`; `AlreadyMember`
-    /// or `SelfGrant` for a device the space grants already, as
-    /// `Space::invite` says; [`Error::Connection`] when the peer does not
-    /// answer.
+    /// did not confirm the code, or when the newcomer's person did not:
+    /// this device polls the mailbox for the newcomer's Cancel while its
+    /// person compares, and once more after a yes, before it signs, and
+    /// one it finds drops the `confirm` future and signs nothing. One that
+    /// reached the mailbox after that poll makes the peer refuse the
+    /// Result: this device then removes the grant, of which the newcomer
+    /// took nothing, and ends with `Mismatch` too, or ends with
+    /// `AlreadyMember` when the grant stands, or with the store's failure
+    /// while it signs the removal (admission.md, 3.2 The approver, "A
+    /// Cancel after the Result");
+    /// `Cancelled` when the newcomer cancelled before the code was shown;
+    /// `Expired` once the code's lifetime passed, while the person compares
+    /// too, with nothing signed; `AlreadyMember` or `SelfGrant` for a
+    /// device the space grants already, as `Space::invite` says;
+    /// [`Error::Connection`] when the peer does not answer, or the last
+    /// poll before signing fails, with nothing signed.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn admit<F>(
         &self,

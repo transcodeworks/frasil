@@ -1202,7 +1202,11 @@ impl Device {
     /// inviting device ended the exchange: its person did not confirm the
     /// code, its application cancelled the invitation while the code was
     /// shown (`Invitation::cancel`), or the space grants this device
-    /// already (`Space::invite`), which this device cannot tell apart;
+    /// already (`Space::invite`), which this device cannot tell apart. A
+    /// Cancel that comes while this device's person compares ends the join
+    /// at once, and the `confirm` future is dropped. When this device's
+    /// person answers no, the inviting device reads this device's Cancel
+    /// and ends with `Mismatch`;
     /// [`Error::Connection`] when the other device is not reachable, or
     /// closed the connection, as it does when its application cancels the
     /// invitation before the code is shown. For a link, also `Declined`;

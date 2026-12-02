@@ -324,9 +324,21 @@ sequenceDiagram
   afterwards is not served by it, though every invitation of a device has
   the same text, so a later one serves it. One whose exchange has not
   reached the code is disconnected; one whose code is being compared is
-  sent a Cancel, and its `join` fails with `Cancelled`. Nothing is signed.
-  Once the host's person has confirmed the code, the admission goes ahead
-  and cancelling has no effect.
+  sent a Cancel, and its `join` fails with `Cancelled` while its person
+  still compares. Nothing is signed. Once the host's person has confirmed
+  the code, the admission goes ahead and cancelling has no effect.
+- Either person can answer no while the other still compares. Each side
+  reads the other's Cancel as it comes, and the other side's `confirm`
+  future is dropped: the host's no ends the newcomer's `join` with
+  `Cancelled`, the newcomer's no ends the host's `admitted` with
+  `Mismatch`, at once, and the host signs nothing. A newcomer's no that
+  reaches the host only after the host signed ends `admitted` with
+  `Mismatch` too, once the host has removed the grant the newcomer never
+  took; when the host's log cannot show that it took nothing, the grant
+  stands and `admitted` fails with `AlreadyMember`. So it does when the
+  pairing's 90-second deadline passes once the grant is signed; before
+  that, the deadline ends `admitted` with `Timeout`, and nothing is
+  signed.
 - A guest reads what is shared from its admission on, and the files put
   after it. `Guest::with_history` admits one that reads what the space
   held before too, its files included, which it fetches from the host.

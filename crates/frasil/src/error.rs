@@ -95,6 +95,19 @@ impl Error {
         Self::Class(class.name())
     }
 
+    /// The joiner's Cancel, read by the approver once the code is shown,
+    /// as the approver reports it: `Mismatch`, since a joiner cancels
+    /// there only when its person says the codes differ (admission.md,
+    /// 3.1 The joiner, step 7; 3.2 The approver, "While the person
+    /// compares"). Any other failure is its own.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) fn for_approver(self) -> Self {
+        match self {
+            Self::Class("Cancelled") => Self::Class("Mismatch"),
+            error => error,
+        }
+    }
+
     /// The class's name, for a failure of a check of the specification.
     pub fn class_name(&self) -> Option<&'static str> {
         match self {
@@ -106,20 +119,26 @@ impl Error {
     /// What to do about it, in a sentence an application can show or log.
     /// For a class, the sentence is the class's where admission names one
     /// that a person acts on (admission.md, 2.13 Error classes; roster.md,
-    /// 3.6 Authority at the place).
+    /// 3.6 Authority at the place; identity.md, 2.11 Error classes).
     pub fn what_to_do(&self) -> &'static str {
         match self {
             Self::Class("AlreadyMember") => {
                 "check whether the device holds the space already; if it does not, an administrator removes the device from the space and invites it again"
             }
+            Self::Class("AlreadyListed") => {
+                "the device's keys are on the person's list, though its person may not have confirmed the admission: if the device does not hold the person, revoke it from the list; it is added again only with new device keys"
+            }
+            Self::Class("Timeout") => {
+                "the pairing took longer than its deadline allows: start a new one, and answer the code within it"
+            }
             Self::Class("SelfGrant") => {
                 "the joining device showed this device's own keys, and a device cannot admit itself: run the exchange on the device that is to join, and do not admit a device that shows these keys"
             }
             Self::Class("Mismatch" | "CommitmentMismatch") => {
-                "the codes were not confirmed as the same, and the exchange may have been tampered with: start a new exchange rather than retrying this one; if it keeps failing, an administrator removes the device and invites it again"
+                "a person did not confirm the codes as the same, on this device or the other, and the exchange may have been tampered with: do not retry it; check that both screens belong to the devices meant to take part before starting a new one"
             }
             Self::Class("Cancelled") => {
-                "the exchange ended before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
+                "the other side, or this application, ended the exchange before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
             }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"
@@ -250,6 +269,8 @@ mod tests {
         let generic = Error::Class("Malformed").what_to_do();
         for class in [
             "AlreadyMember",
+            "AlreadyListed",
+            "Timeout",
             "SelfGrant",
             "Mismatch",
             "CommitmentMismatch",
@@ -258,6 +279,7 @@ mod tests {
             let advice = Error::Class(class).what_to_do();
             assert_ne!(advice, generic, "{class}");
             assert!(!advice.contains("protocol"), "{class}: {advice}");
+            assert!(!advice.contains("nothing was taken"), "{class}: {advice}");
         }
     }
 }

@@ -21,7 +21,7 @@
 use super::{Device, Space, SpaceId};
 use crate::device::Engine;
 use crate::error::{Error, Result};
-use crate::pairing::{events_messages, receive_snapshot, send_frame};
+use crate::pairing::{Incoming, cancel, events_messages, receive_snapshot, send_frame};
 use frasil_admission::approver::{ApproverSide, ResponseDraw};
 use frasil_admission::bodies::{ListEvents, RevealBody};
 use frasil_admission::joiner::{JoinerKeys, JoinerStart, expires_at};
@@ -32,21 +32,15 @@ use frasil_admission::{Approver, Ctx, Joiner, MessageType};
 use frasil_base::errors::Class;
 use frasil_events::EventId;
 use frasil_identity::PublicKeys;
-use frasil_iroh::{Config, Connection, Endpoint, FrameReceiver, FrameSender};
+use frasil_iroh::{Config, Connection, Endpoint, FrameSender, PAIRING_DEADLINE};
 use frasil_space::Status;
 use frasil_store::store::MaybeSend;
 use frasil_transport::Code as Close;
-use frasil_transport::frame::MessageType as FrameType;
-use frasil_transport::messages::{Pairing, Scope, Sync};
+use frasil_transport::messages::{Scope, Sync};
 use frasil_transport::ticket::{Ticket, TicketKind};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
-
-/// How long a side that sent a Cancel, or finished its stream, waits for
-/// the other to close the connection, so that what it sent arrives.
-const CLOSE_DEADLINE: Duration = Duration::from_secs(5);
+use tokio::sync::oneshot;
 
 /// An invitation for one of the person's new devices, waiting for it.
 #[derive(Debug)]
@@ -69,10 +63,26 @@ impl DeviceInvitation {
     ///
     /// # Errors
     ///
-    /// `Mismatch` when this device's person did not confirm the code;
-    /// `Cancelled` when the new device cancelled; `Expired`; the
-    /// connection's failure; [`Error::Connection`] when the device closed,
-    /// or hosted another pairing, before a new device came.
+    /// `Mismatch` when either person did not confirm the code, and nothing
+    /// was signed: this device's, after which the new device is sent a
+    /// Cancel, or the new device's, whose Cancel this device reads while
+    /// its person compares or as the last thing before it signs; while
+    /// this device's person compares, the `confirm` future is then
+    /// dropped. `AlreadyListed` when the `add` was signed and stands
+    /// although the new device did not take it: its Cancel came only after
+    /// the `add` was signed, as when its person answered no late, or the
+    /// new device had not closed the connection 90 seconds after this
+    /// device handed over the person's spaces. The new device is then on
+    /// the person's list though its person did not confirm, and holds
+    /// nothing of the person: revoke it ([`Device::remove_device`]); it
+    /// joins the person again only with new device keys (admission.md,
+    /// 3.2 The approver, "A Cancel after the Result"). `Cancelled` when
+    /// the new device cancelled before the code was shown; `Timeout` when
+    /// this device's person, or the new device, had not reached the answer
+    /// 90 seconds after the new device dialed, with nothing signed.
+    /// Signing the `add` and handing over the spaces take as long as they
+    /// take. The connection's failure; [`Error::Connection`] when the
+    /// device closed, or hosted another pairing, before a new device came.
     pub async fn admitted(self) -> Result<()> {
         self.done
             .await
@@ -125,7 +135,15 @@ impl Device {
         node.host_nearby(Box::new(move |node, connection| {
             Box::pin(async move {
                 let ticket = node.ticket(TicketKind::Member);
-                let result = host(&engine, &connection, &name, &ticket, confirm).await;
+                let result = host(
+                    &engine,
+                    &connection,
+                    &name,
+                    &ticket,
+                    confirm,
+                    PAIRING_DEADLINE,
+                )
+                .await;
                 let _ = finished.send(result);
             })
         }));
@@ -155,8 +173,11 @@ impl Device {
     /// [`Error::Invalid`] for text that is no device invitation; `BadSeal`
     /// when `unlock_key` does not open this device's keys; `WrongPerson`
     /// when a device of another person than `person` answered; `Mismatch` when
-    /// this device's person did not confirm the code; `Cancelled` when the
-    /// other device cancelled; the list's classes (`WrongPerson`,
+    /// this device's person did not confirm the code: if the other device
+    /// had signed the `add` already, it ends with `AlreadyListed`, and this
+    /// device's keys stay on the person's list until a device of the person
+    /// revokes them, so this device joins that person again only with new
+    /// device keys; `Cancelled` when the other device cancelled; the list's classes (`WrongPerson`,
     /// `WrongMember`, `WrongApprover`, `NotFollowing`, `NotInList`); a
     /// Welcome's classes and each space's verdict; [`Error::Connection`]
     /// when the other device is not reachable.
@@ -228,143 +249,47 @@ fn failed(error: impl core::fmt::Display) -> Error {
     Error::Connection(error.to_string())
 }
 
-/// Frames read ahead of the exchange, or held while a person decides, at
-/// most; the exchange needs a few, so a side that sends more is refused.
-const FRAMES_AHEAD: usize = 8;
-
-/// The nearby stream's frames, read as they come by a task of their own,
-/// so that a side waiting for its person still sees the other's Cancel.
-struct Incoming {
-    frames: mpsc::Receiver<Result<Pairing>>,
-    held: VecDeque<Pairing>,
-    reader: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Incoming {
-    fn drop(&mut self) {
-        self.reader.abort();
-    }
-}
-
-impl Incoming {
-    fn new(mut receiver: FrameReceiver) -> Self {
-        let (sender, frames) = mpsc::channel(FRAMES_AHEAD);
-        let reader = tokio::spawn(async move {
-            loop {
-                let frame = match receiver.receive().await {
-                    Ok(Some(message)) if message.kind == FrameType::Pairing => {
-                        Pairing::read(&message).map_err(Error::class)
-                    }
-                    Ok(Some(_)) => continue,
-                    Ok(None) => return,
-                    Err(error) => Err(failed(error)),
-                };
-                let ended = frame.is_err();
-                if sender.send(frame).await.is_err() || ended {
-                    return;
-                }
-            }
-        });
-        Self {
-            frames,
-            held: VecDeque::new(),
-            reader,
-        }
-    }
-
-    /// The next frame, or `None` once the other side finished the stream.
-    async fn next_or_end(&mut self) -> Result<Option<Pairing>> {
-        if let Some(frame) = self.held.pop_front() {
-            return Ok(Some(frame));
-        }
-        self.frames.recv().await.transpose()
-    }
-
-    /// The next frame; the other's Cancel ends the exchange.
-    async fn next(&mut self) -> Result<Pairing> {
-        let frame = self
-            .next_or_end()
-            .await?
-            .ok_or_else(|| Error::Connection("the nearby connection ended".into()))?;
-        if is_cancel(&frame) {
-            return Err(Error::Class("Cancelled"));
-        }
-        Ok(frame)
-    }
-
-    /// Waits for the person's decision while reading on: a Cancel ends the
-    /// exchange; any other frame is held for later.
-    async fn decided(&mut self, decision: impl Future<Output = bool>) -> Result<bool> {
-        let mut decision = std::pin::pin!(decision);
-        let agreed = loop {
-            tokio::select! {
-                agreed = &mut decision => break agreed,
-                frame = self.frames.recv() => match frame {
-                    Some(Ok(frame)) if is_cancel(&frame) => {
-                        return Err(Error::Class("Cancelled"));
-                    }
-                    Some(Ok(frame)) => self.hold(frame)?,
-                    Some(Err(error)) => return Err(error),
-                    None => return Err(Error::Connection("the nearby connection ended".into())),
-                },
-            }
-        };
-        // A Cancel that came while the decision resolved.
-        while let Ok(frame) = self.frames.try_recv() {
-            let frame = frame?;
-            if is_cancel(&frame) {
-                return Err(Error::Class("Cancelled"));
-            }
-            self.hold(frame)?;
-        }
-        Ok(agreed)
-    }
-
-    /// Holds a frame for later: `Malformed` past [`FRAMES_AHEAD`].
-    fn hold(&mut self, frame: Pairing) -> Result<()> {
-        if self.held.len() >= FRAMES_AHEAD {
-            return Err(Error::Class("Malformed"));
-        }
-        self.held.push_back(frame);
-        Ok(())
-    }
-
-    /// Waits, a little, for the other side to close or finish.
-    async fn closed(&mut self) {
-        let _ = tokio::time::timeout(CLOSE_DEADLINE, async {
-            while let Some(Ok(_)) = self.frames.recv().await {}
-        })
-        .await;
-    }
-}
-
-fn is_cancel(frame: &Pairing) -> bool {
-    read_message(&frame.message).is_ok_and(|read| read.kind == MessageType::Cancel)
-}
-
 async fn send(sender: &mut FrameSender, message: Vec<u8>) -> Result<()> {
     send_frame(sender, message, None).await
 }
 
-/// Sends the Cancel, and waits for the other side to close.
-async fn cancel(sender: &mut FrameSender, incoming: &mut Incoming, message: Vec<u8>) {
-    if send(sender, message).await.is_ok() {
-        incoming.closed().await;
+/// `deadline`, past which the host closes the connection `timeout` and
+/// ends with `Timeout`.
+async fn by<T>(
+    deadline: tokio::time::Instant,
+    connection: &Connection,
+    waiting: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match tokio::time::timeout_at(deadline, waiting).await {
+        Ok(result) => result,
+        Err(_) => {
+            connection.close(Close::Timeout);
+            Err(Error::Class("Timeout"))
+        }
     }
 }
 
 /// The host: the approver with ctx `0x01`, on the connection the new device
 /// dialed (admission.md, "The approver", "A person's new device").
+/// `deadline`, the pairing's, bounds its waits for the new device and for
+/// the persons (transport.md, "Nearby pairing"; admission.md, "A person's
+/// new device", "Over a direct connection"): from the dial to this
+/// device's person's answer, and, once it has finished its stream, for the
+/// new device to close the connection. The signing of the `add` and the
+/// hand-over of the person's spaces, which a deadline would cut off with
+/// the `add` signed, are not bounded by it.
 async fn host<F>(
     engine: &Engine,
     connection: &Connection,
     display: &str,
     ticket: &Ticket,
     confirm: impl FnOnce(String, String) -> F,
+    deadline: std::time::Duration,
 ) -> Result<()>
 where
     F: Future<Output = bool>,
 {
+    let dialed = tokio::time::Instant::now();
     let person = engine
         .person()
         .await
@@ -386,37 +311,61 @@ where
     .map_err(Error::class)?;
     let platform = engine.platform();
     let wall = || platform.clock.wall();
-    let request = incoming.next().await?;
-    let response = approver
-        .on_request_with(
-            &request.message,
-            wall(),
-            ResponseDraw {
-                nonce: platform.draw()?,
-                eph_seed: platform.draw()?,
-                encapsulation: platform.draw()?,
-            },
-        )
-        .map_err(Error::class)?;
-    send(&mut sender, response).await?;
-    let reveal = incoming.next().await?;
-    let approved = approver
-        .on_reveal(&reveal.message, wall())
-        .map_err(Error::class)?
-        .ok_or(Error::Class("Replayed"))?;
-    let agreed = incoming
-        .decided(confirm(
-            approved.code.to_string(),
-            approved.reveal.display().to_owned(),
-        ))
-        .await?;
+    // Up to this device's person's answer, within the pairing's deadline;
+    // past it nothing is signed.
+    let compared = by(dialed + deadline, connection, async {
+        let request = incoming.next().await?;
+        let response = approver
+            .on_request_with(
+                &request.message,
+                wall(),
+                ResponseDraw {
+                    nonce: platform.draw()?,
+                    eph_seed: platform.draw()?,
+                    encapsulation: platform.draw()?,
+                },
+            )
+            .map_err(Error::class)?;
+        if let Ok(read) = read_message(&request.message) {
+            incoming.expect(read.request);
+        }
+        send(&mut sender, response).await?;
+        let reveal = incoming.next().await?;
+        let approved = approver
+            .on_reveal(&reveal.message, wall())
+            .map_err(Error::class)?
+            .ok_or(Error::Class("Replayed"))?;
+        // While the person compares, the new device's Cancel, or the
+        // connection closing, ends the exchange, and nothing is signed
+        // (admission.md, 3.2 The approver, "While the person compares").
+        let agreed = match incoming
+            .decided(confirm(
+                approved.code.to_string(),
+                approved.reveal.display().to_owned(),
+            ))
+            .await
+        {
+            Ok(agreed) => agreed,
+            Err(error) => {
+                connection.close(Close::Done);
+                return Err(error.for_approver());
+            }
+        };
+        Ok((approved, agreed))
+    })
+    .await;
+    let (approved, agreed) = compared?;
     if !agreed {
         let message = approver.cancel(&approved.request);
         cancel(&mut sender, &mut incoming, message).await;
         return Err(Error::Class("Mismatch"));
     }
     // Once the person approved, the new device waits for the Result: a
-    // failure on the way to it ends the exchange with a Cancel.
+    // failure on the way to it ends the exchange with a Cancel. The last
+    // look for the new device's Cancel, or the connection's close, is
+    // taken under the lock the `add` is signed under: one read by then
+    // signs nothing.
+    let mut stopped = false;
     let added = async {
         let RevealBody::Device {
             keys, possession, ..
@@ -437,6 +386,11 @@ where
                     mldsa: keys.mldsa.clone(),
                 },
                 possession,
+                || {
+                    let looked = incoming.look();
+                    stopped = looked.is_err();
+                    looked
+                },
             )
             .await?;
         let list = ListEvents {
@@ -455,6 +409,10 @@ where
     .await;
     let (result, reached) = match added {
         Ok(added) => added,
+        Err(error) if stopped => {
+            connection.close(Close::Done);
+            return Err(error.for_approver());
+        }
         Err(error) => {
             let message = approver.cancel(&approved.request);
             cancel(&mut sender, &mut incoming, message).await;
@@ -462,37 +420,80 @@ where
         }
     };
     send(&mut sender, result).await?;
-    // The person's spaces, each a Welcome and then its events.
+    // The person's spaces, each a Welcome and then its events, then the
+    // end of the stream. The new device closes the connection once it has
+    // read everything. One whose person answered no after the `add` was
+    // signed sends a Cancel instead, read while the spaces are handed over
+    // and after, until the new device closes or the pairing's deadline:
+    // it takes nothing of the person, and the `add` stands, which ends the
+    // exchange with `AlreadyListed`, as the deadline does (admission.md,
+    // 3.2 The approver, "A Cancel after the Result", "The deadline after
+    // I signs").
     let member = ticket.encode().map_err(Error::class)?;
-    for (space, delivery, wrap) in reached {
-        let welcome = Welcome {
-            space: space.0,
-            event: delivery,
-            key_name: wrap.key_name.encode(),
-            grant_name: wrap
-                .grant_name
-                .as_ref()
-                .map(|n| n.encode())
-                .unwrap_or_default(),
-            wrap: wrap.wrap.clone(),
-            approver: engine.device_id(),
-            peers: engine.welcome_hints(&space, &[]).await,
-            snapshot: None,
-        };
-        let message = approver
-            .welcome_with(
-                &approved.request,
-                &welcome.encode(),
-                &*platform.draw::<64>()?,
-            )
-            .map_err(Error::class)?;
-        send_frame(&mut sender, message, Some(member.clone())).await?;
-        hand_over(engine, connection, space).await?;
+    let handing = async {
+        for (space, delivery, wrap) in reached {
+            let welcome = Welcome {
+                space: space.0,
+                event: delivery,
+                key_name: wrap.key_name.encode(),
+                grant_name: wrap
+                    .grant_name
+                    .as_ref()
+                    .map(|n| n.encode())
+                    .unwrap_or_default(),
+                wrap: wrap.wrap.clone(),
+                approver: engine.device_id(),
+                peers: engine.welcome_hints(&space, &[]).await,
+                snapshot: None,
+            };
+            let message = approver
+                .welcome_with(
+                    &approved.request,
+                    &welcome.encode(),
+                    &*platform.draw::<64>()?,
+                )
+                .map_err(Error::class)?;
+            send_frame(&mut sender, message, Some(member.clone())).await?;
+            hand_over(engine, connection, space).await?;
+        }
+        sender.finish().map_err(failed)
+    };
+    // The hand-over is not bounded by the pairing's deadline; the wait
+    // for the close that follows it is. The hand-over's future is dropped
+    // before anything else happens.
+    let handed = {
+        let mut handing = std::pin::pin!(handing);
+        tokio::select! {
+            biased;
+            ended = incoming.ended() => match ended {
+                Ok(()) => handing.await.map(|()| true),
+                Err(error) => Err(error),
+            },
+            handed = &mut handing => handed.map(|()| false),
+        }
+    };
+    let ended = match handed {
+        Ok(true) => Ok(()),
+        Ok(false) => tokio::time::timeout(deadline, incoming.ended())
+            .await
+            .unwrap_or(Err(Error::Timeout)),
+        Err(error) => Err(error),
+    };
+    match ended {
+        Ok(()) => Ok(()),
+        Err(Error::Timeout) => {
+            connection.close(Close::Timeout);
+            Err(Error::Class("AlreadyListed"))
+        }
+        Err(Error::Class("Cancelled")) => {
+            connection.close(Close::Done);
+            Err(Error::Class("AlreadyListed"))
+        }
+        Err(error) => {
+            connection.close(Close::Done);
+            Err(error)
+        }
     }
-    sender.finish().map_err(failed)?;
-    // The new device closes the connection once it has read everything.
-    incoming.closed().await;
-    Ok(())
 }
 
 /// A space's events, on an object stream scoped by the space.
@@ -551,6 +552,7 @@ where
     )
     .map_err(Error::class)?;
     joiner.expect_person(person);
+    incoming.expect(*joiner.request());
     send(&mut sender, request).await?;
     let response = incoming.next().await?;
     let revealed = match joiner.accept_response_with(
@@ -639,5 +641,141 @@ async fn welcomed(engine: &Engine, connection: &Connection, welcome: &Welcome) -
         Some(Status::Valid(_)) => Err(Error::Class("WrongMember")),
         Some(Status::Void { class, .. }) => Err(Error::Class(class.name())),
         None => Err(Error::Class("Pending")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Options, Storage};
+    use frasil_iroh::Alpn;
+    use std::time::Duration;
+
+    /// The pairing's deadline in these tests.
+    const SHORT: Duration = Duration::from_secs(2);
+
+    const WITHIN: Duration = Duration::from_secs(60);
+
+    async fn device(key: u8) -> Device {
+        Device::open_with(
+            Storage::Memory,
+            &[key; 32],
+            Options::new().loopback().never_restored(),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// `desktop` hosts one pairing with `deadline`, on a nearby endpoint of
+    /// its own: the text the new device enters, and the host's result.
+    async fn hosting<F>(
+        desktop: &Device,
+        deadline: Duration,
+        confirm: impl FnOnce(String, String) -> F + Send + 'static,
+    ) -> (String, tokio::task::JoinHandle<Result<()>>)
+    where
+        F: Future<Output = bool> + Send + 'static,
+    {
+        let endpoint = Endpoint::bind(Config::new([0x5a; 32], &[Alpn::Nearby]).loopback())
+            .await
+            .unwrap();
+        let text = endpoint.ticket(TicketKind::Nearby).encode().unwrap();
+        let member = desktop.node().await.unwrap().ticket(TicketKind::Member);
+        let engine = desktop.engine().clone();
+        let hosted = tokio::spawn(async move {
+            let connection = endpoint.accept().await.unwrap().unwrap();
+            host(&engine, &connection, "Desktop", &member, confirm, deadline).await
+        });
+        (text, hosted)
+    }
+
+    /// Signing the `add` takes longer than the pairing's deadline, as when
+    /// the lock it is signed under is held: it is not cut off, and the new
+    /// device is admitted and handed the person's spaces.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn signing_the_add_is_not_bounded_by_the_deadline() {
+        let desktop = device(1).await;
+        let person = desktop.make_person(&[1; 32]).await.unwrap();
+        let engine = desktop.engine().clone();
+        let (text, hosted) = hosting(&desktop, SHORT, move |_, _| async move {
+            let (locked, held) = oneshot::channel();
+            tokio::spawn(async move {
+                let state = engine.lock().await;
+                let _ = locked.send(());
+                tokio::time::sleep(SHORT * 2).await;
+                drop(state);
+            });
+            held.await.unwrap();
+            true
+        })
+        .await;
+        let phone = device(2).await;
+        let joined = tokio::time::timeout(
+            WITHIN,
+            phone.join_person(&text, person, "Phone", &[2; 32], |_, _| async { true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(WITHIN, hosted)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(phone.person().await, Some(person));
+        assert!(!joined.is_empty(), "the person's spaces are handed over");
+        desktop.close().await.unwrap();
+        phone.close().await.unwrap();
+    }
+
+    /// The deadline bounds this device's person, with nothing signed, and
+    /// the wait for the new device to close the connection after the
+    /// hand-over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_deadline_bounds_the_persons_and_the_wait_for_the_close() {
+        let desktop = device(3).await;
+        let person = desktop.make_person(&[3; 32]).await.unwrap();
+        let (text, hosted) = hosting(&desktop, SHORT, |_, _| std::future::pending()).await;
+        let phone = device(4).await;
+        let joining = tokio::spawn({
+            let phone = phone.clone();
+            async move {
+                phone
+                    .join_person(&text, person, "Phone", &[4; 32], |_, _| async { true })
+                    .await
+            }
+        });
+        let hosted = tokio::time::timeout(WITHIN, hosted).await.unwrap().unwrap();
+        assert_eq!(hosted, Err(Error::Class("Timeout")));
+        let joined = tokio::time::timeout(WITHIN, joining)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(joined.is_err());
+        let devices = desktop.engine().person_devices(person.as_bytes()).await;
+        assert_eq!(devices.len(), 1, "nothing is signed");
+
+        // The new device's person never answers, so it never closes.
+        let (text, hosted) = hosting(&desktop, SHORT, |_, _| async { true }).await;
+        let joining = tokio::spawn({
+            let phone = phone.clone();
+            async move {
+                phone
+                    .join_person(&text, person, "Phone", &[4; 32], |_, _| {
+                        std::future::pending()
+                    })
+                    .await
+            }
+        });
+        let hosted = tokio::time::timeout(WITHIN, hosted).await.unwrap().unwrap();
+        assert_eq!(hosted, Err(Error::Class("AlreadyListed")));
+        joining.abort();
+        let devices = desktop.engine().person_devices(person.as_bytes()).await;
+        assert!(
+            devices.contains(&phone.engine().device_id()),
+            "the add stands"
+        );
+        desktop.close().await.unwrap();
+        phone.close().await.unwrap();
     }
 }

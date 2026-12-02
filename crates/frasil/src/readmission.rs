@@ -116,18 +116,31 @@ impl Engine {
     /// another that follows it. Returns the event that grants the joiner,
     /// and each recipient's wrap in it.
     ///
+    /// `still` is asked under the lock each roster event is signed under,
+    /// first thing once the lock is taken: a failure signs nothing more,
+    /// and is returned. What follows under the
+    /// same lock, the publication of this device's lists in the space, the
+    /// checks of its level and ranks, the event, any rotation it needs and
+    /// the store's commit, reads nothing of the exchange. An approver looks
+    /// there for the joiner's Cancel, as the last thing it reads before it
+    /// signs (admission.md, 3.2 The approver, "While the person
+    /// compares").
+    ///
     /// # Errors
     ///
     /// `SelfGrant` for this device, with nothing read; `AlreadyMember` for
     /// any other device the roster grants directly: nothing is signed.
-    /// Otherwise as [`Engine::sign_roster`].
+    /// `still`'s failure. Otherwise as [`Engine::sign_roster`].
     pub(crate) async fn sign_code_grant(
         &self,
         space: EventId,
         grant: Change,
+        mut still: impl FnMut() -> Result<()>,
     ) -> Result<(EventId, BTreeMap<DeviceId, WrapOf>)> {
         let Some(device) = grant.member.and_then(|member| member.device_id()) else {
-            return self.sign_roster_with(space, vec![grant]).await;
+            return self
+                .sign_roster_guarded(space, vec![grant], |_| still())
+                .await;
         };
         let me = self.device_id();
         if device == me {
@@ -137,7 +150,11 @@ impl Engine {
             .read(&space, |replica| decide(replica, &me, &device, &grant))
             .await?;
         match decision {
-            Readmission::Grant => return self.sign_roster_with(space, vec![grant]).await,
+            Readmission::Grant => {
+                return self
+                    .sign_roster_guarded(space, vec![grant], |_| still())
+                    .await;
+            }
             Readmission::SelfGrant => return Err(Error::Class("SelfGrant")),
             Readmission::AlreadyMember => return Err(Error::Class("AlreadyMember")),
             Readmission::Evidence(_) => {}
@@ -147,7 +164,7 @@ impl Engine {
         self.sign_roster_guarded(space, vec![Change::remove(member)], |replica| match decide(
             replica, &me, &device, &grant,
         ) {
-            Readmission::Evidence(_) => Ok(()),
+            Readmission::Evidence(_) => still(),
             _ => Err(Error::Class("AlreadyMember")),
         })
         .await?;
@@ -155,10 +172,53 @@ impl Engine {
             if replica.roster().is_in(&member) {
                 Err(Error::Class("AlreadyMember"))
             } else {
-                Ok(())
+                still()
             }
         })
         .await
+    }
+
+    /// What an approver ends with when the joiner's Cancel of the exchange
+    /// comes after it signed `grant` in `admitting` and sent the Result
+    /// (admission.md, 3.2 The approver, "A Cancel after the Result"): it
+    /// removes the device, when the device's state in force is still the
+    /// one `admitting` gives and this device's log shows that the device
+    /// took nothing of it, the checks of "A device in the roster already"
+    /// with `admitting` as the earlier grant, decided again under the lock
+    /// the removal is signed under. `Mismatch` once the removal is signed,
+    /// as for a Cancel before the grant; `AlreadyMember` when the grant
+    /// stands: the device is in the roster, and may hold the space. A
+    /// person joiner, and a grant at `administer`, are never removed so.
+    /// A failure of the store, of its randomness, or a commit of another
+    /// process, while the removal is signed, is returned as it is: the
+    /// grant stands then too, and the caller learns why. Any other refusal
+    /// to sign it, as when this device no longer administers the space, is
+    /// `AlreadyMember`.
+    pub(crate) async fn cancelled_after_result(
+        &self,
+        space: EventId,
+        grant: &Change,
+        admitting: EventId,
+    ) -> Error {
+        let Some(device) = grant.member.and_then(|member| member.device_id()) else {
+            return Error::Class("AlreadyMember");
+        };
+        let me = self.device_id();
+        let removed = self
+            .sign_roster_guarded(
+                space,
+                vec![Change::remove(MemberRef::device(device))],
+                |replica| match decide(replica, &me, &device, grant) {
+                    Readmission::Evidence(earlier) if earlier == admitting => Ok(()),
+                    _ => Err(Error::Class("AlreadyMember")),
+                },
+            )
+            .await;
+        match removed {
+            Ok(_) => Error::Class("Mismatch"),
+            Err(error @ (Error::Store(_) | Error::NoRandomness | Error::Conflict)) => error,
+            Err(_) => Error::Class("AlreadyMember"),
+        }
     }
 }
 
@@ -614,7 +674,7 @@ mod tests {
         let before = roster(&host, space).await;
         assert_eq!(
             host.engine()
-                .sign_code_grant(space, write_grant(&member))
+                .sign_code_grant(space, write_grant(&member), || Ok(()))
                 .await
                 .err(),
             Some(Error::Class("AlreadyMember"))
@@ -690,7 +750,7 @@ mod tests {
         );
         let (again, _) = host
             .engine()
-            .sign_code_grant(space, write_grant(&member))
+            .sign_code_grant(space, write_grant(&member), || Ok(()))
             .await
             .unwrap();
         let id = member.engine().device_id();
@@ -850,9 +910,76 @@ mod tests {
             Some(Error::Class("SelfGrant"))
         );
         assert_eq!(
-            host.engine().sign_code_grant(space, own).await.err(),
+            host.engine()
+                .sign_code_grant(space, own, || Ok(()))
+                .await
+                .err(),
             Some(Error::Class("SelfGrant"))
         );
         assert_eq!(roster(&host, space).await, before);
+    }
+
+    /// A joiner that cancelled after the Result, and took nothing of its
+    /// grant: the grant is removed, and the approver ends with `Mismatch`.
+    #[tokio::test]
+    async fn a_grant_cancelled_after_the_result_is_removed_when_nothing_was_taken() {
+        let host = device(41).await;
+        let member = device(42).await;
+        let (space, grant) = granted(&host, &member).await;
+        let ended = host
+            .engine()
+            .cancelled_after_result(space, &write_grant(&member), grant)
+            .await;
+        assert_eq!(ended, Error::Class("Mismatch"));
+        let id = MemberRef::device(member.engine().device_id());
+        assert!(!roster(&host, space).await.is_in(&id), "removed");
+    }
+
+    /// A joiner whose event the approver holds above its grant has acted
+    /// on it: the grant stands, and the approver ends with
+    /// `AlreadyMember`.
+    #[tokio::test]
+    async fn a_grant_cancelled_after_the_result_stands_once_the_device_wrote() {
+        let host = device(43).await;
+        let member = device(44).await;
+        let (space, grant) = granted(&host, &member).await;
+        carry(&host, &member, space).await;
+        note(&member, space, "taken").await;
+        carry(&member, &host, space).await;
+        let ended = host
+            .engine()
+            .cancelled_after_result(space, &write_grant(&member), grant)
+            .await;
+        assert_eq!(ended, Error::Class("AlreadyMember"));
+        let id = MemberRef::device(member.engine().device_id());
+        assert!(roster(&host, space).await.is_in(&id), "the grant stands");
+    }
+
+    /// A grant changed since it was signed, or another grant than the
+    /// exchange's, is not removed.
+    #[tokio::test]
+    async fn only_the_exchanges_own_grant_untouched_is_removed() {
+        let host = device(45).await;
+        let member = device(46).await;
+        let (space, grant) = granted(&host, &member).await;
+        let id = MemberRef::device(member.engine().device_id());
+        let other = EventId([9; 32]);
+        assert_eq!(
+            host.engine()
+                .cancelled_after_result(space, &write_grant(&member), other)
+                .await,
+            Error::Class("AlreadyMember")
+        );
+        host.engine()
+            .sign_roster(space, vec![Change::set_level(id, Level::Read)])
+            .await
+            .unwrap();
+        assert_eq!(
+            host.engine()
+                .cancelled_after_result(space, &write_grant(&member), grant)
+                .await,
+            Error::Class("AlreadyMember")
+        );
+        assert!(roster(&host, space).await.is_in(&id), "the grant stands");
     }
 }

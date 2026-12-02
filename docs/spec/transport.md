@@ -1354,7 +1354,9 @@ newcomer, find a host and run [admission.md](admission.md)'s exchange.
   newcomer, the dialer, which sends the first message; in setup
   ([admission.md](admission.md), section 3.8) the device being set up, the
   listener, which sends the Hello. A device runs one pairing at a time, at
-  least 3 seconds apart, each within `pairing_deadline`.
+  least 3 seconds apart, each within `pairing_deadline`; for a person's
+  new device, `pairing_deadline` bounds the waits that
+  [admission.md](admission.md), section 3.4, names.
 - Each message is a `Pairing` frame carrying one of admission.md's
   messages. The admission code binds this connection's exporter, so a party
   in the middle, which holds two sessions, makes the two codes differ.

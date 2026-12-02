@@ -542,7 +542,8 @@ impl Node {
         let shown = Arc::new(AtomicBool::new(false));
         let confirm = asked_while_standing(confirm, stage.clone(), shown.clone());
         let ticket = self.ticket(TicketKind::Member);
-        let pairing = crate::pairing::host_pairing(
+        let signed = AtomicBool::new(false);
+        let pairing = crate::pairing::host_pairing_signing(
             &self.shared.device,
             &connection,
             space,
@@ -550,8 +551,19 @@ impl Node {
             &display,
             &ticket,
             confirm,
+            &signed,
         );
-        let mut pairing = std::pin::pin!(within_pairing_deadline(&connection, Box::pin(pairing)));
+        // The deadline after the grant is signed leaves it standing
+        // (admission.md, 3.2 The approver, "The deadline after I signs").
+        let pairing = async {
+            match within_pairing_deadline(&connection, Box::pin(pairing)).await {
+                Err(Error::Class("Timeout")) if signed.load(Ordering::SeqCst) => {
+                    Err(Error::Class("AlreadyMember"))
+                }
+                result => result,
+            }
+        };
+        let mut pairing = std::pin::pin!(pairing);
         let mut watching = stage.subscribe();
         let finished = tokio::select! {
             biased;
@@ -559,6 +571,12 @@ impl Node {
             Ok(_) = watching.wait_for(|stage| *stage == HostStage::Withdrawn) => None,
         };
         let ended = finished.is_some();
+        // The exchange ends at the code in one of three ways, each decided
+        // under the stage's lock: the person answers (`asked_while_standing`
+        // settles it), the application withdraws, or the newcomer's Cancel
+        // comes first, which drops `confirm` unanswered and settles here.
+        // Only a yes that settles the stage leads to a signature, and the
+        // exchange checks once more for a Cancel before it signs.
         if let Some(result) = finished
             && settle(&stage)
         {
@@ -569,8 +587,8 @@ impl Node {
         let _ = done.send(Err(Error::Class("Cancelled")));
         if shown.load(Ordering::SeqCst) {
             // Both screens show the code: the exchange sends the newcomer
-            // the Cancel, which it reads before the connection closes.
-            // The exchange waits for the newcomer to close after it.
+            // the Cancel, and leaves the wait for the newcomer to close
+            // the connection to a task of its own.
             if !ended {
                 let _ = pairing.await;
             }

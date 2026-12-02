@@ -1,9 +1,12 @@
 //! A device admitted again by a compared code (admission.md, 3.2 The
 //! approver, "A device in the roster already"): the host signed a grant of
-//! a newcomer that then took nothing, because its person answered no, or
-//! its connection dropped before the welcome. The same device pairs again
-//! on the same terms, and the host removes it and grants it once more, so
-//! that it ends where a first admission that worked would have left it. A
+//! a newcomer that then took nothing, because its connection dropped before
+//! the welcome. The same device pairs again on the same terms, and the host
+//! removes it and grants it once more, so that it ends where a first
+//! admission that worked would have left it. A newcomer whose person
+//! answered no once the grant was signed is removed by the host as it
+//! reads the Cancel ("A Cancel after the Result"), and pairs again as a
+//! first admission would. A
 //! device that has acted in the space, an offer other than the earlier
 //! grant, and the host's own keys are refused, and nothing changes.
 //! Everything runs over loopback, with no peer, and every wait has a
@@ -113,19 +116,39 @@ async fn pairs(newcomer: &Device, hosting: Hosting) -> (Result<Space, Error>, Re
 
 /// `newcomer` pairs with `hosting`, the host's person confirms, and the
 /// newcomer's person answers no once the host has signed the grant: the
-/// host has granted it, and it holds nothing.
-async fn answers_no(host: &Device, space: SpaceId, newcomer: &Device, hosting: Hosting) {
+/// newcomer holds nothing, and the host, which reads its Cancel after the
+/// Result, removes the grant (admission.md, 3.2 The approver, "A Cancel
+/// after the Result"). Returns the grants the host had signed.
+async fn answers_no(
+    host: &Device,
+    space: SpaceId,
+    newcomer: &Device,
+    hosting: Hosting,
+) -> BTreeSet<EventId> {
     let text = hosting.text().to_owned();
-    let host = host.clone();
+    let watching = host.clone();
     let id = newcomer.id();
+    let signed = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    let seen = signed.clone();
     let refused = within(newcomer.join(&text, "newcomer", move |_, _| async move {
-        until(|| async { grants(&host, space, id).await.is_some() }).await;
+        until(|| async {
+            let granted = grants(&watching, space, id).await;
+            let some = granted.is_some();
+            *seen.lock().unwrap() = granted.unwrap_or_default();
+            some
+        })
+        .await;
         false
     }))
     .await;
     assert_eq!(refused.unwrap_err(), Error::Class("Mismatch"));
-    let _ = within(hosting.admitted()).await;
+    assert_eq!(
+        within(hosting.admitted()).await,
+        Err(Error::Class("Mismatch"))
+    );
     assert!(newcomer.space(space).await.is_err(), "it holds nothing");
+    assert_eq!(grants(host, space, id).await, None, "the grant is removed");
+    signed.lock().unwrap().clone()
 }
 
 /// `newcomer` pairs with `hosting`, both persons confirm, and its
@@ -182,8 +205,7 @@ async fn a_member_that_answered_no_is_admitted_when_it_pairs_again() {
         .invite(Level::Write, "Alice", |_, _| async { true })
         .await
         .unwrap();
-    answers_no(&alice, space.id(), &bob, hosting).await;
-    let first = grants(&alice, space.id(), bob.id()).await.unwrap();
+    let first = answers_no(&alice, space.id(), &bob, hosting).await;
 
     let hosting = space
         .invite(Level::Write, "Alice", |_, _| async { true })
@@ -212,6 +234,9 @@ async fn a_member_whose_connection_dropped_before_the_welcome_is_admitted_when_i
         .await
         .unwrap();
     drops(&alice, space.id(), &bob, hosting).await;
+    let first = grants(&alice, space.id(), bob.id())
+        .await
+        .expect("the grant stands");
 
     let hosting = space
         .invite(Level::Write, "Alice", |_, _| async { true })
@@ -221,8 +246,14 @@ async fn a_member_whose_connection_dropped_before_the_welcome_is_admitted_when_i
     let bobs = joined.unwrap();
     admitted.unwrap();
     assert_eq!(bobs.level().await, Some(Level::Write));
-    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap().len(), 1);
+    let now = grants(&alice, space.id(), bob.id()).await.unwrap();
+    assert_eq!(now.len(), 1, "exactly one grant in force");
+    assert!(
+        now.is_disjoint(&first),
+        "the grant of the exchange that worked"
+    );
     reads_after(&space, &bobs, "after").await;
+    acts(&alice, &bobs, "written after").await;
 }
 
 /// The offer differs from the grant the device took nothing of: pairing
@@ -237,7 +268,7 @@ async fn a_member_granted_read_that_took_nothing_is_refused_an_offer_at_write() 
         .invite(Level::Read, "Alice", |_, _| async { true })
         .await
         .unwrap();
-    answers_no(&alice, space.id(), &bob, hosting).await;
+    drops(&alice, space.id(), &bob, hosting).await;
     let held = grants(&alice, space.id(), bob.id()).await.unwrap();
     let before = roster(&alice, space.id()).await;
 

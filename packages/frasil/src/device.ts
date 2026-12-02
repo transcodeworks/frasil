@@ -396,7 +396,7 @@ export class Device extends Handle<raw.Device> {
    * six-digit code: `confirm` is given it and the new device's name. `name` is what the new
    * device's screen shows for this device. The new device then reaches every space this device
    * writes in that grants the person. Rejects with `not_allowed` for a device of no person,
-   * `mismatch` when the person did not confirm the code, `cancelled`, `expired` or `timeout`.
+   * `mismatch` when either person did not confirm the code, `cancelled`, `expired` or `timeout`.
    */
   admitDevice(text: string, name: string, confirm: Confirm): Promise<void> {
     return callAsync(() => this.raw().admitDevice(text, name, confirm) as Promise<void>);

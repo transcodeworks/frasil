@@ -7,6 +7,7 @@
 use frasil::{Device, Error, Level, Options, Storage};
 use frasil_conformance::spawn_loopback;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -116,6 +117,210 @@ async fn a_device_joins_through_an_exchange_mailbox() {
     peer.shutdown().await;
 }
 
+/// Sets its flag when dropped: whether a future was dropped.
+struct Dropped(Arc<AtomicBool>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// How soon a side learns of the other's no through the mailbox: a few
+/// polls, well under the code's lifetime.
+const PROMPTLY: Duration = Duration::from_secs(15);
+
+/// The newcomer's person answers no while the approver's person is still
+/// comparing: the approver, which polls the mailbox meanwhile, stops at the
+/// newcomer's Cancel, drops its `confirm` future and signs nothing
+/// (admission.md, 3.2 The approver, "While the person compares").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_newcomers_no_stops_the_approver_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(11).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(12).await;
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                // Once the approver's person is asked too.
+                asked.await.unwrap();
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    // The approver's person never answers.
+    let admitted = tokio::time::timeout(
+        PROMPTLY,
+        space.admit(
+            joining.text(),
+            Level::Write,
+            "Alice's laptop",
+            move |_, _| async move {
+                let _guard = guard;
+                let _ = shown.send(());
+                std::future::pending::<bool>().await
+            },
+        ),
+    )
+    .await
+    .expect("the approver stops at the newcomer's Cancel");
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The newcomer's person answers no, and the approver's person yes once
+/// the newcomer has ended, which it does only once its Cancel is in the
+/// mailbox: the approver finds the Cancel, at the latest by its last poll
+/// after the yes, and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_after_the_newcomers_no_signs_nothing_through_the_mailbox() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(13).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(14).await;
+    let joining = within(bob.join_via_peer(&peer.origin, "Bob's browser", |_, _| async { false }))
+        .await
+        .unwrap();
+    let text = joining.text().to_owned();
+    let (ended, newcomer_ended) = tokio::sync::oneshot::channel::<()>();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(
+                    &text,
+                    Level::Write,
+                    "Alice's laptop",
+                    move |_, _| async move {
+                        let _ = newcomer_ended.await;
+                        true
+                    },
+                )
+                .await
+        }
+    });
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    let _ = ended.send(());
+    let admitted = within(admitting).await.unwrap();
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The approver's person answers no while the newcomer's person is still
+/// comparing: the newcomer, which polls the mailbox meanwhile, stops at the
+/// Cancel and drops its `confirm` future.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_approvers_no_stops_the_newcomer_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(15).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(16).await;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    // The newcomer's person never answers.
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                let _guard = guard;
+                let _ = shown.send(());
+                std::future::pending::<bool>().await
+            }),
+        )
+        .await
+        .unwrap();
+    let declined = within(space.admit(
+        joining.text(),
+        Level::Write,
+        "Alice's laptop",
+        move |_, _| async move {
+            asked.await.unwrap();
+            false
+        },
+    ))
+    .await;
+    assert_eq!(declined, Err(Error::Class("Mismatch")));
+    let stopped = tokio::time::timeout(PROMPTLY, joining.joined())
+        .await
+        .expect("the newcomer stops at the Cancel while its person compares");
+    assert_eq!(stopped.unwrap_err(), Error::Class("Cancelled"));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A guest's person answers no while the approver's person compares: the
+/// same as for a member.
+#[cfg(feature = "ext-guests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guests_no_stops_the_approver_the_same_way() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(17).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(18).await;
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                asked.await.unwrap();
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let guest = frasil::Guest::new(Level::Write, [7; 16]);
+    let admitted = tokio::time::timeout(
+        PROMPTLY,
+        space.admit_guest(
+            joining.text(),
+            &guest,
+            "Alice's laptop",
+            move |_, _| async move {
+                let _ = shown.send(());
+                std::future::pending::<bool>().await
+            },
+        ),
+    )
+    .await
+    .expect("the approver stops at the guest's Cancel");
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 /// A peer that keeps no space without a library ticket: one that trusts an
 /// issuer and has no open library.
 #[cfg(feature = "ext-libraries")]
@@ -170,6 +375,277 @@ async fn a_newcomer_stops_when_the_approver_cannot_finish() {
         .expect("the joiner stops at the Cancel");
     assert_eq!(stopped.unwrap_err(), Error::Class("Cancelled"));
 
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A device whose clocks the test moves by hand, starting at the time of
+/// day.
+async fn device_with_clock(key: u8) -> (Device, Arc<frasil::advanced::ManualClock>) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = Arc::new(frasil::advanced::ManualClock::new(1_000, Some(now)));
+    let device = Device::open_with(
+        Storage::Memory,
+        &[key; 32],
+        Options::new().loopback().clock(clock.clone()),
+    )
+    .await
+    .expect("a device");
+    (device, clock)
+}
+
+/// The code's lifetime: an exchange's `expires_at` is this long after its
+/// Request.
+const LIFETIME: u64 = 900;
+
+/// The newcomer's person still compares when `expires_at` passes: the
+/// newcomer stops polling and ends with `Expired`, its `confirm` future
+/// dropped (admission.md, 3.6 Exchange mailboxes, "Without a nearby
+/// connection").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_newcomer_stops_at_expires_at_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(19).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let (bob, clock) = device_with_clock(20).await;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                let _guard = guard;
+                let _ = shown.send(());
+                std::future::pending::<bool>().await
+            }),
+        )
+        .await
+        .unwrap();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(&text, Level::Write, "Alice's laptop", |_, _| {
+                    std::future::pending::<bool>()
+                })
+                .await
+        }
+    });
+    within(asked).await.unwrap();
+    clock.advance(LIFETIME + 1);
+    let stopped = tokio::time::timeout(PROMPTLY, joining.joined())
+        .await
+        .expect("the newcomer stops at expires_at");
+    assert_eq!(stopped.unwrap_err(), Error::Class("Expired"));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    admitting.abort();
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The approver's person still compares when `expires_at` passes: the
+/// approver stops polling, drops its `confirm` future, signs nothing and
+/// ends with `Expired`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_approver_stops_at_expires_at_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let (alice, clock) = device_with_clock(21).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(22).await;
+    let joining = within(bob.join_via_peer(&peer.origin, "Bob's browser", |_, _| {
+        std::future::pending::<bool>()
+    }))
+    .await
+    .unwrap();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(
+                    &text,
+                    Level::Write,
+                    "Alice's laptop",
+                    move |_, _| async move {
+                        let _guard = guard;
+                        let _ = shown.send(());
+                        std::future::pending::<bool>().await
+                    },
+                )
+                .await
+        }
+    });
+    within(asked).await.unwrap();
+    clock.advance(LIFETIME + 1);
+    let admitted = tokio::time::timeout(PROMPTLY, admitting)
+        .await
+        .expect("the approver stops at expires_at")
+        .unwrap();
+    assert_eq!(admitted, Err(Error::Class("Expired")));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The approver's last poll, after its person's yes, fails, as when the
+/// peer is gone: nothing is signed, and the approver ends with the poll's
+/// failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_last_poll_signs_nothing() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(23).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(24).await;
+    let joining = within(bob.join_via_peer(&peer.origin, "Bob's browser", |_, _| {
+        std::future::pending::<bool>()
+    }))
+    .await
+    .unwrap();
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let (gone, peer_gone) = tokio::sync::oneshot::channel::<()>();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(
+                    &text,
+                    Level::Write,
+                    "Alice's laptop",
+                    move |_, _| async move {
+                        let _ = shown.send(());
+                        let _ = peer_gone.await;
+                        true
+                    },
+                )
+                .await
+        }
+    });
+    within(asked).await.unwrap();
+    peer.shutdown().await;
+    let _ = gone.send(());
+    let admitted = within(admitting).await.unwrap();
+    assert!(
+        matches!(admitted, Err(Error::Connection(_) | Error::Timeout)),
+        "{admitted:?}"
+    );
+    assert_eq!(space.members().await.unwrap().len(), 1, "nothing is signed");
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// The newcomer's person answers no once the approver has signed the
+/// grant, after the approver's last poll, and its Cancel reaches the
+/// mailbox before the Result: the approver is held in between, since the
+/// newcomer's snapshot it publishes before the Result waits while its sync
+/// with the peer is paused. The peer refuses the Result, and the approver
+/// removes the grant the newcomer took nothing of and ends with `Mismatch`
+/// (admission.md, 3.2 The approver, "A Cancel after the Result").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_whose_cancel_comes_before_the_result_removes_the_grant() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(25).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    within(space.flush()).await.unwrap();
+    space.pause_sync();
+    let bob = device(26).await;
+    let watched = space.clone();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                while watched.members().await.unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let space = space.clone();
+        async move {
+            space
+                .admit(&text, Level::Write, "Alice's laptop", |_, _| async { true })
+                .await
+        }
+    });
+    // The newcomer's join ends once its Cancel is in the mailbox.
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert!(!admitting.is_finished(), "the Result is not sent yet");
+    space.resume_sync();
+    let admitted = within(admitting).await.unwrap();
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert_eq!(
+        space.members().await.unwrap().len(),
+        1,
+        "the grant is removed"
+    );
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The newcomer's person answers no only once the approver's Result is in
+/// the mailbox: the peer takes the Result, the approver ends as for an
+/// admission the newcomer took, and the grant stands (admission.md,
+/// section 4, "A Cancel in flight").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_after_the_result_leaves_the_grant_standing() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(27).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bob = device(28).await;
+    let (sent, result_sent) = tokio::sync::oneshot::channel::<()>();
+    let joining =
+        within(
+            bob.join_via_peer(&peer.origin, "Bob's browser", move |_, _| async move {
+                let _ = result_sent.await;
+                false
+            }),
+        )
+        .await
+        .unwrap();
+    let admitted = within(space.admit(
+        joining.text(),
+        Level::Write,
+        "Alice's laptop",
+        |_, _| async { true },
+    ))
+    .await;
+    assert_eq!(admitted, Ok(()));
+    let _ = sent.send(());
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert_eq!(space.members().await.unwrap().len(), 2, "the grant stands");
     alice.close().await.unwrap();
     bob.close().await.unwrap();
     peer.shutdown().await;

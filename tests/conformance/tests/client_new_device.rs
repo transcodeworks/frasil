@@ -8,6 +8,7 @@
 use frasil::{Device, Error, Options, Storage};
 use frasil_conformance::spawn_loopback;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -300,5 +301,146 @@ async fn a_new_device_joins_only_the_person_it_expects() {
     alices.close().await.unwrap();
     bobs.close().await.unwrap();
     phone.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// Sets its flag when dropped: whether a future was dropped.
+struct Dropped(Arc<AtomicBool>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The new device's person answers no while the approver's person is still
+/// comparing: the approver, which polls the mailbox meanwhile, stops at the
+/// Cancel, drops its `confirm` future and adds no one (admission.md, 3.2
+/// The approver, "While the person compares").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_new_devices_no_stops_the_approver_while_its_person_compares() {
+    let peer = spawn_loopback().await.unwrap();
+    let laptop = device(21).await;
+    let person = laptop.make_person(&[21; 32]).await.unwrap();
+    laptop.connect(&peer.origin).await.unwrap();
+    let tablet = device(22).await;
+    let (shown, asked) = tokio::sync::oneshot::channel();
+    let joining = within(tablet.join_person_via_peer(
+        &peer.origin,
+        person,
+        "Tablet",
+        &[22; 32],
+        move |_, _| async move {
+            asked.await.unwrap();
+            false
+        },
+    ))
+    .await
+    .unwrap();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = Dropped(dropped.clone());
+    let admitted = tokio::time::timeout(
+        Duration::from_secs(15),
+        laptop.admit_device(joining.text(), "Laptop", move |_, _| async move {
+            let _guard = guard;
+            let _ = shown.send(());
+            std::future::pending::<bool>().await
+        }),
+    )
+    .await
+    .expect("the approver stops at the new device's Cancel");
+    assert_eq!(admitted, Err(Error::Class("Mismatch")));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the confirm future is dropped"
+    );
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert_eq!(
+        laptop
+            .engine()
+            .person_devices(person.as_bytes())
+            .await
+            .len(),
+        1,
+        "no device is added"
+    );
+    laptop.close().await.unwrap();
+    tablet.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The new device's person answers no once the approver has signed the
+/// `add`, after its last poll, and the new device's Cancel reaches the
+/// mailbox before the Result: the approver is held in between, since it
+/// waits for each space's delivery at the peer before the Result while its
+/// sync with the peer is paused. The peer refuses the Result; the `add`
+/// stands, and the approver ends with `AlreadyListed`, not `Mismatch`
+/// (admission.md, 3.2 The approver, "A Cancel after the Result").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_after_the_add_leaves_the_new_device_listed() {
+    let peer = spawn_loopback().await.unwrap();
+    let laptop = device(23).await;
+    let person = laptop.make_person(&[23; 32]).await.unwrap();
+    laptop.connect(&peer.origin).await.unwrap();
+    let spaces = laptop.spaces().await;
+    for space in &spaces {
+        within(space.flush()).await.unwrap();
+    }
+    let held: Vec<_> = spaces.iter().map(frasil::Space::id).collect();
+    laptop.pause_sync(held.clone());
+    let tablet = device(24).await;
+    let adding = laptop.clone();
+    let joining = within(tablet.join_person_via_peer(
+        &peer.origin,
+        person,
+        "Tablet",
+        &[24; 32],
+        move |_, _| async move {
+            while adding
+                .engine()
+                .person_devices(person.as_bytes())
+                .await
+                .len()
+                < 2
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            false
+        },
+    ))
+    .await
+    .unwrap();
+    let text = joining.text().to_owned();
+    let admitting = tokio::spawn({
+        let laptop = laptop.clone();
+        async move {
+            laptop
+                .admit_device(&text, "Laptop", |_, _| async { true })
+                .await
+        }
+    });
+    // The new device's join ends once its Cancel is in the mailbox.
+    assert_eq!(
+        within(joining.joined()).await.unwrap_err(),
+        Error::Class("Mismatch")
+    );
+    assert!(!admitting.is_finished(), "the Result is not sent yet");
+    laptop.resume_sync(held);
+    let admitted = within(admitting).await.unwrap();
+    assert_eq!(admitted, Err(Error::Class("AlreadyListed")));
+    assert!(
+        laptop
+            .engine()
+            .person_devices(person.as_bytes())
+            .await
+            .contains(&tablet.engine().device_id()),
+        "the add stands"
+    );
+    assert_eq!(tablet.person().await, None);
+    laptop.close().await.unwrap();
+    tablet.close().await.unwrap();
     peer.shutdown().await;
 }

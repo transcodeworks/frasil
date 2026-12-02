@@ -245,9 +245,12 @@ private struct Pair {
 
 @Test func aCancelledJoinJoinsNothing() async throws {
     let pair = try await Pair.make(key: 180)
-    // The inviter's person does not confirm: a device that confirmed has
-    // granted, whatever the newcomer does after.
-    let invitation = try await pair.space.invite(level: "write", name: "host", listener: Asks(false))
+    // The inviter's person does not answer: a device that confirmed has
+    // granted, whatever the newcomer does after, and one that answers no
+    // ends the join with its Cancel, which the newcomer reads while its
+    // person is asked.
+    let hosts = Asks(false, held: true)
+    let invitation = try await pair.space.invite(level: "write", name: "host", listener: hosts)
     // The newcomer's person never answers.
     let joins = Asks(true, held: true)
     let cancellation = Cancellation()
@@ -257,6 +260,7 @@ private struct Pair {
             cancellation: cancellation)
     }
     _ = try await eventually("the newcomer's listener is asked") { joins.shown }
+    _ = try await eventually("the inviter's listener is asked") { hosts.shown }
     cancellation.cancel()
     let cancelled = await failure { try await joining.value }
     #expect(cancelled.contains("the admission was cancelled"))
@@ -265,6 +269,8 @@ private struct Pair {
     joins.release()
     _ = try await eventually("the listener returns") { joins.returned ? true : nil }
     #expect(await pair.newcomer.spaces().isEmpty)
+    hosts.release()
+    _ = try await eventually("the inviter's listener returns") { hosts.returned ? true : nil }
 
     // A join given a cancellation that was cancelled before fails at once.
     let late = await failure {

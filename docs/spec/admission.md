@@ -332,12 +332,13 @@ of sort decision:
 |---|---|
 | `Replayed` | a Request whose ID the approver has answered |
 | `CommitmentMismatch` | a Reveal that does not open the Request's commitment |
-| `Mismatch` | the person says the codes differ |
+| `Mismatch` | the person says the codes differ; at I, J's Cancel once the code is shown, which J sends only then, when nothing I signed stays in force (section 3.2, "While the person compares", "A Cancel after the Result") |
 | `BadList`, `ListMismatch` | a person joiner's list that is not a valid list, or not the committed one |
 | `WrongApprover`, `WrongSpace`, `NotFollowing`, `WrongMember`, `OfferMismatch` | a grant or `add` other than the one the code authenticated |
 | `Forgotten` | a welcome of a space the device forgot, which rests on the admission it forgot the space under (section 3.10, "The forgotten list") |
 | `WrongPerson`, `NotInList` | a ctx `0x01` Response or Result for another person than the one expected, or a Result whose `add` is not valid |
-| `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `Cancelled`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
+| `Cancelled` | at J, I's Cancel of the exchange; at I, J's Cancel before the code is shown (section 3.2, "While the person compares"); or a peer's refusal of a message for an exchange mailbox a Cancel marked (section 3.6) |
+| `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
 
 A peer's refusals of exchange messages travel as [transport.md](transport.md)
@@ -412,14 +413,94 @@ on the Reveal (one per request; after any failure the request ends):
 A second Reveal for a request, or a Reveal for a request that has ended, is
 ignored.
 
+**While the person compares.** From the moment it shows the code (J at
+section 3.1, step 6; I at step 13) until its person answers, each side
+keeps reading the exchange's messages, and stops at a Cancel of the
+request from the other side: it stops asking its person, sends nothing
+more, and ends the exchange. I ends it with `Mismatch`, since J sends a
+Cancel once the code is shown only when its person says the codes differ
+(section 3.1, step 7). J ends it with `Cancelled`, since I's Cancel has
+causes J cannot tell apart: I's person's no, I's application withdrawing,
+or a refusal before step 15. A message of another request is ignored,
+there and at every later step. Any other message is kept for the step
+that takes it: J keeps a Result, and the Welcomes that follow it (section
+3.4), that come before its person answers, and acts on them only once the
+person confirms; I keeps a person joiner's List for step 14, and ignores
+a second Reveal. A kept message that does not read is refused with its
+class by the step that takes it. A side MAY bound what it keeps unread,
+and read no further until its person answers: after its Result, I sends
+no Cancel, so a J that stops there misses none.
+
+Once its person has confirmed, I looks once more for a Cancel, as the
+last thing before it signs at step 15, under the view it signs in: an I
+that has received one signs nothing, and ends with `Mismatch`.
+
+Over a nearby connection, each side reads the stream as frames arrive.
+The connection closing ends the exchange, with the connection's failure,
+at any time until the person answers and at I's last look, and so does a
+frame the transport refuses ([transport.md](transport.md), 3.1), which
+closes the connection; the other side finishing its stream ends nothing.
+Through an exchange mailbox, each side polls it no more often than
+section 3.6 allows, and a poll under way never holds up the person's
+answer. Polling ends when `expires_at` passes, and the exchange with it,
+with `Expired`, even while the person compares; nothing is signed. I's
+last look is a poll of its own: an I whose last poll fails signs nothing,
+sends a Cancel, and ends with that poll's failure.
+
+A side that sends a Cancel on a nearby connection waits until the other
+closes the connection, or for a few seconds at most, before it closes it,
+so that the Cancel is not lost with the connection: the other side
+finishing its stream is not that close. A side that reads the other's
+Cancel closes the connection. Section 4, "A Cancel in flight", says what
+the rule leaves open, and who can send a Cancel.
+
+**A Cancel after the Result.** J's Cancel can reach I after I has signed
+at step 15 and sent the Result. I reads it there on a nearby connection,
+where it reads on until J closes the connection (section 3.7), and
+through an exchange mailbox when the peer refuses the Result as
+`cancelled` (section 3.6, step 9). For a device joiner of a space, I then
+signs a roster event that removes the device, but only when the device's
+state in force is still the one that step 15's grant gives, and I's log
+shows that the device took nothing of that grant: steps 3 and 5 of "A
+device in the roster already", below, with that grant as the earlier one.
+I decides against the view it signs the removal in. With the removal
+signed, I ends with `Mismatch`, as for a Cancel before step 15. Otherwise
+the grant stands, and I ends with `AlreadyMember`: the device is in the
+roster, and an administrator who finds that it holds nothing of the space
+removes it. This rule never removes a person joiner, which it does not
+cover, nor a device granted at `administer`, which step 3 refuses: such a
+grant stands, and I ends with `AlreadyMember`. A person joiner sends its List only once its person has
+confirmed (section 3.5), so a Cancel after its Result is not its own
+(section 4, "Who can send a Cancel"). With ctx `0x01`, I signs nothing
+more: a `revoke` would keep the device's keys out of the person's list
+for good ([identity.md](identity.md), `AlreadyListed`), so the `add`
+stands, and I ends with `AlreadyListed`: the device is on the person's
+list though its person did not confirm, and holds nothing of the person;
+a device of the person revokes it, and it joins the person again only
+with new device keys. `Mismatch` stays for an exchange that leaves
+nothing I signed in force.
+
+**The deadline after I signs.** On a nearby connection
+`pairing_deadline` can pass after I signed at step 15: for a space, whose
+whole exchange it bounds, while I hands the space over or waits for J's
+close; for a person's new device, while I waits for J's close after its
+stream ends (section 3.4). I then closes the connection and ends as when
+a Cancel after the Result leaves what it signed standing, with no removal,
+since J may be taking it: `AlreadyMember`, the grant standing, which a
+later exchange with the same device repairs when I's log shows it took
+nothing ("A device in the roster already", below); `AlreadyListed`, the
+`add` standing. A deadline that passes before I signs ends the exchange
+with `Timeout`, and nothing is signed.
+
 After `CommitmentMismatch` or `Mismatch`, the approver SHOULD tell the
 person that the exchange may have been tampered with, and MUST NOT offer
 to retry it.
 
 **A device in the roster already.** A device joiner can hold a grant of
 the space that it never took, as when an earlier exchange's approver
-signed it and the joiner's person then answered no, or the joiner stopped
-before it read the Result. The roster refuses a second grant of it
+signed it and the joiner's person then answered no (section 4, "A Cancel
+in flight"), or the joiner stopped before it read the Result. The roster
+refuses a second grant of it
 (`AlreadyMember`, [roster.md](roster.md), 3.6 Authority at the place),
 and the earlier grant's event cannot be this exchange's Result: the
 Response's heads hold that event or events that follow it, so they are
@@ -558,7 +639,8 @@ network, run the exchange over a nearby connection
 writes first; `channel` is the connection's; each message travels in a
 `Pairing` frame. While its person compares the codes, each side keeps
 reading, and stops at the other's Cancel: an approver that receives one
-before it signs the `add` signs nothing.
+before it signs the `add` signs nothing (section 3.2, "While the person
+compares").
 
 After the Result, I hands J the person's spaces on the same connection.
 For each space whose delivery reaches J, in turn, it sends:
@@ -571,8 +653,13 @@ For each space whose delivery reaches J, in turn, it sends:
    finishes.
 
 I then finishes its side of the nearby stream, and deposits no welcome in
-any mailbox. J ignores a Welcome before it has accepted the Result, or for
-a space an earlier Welcome named, and checks each other one, in order:
+any mailbox. It reads on until J closes the connection, or for
+`pairing_deadline` ([transport.md](transport.md)) after it finished its
+stream, at which it closes the connection; a Cancel J sends meanwhile,
+whose person answered no once the Result was on its way, ends the
+exchange as section 3.2, "A Cancel after the Result", says. J ignores a
+Welcome before it has accepted the Result, or for a space an earlier
+Welcome named, and checks each other one, in order:
 
 ```text
 1. The message reads, its request is the exchange's, and its body opens
@@ -586,6 +673,14 @@ a space an earlier Welcome named, and checks each other one, in order:
 Once the nearby stream ends, J closes the connection and dials the member
 ticket for the spaces it accepted. Nothing but the delivery and the roster
 admits it: a Welcome only says where to look (section 3.10).
+
+On this route `pairing_deadline` bounds I's waits, not its own work: from
+J's dial until I's person answers, past which I closes the connection
+and signs nothing, and the wait for J's close after I's stream ends
+(section 3.2, "The deadline after I signs"). The
+`add`, and the hand-over of the person's spaces, which can be long for a
+person with large spaces, run to their end: a deadline there would leave
+the `add` signed and the spaces only partly handed over.
 
 Where both devices run on one machine, the two applications MAY compare
 the codes between themselves, over a local channel that authenticates
@@ -660,8 +755,12 @@ exchange mailbox at a peer it reaches over the server binding, with
 - It deposits each message with that binding's `POST` of kind 1, and
   collects with its `GET` of kind 1, giving as `after` the last item ID it
   has collected. The peer pushes nothing, so a party polls until the
-  exchange ends or `expires_at` passes, and SHOULD NOT poll more often than
-  once a second. On a device-to-peer connection, `MailboxPut` and
+  exchange ends or `expires_at` passes, and SHOULD NOT poll more often
+  than once a second. It polls on while its person compares the codes, and
+  an approver polls once more after its person confirms, before it signs
+  (section 3.2, "While the person compares"). A party whose person still
+  compares when `expires_at` passes ends the exchange with `Expired`, and
+  signs nothing. On a device-to-peer connection, `MailboxPut` and
   `MailboxGet` of kind 1 serve the same.
 - Each side reads every message of the mailbox, its own included, and acts
   on each message of the other side once.
@@ -677,13 +776,17 @@ exchange mailbox at a peer it reaches over the server binding, with
 
 The host announces itself nearby and the newcomer connects
 ([transport.md](transport.md)); both take `channel` from the connection.
-They run the exchange in pairing frames, the newcomer as J. On a match the
+They run the exchange in pairing frames, the newcomer as J. Each side
+reads the stream while its person compares the codes, and stops at the
+other's Cancel (section 3.2, "While the person compares"). On a match the
 host signs the admission and sends the Result, the newcomer's snapshot and
-a member ticket. The newcomer checks the grant (section 3.3), closes the
-connection, and dials the ticket through the member handshake. Nothing on
-the nearby connection admits it to anything by itself. A person's new
-device pairs the same way, with ctx `0x01`, and receives the person's
-spaces after the Result (section 3.4, "Over a direct connection").
+a member ticket, and reads on until the newcomer closes the connection or
+`pairing_deadline` passes. The newcomer checks the grant (section 3.3),
+closes the connection, and dials the ticket through the member handshake.
+Nothing on the nearby connection admits it to anything by itself. A
+person's new device pairs the same way, with ctx `0x01`, and receives the
+person's spaces after the Result (section 3.4, "Over a direct
+connection").
 
 ### 3.8 Setup
 
@@ -1393,6 +1496,66 @@ the device in this one until an administrator removes it here.
   A person's new device still signs its possession proof, which binds its
   keys to the person and to the approver as adder; a device ID binds
   neither ([identity.md](identity.md), "The possession statement").
+- **A Cancel in flight.** Reading while the person compares (section
+  3.2) stops an approver from signing for a joiner whose person has
+  answered no, except when J's Cancel reaches I only after I's last look.
+  I has then signed the grant or the `add` and sent the Result, which J,
+  having forgotten the request, never accepts. I removes a device joiner
+  of a space that took nothing of the grant, as section 3.2, "A Cancel
+  after the Result", says; otherwise the device stays in the roster, or
+  in the person's list, and holds nothing of the space or the person, and
+  I's ending, `AlreadyMember` or `AlreadyListed`, says so. On
+  a nearby connection I reads on after its Result until J closes the
+  connection (sections 3.4 and 3.7), so it reads that Cancel. Through an
+  exchange mailbox I reads nothing after its Result: it learns of a
+  Cancel that reached the mailbox first by the peer's refusal of the
+  Result, and of none that comes after it, which the peer accepts while I
+  ends as for an admission J took, the grant standing. A device joiner of
+  a space whose grant stands is admitted again as section 3.2, "A device
+  in the roster already", says, and a device in a person's list is
+  revoked as any other; its keys are added to that list at most once
+  ([identity.md](identity.md), `AlreadyListed`), so it joins that person
+  again only with new keys.
+- **An approver that stops after the `add`.** I stores the `add`, then
+  signs the deliveries that reach J in each of the person's spaces, then
+  sends the Result (section 3.4). An I that stops between the two, as
+  when its application drops the exchange or its process ends, sends no
+  Result, so J holds nothing of the person, and leaves the `add` standing
+  with no delivery for J in those spaces. A member of each space that
+  holds the new list events publishes them there and delivers the space
+  to J ([identity.md](identity.md), "Other spaces"), I itself among them
+  once it runs again, and J's keys are revoked as any other. The deadline
+  never cuts I off there (section 3.4).
+- **Who can send a Cancel.** A Cancel is the version, the type and the
+  request, with nothing that authenticates it. On a nearby connection
+  only the other end of the connection, whose channel the code binds, can
+  send one. At an exchange mailbox anyone who knows the request ID can:
+  the other side, the peer, or whoever saw the QR code's text, which
+  carries it. Such a Cancel can only end the exchange: a side that reads
+  it while its person compares, or at I's last look, signs nothing, and
+  one that reaches the mailbox after I's last look and before the Result
+  makes I remove a grant whose taking I's log does not show, as for J's
+  own. It never makes either side sign or accept anything, nor remove a
+  device whose taking of its grant I's log shows. What is left is a peer
+  that answers falsely: one that delivers the Result to J and yet answers
+  I's put of it with `cancelled` makes I remove a device that is taking
+  the grant, before its log shows it; what that device signs concurrently
+  with the removal is refused ([roster.md](roster.md), 3.10 The write
+  rule), and it is admitted again only by a new exchange.
+- **The time a person takes.** On a nearby connection, a side that sends
+  a Cancel keeps the connection open a few seconds at most for the other
+  to read it. A side that does not read while its person compares sees
+  that Cancel only if its person answers within those seconds, and the
+  connection's close after them; either way the exchange ends. An I that
+  does not read signs on a yes before it learns of the close, and its
+  Result goes nowhere, as in the previous items; a J that does not read
+  never accepts a Result its host did not send. The pairing's deadline,
+  `pairing_deadline`, bounds the time the persons take on a nearby
+  connection: an I whose person has not answered by then closes the
+  connection, and so does an I whose J has not closed it by then after
+  I's Result and, for a person's new device, after I's stream ends
+  (section 3.4); a J whose person still compares reads the close as the
+  end of the exchange. For a space it bounds the whole exchange.
 - **A member of another space** (section 3.16) is admitted on the trust
   of the known space's roster alone: any administrator of the known space
   could have put the device ID there. A granter that admits a known
