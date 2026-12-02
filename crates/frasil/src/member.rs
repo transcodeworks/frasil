@@ -1707,14 +1707,6 @@ impl Driver {
                 self.welcomes.done(&space);
                 continue;
             };
-            let counts = self.device.welcome_counts();
-            let now = counts
-                .checking
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                + 1;
-            counts
-                .peak
-                .fetch_max(now, std::sync::atomic::Ordering::Relaxed);
             spawn_check(self.device.clone(), welcome, taken, self.incoming.clone());
             self.to_offer.push(space);
             Box::pin(self.offer_next()).await?;

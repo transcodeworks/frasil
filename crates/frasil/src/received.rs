@@ -431,7 +431,11 @@ impl Engine {
     /// in one commit before anything else of the log (at-rest.md,
     /// "Tables", `log`), unless it is being restored or kept in memory
     /// only. The forgotten list is left as it is: the welcome is
-    /// judged against it once checked. `None` when it is not taken.
+    /// judged against it once checked. In the same step, with the state
+    /// locked, the welcome counts as followed, and one taken over a member
+    /// connection as being checked, whose check counts it off once over: no
+    /// one sees the space followed before it is counted. `None` when it is
+    /// not taken.
     ///
     /// # Errors
     ///
@@ -492,10 +496,20 @@ impl Engine {
                 adopted: Vec::new(),
             },
         );
-        drop(state);
-        self.welcome_counts()
+        let counts = self.welcome_counts();
+        counts
             .followed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if route == Route::Member {
+            let now = counts
+                .checking
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            counts
+                .peak
+                .fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+        }
+        drop(state);
         Ok(Some(Taken {
             space,
             restoring,
@@ -1524,6 +1538,35 @@ mod tests {
         let (first, second) = (first.unwrap(), second.unwrap());
         assert!(first.is_some() != second.is_some(), "{first:?} {second:?}");
         assert_eq!(engine.welcome_counts_now().1, 1, "followed once");
+        for device in [device, other] {
+            device.close().await.unwrap();
+        }
+    }
+
+    /// A welcome taken over a member connection counts as being checked in
+    /// the step that follows its space, so a space seen followed for a
+    /// check is never seen uncounted; one from the mailbox counts only as
+    /// followed.
+    #[tokio::test]
+    async fn a_space_followed_for_a_check_is_counted_as_it_is_followed() {
+        let device = open(93).await;
+        let other = open(94).await;
+        let engine = device.engine();
+        let member = forged(engine, [95; 32], other.engine());
+        engine
+            .take_received(&member, Route::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(engine.read(&EventId([95; 32]), |_| ()).await.is_ok());
+        assert_eq!(engine.welcome_counts_now(), (0, 1, 1, 1));
+        let mailbox = forged(engine, [96; 32], other.engine());
+        engine
+            .take_received(&mailbox, Route::Mailbox)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(engine.welcome_counts_now(), (0, 2, 1, 1));
         for device in [device, other] {
             device.close().await.unwrap();
         }
