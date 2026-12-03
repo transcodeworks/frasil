@@ -12,6 +12,8 @@ frasil-units = { path = "../../crates/frasil-units" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 # The allocator instrumentation is confined to its integration-test binary.
+# Each file under tests/ is a program of its own: reader.rs and stream.rs
+# each install a counting global allocator, and a program has only one.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"

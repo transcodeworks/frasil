@@ -1,0 +1,16 @@
+//! `frasil-admission`'s integration tests, one module per area, built as
+//! one test program.
+
+mod common;
+
+mod exchange;
+mod ext_guests;
+mod ext_invite_links;
+mod new_device;
+mod procedures;
+mod readmission;
+mod records;
+mod setup;
+mod top_up;
+mod unhosted_welcome;
+mod welcome;

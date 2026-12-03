@@ -1,4 +1,4 @@
-# adapter-records.md: tests/adapter_records.rs
+# adapter-records.md: tests/it/adapter_records.rs
 adapter-records.json parameters
 adapter-records.json changesets
 adapter-records.json admission

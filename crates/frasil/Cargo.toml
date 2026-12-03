@@ -203,6 +203,8 @@ diesel = { workspace = true, features = ["sqlite"] }
 js-sys.workspace = true
 wasm-bindgen-test.workspace = true
 
+# The browser tests are programs of their own, beside tests/it: they build
+# for wasm32 only, and scripts/check-browser.sh builds and runs each by name.
 [[test]]
 name = "browser"
 required-features = ["browser"]
@@ -219,26 +221,6 @@ required-features = ["browser", "ext-deposit-tokens"]
 frasil-testkit = { path = "../frasil-testkit" }
 proptest.workspace = true
 serde_json.workspace = true
-
-[[test]]
-name = "deposit_tokens"
-required-features = ["ext-deposit-tokens", "server-socket"]
-
-[[test]]
-name = "collecting"
-required-features = ["server-socket"]
-
-[[test]]
-name = "refused_for_now"
-required-features = ["server-socket"]
-
-[[test]]
-name = "index"
-required-features = ["index", "iroh"]
-
-[[test]]
-name = "index_diesel"
-required-features = ["index-diesel"]
 
 [[example]]
 name = "shared_note"

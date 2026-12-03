@@ -33,9 +33,5 @@ tokio = { workspace = true, optional = true, features = ["time"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
-[[test]]
-name = "devices"
-required-features = ["devices"]
-
 [lints]
 workspace = true

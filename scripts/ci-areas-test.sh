@@ -75,7 +75,7 @@ rust-toolchain.toml|@rust
 .config/nextest.toml|check
 crates/frasil/src/lib.rs|@rust
 crates/frasil/Cargo.toml|@rust
-crates/frasil-crypto/tests/wycheproof.rs|@rust
+crates/frasil-crypto/tests/it/wycheproof.rs|@rust
 crates/frasil-store/src/lib.rs|@rust
 crates/frasil-uniffi/src/lib.rs|check deny
 crates/frasil-testkit/src/lib.rs|check deny wasm js

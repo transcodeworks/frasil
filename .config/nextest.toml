@@ -9,7 +9,7 @@ fail-fast = false
 # at every write it crashes at, run for minutes on a hosted runner; they are
 # stopped after twenty.
 [[profile.default.overrides]]
-filter = 'test(=replicas_that_forget_agree) | test(=shards::tests::a_crash_at_any_write_loses_no_acknowledged_batch)'
+filter = 'test(=checkpoint_model::replicas_that_forget_agree) | test(=shards::tests::a_crash_at_any_write_loses_no_acknowledged_batch)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 
 # Tests that open sockets on loopback (the iroh binding, the client's
@@ -17,5 +17,5 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 # deadline on a busy hosted runner; one that passes on a second or third
 # try is reported as flaky and does not fail the run.
 [[profile.default.overrides]]
-filter = 'package(frasil-iroh) | package(frasil-conformance) | binary(connections)'
+filter = 'package(frasil-iroh) | package(frasil-conformance) | (binary_id(frasil::it) & test(/^connections::/))'
 retries = 2

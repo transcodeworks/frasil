@@ -16,6 +16,8 @@ frasil = { path = "../../crates/frasil", default-features = false, features = ["
 tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
 
 # The allocator instrumentation is confined to its integration-test binary.
+# Each file under tests/ is a program of its own: each installs a counting
+# global allocator of its own, and a program has only one.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"

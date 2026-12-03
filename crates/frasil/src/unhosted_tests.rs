@@ -376,7 +376,7 @@ async fn a_new_device_on_a_direct_connection_takes_unhosted_spaces_last() {
 /// new-device route is checked beside its order above. The three routes
 /// through a peer write none: the exchange through a peer's mailbox and the
 /// batch through a peer refuse the space (`calls_that_need_a_peer_refuse_at_once`
-/// in `tests/unhosted.rs`), and a welcome request for it is answered
+/// in `tests/it/unhosted.rs`), and a welcome request for it is answered
 /// through no peer (`client::person_grants::unhosted_requests`).
 #[cfg(all(feature = "iroh", feature = "adapter-loro"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

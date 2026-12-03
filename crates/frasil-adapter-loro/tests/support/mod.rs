@@ -2,8 +2,6 @@
 //! document, written under a bound peer, whose units carry real Loro
 //! bytes.
 
-#![allow(dead_code)]
-
 pub mod crafted;
 pub mod crafted_snapshot;
 
