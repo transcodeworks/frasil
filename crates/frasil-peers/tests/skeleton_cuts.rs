@@ -2739,19 +2739,28 @@ fn cut_verdict_name(status: Status) -> String {
     }
 }
 
+/// The seeds a debug run checks, in about twelve seconds: 52, 54, 64 and
+/// 131 between them reach every case asserted below, and 14 truncates
+/// under a cut whose standing entries name pseudonyms that a later cut
+/// counts votes through.
+const SEEDS: [u64; 5] = [14, 52, 54, 64, 131];
+
 #[test]
 fn a_peer_that_truncated_agrees_with_one_that_kept_everything() {
-    // Seeds 1 to `FRASIL_SKELETON_SEEDS`, 40 by default: fewer reach every
-    // case below.
-    let n: u64 = std::env::var("FRASIL_SKELETON_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(40);
+    // `FRASIL_SKELETON_SEEDS=n` runs seeds 1 to `n` instead, and `a-b`
+    // runs `a` to `b`; 40 reach every case below as well.
+    let seeds: Vec<u64> = match std::env::var("FRASIL_SKELETON_SEEDS") {
+        Ok(value) => match value.split_once('-') {
+            Some((a, b)) => (a.parse().expect("a seed")..=b.parse().expect("a seed")).collect(),
+            None => (1..=value.parse().expect("a count of seeds")).collect(),
+        },
+        Err(_) => SEEDS.to_vec(),
+    };
     let mut totals = Totals::default();
-    for seed in 1..=n {
+    for &seed in &seeds {
         check_skeleton(seed, &mut totals);
     }
-    eprintln!("skeleton model check, seeds 1 to {n}: {totals:#?}");
+    eprintln!("skeleton model check, seeds {seeds:?}: {totals:#?}");
     // The model reaches the cases it is for.
     assert!(totals.cuts > 0, "{totals:?}");
     assert!(totals.effective > 0, "{totals:?}");

@@ -8,7 +8,7 @@
 //! forgotten list").
 #![cfg(all(feature = "iroh", feature = "sqlite", feature = "adapter-loro"))]
 
-use frasil::advanced::{Clock, ManualClock, Tasks};
+use frasil::advanced::{Clock, ManualClock, Replica, Tasks};
 use frasil::{Device, Level, MemberId, Options, Space, SpaceId, Storage};
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
@@ -173,12 +173,7 @@ async fn space_with_note(granter: &Device) -> Space {
 /// last.
 async fn slow_space(granter: &Device) -> Space {
     let space = granter.create_space().await.unwrap();
-    let note = space.create_document().unwrap();
-    for n in 0..1_000_i64 {
-        note.edit(|doc| doc.get_map("note").insert("n", n))
-            .await
-            .unwrap();
-    }
+    edit_a_thousand_times(&space).await;
     space
 }
 
@@ -188,13 +183,22 @@ async fn slow_space_after(granter: &Device, after: EventId) -> Option<Space> {
     if ev(space.id()) <= after {
         return None;
     }
+    edit_a_thousand_times(&space).await;
+    Some(space)
+}
+
+/// 1,000 edits of a new note of `space`, each of one small value. The
+/// edits' refreshes are not checked from scratch, which would resolve the
+/// space once for each of them: the welcomes are what these tests check.
+async fn edit_a_thousand_times(space: &Space) {
     let note = space.create_document().unwrap();
+    Replica::pause_refresh_checks(true);
     for n in 0..1_000_i64 {
         note.edit(|doc| doc.get_map("note").insert("n", n))
             .await
             .unwrap();
     }
-    Some(space)
+    Replica::pause_refresh_checks(false);
 }
 
 fn ev(space: SpaceId) -> EventId {

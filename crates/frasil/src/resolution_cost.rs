@@ -7,6 +7,7 @@
 use crate::adapters::AdapterRegistry;
 use crate::device::{Engine, SIGN_UNCHECKED};
 use crate::platform::Platform;
+use crate::replica::Replica;
 use frasil_events::EventId;
 use frasil_space::{Change, HistoryMode, Level, MemberRef, Status, Via};
 
@@ -67,8 +68,10 @@ async fn a_readers_roster_events_are_judged_without_walking_the_log_for_each_pai
     take(&bob, space, &alice).await;
 
     // Bob, a reader, signs roster events by hand: each opens and verifies,
-    // and none can be valid, since no event names Bob at `administer`.
+    // and none can be valid, since no event names Bob at `administer`. His
+    // refreshes are not checked from scratch; Alice's are.
     let mut junk = Vec::with_capacity(JUNK);
+    Replica::pause_refresh_checks(true);
     for _ in 0..JUNK {
         junk.push(
             sign_by_hand(
@@ -82,6 +85,7 @@ async fn a_readers_roster_events_are_judged_without_walking_the_log_for_each_pai
             .await,
         );
     }
+    Replica::pause_refresh_checks(false);
 
     // Alice takes them all and resolves her roster.
     let before = frasil_events::log::precedes_walks();
@@ -189,10 +193,12 @@ async fn a_readers_roster_events_leave_a_contest_as_it_is_and_are_not_weighed() 
     assert!(alone.iter().all(Option::is_some), "{alone:?}");
 
     // Mallory, a reader, signs a chain of roster events after the contest,
-    // in two batches; Olive takes each.
+    // in two batches; Olive takes each. Mallory's refreshes are not checked
+    // from scratch; Olive's are.
     let mut junk = Vec::with_capacity(2 * JUNK);
     let mut costs = Vec::new();
     for _ in 0..2 {
+        Replica::pause_refresh_checks(true);
         for _ in 0..JUNK {
             junk.push(
                 sign_by_hand(
@@ -203,6 +209,7 @@ async fn a_readers_roster_events_leave_a_contest_as_it_is_and_are_not_weighed() 
                 .await,
             );
         }
+        Replica::pause_refresh_checks(false);
         let (runs, weighed) = frasil_space::resolutions_weighed();
         let walks = frasil_events::log::precedes_walks();
         take(&olive, space, &mallory).await;

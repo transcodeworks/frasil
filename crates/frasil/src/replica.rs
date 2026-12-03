@@ -344,10 +344,14 @@ type CheckedFromScratch = (BTreeMap<EventId, Status>, BTreeMap<EventId, Authorsh
 /// with `FRASIL_CHECK_REFRESH` set in the environment (`0` turns it off);
 /// and in every test of this workspace that cargo-nextest runs, which is
 /// how its tests run, at about a tenth more of their time. A test of
-/// another workspace that builds Frasil runs without it.
+/// another workspace that builds Frasil runs without it, and so does any
+/// test while [`Replica::pause_refresh_checks`] pauses it.
 #[cfg(debug_assertions)]
 pub(crate) fn check_refreshes() -> bool {
     static DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if REFRESH_CHECKS_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     CHECK_REFRESHES.load(std::sync::atomic::Ordering::Relaxed)
         || *DEFAULT.get_or_init(|| match std::env::var("FRASIL_CHECK_REFRESH") {
             Ok(value) => value != "0",
@@ -366,6 +370,11 @@ pub(crate) fn check_refreshes() -> bool {
 /// Set by a test to check every refresh.
 #[cfg(debug_assertions)]
 pub(crate) static CHECK_REFRESHES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Set while a test builds a long history ([`Replica::pause_refresh_checks`]).
+#[cfg(debug_assertions)]
+static REFRESH_CHECKS_PAUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1110,6 +1119,21 @@ impl core::fmt::Debug for Replica {
 }
 
 impl Replica {
+    /// Pauses in this process, until called again with `false`, the check
+    /// of each refresh against a resolution from scratch that a debug
+    /// build runs in this workspace's tests. Each check resolves the whole
+    /// space again, so checking every refresh of a history of a thousand
+    /// events resolves it a thousand times: a test pauses the checks while
+    /// it builds such a history, and checks the refreshes of what it tests.
+    /// It does nothing in a release build. Never for an application.
+    #[doc(hidden)]
+    pub fn pause_refresh_checks(paused: bool) {
+        #[cfg(debug_assertions)]
+        REFRESH_CHECKS_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(debug_assertions))]
+        let _ = paused;
+    }
+
     /// A replica of a space this device holds nothing of yet.
     pub fn new(space: EventId) -> Self {
         Self {

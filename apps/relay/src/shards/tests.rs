@@ -287,7 +287,10 @@ fn a_shard_opens_from_its_snapshot_and_the_log_after_it() {
 /// working copies' write-ahead logs. Then it carries on.
 #[test]
 fn a_crash_at_any_write_loses_no_acknowledged_batch() {
-    const STEPS: u64 = 16;
+    // Enough steps that the writes crashed at hold every kind: batches,
+    // folds with their deletions, a close, and a fold of the shard opened
+    // again after it.
+    const STEPS: u64 = 10;
     // The writes of a run with no crash.
     let total = {
         let bucket = Arc::new(MemoryBucket::new());
