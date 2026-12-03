@@ -919,12 +919,17 @@ mailbox a peer answers `busy` or `rate_limited`, or does not answer, or
 cannot be reached for, keeps the item and deposits it again later: after
 a random wait of up to a minute, doubled after each further refusal to at
 most an hour, at that peer or another that serves the recipient, until a
-peer accepts it or `mailbox_retention` has passed since the first
-attempt, on the upper estimate of its timeline. A device does not know a
+peer accepts it or `mailbox_retention` has passed since the device kept
+it, on the upper estimate of its timeline. A device does not know a
 peer's `mailbox_retention`, so it takes its most, 30 days. It keeps the
 item at rest from before the first attempt until a peer accepts it
 ([at-rest.md](at-rest.md), the `deposit` table), so that a restart loses
-none. An item deposited twice is opened twice, and every receiving
+none. It keeps an item just before its first attempt, or, for a peer it
+is not connected to, earlier: its first attempt there then waits for the
+next time the device attempts what it keeps, and the wait counts towards
+the 30 days. A leaver keeps its leave requests so at every peer of the space
+it knows ([admission.md](admission.md), 3.17 Leave requests). An item
+deposited twice is opened twice, and every receiving
 procedure takes the second as nothing new. `too_large` and `malformed`
 are final. Exchange mailboxes and invite drops are deposited within their
 procedures, which wait for each answer; this rule is for device mailboxes.
