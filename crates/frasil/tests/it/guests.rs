@@ -131,7 +131,7 @@ async fn a_guest_leaves_by_request() {
     let (bob, _) = device(2, &clock).await;
     let space = alice.create_space().await.unwrap();
     admit(&alice, space, &bob, &guest(Level::Write, 1)).await;
-    let signed = bob.leave(space).await.unwrap().signed;
+    let signed = bob.leave(space).await.unwrap().signed.remove(0);
     let note = alice.new_document().unwrap();
     let after = bob
         .edit_document(space, &note, |doc| {

@@ -883,7 +883,9 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
 
 - The candidates are those of the device's own view: for a content heal or
   a collapse, every writer device; for a grant heal, every writer device
-  that propagates; for a cascade, section 3.10's.
+  that propagates; for a cascade, section 3.10's; for a leave request,
+  the administering devices that may remove its member
+  ([admission.md](admission.md), 3.17 Leave requests, "Who acts").
 - The delay counts from the device's first sight of the trigger, on the
   lower estimate ([overview.md](overview.md), section 6). First sight never
   moves, except across a restart as the next two items say, so a device

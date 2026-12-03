@@ -1005,6 +1005,21 @@ def meet(states: list[State]) -> State:
     )
 
 
+def authority_rank(author: "State") -> int:
+    """Section 3.6, step 2: the author's rank, or the top rank for a grant
+    that carries none."""
+    return author.rank if author.rank is not None else MAX_RANK
+
+
+def outranks(cur: "State", member: tuple, author: "State", me: tuple) -> bool:
+    """Section 3.6, step 2: whether `member`, in state `cur`, is an
+    administrator of a higher rank than the author `me`'s, which the author
+    neither changes nor removes. An administrator whose grant carries no
+    rank outranks no one, and no member outranks itself."""
+    return (cur.level == ADMINISTER and cur.rank is not None
+            and cur.rank > authority_rank(author) and member != me)
+
+
 def merge_policies(policies: list[dict]) -> dict:
     out = {}
     for name, rule in POLICY_MERGE.items():
@@ -1917,7 +1932,7 @@ class Space:
         a = S.get(me)
         if a is None or not a.present or a.level != ADMINISTER:
             return (False, "NotAnAdministrator")
-        mine = a.rank if a.rank is not None else MAX_RANK
+        mine = authority_rank(a)
         for c in self.changes(e):
             if c.op == POLICY:
                 continue
@@ -1952,8 +1967,7 @@ class Space:
                 # administrator of a higher rank than its own, or sets a rank
                 # above its own; a rank is set when a device becomes an
                 # administrator, never changed in place.
-                if present and cur.level == ADMINISTER and cur.rank is not None \
-                        and cur.rank > mine and c.member != me:
+                if present and outranks(cur, c.member, a, me):
                     return (False, "HigherRank")
                 if c.op == CHANGE and c.rank is not None and c.rank > mine:
                     return (False, "HigherRank")

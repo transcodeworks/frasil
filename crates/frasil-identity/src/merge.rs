@@ -1161,6 +1161,17 @@ impl MergedList {
         self.members.get(device).is_some_and(Member::waiting)
     }
 
+    /// Whether a device signs for the person, as a leave request for the
+    /// person asks (admission.md, 3.17 Leave requests, step 6): an active
+    /// list member that is a device or a passkey member, has not forked,
+    /// and is not waiting (identity.md, 3.5 What a list vouches for). A
+    /// revoked, forked or waiting list member signs for no one, and nor do
+    /// a recovery key and an agent, which never write.
+    pub fn signs_for_person(&self, device: &DeviceId) -> bool {
+        self.active(device)
+            .is_some_and(|m| matches!(m.kind, Kind::Device | Kind::PasskeyMember) && !m.waiting())
+    }
+
     /// The **recipients** under a person grant (identity.md, "What a list
     /// vouches for"): each active list member that is a device, a passkey
     /// member or a recovery key, has not forked, and is not waiting. An

@@ -392,12 +392,20 @@ An application can then drop what it cached from the space, and
 An administering device leaves with `Space::leave`: it removes its person,
 when its person is a member, then itself, and forgets the space once a peer
 holds the removals. A self-removal does not rotate, since the leaver would
-hold the new key; another writer heals. A device member that does not
-administer sends a leave request to the administering devices instead, and
-the first of them whose rank delay passes removes it. A device that is a
-member only through its person cannot send a leave request: `Space::leave`
-fails with `Error::NotAllowed`, and an administrator removes the device or
-its person, or the device forgets the space.
+hold the new key; another writer heals. A device that does not administer
+sends leave requests to the administering devices instead, one for its own
+device member and one for its person, each that the roster holds, and
+writes nothing more there. An administering device acts on a request only
+if the roster lets it remove the member: any administrator removes a
+member below `administer`, and only one of a rank at least its own removes
+an administrator. The first of those whose rank delay passes checks the
+request again and removes the member. A request for a person removes
+the person, which ends every device's path through the person; a device
+of the person's that is also a device member, or is in through another
+path, stays in. The person's other devices write on until that removal
+reaches them, and then read it as any removal. A device raised to
+`administer` while its request waits writes again, and leaves as an
+administrator does.
 
 A removed member keeps everything it already received. When a space loses a
 device, each space that inherits the loss through a grant rotates in a

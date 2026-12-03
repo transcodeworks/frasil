@@ -155,8 +155,9 @@ of the space at once when it sends the request (section 3.5).
 Before it seals anything in the space, a device decides, in order:
 
 ```text
-1. It has sent a leave request for its membership: a grant of it in
-   force is among the grants a sent request named
+1. It has sent a leave request for its membership: its own device
+   member is below administer, and a grant in force of its device
+   member or its person is among the grants a sent request named
    (admission.md, 3.17 Leave requests).                               Left
 2. A grant of it in force carries expires_at, and for the earliest,
    check_expiry(expires_at, its wall clock, 2,592,000, session_skew)

@@ -27,7 +27,8 @@ builds on [overview.md](overview.md), [crypto.md](crypto.md),
   from a space snapshot; writers top up the body keys it lacks.
 - **A member that does not administer leaves by request.** It signs a
   **leave request** for the administering devices, which remove it after
-  their rank delay; from then on it seals nothing in the space.
+  their rank delay if roster.md lets them remove it; from then on it seals
+  nothing in the space.
 
 ## 2. Formats
 
@@ -351,8 +352,9 @@ signed  = CBOR {1: request (bytes),
 ```
 
 `member` is the leaver's own device member, or for a person that leaves,
-the person. Naming grants, not a time, means a request cannot remove the
-member again after a re-grant.
+the person; the signing device is the member, or a list member that signs
+for the person (section 3.17, step 6). Naming grants, not a time, means a request cannot remove the member
+again after a re-grant.
 
 The content name `frasil/leave-request` names a signed leave request, as a
 device mailbox item ([transport.md](transport.md)) and as an ephemeral
@@ -378,8 +380,13 @@ of sort decision but `Left`, which is a report:
 | `Cancelled` | at J, I's Cancel of the exchange; at I, J's Cancel before the code is shown (section 3.2, "While the person compares"); or a peer's refusal of a message for an exchange mailbox a Cancel marked (section 3.6) |
 | `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
-| `WrongSpace`, `NotTheMember`, `Stale`, `MemberAdministers` | a leave request for another space, signed by a device that is not the member's, whose grants are not the member's grants in force, or for a device member at `administer` (section 3.17) |
-| `Left` | why this device seals nothing in a space: it has sent a leave request for its membership (section 3.17) |
+| `WrongSpace`, `NotTheMember`, `Stale` | a leave request for another space, signed by a device that is not the member's, or whose grants are not the member's grants in force (section 3.17) |
+| `Left` | why this device seals nothing in a space: it has sent a leave request for its device member or its person (section 3.17) |
+
+A leave request also takes two of [roster.md](roster.md)'s classes as a
+decision on the request: `NoSuchMember`, for a member not in the merged
+roster, and `HigherRank`, for an administrator whose rank is above the
+deciding device's (section 3.17, steps 5 and 8).
 
 A peer's refusals of exchange messages travel as [transport.md](transport.md)
 says, with these reason codes: `malformed` 400, `mailbox_in_use` 409,
@@ -1620,7 +1627,13 @@ member that is not an administering device leaves by request: a guest
 of its devices. An administrator leaves by its own self-lowering event, and
 a writer heals.
 
-The leaver signs one request (section 2.13) and sends it, as an item
+A device that leaves by request names, each in a request of its own, its
+own device member and its person, each that the merged roster holds:
+leaving through one alone would leave it in the space through the other.
+A request for its person asks for the person's removal, which ends every
+device's path through the person ("The person's other devices", below).
+
+The leaver signs each request (section 2.13) and sends it, as an item
 sealed to each administering device's mailbox ([transport.md](transport.md),
 "The item seal"), or, with [ext-ephemeral.md](ext-ephemeral.md), as an
 ephemeral message targeted at them. A member at `read` may send either. An
@@ -1635,18 +1648,63 @@ administering device checks, in order:
 3. The signature verifies.                                     else BadSignature
 4. The space ID is this space's.                               else WrongSpace
 5. The member is in the merged roster.                         else NoSuchMember
-6. The signing device is the member, or a device that
-   the person's list vouches for.                              else NotTheMember
+6. The signing device is the member, or for a person an
+   active list member of the person's merged list that is
+   a device or a passkey member, has not forked, and is
+   not waiting (identity.md, 3.5 What a list vouches for).     else NotTheMember
 7. The named grants are exactly the member's grants in force.  else Stale
-8. The member is not a device member at administer.            else MemberAdministers
-9. After its rank delay over the space's administering
-   devices (keys.md), with SHA-256 of the signed request as
-   the trigger, unless a removal of the member has arrived:
-   remove the member in a roster event that rotates.
+8. The member is below administer, or this device's rank is
+   at least the member's (roster.md, 3.6 Authority at the
+   place, step 2).                                             else HigherRank
+9. After its rank delay over the request's candidates
+   (keys.md), with SHA-256 of the signed request as the
+   trigger, unless a removal of the member has arrived:
+   steps 5 to 8 again, then remove the member in a roster
+   event that rotates.
 ```
 
 A refusal at any step, `NoSuchMember` included, is a decision on this
-request alone, and sends nothing.
+request alone, and sends nothing. In step 6 a revoked, forked or waiting
+list member signs for no one, and nor do a recovery key and an agent,
+which never write. A device that does not administer checks steps 1 to 3
+of a request it receives and keeps nothing.
+
+**Who acts.** Step 8 asks of a request what step 2 of roster.md's
+authority at the place asks of the removal that step 9 signs, in the
+merged roster: an administrator of any rank removes a member below
+`administer`, and removes another administrator only of a rank at most
+its own. Steps 1 and 3 to 6 of that authority still apply to the event.
+A request gives no device an authority it lacks; it only makes one that
+holds it act. The **candidates** of a request are the administering
+devices of the device's view, other than the member, that step 8 lets
+remove it: every one for a member below `administer`, and for an
+administrator those of a rank at least its own. Only a candidate waits
+and signs, so a device that may not remove the member signs no removal
+that would be void. When no administering device may remove the member,
+each refuses the request with `HigherRank`, and the member stays until it
+is removed otherwise. The removal of an administrator changes who
+administers, so it is the only change of its roster event and names its
+twin (roster.md, 3.6 Authority at the place, step 3, and 3.8 The twin);
+like any removal of another member, it rotates.
+
+**When it signs.** Steps 5 to 8 hold when the device signs, not only when it
+takes the request. A request that waits keeps its member, the grants it
+names and its signing device. Once the delay has passed, the device runs
+steps 5 to 8 again against the merged roster and the person's list it then
+holds; a request that fails one is refused then, with that class, and
+nothing is signed for it. So a request whose member was removed and granted
+again while it waited is `Stale`, one whose signing device was revoked from
+the person's list or forked is `NotTheMember`, and one whose member was
+raised to `administer` while it waited is acted on only by a device that
+step 8 then lets remove it. The delay counts from the device's first sight
+of the request, and its position is among the candidates of its view when it
+acts. Steps 5, 7 and 8 and the signature are one step: no merge of the
+roster comes between them. Step 6 holds of the person's list the device held
+when the delay had passed. A device keeps one waiting request for a member,
+since every valid request for it names the same grants (step 7): the one it
+holds, with its first sight, while that one passes steps 5 to 8, and
+otherwise the newer. A device that signs one roster event for several due
+requests signs each administrator's removal in an event of its own.
 
 An administering device need not keep at rest a request that waits for
 its rank delay, nor how far it has collected its device mailbox at a peer
@@ -1662,17 +1720,33 @@ item the peer has evicted or no longer keeps. The leaver is not told: it
 stays a member until an administrator removes it (section 4, "Leaving
 depends on administering devices").
 
-Before it sends the request, the leaver's client keeps the grants the
-request names as `state` key 4 ([at-rest.md](at-rest.md)), so that what
-follows outlasts a restart. Once it has sent the request, and while a
-grant of it in force is among the grants a sent request named, it seals
-nothing under the space's keys (`Left`): no unit, system units included,
-no key event, no roster event and no ephemeral message. It still reads,
-syncs and receives, and signs anchors, which seal nothing. No replica refuses an
-event for this: the rule binds the leaver alone. It keeps what it
-received, unless [ext-guests.md](ext-guests.md)'s nothing at rest has it
-delete what it holds at once, and discards whatever is wrapped for it
-afterwards.
+Before it sends its requests, the leaver's client keeps the grants they
+name as `state` key 4 ([at-rest.md](at-rest.md)), so that what follows
+outlasts a restart; a client whose requests would name, with those it
+named before in the space, more grants than the 64 key 4 holds signs
+none and reports the failure. Once it has sent them, and while its own
+device member is below `administer` and a grant in force of its device
+member or of its person is among the grants a sent request named, it
+seals nothing under the space's keys (`Left`): no unit, system
+units included, no key event, no roster event and no ephemeral message.
+It still reads, syncs and receives, and signs anchors, which seal nothing.
+No replica refuses an event for this: the rule binds the leaver alone. It
+keeps what it received, unless [ext-guests.md](ext-guests.md)'s nothing at
+rest has it delete what it holds at once, and discards whatever is wrapped
+for it afterwards. `Left` binds a device only while its own device member
+is below `administer`: a device raised to `administer` while its request
+waits leaves as an administrator does, and a candidate may still act on
+its request.
+
+**The person's other devices.** A request for a person removes the person,
+which ends every device's path through the person, those of devices that
+never asked included; a device of the person's that is also a device
+member, or is in through another path, stays in.
+`Left` binds only the device that sent the request: until the removal
+reaches them, the person's other devices read, sync and write as before.
+They read the removal as any removal of their person: what they sealed
+concurrent with it is refused ([roster.md](roster.md), 3.10 The write
+rule), and nothing sealed after it is wrapped for them.
 
 ## 4. Security considerations
 
@@ -1804,6 +1878,10 @@ afterwards.
 - **Leaving depends on administering devices.** Until one removes the
   leaver, members keep wrapping new keys for it, and only its own honest
   client stops after its request.
+- **One device takes its person out.** Any one device that signs for a
+  person (section 3.17, step 6) can have the person removed from a space.
+  The person's other devices learn of it only as a removal, and only a
+  new grant of the person, or of each device, restores them.
 - **A member of another space** (section 3.16) is admitted on the trust
   of the known space's roster alone: any administrator of the known space
   could have put the device ID there. A granter that admits a known
@@ -1883,5 +1961,9 @@ afterwards.
   record's entry, `via` lookup or none, and `administer`.
 - `leave_requests` (sections 2.13 and 3.17): a signed request; two
   administering devices' decisions, ranks and delays; refused requests
-  (`NotTheMember`, `Stale`, `BadSignature`, `WrongSpace`,
-  `MemberAdministers`); the removal and the roster after it.
+  (`NotTheMember`, `Stale`, `BadSignature`, `WrongSpace`); the removal and
+  the roster after it; `step_8`, a request for an administrator, which a
+  device of an equal rank acts on alone among the candidates and one of a
+  lower rank refuses with `HigherRank`; and `person`, a request for a
+  person signed by a device on its list, which every administering device
+  acts on, and one signed by a device off the list, `NotTheMember`.

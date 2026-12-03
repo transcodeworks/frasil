@@ -482,6 +482,29 @@ impl Roster {
         self.level(&MemberRef::device(DeviceId(*device))) == Some(Level::Administer)
     }
 
+    /// An author's rank for roster.md's authority (3.6 Authority at the
+    /// place, step 2): its grant's rank, or the top rank for a grant that
+    /// carries none.
+    pub fn authority_rank(&self, author: &DeviceId) -> u8 {
+        self.state(&MemberRef::device(*author))
+            .and_then(|state| state.rank)
+            .unwrap_or(crate::change::MAX_RANK)
+    }
+
+    /// roster.md, 3.6 Authority at the place, step 2: whether `member` is
+    /// an administrator of a higher rank than `author`'s, which `author`
+    /// neither changes nor removes. An administrator whose grant carries
+    /// no rank outranks no one, and no member outranks itself.
+    pub fn outranks(&self, member: &MemberRef, author: &DeviceId) -> bool {
+        self.state(member).is_some_and(|current| {
+            current.level == Level::Administer
+                && *member != MemberRef::device(*author)
+                && current
+                    .rank
+                    .is_some_and(|rank| rank > self.authority_rank(author))
+        })
+    }
+
     /// The administrators, by device ID.
     pub fn administrators(&self) -> impl Iterator<Item = &[u8; 32]> {
         self.members
