@@ -1669,6 +1669,20 @@ list member signs for no one, and nor do a recovery key and an agent,
 which never write. A device that does not administer checks steps 1 to 3
 of a request it receives and keeps nothing.
 
+A request that fails step 2 may be one whose signing device's grant, or the
+person's list, has not reached the administering device yet. The device
+keeps it, in memory, with its first sight, and takes it again from step 1 as
+the keys may have arrived, while it administers and holds the space: at most
+64 such requests, at most 16 of them for one space, each until
+`welcome_check_limit` ([overview.md](overview.md), "Every timer"), 10
+minutes, has passed on its timeline since its first sight. Past 16 for a
+space it drops that space's oldest, and past 64 the oldest of all, so that a
+later request is kept whatever came before it, and a kept request is dropped
+once 16 later ones for its space, or 64 in all, have arrived. A request it
+dropped comes back only if it arrives again, as when the device collects its
+device mailbox from the start again (below); one that reached it only as an
+ephemeral message is lost to it.
+
 **Who acts.** Step 8 asks of a request what step 2 of roster.md's
 authority at the place asks of the removal that step 9 signs, in the
 merged roster: an administrator of any rank removes a member below
