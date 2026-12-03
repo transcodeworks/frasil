@@ -85,6 +85,29 @@ impl Space {
     /// and an administering device of a rank at least its own may still
     /// act on its request.
     ///
+    /// In a hosted space the device keeps its requests as deposits in the
+    /// administering devices' device mailboxes at every peer it knows for
+    /// the space: those that granted it the space on a connection, open or
+    /// closed, and those [`Space::known_peers`] lists; a peer it connected
+    /// to that never granted it the space is not one, and the device waits
+    /// up to 10 seconds for the answer of a connection open now that has
+    /// not answered the space yet. They are kept at rest in the commit
+    /// that records that it left, so a restart loses none, and are
+    /// deposited at once at the peers connected now and by the device's
+    /// upkeep at the others, again until a peer takes each, for up to 30
+    /// days (transport.md, "A sender keeps what was refused"). `Ok` means
+    /// the requests are kept to go, or, with the ephemeral channel, were
+    /// sent: not that an administering device took them, nor that it
+    /// will act. [`Event::Delayed`](super::Event::Delayed) reports a
+    /// deposit that a peer did not take at once,
+    /// [`Event::Delivered`](super::Event::Delivered) one taken later, and
+    /// [`Event::Undelivered`](super::Event::Undelivered) one given up;
+    /// each names the peer, not the space. [`Event::Removed`](super::Event::Removed)
+    /// reports the removal. A device that left may call `leave` again
+    /// until it is removed: it signs its requests again and keeps them to
+    /// go as the first time, and drops the deposits of its earlier request
+    /// that it still keeps, when it made that request since it opened.
+    ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for the last administering device, which hands
@@ -99,6 +122,13 @@ impl Space {
     /// a member that does not administer): nothing is signed, and the space
     /// stays; [`Error::Connection`] in an unhosted space when no such
     /// member acknowledged the removals within 30 seconds.
+    /// [`Error::Connection`] in a hosted space, for a member that does not
+    /// administer, when the device knows no peer of the space and no
+    /// administering device is connected to take the request on the
+    /// ephemeral channel: nothing is signed or recorded, and the device
+    /// writes on; and when the ephemeral channel was the only way and the
+    /// request could not be sent on it: the device writes nothing more
+    /// there, and may ask again.
     pub async fn leave(&self) -> Result<()> {
         let engine = self.device().engine();
         let space = self.id().event();
@@ -201,28 +231,44 @@ impl Space {
     /// device member and its person, each that the roster holds, and from
     /// now on writes nothing there (admission.md, 3.17 Leave requests).
     /// With ext-guests.md, a space kept in memory only is forgotten at
-    /// once.
+    /// once. A device that is `Left` already asks again.
+    ///
+    /// In a space shown to peers, a deposit of each item at each peer the
+    /// device knows for the space is kept in the commit that records
+    /// `Left`, attempted at once at the peers connected now, and by the
+    /// device's upkeep at the others (transport.md, "A sender keeps what
+    /// was refused").
     ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for a device that administers the space, which
     /// steps down instead, and for a device that the roster holds neither
-    /// as a device member nor through its person.
+    /// as a device member nor through its person; [`Error::Connection`]
+    /// when there is no way to send the request: no peer of the space to
+    /// keep it for, and no administering device connected over the
+    /// ephemeral channel, when nothing is signed or recorded; or when the
+    /// ephemeral channel was the only way and the request could not be
+    /// sent on it.
     async fn request_leave(&self) -> Result<()> {
+        let engine = self.device().engine();
+        let space = self.id().event();
+        // An administering device connected now, over a member
+        // connection, takes the request on the ephemeral channel.
+        let connected = engine.links().connected(&space);
+        let reached = self
+            .read(|replica| {
+                replica.devices().into_iter().any(|(device, level)| {
+                    level == Level::Administer && connected.contains(&device)
+                })
+            })
+            .await?;
+        let ephemeral = cfg!(feature = "ephemeral") && reached;
         // In an unhosted space the request reaches only an administering
         // device connected now, over the ephemeral channel: nothing is
         // deposited, and with none connected nothing is signed or recorded
         // (ext-unhosted-spaces.md, "Leaving").
-        let unhosted = self.device().engine().is_unhosted(&self.id().event()).await;
+        let unhosted = engine.is_unhosted(&space).await;
         if unhosted {
-            let connected = self.device().engine().links().connected(&self.id().event());
-            let reached = self
-                .read(|replica| {
-                    replica.devices().into_iter().any(|(device, level)| {
-                        level == Level::Administer && connected.contains(&device)
-                    })
-                })
-                .await?;
             if !cfg!(feature = "ephemeral") {
                 return Err(Error::Unhosted(
                     "a leave request reaches an administrator over the ephemeral channel, which this build lacks",
@@ -234,39 +280,116 @@ impl Space {
                 ));
             }
         }
-        let leaving = self.device().engine().leave(self.id().event()).await?;
-        // Sent on the ephemeral channel is all this device can know: a
-        // frame may be lost, and no one carries it later.
-        if unhosted && !leaving.sent {
+        let peers = if unhosted {
+            Vec::new()
+        } else {
+            self.leave_peers().await?
+        };
+        // No way to send means no `Left` (admission.md, 3.17 Leave
+        // requests).
+        if peers.is_empty() && !ephemeral {
             return Err(Error::Connection(
-                "the leave request could not be sent to a connected administering device; this device writes nothing more there, and may forget the space".into(),
+                "this device knows no peer of the space to keep the leave request for, and no administering device is connected to take it: nothing was signed or recorded, and the device writes on".into(),
             ));
         }
-        // The requests, sealed to each administering device, in its device
-        // mailbox at every peer the device is connected to.
+        let (leaving, kept) = engine.leave_via(space, &peers).await?;
+        // Sent on the ephemeral channel is all this device can know: a
+        // frame may be lost, and no one carries it later.
+        if peers.is_empty() && !leaving.sent {
+            return Err(Error::Connection(
+                "the leave request could not be sent to a connected administering device; this device writes nothing more there, and may ask again or forget the space".into(),
+            ));
+        }
+        // The deposits kept, attempted at once at the peers connected now;
+        // the device's upkeep attempts the others. Those of an earlier
+        // request that were kept in memory go, as those at rest did.
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         {
-            // A space kept in memory only keeps its deposits in memory too.
-            let at_rest = !self
-                .device
-                .engine()
-                .is_memory_only(&self.id().event())
-                .await;
-            for peer in self.device().peers() {
-                if unhosted || !peer.status().connected {
-                    continue;
+            let at_rest = kept.at_rest;
+            self.device().drop_unkept(&kept.dropped);
+            if !at_rest {
+                for (id, record) in &kept.kept {
+                    self.device().keep_deposit(id, record, false).await?;
                 }
-                for (address, item) in &leaving.deposits {
-                    let _ = self
-                        .device
-                        .deposit(peer.url(), *address, item.clone(), at_rest)
-                        .await;
+            }
+            let connected: Vec<String> = self
+                .device()
+                .peers()
+                .iter()
+                .filter(|peer| peer.status().connected)
+                .map(|peer| crate::links::origin(peer.url()).to_owned())
+                .collect();
+            for (id, record) in kept.kept {
+                if connected.contains(&record.peer) {
+                    let _ = self.device().first_attempt(id, record, at_rest).await;
                 }
             }
         }
         #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
-        let _ = leaving;
+        let _ = kept;
         Ok(())
+    }
+
+    /// The peers this device keeps a leave request for: the always-on peers
+    /// of the space it knows (admission.md, 3.17 Leave requests, "How the
+    /// leaver sends"). Those are the peers that granted it the space on a
+    /// connection, open, connecting again or closed, and on a connection
+    /// still open that it opened to follow the space, and those its `peers`
+    /// record names (`Space::known_peers`):
+    /// the hints of the welcome it was admitted by and every peer that
+    /// granted it the space before. A peer it connected to that never
+    /// granted it the space is not one; for a connection open now that has
+    /// not answered the space yet, it waits up to 10 seconds for the
+    /// answer. Each once, by origin. None for a
+    /// space it shows no peer (ext-unhosted-spaces.md, "The client's
+    /// rule"), and none in a build that reaches no peer.
+    async fn leave_peers(&self) -> Result<Vec<String>> {
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+        {
+            let device = self.device();
+            let engine = device.engine();
+            let space = self.id().event();
+            if !engine.shown_to_peers(&space).await {
+                return Ok(Vec::new());
+            }
+            // A connection that has not answered the space yet answers in
+            // a moment: whether it grants it decides whether it is one.
+            const ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+            const STEP: std::time::Duration = std::time::Duration::from_millis(50);
+            let mut waited = std::time::Duration::ZERO;
+            while waited < ANSWERED_WITHIN
+                && device
+                    .peers()
+                    .iter()
+                    .chain(&device.inner.moves.scoped_to(&space))
+                    .any(|peer| peer.answering(&space))
+            {
+                device.sleep(STEP).await;
+                waited += STEP;
+            }
+            let urls: Vec<String> = device
+                .peers()
+                .iter()
+                .chain(&device.inner.moves.scoped_to(&space))
+                .filter(|peer| peer.served(&space))
+                .map(|peer| peer.url().to_owned())
+                .chain(engine.kept_peers(&space).await?.ordered())
+                .collect();
+            let mut peers: Vec<String> = Vec::new();
+            for url in urls {
+                let origin = crate::links::origin(&url);
+                // A `deposit` record names its peer by an origin of 1 to
+                // 512 bytes (at-rest.md, "Tables").
+                if (1..=frasil_store::tables::MAX_PEER_URL).contains(&origin.len())
+                    && !peers.iter().any(|kept| kept == origin)
+                {
+                    peers.push(origin.to_owned());
+                }
+            }
+            Ok(peers)
+        }
+        #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
+        Ok(Vec::new())
     }
 
     /// Waits, for at most 30 seconds, until a device the unhosted space

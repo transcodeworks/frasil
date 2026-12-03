@@ -1,7 +1,7 @@
 //! Guests through the engine (ext-guests.md), with the events carried by
 //! hand: a session ended in one event, a session's expiry at the guest and
-//! at its administrator, a guest's leave request, and a guest that keeps
-//! nothing at rest.
+//! at its administrator, a guest's leave request, a guest that asks to
+//! leave again, and a guest that keeps nothing at rest.
 #![cfg(all(feature = "adapter-loro", feature = "ext-guests"))]
 
 use frasil::Error;
@@ -142,6 +142,40 @@ async fn a_guest_leaves_by_request() {
     alice.take_leave_request(space, &signed).await.unwrap();
     assert!(alice.act_on_leave_requests(space).await.unwrap().is_some());
     assert!(!member(&alice, space, &bob).await);
+}
+
+/// A guest that left may ask again (admission.md, 3.17 Leave requests,
+/// "How the leaver sends"), but only as it could ask the first time: once
+/// its session has ended, asking again is refused `SessionEnded`, as a
+/// first request is.
+#[tokio::test]
+async fn a_guest_that_left_asks_again_only_while_its_session_runs() {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (alice, _) = device(1, &clock).await;
+    let (bob, _) = device(2, &clock).await;
+    let (carol, _) = device(3, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    let mut preset = guest(Level::Write, 1);
+    preset.expires_at = Some(NOW + 3_600);
+    admit(&alice, space, &bob, &preset).await;
+    admit(&alice, space, &carol, &preset).await;
+    carry(&alice, &bob, space).await;
+    bob.leave(space).await.unwrap();
+    // Left, it asks again while its session runs.
+    assert_eq!(bob.leave(space).await.unwrap().signed.len(), 1);
+    // Past the session's end and the clocks' allowed skew.
+    clock.advance(3_700);
+    clock.set_wall(Some(NOW + 3_700));
+    assert_eq!(
+        carol.leave(space).await.unwrap_err(),
+        Error::Class("SessionEnded"),
+        "a first request"
+    );
+    assert_eq!(
+        bob.leave(space).await.unwrap_err(),
+        Error::Class("SessionEnded"),
+        "a request asked again"
+    );
 }
 
 #[tokio::test]

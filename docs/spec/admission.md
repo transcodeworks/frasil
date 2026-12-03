@@ -1729,16 +1729,53 @@ still there again, and counts the rank delay from that new first sight
 lengthens. A request it then holds nowhere is lost to it: one that reached
 it only as an ephemeral message, as every request does in an unhosted
 space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6 Leaving) and
-one whose deposits all failed does in any space, and one whose mailbox
-item the peer has evicted or no longer keeps. The leaver is not told: it
-stays a member until an administrator removes it (section 4, "Leaving
-depends on administering devices").
+one whose deposits were all given up does in any space, and one whose
+mailbox item the peer has evicted or no longer keeps. The leaver is not
+told of such a loss: it stays a member until an administrator removes it
+(section 4, "Leaving depends on administering devices"), and may ask
+again ("How the leaver sends", below).
 
-Before it sends its requests, the leaver's client keeps the grants they
-name as `state` key 4 ([at-rest.md](at-rest.md)), so that what follows
-outlasts a restart; a client whose requests would name, with those it
-named before in the space, more grants than the 64 key 4 holds signs
-none and reports the failure. Once it has sent them, and while its own
+**How the leaver sends.** In a space it shows to peers, the leaver keeps
+a deposit of each sealed item at every always-on peer of the space it
+knows, whether or not it is connected to that peer now: the peers that
+granted it the space on a connection, and those the space's `peers`
+record names ([at-rest.md](at-rest.md)). A peer it connects to that has
+not granted it the space is not one; the client may wait a moment for the
+answer of a connection that has not answered the space yet. Each is kept
+under the sender's rule
+([transport.md](transport.md), "A sender keeps what was refused"), and so
+is deposited again until a peer accepts it or 30 days have passed.
+Before it sends anything, the leaver's client keeps, in one commit
+([at-rest.md](at-rest.md), 3.3 Committing), the grants its requests name
+as `state` key 4 and those deposits, so that a restart neither loses what
+follows nor leaves it `Left` with nothing kept to send. A client whose
+requests would name, with those it named before in the space, more grants
+than the 64 key 4 holds signs none and reports the failure. A leaver that
+knows no peer of the space to keep a deposit for, and cannot send the
+request as an ephemeral message to an administering device connected to
+it then, signs nothing, does not record `Left`, and reports the failure.
+One that knows no peer of the space but has such a device connected
+sends the request as an ephemeral message alone, after it has recorded
+`Left`; if the message cannot be sent, it reports the failure, stays
+`Left`, and may ask again.
+
+A leaver that is `Left` may ask again: it signs its requests again, for
+the grants in force then, and keeps and sends them as the first time.
+`Left` does not refuse this; with [ext-guests.md](ext-guests.md), the
+rest of the writer's decision refuses it as it refuses a first request.
+In the commit that keeps the new deposits, the client drops those of its
+earlier request in the space that it still keeps. A `deposit` record
+does not say what it carries, so a client knows them only for a request
+it made since it last opened: those of an earlier one stay until a peer
+accepts them or 30 days pass. A leaver thus keeps, for a space, at most
+one set of leave deposits for each time it opened and asked, each for at
+most 30 days. Since an administering device keeps one waiting request
+for a member, asking again removes the member once for the grants its
+requests name; and since a request whose grants are no longer the
+member's is `Stale` (step 7), one signed before a re-grant removes no
+one.
+
+Once it has sent its requests, and while its own
 device member is below `administer` and a grant in force of its device
 member or of its person is among the grants a sent request named, it
 seals nothing under the space's keys (`Left`): no unit, system
@@ -1892,6 +1929,14 @@ rule), and nothing sealed after it is wrapped for them.
 - **Leaving depends on administering devices.** Until one removes the
   leaver, members keep wrapping new keys for it, and only its own honest
   client stops after its request.
+- **Leaving reaches the peers a welcome named.** A leaver deposits its
+  request at every peer of the space it knows (section 3.17, "How the
+  leaver sends"), the peer hints of the welcome it was admitted by among
+  them, and attempts each again for up to 30 days. Whoever signed that
+  welcome chose those peers, up to 8, and so can have a peer of its own
+  learn the leaver's network address and when it left. The item reveals
+  to the peer only the recipient's mailbox address and ciphertext, as a
+  welcome deposit does.
 - **One device takes its person out.** Any one device that signs for a
   person (section 3.17, step 6) can have the person removed from a space.
   The person's other devices learn of it only as a removal, and only a

@@ -5,10 +5,17 @@
 //! person, which removes the person's other device too; and an
 //! administering device that restarts during its rank delay still acts on
 //! the request, which it collects again from its device mailbox at the
-//! peer.
+//! peer. The leaver keeps its request for every peer of the space it
+//! knows, from the commit that records that it left: a request made while
+//! the peer is down reaches the administrator once the peer is back, one
+//! made just before the leaver stops goes after it opens again, one made
+//! after a restart goes to the peer its `peers` record names, and a leaver
+//! that left asks again, keeps one set of deposits however often it asks,
+//! and is removed once. A leaver whose only peer does not hold the space
+//! is refused, and writes on.
 
 use frasil::advanced::ManualClock;
-use frasil::{Device, Error, Level, Options, Space, Storage};
+use frasil::{Device, Error, Event, Level, Options, Space, Storage};
 use frasil_conformance::spawn_loopback;
 use frasil_events::EventId;
 use frasil_transport::peer::mailbox_path;
@@ -337,6 +344,443 @@ async fn an_administrator_that_restarts_during_its_rank_delay_still_removes_the_
     assert_eq!(late.engine().leave_requests_waiting(id).await, 0);
 
     late.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The most a test moves a leaver's clock: short of the 30 days after which
+/// a kept deposit is given up, so that a deposit that goes is delivered,
+/// not expired.
+const MOVED_AT_MOST: u64 = 29 * 24 * 3_600;
+
+/// A leaver's manual clock, moved an hour at a time to bring what it keeps
+/// due again.
+struct Hours {
+    clock: Arc<ManualClock>,
+    moved: std::sync::atomic::AtomicU64,
+}
+
+impl Hours {
+    fn new() -> Self {
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Self {
+            clock: Arc::new(ManualClock::new(1_000, Some(wall))),
+            moved: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn options(&self) -> Options {
+        options().clock(self.clock.clone())
+    }
+
+    /// Moves the clock past any wait before a kept deposit goes again,
+    /// attempts what is due, and says whether `device` still keeps any.
+    async fn deposits_left(&self, device: &Device) -> bool {
+        let moved = self
+            .moved
+            .fetch_add(3_601, std::sync::atomic::Ordering::SeqCst)
+            + 3_601;
+        assert!(
+            moved < MOVED_AT_MOST,
+            "the leaver's clock moved {moved} s and its deposits still wait: they would be given up, not delivered"
+        );
+        self.clock.advance(3_601);
+        device.deposit_upkeep().await;
+        device.waiting_deposits().await > 0
+    }
+}
+
+/// How many deposits were delivered and given up, among the events that
+/// came so far.
+async fn deposits_reported(events: &mut frasil::Events) -> (usize, usize) {
+    let (mut delivered, mut undelivered) = (0, 0);
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(300), events.next()).await
+    {
+        match event {
+            Event::Delivered { .. } => delivered += 1,
+            Event::Undelivered { .. } => undelivered += 1,
+            _ => {}
+        }
+    }
+    (delivered, undelivered)
+}
+
+/// A peer that stops, and runs again on the same address with the same
+/// records.
+struct Restartable {
+    store: Arc<frasil_store::MemoryStore>,
+    blobs: Arc<frasil_relay::blobs::MemoryBlobs>,
+}
+
+impl Restartable {
+    fn new() -> Self {
+        Self {
+            store: Arc::new(frasil_store::MemoryStore::new()),
+            blobs: Arc::new(frasil_relay::blobs::MemoryBlobs::new()),
+        }
+    }
+
+    fn options(
+        &self,
+        clock: Option<Arc<frasil_relay::clock::ManualClock>>,
+        listen: Option<std::net::SocketAddr>,
+    ) -> frasil_relay::testing::Options {
+        let defaults = frasil_conformance::options();
+        frasil_relay::testing::Options {
+            store: Some(self.store.clone()),
+            blobs: Some(self.blobs.clone()),
+            clock,
+            listen: listen.unwrap_or(defaults.listen),
+            ..defaults
+        }
+    }
+
+    async fn start(&self) -> frasil_relay::testing::TestPeer {
+        frasil_relay::testing::spawn_with(self.options(None, None))
+            .await
+            .unwrap()
+    }
+
+    /// Runs `stopped` again on its address. Another process may hold the
+    /// port for a moment after it was freed, so the bind is tried again
+    /// for at most the deadline.
+    async fn restart(&self, stopped: Stopped) -> frasil_relay::testing::TestPeer {
+        within(async {
+            loop {
+                match frasil_relay::testing::spawn_with(
+                    self.options(Some(stopped.clock.clone()), Some(stopped.listen)),
+                )
+                .await
+                {
+                    Ok(peer) => return peer,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+        })
+        .await
+    }
+}
+
+/// What a stopped peer runs again with.
+struct Stopped {
+    listen: std::net::SocketAddr,
+    clock: Arc<frasil_relay::clock::ManualClock>,
+}
+
+/// Stops `peer`, and waits until `device` knows its connection is down.
+async fn stop(peer: frasil_relay::testing::TestPeer, device: &Device) -> Stopped {
+    let stopped = Stopped {
+        listen: peer.http,
+        clock: peer.clock.clone(),
+    };
+    peer.shutdown().await;
+    until(|| async { device.peers().iter().all(|p| !p.status().connected) }).await;
+    stopped
+}
+
+/// A member asks to leave while its peer is down: its request is kept for
+/// the peer, at rest with its `Left`, and goes once the peer runs again,
+/// where the administering device collects it and removes the member. The
+/// leaver's clock moves only when the test moves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_requested_while_the_peer_is_down_is_delivered_when_it_is_back() {
+    let records = Restartable::new();
+    let peer = records.start().await;
+    let origin = peer.origin.clone();
+    let alice = device(31).await;
+    let hours = Hours::new();
+    let bob = Device::open_with(Storage::Memory, &[32; 32], hours.options())
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&origin).await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    let link = bob.connect(&origin).await.unwrap();
+    until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+    // The peer grants Bob the space: it is a peer of the space.
+    until(|| async { link.status().spaces.contains(&bobs.id()) }).await;
+    within(space.flush()).await.unwrap();
+
+    // The peer stops; Bob asks to leave with no peer connected.
+    let stopped = stop(peer, &bob).await;
+    within(bobs.leave()).await.unwrap();
+    assert_eq!(
+        bobs.create_document()
+            .unwrap()
+            .edit(|doc| doc.get_text("body").insert(0, "after"))
+            .await
+            .unwrap_err(),
+        Error::Class("Left")
+    );
+    assert!(
+        bob.waiting_deposits().await > 0,
+        "the request is kept to go"
+    );
+    // Attempts while the peer is down keep it.
+    assert!(hours.deposits_left(&bob).await);
+
+    // The peer runs again: the request goes, and Alice removes Bob.
+    let peer = records.restart(stopped).await;
+    until(|| async { !hours.deposits_left(&bob).await }).await;
+    until(|| async {
+        alice.mailbox_upkeep().await;
+        !is_member(&space, &bob).await
+    })
+    .await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A member asks to leave with its peer connection closed, and its device
+/// stops before any attempt: opened again, it still keeps the request,
+/// and sends it, and the administering device removes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_requested_just_before_the_device_stops_is_delivered_after_it_opens_again() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(33).await;
+    let bob_store = Directory::new("bob-stops");
+    let hours = Hours::new();
+    let bob = bob_store.open_with(34, hours.options()).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    let sid = bobs.id();
+    let link = bob.connect(&peer.origin).await.unwrap();
+    until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+    until(|| async { link.status().spaces.contains(&sid) }).await;
+
+    // Bob closes its connection, asks to leave, and stops at once.
+    link.close();
+    until(|| async { !link.status().connected }).await;
+    within(bobs.leave()).await.unwrap();
+    bob.close().await.unwrap();
+    drop((bobs, link, bob));
+
+    // Opened again, Bob is still `Left`, still keeps the request, and
+    // sends it once connected.
+    let hours = Hours::new();
+    let bob = bob_store.open_with(34, hours.options()).await;
+    let bobs = bob.space(sid).await.unwrap();
+    assert!(
+        bob.waiting_deposits().await > 0,
+        "the request outlasts a restart"
+    );
+    assert_eq!(
+        bobs.create_document()
+            .unwrap()
+            .edit(|doc| doc.get_text("body").insert(0, "after"))
+            .await
+            .unwrap_err(),
+        Error::Class("Left")
+    );
+    bob.connect(&peer.origin).await.unwrap();
+    until(|| async { !hours.deposits_left(&bob).await }).await;
+    until(|| async {
+        alice.mailbox_upkeep().await;
+        !is_member(&space, &bob).await
+    })
+    .await;
+    until(|| async { bobs.level().await.is_none() }).await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A member that has restarted and connected to no peer yet asks to leave:
+/// its request is kept for the peer its `peers` record names, goes once it
+/// connects there, and its administering device removes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_is_kept_for_a_peer_known_only_from_the_peers_record() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice_store = Directory::new("alice-record");
+    let alice = alice_store.open(37).await;
+    let bob_store = Directory::new("bob-record");
+    let bob = bob_store.open(38).await;
+    let space = alice.create_space().await.unwrap();
+    let sid = space.id();
+    alice.connect(&peer.origin).await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    bob.connect(&peer.origin).await.unwrap();
+    until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+    until(|| async { bobs.is_durable().await }).await;
+    // The peer that granted Bob the space is kept as one of its peers.
+    until(|| async { !bobs.known_peers().await.unwrap().is_empty() }).await;
+    until(|| async { space.is_durable().await }).await;
+    bob.close().await.unwrap();
+    alice.close().await.unwrap();
+    drop((bobs, bob, space, alice));
+
+    // Opened again, Bob has no connection: the peer is known only from
+    // the space's `peers` record.
+    let hours = Hours::new();
+    let bob = bob_store.open_with(38, hours.options()).await;
+    let bobs = bob.space(sid).await.unwrap();
+    assert!(bob.peers().is_empty());
+    assert_eq!(
+        bobs.known_peers().await.unwrap(),
+        [peer.origin.trim_end_matches('/').to_owned()]
+    );
+    within(bobs.leave()).await.unwrap();
+    assert!(
+        bob.waiting_deposits().await > 0,
+        "the request is kept for the peer the record names"
+    );
+    bob.connect(&peer.origin).await.unwrap();
+    until(|| async { !hours.deposits_left(&bob).await }).await;
+
+    let alice = alice_store.open(37).await;
+    let space = alice.space(sid).await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async {
+        alice.mailbox_upkeep().await;
+        !is_member(&space, &bob).await
+    })
+    .await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A member whose only peer connection is to a peer that does not hold
+/// the space, with no administering device connected, has no way to send
+/// a leave request: it is refused, signs and keeps nothing, and writes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_whose_only_peer_does_not_hold_the_space_is_refused_and_writes_on() {
+    // A closed peer: it hosts no space it was not given.
+    let peer = frasil_relay::testing::spawn_with(frasil_relay::testing::Options {
+        settings: frasil_relay::Settings {
+            hosting: frasil_relay::Hosting::Closed,
+            ..frasil_conformance::settings()
+        },
+        ..frasil_conformance::options()
+    })
+    .await
+    .unwrap();
+    let alice = device(39).await;
+    let bob = device(40).await;
+    // A hosted space, joined over a nearby connection: Alice connects to
+    // no peer, so the welcome names none.
+    let space = alice.create_space().await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    until(|| async { bobs.level().await == Some(Level::Write) }).await;
+    let link = bob.connect(&peer.origin).await.unwrap();
+    // The peer stores no event of a space it does not host.
+    until(|| async { link.status().refused_changes > 0 }).await;
+    assert!(link.status().connected);
+    assert!(link.status().spaces.is_empty());
+    alice.close().await.unwrap();
+    until(|| async { bobs.connected_members().is_empty() }).await;
+    assert!(bobs.known_peers().await.unwrap().is_empty());
+
+    assert!(matches!(
+        within(bobs.leave()).await,
+        Err(Error::Connection(_))
+    ));
+    assert_eq!(bob.waiting_deposits().await, 0, "nothing is kept to send");
+    assert_eq!(bobs.level().await, Some(Level::Write));
+    bobs.create_document()
+        .unwrap()
+        .edit(|doc| doc.get_text("body").insert(0, "still here"))
+        .await
+        .unwrap();
+
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A member that left asks again while its peer is down and its
+/// administering device away: each request is signed and kept anew, and
+/// replaces the deposits of the one before, so that one set waits however
+/// often it asks. Back, the peer takes it, and the administering device
+/// keeps one waiting request for the member and removes it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_that_left_asks_again_and_is_removed_once() {
+    let records = Restartable::new();
+    let peer = records.start().await;
+    let origin = peer.origin.clone();
+    let alice_store = Directory::new("alice-again");
+    let alice = alice_store.open(35).await;
+    let hours = Hours::new();
+    let bob = Device::open_with(Storage::Memory, &[36; 32], hours.options())
+        .await
+        .unwrap();
+    let mut events = bob.events();
+    let space = alice.create_space().await.unwrap();
+    let (sid, id) = (space.id(), event(&space));
+    alice.connect(&origin).await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    let link = bob.connect(&origin).await.unwrap();
+    until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+    until(|| async { link.status().spaces.contains(&sid) }).await;
+    until(|| async { space.is_durable().await }).await;
+    alice.close().await.unwrap();
+    drop((space, alice));
+
+    // The first request goes at once.
+    within(bobs.leave()).await.unwrap();
+    assert_eq!(
+        bobs.create_document()
+            .unwrap()
+            .edit(|doc| doc.get_text("body").insert(0, "after"))
+            .await
+            .unwrap_err(),
+        Error::Class("Left")
+    );
+    assert_eq!(
+        bob.waiting_deposits().await,
+        0,
+        "the first request is at the peer"
+    );
+
+    // Left, with the peer down, Bob asks again three times: each request
+    // is kept anew, in place of the one before.
+    let stopped = stop(peer, &bob).await;
+    within(bobs.leave()).await.unwrap();
+    let set = bob.waiting_deposits().await;
+    assert!(set > 0, "asking again signs and keeps a new request");
+    for _ in 0..2 {
+        within(bobs.leave()).await.unwrap();
+        assert_eq!(bob.waiting_deposits().await, set, "one set is kept");
+    }
+    assert!(hours.deposits_left(&bob).await);
+    let _ = deposits_reported(&mut events).await;
+
+    // The peer, back, takes the last request.
+    let peer = records.restart(stopped).await;
+    until(|| async { !hours.deposits_left(&bob).await }).await;
+    assert_eq!(
+        deposits_reported(&mut events).await,
+        (set, 0),
+        "the request asked again was delivered, none given up"
+    );
+
+    // Alice, back, holds one waiting request for Bob, and removes him once.
+    let alice = alice_store.open(35).await;
+    let space = alice.space(sid).await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async {
+        alice.mailbox_upkeep().await;
+        !is_member(&space, &bob).await
+    })
+    .await;
+    until(|| async { bobs.level().await.is_none() }).await;
+    alice.mailbox_upkeep().await;
+    assert_eq!(alice.engine().leave_requests_waiting(id).await, 0);
+    assert_eq!(
+        alice.engine().act_on_leave_requests(id).await.unwrap(),
+        None
+    );
+    assert!(!is_member(&space, &bob).await);
+
+    alice.close().await.unwrap();
     bob.close().await.unwrap();
     peer.shutdown().await;
 }

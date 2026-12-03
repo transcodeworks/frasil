@@ -718,9 +718,14 @@ export class Space extends Handle<raw.Space> {
    * nothing there from then on; the space stays on this device until it is removed or forgotten. A
    * request for its person removes the person, which ends every device's path through the person; a
    * device of the person's that is also a device member, or is in through another path, stays in.
+   * The requests are kept with the record that it left, for every peer the device knows for the
+   * space, connected or not, and sent again until a peer takes them, for up to 30 days: resolving
+   * means they are kept to go, not that an administrator took them. A device that left may call
+   * `leave` again, which sends its requests again.
    * Rejects with `not_allowed` for the last administering device, and with `connection` when no
    * connected peer holds the removals within 30 seconds: the space then stays on this device, and
-   * a later call finishes leaving.
+   * a later call finishes leaving. A member that does not administer and knows no peer of the
+   * space is rejected with `connection`, and nothing changes.
    */
   leave(): Promise<void> {
     return callAsync(() => this.#raw().leave() as Promise<void>);

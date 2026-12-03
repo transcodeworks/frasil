@@ -39,6 +39,7 @@ use frasil_events::EventId;
 use frasil_space::leave::{LeaveClaim, check_claim, leave_candidates};
 use frasil_space::leave::{LeaveClass, rank_delay};
 use frasil_space::{Change, Level, MemberRef};
+use frasil_store::DepositRecord;
 use frasil_store::tables::{LogState, Table, TableValue};
 use frasil_transport::mailbox;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +63,11 @@ pub(crate) struct LeaveState {
     /// The grants each leave request this device sent named, by space
     /// (`Left`, `state` key 4).
     pub left: BTreeMap<EventId, BTreeSet<EventId>>,
+    /// The IDs of the deposits of the last leave requests this device made
+    /// in each space since it opened, so that asking again drops those
+    /// still kept. A deposit record does not say what it carries, so
+    /// those kept before a restart are not among them.
+    pub kept: BTreeMap<EventId, Vec<[u8; 16]>>,
     /// Leave requests waiting for this device's rank delay, by space: at
     /// most one for each member.
     pub waiting: BTreeMap<EventId, Vec<PendingLeave>>,
@@ -148,6 +154,25 @@ pub struct Leaving {
     /// member connections to administering devices open then
     /// (ext-ephemeral.md): sent, not known to have arrived.
     pub sent: bool,
+}
+
+/// The deposits [`Engine::leave_via`] kept to go with a leave request.
+#[derive(Debug, Default)]
+#[cfg_attr(
+    not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+    allow(dead_code)
+)]
+pub(crate) struct KeptDeposits {
+    /// One for each item and peer the caller named, under its ID: at rest
+    /// in the commit that keeps `Left`, or for the caller to keep in
+    /// memory when `at_rest` is false.
+    pub kept: Vec<([u8; 16], DepositRecord)>,
+    /// Whether `kept` is at rest: only when `Left` is, as `state` key 4.
+    pub at_rest: bool,
+    /// The IDs of the deposits of this device's earlier request in the
+    /// space, dropped at rest in the same commit: the caller drops those
+    /// it keeps in memory.
+    pub dropped: Vec<[u8; 16]>,
 }
 
 /// The space a signed leave request names, if its request reads.
@@ -324,6 +349,26 @@ impl Engine {
         }
     }
 
+    /// Before this device signs a leave request in a space: the check
+    /// [`Engine::seal_check`] makes, with `Left` ignored, so that a device
+    /// that left may ask again and one the rest of the writer's decision
+    /// refuses is refused as at its first request (admission.md, 3.17
+    /// Leave requests, "How the leaver sends").
+    ///
+    /// # Errors
+    ///
+    /// With ext-guests.md `SessionEnded`, `WindowElapsed` or `NotOnline`,
+    /// as [`Error::Class`].
+    async fn ask_check(&self, state: &mut State, space: &EventId) -> Result<()> {
+        #[cfg(feature = "ext-guests")]
+        return self.writer_decision(state, space, false).await;
+        #[cfg(not(feature = "ext-guests"))]
+        {
+            let _ = (state, space);
+            Ok(())
+        }
+    }
+
     /// Leaves a space this device does not administer (admission.md, 3.17
     /// Leave requests): signs a leave request for its own device member and
     /// one for its person, each that the roster holds, since leaving
@@ -338,6 +383,10 @@ impl Engine {
     /// only is forgotten at once. Returns the signed requests and the
     /// mailbox items, which the caller deposits at the space's peers.
     ///
+    /// A device that is `Left` already asks again: it signs new requests
+    /// for the grants in force, the one thing it still seals there, and
+    /// keeps the grants they name with those named before.
+    ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for an administering device, which leaves by
@@ -345,13 +394,40 @@ impl Engine {
     /// device member nor through its person, such as one in the space only
     /// through a granted space; and for one whose requests would name, with
     /// those it named before in the space, more than the 64 grants `state`
-    /// key 4 holds (at-rest.md), which signs nothing. `Left` and the
-    /// writer's decision's classes; the store's.
+    /// key 4 holds (at-rest.md), which signs nothing. The writer's
+    /// decision's classes but `Left`; the store's.
     pub async fn leave(&self, space: EventId) -> Result<Leaving> {
+        Ok(self.leave_via(space, &[]).await?.0)
+    }
+
+    /// [`Engine::leave`], keeping a deposit of each item at each peer of
+    /// `peers`, by origin, in the commit that keeps `Left` (transport.md,
+    /// "A sender keeps what was refused"; at-rest.md, the `deposit`
+    /// table), so that no restart leaves this device `Left` with its
+    /// requests kept nowhere. Where `Left` is not kept at rest (a space
+    /// kept in memory only, or one the device keeps no log of), nothing
+    /// is committed, and the deposits are the caller's to keep in memory.
+    /// When it keeps any, the deposits of this device's earlier request in
+    /// the space since it opened are dropped in the same commit. None is attempted here:
+    /// the caller attempts them, and the device's upkeep attempts again
+    /// what is due.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::leave`].
+    pub(crate) async fn leave_via(
+        &self,
+        space: EventId,
+        peers: &[String],
+    ) -> Result<(Leaving, KeptDeposits)> {
         let me = self.device_id();
-        let (signed, admins, deposits, forget) = {
+        let (signed, admins, deposits, forget, kept) = {
             let mut state = self.lock().await;
-            self.seal_check(&mut state, &space).await?;
+            // A device that has left asks again: its request is the one
+            // thing it seals in the space, as on the ephemeral channel,
+            // and the rest of the check is the first request's.
+            self.ask_check(&mut state, &space).await?;
+            let first = self.read_timeline(&mut state).await?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             if replica
                 .roster()
@@ -432,10 +508,31 @@ impl Engine {
                 replica.guest_facts().nothing_at_rest || state.vault.is_memory_only(&space.0);
             #[cfg(not(feature = "ext-guests"))]
             let forget = false;
-            // Kept before the requests leave (`state` key 4), so that
-            // `Left` outlasts a restart.
-            self.keep_left(&mut state, space, named).await?;
-            (signed, admins, deposits, forget)
+            // A deposit of each item at each peer, kept from before its
+            // first attempt (transport.md, "A sender keeps what was
+            // refused").
+            let mut kept = Vec::new();
+            for peer in peers {
+                for (address, item) in &deposits {
+                    kept.push((
+                        self.platform().nonce::<16>()?,
+                        DepositRecord {
+                            peer: crate::links::origin(peer).to_owned(),
+                            address: *address,
+                            item: item.clone(),
+                            first,
+                            attempts: 0,
+                            next: first.timeline,
+                            token: None,
+                        },
+                    ));
+                }
+            }
+            // Kept before the requests leave (`state` key 4), with the
+            // deposits in the same commit, so that `Left` outlasts a
+            // restart and never stands without them.
+            let kept = self.keep_left(&mut state, space, named, kept).await?;
+            (signed, admins, deposits, forget, kept)
         };
         #[cfg(feature = "ephemeral")]
         let sent = {
@@ -464,11 +561,14 @@ impl Engine {
         }
         #[cfg(not(feature = "ext-guests"))]
         let _ = forget;
-        Ok(Leaving {
-            signed,
-            deposits,
-            sent,
-        })
+        Ok((
+            Leaving {
+                signed,
+                deposits,
+                sent,
+            },
+            kept,
+        ))
     }
 
     /// Takes an item collected from this device's own device mailbox
@@ -742,38 +842,82 @@ impl Engine {
     }
 
     /// Keeps the grants a leave request names (admission.md, 3.17 Leave
-    /// requests): in memory, and as `state` key 4 unless the space is kept
-    /// in memory only.
+    /// requests): in memory, and as `state` key 4 when the device keeps
+    /// the space's log at rest, in one commit with the `deposit` records
+    /// `deposits` and, when there are any, the removal of those of the
+    /// device's earlier request in the space (at-rest.md, "Committing"). The deposits are at rest
+    /// exactly when key 4 is: otherwise they are the caller's to keep in
+    /// memory. In memory only once the commit is made.
     ///
     /// # Errors
     ///
-    /// The store's.
+    /// The store's: then nothing is kept, and nothing dropped.
     async fn keep_left(
         &self,
         state: &mut State,
         space: EventId,
         grants: Vec<EventId>,
-    ) -> Result<()> {
+        deposits: Vec<([u8; 16], DepositRecord)>,
+    ) -> Result<KeptDeposits> {
+        let at_rest = state.vault.has_log(&space.0) && !state.vault.is_memory_only(&space.0);
+        // A request kept for no peer, which the caller sends itself,
+        // replaces no deposit.
+        let dropped = if deposits.is_empty() {
+            Vec::new()
+        } else {
+            state.leaves.kept.get(&space).cloned().unwrap_or_default()
+        };
+        let mut batch = crate::at_rest::Batch::default();
+        for id in &dropped {
+            state.vault.delete_device(&mut batch, Table::Deposit, id);
+        }
+        if at_rest {
+            for (id, record) in &deposits {
+                state.vault.put_device(
+                    &mut batch,
+                    Table::Deposit,
+                    id,
+                    &TableValue::Deposit(record.clone()),
+                )?;
+            }
+            let held = Self::held_log_state(&state.vault, &space).await?;
+            let mut named: BTreeSet<[u8; 32]> = state
+                .leaves
+                .left
+                .get(&space)
+                .into_iter()
+                .flatten()
+                .map(|g| g.0)
+                .collect();
+            named.extend(grants.iter().map(|g| g.0));
+            // Never more than key 4 holds: `leave` names no more.
+            let named: Vec<[u8; 32]> = named
+                .into_iter()
+                .take(frasil_store::tables::MAX_LEFT_GRANTS)
+                .collect();
+            let value = frasil_store::leave::with_left(held.as_ref(), named);
+            state
+                .vault
+                .put(&mut batch, &space.0, Table::State, &[], &value)?;
+        }
+        state.vault.commit(batch).await?;
         state
             .leaves
             .left
             .entry(space)
             .or_default()
             .extend(grants.iter().copied());
-        if !state.vault.has_log(&space.0) || state.vault.is_memory_only(&space.0) {
-            return Ok(());
+        if !deposits.is_empty() {
+            state
+                .leaves
+                .kept
+                .insert(space, deposits.iter().map(|(id, _)| *id).collect());
         }
-        let held = Self::held_log_state(&state.vault, &space).await?;
-        let mut named: Vec<[u8; 32]> = state.leaves.left[&space].iter().map(|g| g.0).collect();
-        named.sort_unstable();
-        // Never more than key 4 holds: `leave` names no more.
-        named.truncate(frasil_store::tables::MAX_LEFT_GRANTS);
-        let value = frasil_store::leave::with_left(held.as_ref(), named);
-        let mut batch = crate::at_rest::Batch::default();
-        state
-            .vault
-            .put(&mut batch, &space.0, Table::State, &[], &value)?;
-        state.vault.commit(batch).await
+        Ok(KeptDeposits {
+            kept: deposits,
+            at_rest,
+            dropped,
+        })
     }
 
     /// The log's `state` record, as held.
