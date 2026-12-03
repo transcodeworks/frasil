@@ -1540,9 +1540,41 @@ def read_leave(signed: bytes, keys_of) -> dict:
             "device": v[6], "trigger": sha256(signed)}
 
 
-def on_leave(signed: bytes, sp: roster.Space, me: bytes, administrators, step: int = 2) -> dict:
+def may_remove(sp: roster.Space, device: bytes, member: tuple) -> bool:
+    """"Leave requests", step 8: roster.md's authority for a removal of
+    `member` by `device`, both in the merged roster, by roster.md's own
+    rule (3.6 Authority at the place, step 2). Any administrator removes a
+    member below administer; only one of a rank at least its own removes
+    an administrator."""
+    me = (roster.DEVICE, device)
+    st, mine = sp.roster.get(member), sp.roster.get(me)
+    if mine is None or not mine.present or mine.level != roster.ADMINISTER:
+        return False
+    return st is not None and st.present and not roster.outranks(st, member, mine, me)
+
+
+def signs_for_person(lst, device: bytes) -> bool:
+    """"Leave requests", step 6: an active list member of the person's
+    merged list that is a device or a passkey member, has not forked, and
+    is not waiting (identity.md, 3.5 What a list vouches for)."""
+    m = lst.active_members().get(device)
+    return (m is not None and m.kind in (identity.DEVICE, identity.PASSKEY)
+            and not lst.waiting(device))
+
+
+def leave_candidates(sp: roster.Space, member: tuple) -> list[bytes]:
+    """"Leave requests", "Who acts": the administering devices, other than
+    the member, that step 8 lets remove it."""
+    return sorted(m[1] for m, st in sp.roster.items()
+                  if m[0] == roster.DEVICE and st.present and st.level == roster.ADMINISTER
+                  and m != member and may_remove(sp, m[1], member))
+
+
+def on_leave(signed: bytes, sp: roster.Space, me: bytes, step: int = 2) -> dict:
     """"Leave requests", at an administering device, steps 1 to 9: whether
-    it removes the member, and after what delay."""
+    it removes the member, and after what delay over the request's
+    candidates. A device that does not administer, or is the member, decides
+    nothing ("None")."""
     def keys_of(device: bytes, member: tuple):
         """Step 2: the keys this device holds, from the device's grant, the
         person's list, or any other source the space's records give."""
@@ -1561,13 +1593,19 @@ def on_leave(signed: bytes, sp: roster.Space, me: bytes, administrators, step: i
         return {"outcome": "NotTheMember"}
     if req["member"][0] == roster.PERSON:
         lst = sp.lists.get(req["member"][1])
-        if lst is None or req["device"] not in lst.writers():
+        if lst is None or not signs_for_person(lst, req["device"]):
             return {"outcome": "NotTheMember"}
     if set(req["grants"]) != set(st.grants):
         return {"outcome": "Stale"}
-    if req["member"][0] == roster.DEVICE and st.level == roster.ADMINISTER:
-        return {"outcome": "MemberAdministers"}
-    order = kg.rank_order(sp.log.id, req["trigger"], sorted(administrators))
+    mine = sp.roster.get((roster.DEVICE, me))
+    if mine is None or not mine.present or mine.level != roster.ADMINISTER:
+        return {"outcome": "None"}
+    if not may_remove(sp, me, req["member"]):
+        return {"outcome": "HigherRank"}
+    candidates = leave_candidates(sp, req["member"])
+    if me not in candidates:
+        return {"outcome": "None"}
+    order = kg.rank_order(sp.log.id, req["trigger"], candidates)
     pos = order.index(me)
     return {"outcome": "Remove", "rank": pos, "delay": clocks.rotation_delay(pos, step)}
 
@@ -2291,7 +2329,8 @@ def _leave_request_vectors() -> dict:
     record = leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, g.device_id)
     signed = sign_leave(record, g.signer)
     admins = [r.hist.device("H"), r.hist.device("K")]
-    decisions = {name: on_leave(signed, sp, r.hist.device(name), admins) for name in ("H", "K")}
+    assert leave_candidates(sp, (roster.DEVICE, g.device_id)) == sorted(admins)
+    decisions = {name: on_leave(signed, sp, r.hist.device(name)) for name in ("H", "K")}
     # Another device signs a leave for G; a leave naming a grant no longer in force.
     other = roster_device_keys(r, "K")
     forged = sign_leave(leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, other.device_id),
@@ -2303,16 +2342,12 @@ def _leave_request_vectors() -> dict:
                                       example("guests/leave/other-request")[:16], g.device_id),
                      2: uncbor(signed)[2]})
     refusals = {
-        "signed by another device": on_leave(forged, sp, admins[0], admins)["outcome"],
-        "naming a grant no longer in force": on_leave(stale, sp, admins[0], admins)["outcome"],
-        "a changed request ID": on_leave(tampered, sp, admins[0], admins)["outcome"],
+        "signed by another device": on_leave(forged, sp, admins[0])["outcome"],
+        "naming a grant no longer in force": on_leave(stale, sp, admins[0])["outcome"],
+        "a changed request ID": on_leave(tampered, sp, admins[0])["outcome"],
         "for another space": on_leave(sign_leave(leave_request(
             example("guests/leave/other"), (roster.DEVICE, g.device_id), [gr], rid, g.device_id),
-            g.signer), sp, admins[0], admins)["outcome"],
-        "a device member at administer": on_leave(sign_leave(leave_request(
-            r.id, (roster.DEVICE, admins[1]), sorted(sp.roster[(roster.DEVICE,
-                                                                 admins[1])].grants), rid,
-            admins[1]), other.signer), sp, admins[0], admins)["outcome"],
+            g.signer), sp, admins[0])["outcome"],
     }
     first = min(decisions, key=lambda n: decisions[n]["rank"])
     rem = r.act(first, [roster.Change(roster.REMOVE, (roster.DEVICE, g.device_id))],
@@ -2323,7 +2358,97 @@ def _leave_request_vectors() -> dict:
             "trigger": h(sha256(signed)), "decisions": decisions,
             "refusals": [{"name": n, "outcome": o} for n, o in refusals.items()],
             "removal": h(r.log.events[rem].signed),
+            "after": summary(r, after),
+            "step_8": _leave_administrator_vectors(),
+            "person": _leave_person_vectors()}
+
+
+def _leave_administrator_vectors() -> dict:
+    """Step 8: A asks to leave as a writer and is raised to administer at
+    rank 100 before its request is decided. H (the top rank) and K (rank
+    100) may remove it and are its candidates; L (rank 50) may not."""
+    r = roster.Roster("H", "admission/leave/administrator")
+    r.hist.view["H"] = set(r.log.events)
+    r.grant("H", "K", roster.ADMINISTER, rank=100, label="H grants K administer at 100")
+    r.grant("H", "L", roster.ADMINISTER, rank=50, label="H grants L administer at 50")
+    r.grant("H", "A", roster.WRITE, label="H grants A write")
+    r.sync("H", "K", "L", "A")
+    a = roster_device_keys(r, "A")
+    sp = AdmissionSpace(r.log, None, keys=r.keyring())
+    grants = sorted(sp.roster[(roster.DEVICE, a.device_id)].grants)
+    rid = example("admission/leave/administrator/request")[:16]
+    record = leave_request(r.id, (roster.DEVICE, a.device_id), grants, rid, a.device_id)
+    signed = sign_leave(record, a.signer)
+    r.change("H", "A", roster.ADMINISTER, rank=100, label="H raises A to administer at 100")
+    r.sync("H", "K", "L", "A")
+    sp = AdmissionSpace(r.log, None, keys=r.keyring())
+    # A raise changes no grant: the request names A's grants in force still.
+    assert sorted(sp.roster[(roster.DEVICE, a.device_id)].grants) == grants
+    names = {r.hist.device(n): n for n in ("H", "K", "L", "A")}
+    decisions = {name: on_leave(signed, sp, r.hist.device(name)) for name in ("H", "K", "L")}
+    acting = [n for n in decisions if decisions[n]["outcome"] == "Remove"]
+    first = min(acting, key=lambda n: decisions[n]["rank"])
+    # The removal of an administrator is its event's only change.
+    rem = r.act(first, [roster.Change(roster.REMOVE, (roster.DEVICE, a.device_id))],
+                f"{first} removes A on its leave request")
+    after = AdmissionSpace(r.log, None, keys=r.keyring())
+    return {"record": h(record), "signed": h(signed), "trigger": h(sha256(signed)),
+            "candidates": sorted(names[d] for d in leave_candidates(sp, (roster.DEVICE,
+                                                                          a.device_id))),
+            "decisions": decisions, "removal": h(r.log.events[rem].signed),
             "after": summary(r, after)}
+
+
+def _leave_person_vectors() -> dict:
+    """A person P, granted write, leaves by a request its device d1 signs;
+    K, which is no device of P's list, signs one for P too. Then P's list
+    revokes d3 and names an agent that adds d4, which waits: neither signs
+    for P (step 6)."""
+    pd = identity.Person("d1", "admission/leave/person/list", linear=True)
+    pd.add("d1", "d2", identity.DEVICE)
+    r = roster.Roster("H", "admission/leave/person",
+                      keys={n: pd.hist.seed(n) for n in ("d1", "d2", "d3", "d4")})
+    r.hist.view["H"] = set(r.log.events)
+    r.grant("H", "K", roster.ADMINISTER, roster.WITH_HISTORY, label="H grants K administer")
+    r.persons[pd.id] = "person P"
+    gr = r.grant("H", "person P", roster.WRITE, label="H grants person P write")
+    r.sync("H", "K")
+    sp = AdmissionSpace(r.log, None, {pd.id: pd.resolve()}, keys=r.keyring())
+    rid = example("admission/leave/person/request")[:16]
+    d1 = r.hist.device("d1")
+    record = leave_request(r.id, (roster.PERSON, pd.id), [gr], rid, d1)
+    signed = sign_leave(record, r.hist.signer("d1"))
+    decisions = {name: on_leave(signed, sp, r.hist.device(name)) for name in ("H", "K")}
+    k = r.hist.device("K")
+    unlisted = sign_leave(leave_request(r.id, (roster.PERSON, pd.id), [gr], rid, k),
+                          r.hist.signer("K"))
+    listed = sorted(h(d) for d in pd.resolve().writers())
+    # d3 is added and revoked; an agent adds d4, which waits for a confirm.
+    pd.add("d1", "d3", identity.DEVICE)
+    pd.revoke("d1", "d3")
+    pd.add("d1", "agent", identity.AGENT)
+    pd.add("agent", "d4", identity.DEVICE)
+    lst = pd.resolve()
+    assert not signs_for_person(lst, r.hist.device("d3"))
+    assert lst.waiting(r.hist.device("d4"))
+    later = AdmissionSpace(r.log, None, {pd.id: lst}, keys=r.keyring())
+    signed_by = {n: sign_leave(leave_request(r.id, (roster.PERSON, pd.id), [gr], rid,
+                                             r.hist.device(n)), r.hist.signer(n))
+                 for n in ("d3", "d4")}
+    return {"person": h(pd.id), "list": listed,
+            "record": h(record), "signed": h(signed), "trigger": h(sha256(signed)),
+            "decisions": decisions,
+            "refusals": [{"name": "signed by a device off the person's list",
+                          "outcome": on_leave(unlisted, sp, r.hist.device("H"))["outcome"]}],
+            "later": {
+                "list_events": [h(lst.log.events[i].signed) for i in lst.log.canonical(lst.view)],
+                "refusals": [
+                    {"name": "signed by a device revoked from the person's list",
+                     "signed": h(signed_by["d3"]),
+                     "outcome": on_leave(signed_by["d3"], later, r.hist.device("H"))["outcome"]},
+                    {"name": "signed by a waiting device of the person's list",
+                     "signed": h(signed_by["d4"]),
+                     "outcome": on_leave(signed_by["d4"], later, r.hist.device("H"))["outcome"]}]}}
 
 
 def _access_request_vectors() -> dict:
@@ -2769,8 +2894,15 @@ def self_test() -> None:
     assert all(d["outcome"] == "Remove" for d in lv["decisions"].values())
     assert sorted(d["rank"] for d in lv["decisions"].values()) == [0, 1]
     assert [r["outcome"] for r in lv["refusals"]] == [
-        "NotTheMember", "Stale", "BadSignature", "WrongSpace", "MemberAdministers"], \
-        lv["refusals"]
+        "NotTheMember", "Stale", "BadSignature", "WrongSpace"], lv["refusals"]
+    s8 = lv["step_8"]
+    assert [s8["decisions"][n]["outcome"] for n in ("H", "K", "L")] == [
+        "Remove", "Remove", "HigherRank"], s8["decisions"]
+    assert sorted(s8["decisions"][n]["rank"] for n in ("H", "K")) == [0, 1]
+    assert s8["candidates"] == ["H", "K"] and s8["after"]["roster"]["A"] == "out", s8
+    pv = lv["person"]
+    assert all(d["outcome"] == "Remove" for d in pv["decisions"].values()), pv["decisions"]
+    assert [r["outcome"] for r in pv["refusals"]] == ["NotTheMember"], pv["refusals"]
     assert lv["after"]["roster"]["G"] == "out"
     verdicts = [c["verdict"] for c in v["readmission"]["cases"]]
     assert verdicts.count("SelfGrant") == 1 and verdicts.count("grant") == 1, verdicts
