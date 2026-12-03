@@ -137,8 +137,9 @@ codegen-units = 1
 
 # The tests sign, verify and seal thousands of events, and the seeded model
 # checks hundreds of thousands: unoptimised, the cryptography crates make a
-# debug test run many times slower. Development builds optimise them alone;
-# the workspace's own crates stay unoptimised for debugging.
+# debug test run many times slower. Development builds optimise them and the
+# few other crates below that the tests run hot; the workspace's own crates,
+# but for the test kit, stay unoptimised for debugging.
 [profile.dev.package.ml-dsa]
 opt-level = 3
 [profile.dev.package.ml-kem]
@@ -175,4 +176,34 @@ opt-level = 3
 opt-level = 3
 # frasil-crypto calls them; their inlined and generic code is compiled there.
 [profile.dev.package.frasil-crypto]
+opt-level = 3
+# The vector tests read the specification's vectors, megabytes of JSON whose
+# blobs frasil-testkit decodes from base64 and writes out as hex: unoptimised,
+# reading them takes most of such a test's time.
+[profile.dev.package.frasil-testkit]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.hex]
+opt-level = 3
+# Loro and the crates it encodes and compresses with: the document tests
+# write, export and import updates of a million operations and megabytes of
+# text.
+[profile.dev.package.loro]
+opt-level = 3
+[profile.dev.package.loro-internal]
+opt-level = 3
+[profile.dev.package.loro-common]
+opt-level = 3
+[profile.dev.package.loro-delta]
+opt-level = 3
+[profile.dev.package.loro-kv-store]
+opt-level = 3
+[profile.dev.package.loro-rle]
+opt-level = 3
+[profile.dev.package.generic-btree]
+opt-level = 3
+[profile.dev.package.serde_columnar]
+opt-level = 3
+[profile.dev.package.lz4_flex]
 opt-level = 3
