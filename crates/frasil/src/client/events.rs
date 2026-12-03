@@ -65,6 +65,27 @@ pub enum Event {
         /// The space.
         space: SpaceId,
     },
+    /// A welcome's checks passed, and the device holds its space for the
+    /// application, as its
+    /// [`WelcomePolicy::HoldUnrequested`](crate::WelcomePolicy::HoldUnrequested)
+    /// policy says: answer with
+    /// [`Device::accept_welcome`](super::Device::accept_welcome) or
+    /// [`Device::ignore_welcome`](super::Device::ignore_welcome).
+    /// [`Device::held_welcomes`](super::Device::held_welcomes) lists every
+    /// space held, this one included, until it is answered.
+    WelcomeHeld {
+        /// The held space and what the device verified of it.
+        welcome: super::HeldWelcome,
+    },
+    /// A welcome brought a space that is now the device's: its checks
+    /// passed and the device kept it, or the application accepted it once
+    /// it was held. Not reported for a space a route of the device's own
+    /// took up, such as an exchange or an invite link, whose call returns
+    /// the space.
+    SpaceWelcomed {
+        /// The space.
+        space: SpaceId,
+    },
     /// A recovery agent added devices to this device's person
     /// (ext-recovery-agent.md, "Relay and veto"). Tell the person at once:
     /// unless one of their devices vetoes with [`Device::veto`], each
@@ -582,6 +603,22 @@ async fn next_ready(ready: &mut Option<broadcast::Receiver<frasil_events::EventI
     }
 }
 
+/// What became of the next welcome the device took.
+async fn next_welcome(
+    welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
+) -> crate::device::WelcomeNews {
+    loop {
+        let Some(receiver) = welcomes.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(news) => return news,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => *welcomes = None,
+        }
+    }
+}
+
 /// A device's events, from the moment they were asked for. Each holder
 /// receives every event; one that falls far behind skips the oldest.
 #[derive(Debug)]
@@ -599,6 +636,8 @@ pub struct Events {
     /// Spaces the device may write in again after a restore, while the
     /// device sends them.
     ready: Option<broadcast::Receiver<frasil_events::EventId>>,
+    /// What became of the welcomes the device took, while it sends it.
+    welcomes: Option<broadcast::Receiver<crate::device::WelcomeNews>>,
     /// The spaces the device reported moved, read once `moved` fell behind.
     reported: Reported,
     /// Those spaces, to give again.
@@ -624,9 +663,11 @@ impl Events {
         let notices = engine.subscribe();
         let losses = Some(engine.losses());
         let ready = Some(engine.write_ready());
+        let welcomes = Some(engine.subscribe_welcomes());
         Self {
             losses,
             ready,
+            welcomes,
             engine,
             counts: BTreeMap::new(),
             queued: VecDeque::new(),
@@ -660,10 +701,32 @@ impl Events {
                 report = next_report(&mut self.reports) => return Some(report),
                 loss = next_loss(&mut self.losses) => return Some(loss),
                 ready = next_ready(&mut self.ready) => return Some(ready),
+                news = next_welcome(&mut self.welcomes) => {
+                    match news {
+                        crate::device::WelcomeNews::Kept(space) => {
+                            return Some(Event::SpaceWelcomed { space: SpaceId::of(space) });
+                        }
+                        // Answered meanwhile: nothing to report.
+                        crate::device::WelcomeNews::Held(space) => {
+                            match self.engine.held_space(&space).await {
+                                Some(facts) => {
+                                    return Some(Event::WelcomeHeld {
+                                        welcome: super::HeldWelcome::of(facts),
+                                    });
+                                }
+                                None => continue,
+                            }
+                        }
+                    }
+                }
             };
             match notice {
                 // Every notice can wake an outbox observer, including an
                 // acknowledgement with no newly placed events.
+                // Nothing of a space that is not the device's own yet,
+                // followed only to check a welcome or held for the
+                // application (admission.md, 3.10 Welcomes).
+                Ok(notice) if self.engine.is_hidden(&notice.space).await => {}
                 Ok(notice) => {
                     let count = self.engine.outbox(&notice.space).await.len() as u64;
                     if self.counts.insert(notice.space, count) != Some(count) {

@@ -328,6 +328,23 @@ impl Device {
     /// forgotten again, and only a new grant brings it back
     /// ([`Device::forgotten_spaces`]).
     ///
+    /// A device opened with [`WelcomePolicy::HoldUnrequested`] holds a
+    /// space whose checks pass rather than keep it, unless it was expected
+    /// ([`Device::expect_space`]) or granted by a device of its own person:
+    /// such a space is reported not granted, with the `Held` class and
+    /// [`WelcomeHold::Held`], and listed by [`Device::held_welcomes`]. The
+    /// spaces held and the checks under way that may end held take at most
+    /// [`MAX_HELD`] slots: a welcome that would take one more is left in the
+    /// mailbox and not reported. One whose checks passed while every slot
+    /// was taken is reported not granted, with the `Held` class and
+    /// [`WelcomeHold::Full`], and is taken again only once the application
+    /// answered a held space.
+    ///
+    /// [`WelcomePolicy::HoldUnrequested`]: crate::WelcomePolicy::HoldUnrequested
+    /// [`WelcomeHold::Held`]: crate::WelcomeHold::Held
+    /// [`WelcomeHold::Full`]: crate::WelcomeHold::Full
+    /// [`MAX_HELD`]: crate::MAX_HELD
+    ///
     /// The device's upkeep runs this by itself for each connected peer
     /// whose mailbox holds a welcome. The mailbox is collected from its
     /// start each time, so a call after a restart or a dropped connection
@@ -423,8 +440,8 @@ impl Device {
                     }
                     result => result,
                 };
-                let (result, forgot) = engine
-                    .settle_received(&one.welcome, &one.taken, result)
+                let (result, forgot, hold) = engine
+                    .settle_received_held(&one.welcome, &one.taken, result)
                     .await;
                 let Pending { copies, .. } = checks.pending.remove(index);
                 if forgot {
@@ -468,6 +485,7 @@ impl Device {
                     space: SpaceId::of(space),
                     granted: result.is_ok(),
                     result,
+                    hold,
                 };
                 progress(&report);
                 reports.push(report);
@@ -520,6 +538,7 @@ impl Device {
                         space: SpaceId::of(one.taken.space),
                         granted: false,
                         result,
+                        hold: crate::WelcomeHold::NotHeld,
                     };
                     progress(&report);
                     reports.push(report);
@@ -532,6 +551,7 @@ impl Device {
                 space: SpaceId::of(EventId(welcome.space)),
                 granted: false,
                 result: Err(error),
+                hold: crate::WelcomeHold::NotHeld,
             };
             progress(&report);
             reports.push(report);

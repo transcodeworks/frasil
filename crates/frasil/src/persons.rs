@@ -755,8 +755,9 @@ impl Engine {
         recipients: Vec<Recipient>,
     ) -> Result<EventId> {
         let mut state = self.lock().await;
-        // Not in a space followed only to check a welcome.
-        if state.checking.contains_key(&space) {
+        // Not in a space followed only to check a welcome, nor one held
+        // for the application.
+        if state.hidden(&space) {
             return Err(Error::UnknownSpace);
         }
         self.publish_own_lists(&mut state, space).await?;
@@ -880,8 +881,9 @@ impl Engine {
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
         let mut state = self.lock().await;
-        // Not in a space followed only to check a welcome.
-        if state.checking.contains_key(&space) {
+        // Not in a space followed only to check a welcome, nor one held
+        // for the application.
+        if state.hidden(&space) {
             return Err(Error::UnknownSpace);
         }
         self.publish_own_lists(&mut state, space).await?;

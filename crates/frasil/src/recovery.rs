@@ -304,8 +304,10 @@ impl Engine {
         for (space, replica) in &state.replicas {
             // An unhosted space is never the personal space, whose
             // recovery entries peers hold (ext-unhosted-spaces.md, "The
-            // client's rule").
-            if replica.is_unhosted() {
+            // client's rule"); nor is one that is not the device's own yet,
+            // followed only to check a welcome or held for the application
+            // (admission.md, 3.10 Welcomes).
+            if replica.is_unhosted() || state.hidden(space) {
                 continue;
             }
             let records = replica
@@ -360,7 +362,7 @@ impl Engine {
         state
             .replicas
             .iter()
-            .filter(|(space, _)| !state.checking.contains_key(space))
+            .filter(|(space, _)| !state.hidden(space))
             .filter_map(|(space, replica)| {
                 let level = replica.roster().level(&MemberRef::person(*person))?;
                 (replica.level_of(&me) >= Some(Level::Write)).then_some((*space, level))

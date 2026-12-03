@@ -72,7 +72,7 @@ pub(crate) struct Checking {
     at_rest: bool,
     /// Whether the space is being restored after the device's erasure: its
     /// residue is not the check's to forget.
-    restoring: bool,
+    pub(crate) restoring: bool,
     /// The route the welcome came by.
     route: Route,
     /// Whether the space is fetched from peers while it is checked, and so
@@ -86,6 +86,11 @@ pub(crate) struct Checking {
     /// For the welcome's space, the logs along its grant path that its
     /// snapshot carried while the check ran, each followed under it.
     adopted: Vec<EventId>,
+    /// Whether the space may end held for the application, as the device
+    /// judged when it took the welcome: such a check takes a slot of
+    /// [`crate::MAX_HELD`] while it runs (admission.md, 3.10 Welcomes, "A
+    /// welcome held for the application").
+    may_hold: bool,
 }
 
 impl Checking {
@@ -99,6 +104,12 @@ impl Checking {
     /// Whether a space's check is restoring it after the device's erasure.
     pub(crate) fn restoring(&self) -> bool {
         self.restoring
+    }
+
+    /// Whether the space may end held for the application, as judged when
+    /// the welcome was taken.
+    pub(crate) fn may_hold(&self) -> bool {
+        self.may_hold
     }
 
     /// The check's number.
@@ -124,6 +135,7 @@ impl Checking {
             fetched: self.fetched,
             of: Some(space),
             adopted: Vec::new(),
+            may_hold: false,
         }
     }
 
@@ -209,7 +221,9 @@ pub struct TakingUp {
 
 impl TakingUp {
     /// The route followed the space and succeeded: it leaves the forgotten
-    /// list (admission.md, 3.10 Welcomes, "The forgotten list"). A route
+    /// list (admission.md, 3.10 Welcomes, "The forgotten list"), and the
+    /// application expects it no more ("A welcome held for the
+    /// application"). A route
     /// calls this after its last step that can fail, so that one that fails
     /// leaves the list as it was.
     ///
@@ -218,9 +232,8 @@ impl TakingUp {
     /// The store's.
     pub async fn followed(&self) -> Result<()> {
         let mut state = self.engine.lock().await;
-        crate::forgotten::take_off(&mut state, &self.space)
-            .await
-            .map(|_| ())
+        crate::forgotten::take_off(&mut state, &self.space).await?;
+        Engine::expected_in(&mut state, &self.space).await
     }
 }
 
@@ -354,7 +367,10 @@ impl Engine {
     /// check no longer decides it, and what the check followed goes, the
     /// logs its snapshot carried included, but for the residue of the
     /// device's own erasure, which a check restoring the space used and
-    /// which stays.
+    /// which stays. A space held for the application is forgotten, the
+    /// logs held with it included, so that the route starts afresh; a log
+    /// held with such a space is forgotten alone, as a log a check carried
+    /// is, and the space stays held.
     ///
     /// # Errors
     ///
@@ -379,6 +395,14 @@ impl Engine {
                     self.note_retaken(*space);
                 }
             }
+            // Held for the application: the route starts afresh, as for a
+            // space under check. A log held with a held space is forgotten
+            // alone, and the space stays held without it.
+            None if state.holding.contains(space) => {
+                // It holds no object of the application's.
+                let _ = self.take_held(state, space);
+                self.forget_in(state, space).await?;
+            }
             None => {}
         }
         Ok(())
@@ -396,20 +420,30 @@ impl Engine {
     /// costs no fetch (admission.md, 3.10 Welcomes, "Taking a welcome" and
     /// "The forgotten list"). Nor for an ID whose log the device keeps
     /// already but as a space being restored: a person's device list, or a
-    /// log a claim set aside. Nor once the device is closed.
-    fn may_take_in(&self, state: &State, welcome: &Welcome, route: Route) -> Option<bool> {
+    /// log a claim set aside. A log held with a space held for the
+    /// application is no such log: it is forgotten alone as the welcome is
+    /// taken. Nor once the device is closed.
+    fn may_take_in(
+        &self,
+        state: &State,
+        welcome: &Welcome,
+        route: Route,
+        now: u64,
+    ) -> Option<bool> {
         let space = EventId(welcome.space);
         let residue = state.erasing.get(&space);
         let restoring = residue.is_some_and(|residue| !residue.refetching);
         if self.is_closed() || state.lists.contains_key(&space.0) {
             return None;
         }
+        let carried = state.holding.is_carried(&space);
         match state.vault.log_kind(&space.0) {
             None => {}
             Some(LogKind::Space) if restoring => {}
+            Some(LogKind::Held) if carried => {}
             Some(_) => return None,
         }
-        if (state.replicas.contains_key(&space) && !restoring)
+        if (state.replicas.contains_key(&space) && !restoring && !carried)
             || state.checking.contains_key(&space)
             || state.ignored_erasure_welcomes.contains(&space)
             || self
@@ -435,6 +469,12 @@ impl Engine {
             .get(&space)
             .is_some_and(|entry| entry.knows(&welcome.event))
         {
+            return None;
+        }
+        // One the device would hold with as many held as may be: left
+        // where it waits, to come again (admission.md, 3.10 Welcomes, "A
+        // welcome held for the application").
+        if self.held_full_in(state, &space, &welcome.approver, restoring, now) {
             return None;
         }
         Some(restoring)
@@ -471,20 +511,31 @@ impl Engine {
         welcome: &Welcome,
         route: Route,
     ) -> Result<Option<Taken>> {
-        if self
-            .may_take_in(&*self.lock().await, welcome, route)
-            .is_none()
         {
-            return Ok(None);
+            let mut state = self.lock().await;
+            let now = self.timeline_now(&mut state);
+            if self.may_take_in(&state, welcome, route, now).is_none() {
+                return Ok(None);
+            }
         }
         let (set, content) = self.open_wrap(welcome)?;
         #[cfg(feature = "partial-replicas")]
         let partial = self.is_partial();
         let space = EventId(welcome.space);
         let mut state = self.lock().await;
-        let Some(restoring) = self.may_take_in(&state, welcome, route) else {
+        let now = self.timeline_now(&mut state);
+        // Every slot counted is one the application is shown.
+        self.sweep_held(&mut state, now).await?;
+        let Some(restoring) = self.may_take_in(&state, welcome, route, now) else {
             return Ok(None);
         };
+        let may_hold = self.may_hold_in(&state, &space, &welcome.approver, restoring, now);
+        // A log held with a space held for the application: forgotten
+        // alone, and its welcome checked afresh.
+        if state.holding.is_carried(&space) {
+            let _ = self.take_held(&mut state, &space);
+            self.forget_in(&mut state, &space).await?;
+        }
         let at_rest = !restoring && !state.vault.is_memory_only(&space.0);
         if at_rest {
             let mut batch = Batch::default();
@@ -527,6 +578,7 @@ impl Engine {
                 fetched,
                 of: None,
                 adopted: Vec::new(),
+                may_hold,
             },
         );
         let counts = self.welcome_counts();
@@ -568,6 +620,7 @@ impl Engine {
                 fetched: false,
                 of: None,
                 adopted: Vec::new(),
+                may_hold: false,
             },
         );
         Taken {
@@ -793,11 +846,27 @@ impl Engine {
         taken: &Taken,
         result: Result<()>,
     ) -> (Result<()>, bool) {
+        let (result, forgets, _) = self.settle_received_held(welcome, taken, result).await;
+        (result, forgets)
+    }
+
+    /// [`Self::settle_received`], with what the welcome left of its space:
+    /// held for the application, or forgotten as one that would be held
+    /// with as many held as may be (admission.md, 3.10 Welcomes, "A welcome
+    /// held for the application"). Either ends in the result with the
+    /// class `Held`; a store's error in holding the space ends in that
+    /// error, and holds nothing.
+    pub(crate) async fn settle_received_held(
+        &self,
+        welcome: &Welcome,
+        taken: &Taken,
+        result: Result<()>,
+    ) -> (Result<()>, bool, crate::WelcomeHold) {
         let space = taken.space;
         let person = self.person().await;
         let mut state = self.lock().await;
         if self.is_closed() {
-            return (result, false);
+            return (result, false, crate::WelcomeHold::NotHeld);
         }
         let Some(checking) = state
             .checking
@@ -805,11 +874,59 @@ impl Engine {
             .filter(|checking| checking.token == taken.token)
             .cloned()
         else {
-            return (result, false);
+            return (result, false, crate::WelcomeHold::NotHeld);
         };
-        let outcome = self.outcome_in(&state, welcome, result, person);
+        let mut outcome = self.outcome_in(&state, welcome, result, person);
+        let now = self.timeline_now(&mut state);
+        // Kept but nobody asked for it: held for the application, unless
+        // as many are held as may be, when it goes as one that failed, and
+        // its welcomes are not taken until a held space is answered
+        // (admission.md, 3.10 Welcomes, "A welcome held for the
+        // application").
+        let holds = matches!(outcome, Outcome::Kept)
+            && self.holds_in(&state, &space, checking.restoring, now);
+        let mut hold = crate::WelcomeHold::NotHeld;
+        if holds {
+            // Every slot counted is one the application is shown.
+            if let Err(error) = self.sweep_held(&mut state, now).await {
+                outcome = Outcome::Failed(error);
+            } else if state.holding.count() >= crate::holding::MAX_HELD {
+                outcome =
+                    Outcome::Failed(Error::Class(frasil_admission::AdmissionClass::Held.name()));
+                state.holding.refuse_full(space);
+                hold = crate::WelcomeHold::Full;
+            }
+        }
+        let holds = holds && matches!(outcome, Outcome::Kept);
         let mut forgets = outcome.forgets();
+        let mut news = None;
         let settled = match outcome {
+            Outcome::Kept if holds => {
+                let carried = carried_by(&state.checking, &checking);
+                let mut logs = vec![space];
+                logs.extend(carried.iter().copied());
+                // Held: no longer presented to peers, nor carried by the
+                // connection that handed the welcome over.
+                forgets = true;
+                match self.hold_in(&mut state, space, &carried).await {
+                    Ok(()) => {
+                        for log in &logs {
+                            state.checking.remove(log);
+                        }
+                        news = Some(crate::device::WelcomeNews::Held(space));
+                        hold = crate::WelcomeHold::Held;
+                        Err(Error::Class(frasil_admission::AdmissionClass::Held.name()))
+                    }
+                    // Still marked as under check at rest: what memory
+                    // holds of them goes too, as the device forgets them
+                    // as it next opens.
+                    Err(error) => {
+                        let _ = self.take_held(&mut state, &space);
+                        self.drop_unkept(&mut state, &logs);
+                        Err(error)
+                    }
+                }
+            }
             Outcome::Kept | Outcome::Stays(_) => {
                 // The space, and the logs its snapshot carried, which stay
                 // with it only when its checks passed: a space that stays
@@ -843,9 +960,11 @@ impl Engine {
                         for log in &logs {
                             state.checking.remove(log);
                         }
-                        crate::forgotten::take_off(&mut state, &space)
-                            .await
-                            .map(|_| ())
+                        news = Some(crate::device::WelcomeNews::Kept(space));
+                        match crate::forgotten::take_off(&mut state, &space).await {
+                            Ok(_) => Self::expected_in(&mut state, &space).await,
+                            Err(error) => Err(error),
+                        }
                     }
                     (Outcome::Stays(error), Ok(())) => {
                         for log in &logs {
@@ -878,11 +997,16 @@ impl Engine {
             }
         };
         drop(state);
+        // A held space keeps the welcome's peer hints for when it is
+        // accepted.
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-        if settled.is_ok() {
+        if settled.is_ok() || matches!(news, Some(crate::device::WelcomeNews::Held(_))) {
             let _ = self.keep_peer_hints(&space, &welcome.peers).await;
         }
-        (settled, forgets)
+        if let Some(news) = news {
+            self.welcome_news(news);
+        }
+        (settled, forgets, hold)
     }
 }
 

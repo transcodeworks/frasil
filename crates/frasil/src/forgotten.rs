@@ -14,7 +14,7 @@ use crate::replica::Replica;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
 use frasil_space::MemberRef;
-use frasil_store::tables::MAX_FORGOTTEN_WELCOMED;
+use frasil_store::tables::{LogKind, MAX_FORGOTTEN_WELCOMED};
 use frasil_store::{ForgottenRecord, Table, TableValue};
 use std::collections::BTreeMap;
 
@@ -137,9 +137,10 @@ impl Engine {
     /// it forgets each log it followed only to check a welcome, which the
     /// load set aside: a check a restart cut short ends as one that failed
     /// (at-rest.md, "Tables", `log` kind 3). Then it deletes, in one
-    /// commit, the record of a space whose log the device holds, as a
-    /// restart between the record's commit and the forget leaves
-    /// (`forgotten`), and the oldest past the bound.
+    /// commit, the record of a space whose log the device holds, but as a
+    /// space held for the application, as a restart between the record's
+    /// commit and the forget leaves (`forgotten`), and the oldest past the
+    /// bound.
     ///
     /// # Errors
     ///
@@ -156,7 +157,10 @@ impl Engine {
             else {
                 continue;
             };
-            if state.vault.has_log(&space) {
+            // A space held for the application keeps its entry until it is
+            // accepted or ignored (admission.md, 3.10 Welcomes, "A welcome
+            // held for the application").
+            if state.vault.has_log(&space) && state.vault.log_kind(&space) != Some(LogKind::Held) {
                 stale.push(item);
                 continue;
             }
@@ -193,31 +197,52 @@ impl Engine {
     ///
     /// The store's.
     pub async fn forget_by_choice(&self, space: &EventId) -> Result<()> {
-        let me = self.device_id();
-        let person = self.person().await;
-        let grants = self
-            .read(space, |replica| {
-                if replica.log().is_some() {
-                    grants_reaching(replica, &me, person)
-                } else {
-                    Vec::new()
-                }
-            })
-            .await
-            .unwrap_or_default();
-        if !grants.is_empty() {
+        {
             let mut state = self.lock().await;
-            let since = self.timeline_now(&mut state);
-            let at_rest = !state.vault.is_memory_only(&space.0);
-            let entry = Entry {
-                grants,
-                since,
-                welcomed: Vec::new(),
-                at_rest,
-            };
-            put_entry(&mut state, *space, entry).await?;
+            self.list_by_choice_in(&mut state, space).await?;
         }
         self.forget_space(space).await
+    }
+
+    /// Puts `space` on the forgotten list as [`Self::forget_by_choice`]
+    /// does before it forgets the space, by `state`, when its roster still
+    /// grants this device: with the grants it does so by, and the events
+    /// the space's entry remembered, if it had one, as a space held for the
+    /// application keeps (admission.md, 3.10 Welcomes, "A welcome held for
+    /// the application"), but those among the grants, the oldest out past
+    /// 16.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn list_by_choice_in(&self, state: &mut State, space: &EventId) -> Result<()> {
+        let me = self.device_id();
+        let grants = state
+            .replicas
+            .get(space)
+            .filter(|replica| replica.log().is_some())
+            .map(|replica| grants_reaching(replica, &me, state.person))
+            .unwrap_or_default();
+        if grants.is_empty() {
+            return Ok(());
+        }
+        let since = self.timeline_now(state);
+        let at_rest = !state.vault.is_memory_only(&space.0);
+        let mut welcomed: Vec<EventId> = state
+            .forgotten
+            .get(space)
+            .map(|entry| entry.welcomed.clone())
+            .unwrap_or_default();
+        welcomed.retain(|event| !grants.contains(event));
+        let over = welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
+        welcomed.drain(..over);
+        let entry = Entry {
+            grants,
+            since,
+            welcomed,
+            at_rest,
+        };
+        put_entry(state, *space, entry).await
     }
 
     /// Whether a welcome for `space` naming `event` is refused with
@@ -290,6 +315,13 @@ pub(crate) async fn take_off(state: &mut State, space: &EventId) -> Result<bool>
         state.vault.commit(batch).await?;
     }
     Ok(true)
+}
+
+/// Drops `space`'s entry from memory, if it has one, once a commit deleted
+/// its record: a space held for the application was accepted in that
+/// commit.
+pub(crate) fn drop_entry(state: &mut State, space: &EventId) {
+    state.forgotten.entries.remove(space);
 }
 
 /// The entry of `space` remembers `event`, a welcome's found to rest on

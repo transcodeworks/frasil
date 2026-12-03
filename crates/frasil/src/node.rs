@@ -1135,8 +1135,9 @@ impl Engine {
     }
 
     /// The member tickets the device keeps, by space, of members still in
-    /// each space; the tickets of members whose membership ended are
-    /// deleted (transport.md, "Reconnecting"). With
+    /// each space, but for a space that is not the device's own yet; the
+    /// tickets of members whose membership ended are deleted (transport.md,
+    /// "Reconnecting"). With
     /// `ext-next-endpoints`, each kept ticket is followed by its announced
     /// ticket, when the member announced another key, and a membership
     /// that ended also deletes the key announced and withdraws this
@@ -1149,7 +1150,16 @@ impl Engine {
         let mut kept = Vec::new();
         {
             let state = self.lock().await;
-            let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
+            // Not of a space followed only to check a welcome, nor of one
+            // held for the application: the device dials no member for it
+            // (admission.md, 3.10 Welcomes, "A welcome held for the
+            // application").
+            let spaces: Vec<EventId> = state
+                .replicas
+                .keys()
+                .filter(|space| !state.hidden(space))
+                .copied()
+                .collect();
             for space in spaces {
                 for (item, value) in state.vault.scan(&space.0, Table::Endpoint).await? {
                     if let (TableValue::Endpoint(bytes), Ok(member)) =

@@ -225,6 +225,10 @@ fn spawn_check(
                 ),
             );
             let _ = device.settle_received(&welcome, &taken, result).await;
+            #[cfg(test)]
+            while hooks::has(&hooks::PAUSE_AFTER_SETTLE, &device.device_id()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
         device
             .welcome_counts()
@@ -308,6 +312,12 @@ const EARLY_MESSAGES: usize = 16;
 /// which a device that never identifies itself could otherwise have every
 /// attach hold.
 const EARLY_BYTES: usize = 64 * 1024;
+
+/// The most an attach of a space whose welcome's checks passed, and that
+/// the device holds for its application, goes on taking what the other side
+/// offers before it ends: `welcome_check_deadline` (admission.md, 3.10
+/// Welcomes, "A welcome held for the application").
+const TAKE_OFFERED: Duration = crate::received::WELCOME_DEADLINE;
 
 /// How long an attach of an unhosted space stays after this device removed
 /// itself, for a member to hold the removal (ext-unhosted-spaces.md,
@@ -451,6 +461,12 @@ struct Driver {
     /// The welcomes the other side handed over, being checked or waiting
     /// their turn.
     welcomes: Welcomes,
+    /// Spaces whose welcome this connection handed over that the device
+    /// now holds for its application, each with the instant past which its
+    /// attach ends: until then, or until the device holds every head the
+    /// other side last sent on it, the attach takes what the other side
+    /// offers, as while the check ran, and then ends ([`TAKE_OFFERED`]).
+    draining: BTreeMap<EventId, Instant>,
     /// The admitted attaches the device's links count, with their spaces.
     counted: BTreeMap<u32, (EventId, Option<DeviceId>)>,
     /// The admitted attaches whose member the links count as reached, with
@@ -467,6 +483,9 @@ struct Driver {
     /// device each is of.
     #[cfg(test)]
     deferred_checks: Vec<(u32, DeviceId)>,
+    /// Messages held back by [`hooks::AFTER_SETTLE`], by space.
+    #[cfg(test)]
+    after_settle: Vec<(EventId, u32, frasil_units::messages::SyncMessage)>,
 }
 
 /// Hooks a test sets on a device's member connections, to fix the order
@@ -527,6 +546,21 @@ pub(crate) mod hooks {
     /// build that implements that version signs and hands it: the approver
     /// of a test of a build that lacks an extension.
     pub(crate) static SIGNS_LATER: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose welcome checks over member connections wait, once
+    /// they settled their space, for the device to leave this set before
+    /// the connection hears that the check is over.
+    pub(crate) static PAUSE_AFTER_SETTLE: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// The `Ack`s a device sent on member connections: by whom, in which
+    /// space.
+    pub(crate) static ACKS_SENT: Mutex<BTreeSet<(DeviceId, EventId)>> = Mutex::new(BTreeSet::new());
+
+    /// Pairs of a device and an event it takes on member connections only
+    /// once the check of the welcome of the event's space settled, as if it
+    /// arrived just after.
+    pub(crate) static AFTER_SETTLE: Mutex<BTreeSet<(DeviceId, EventId)>> =
+        Mutex::new(BTreeSet::new());
 
     pub(crate) fn has<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
         set.lock().unwrap_or_else(|e| e.into_inner()).contains(item)
@@ -731,6 +765,7 @@ pub(crate) async fn run_member_led(
         started: Instant::now(),
         handed: BTreeSet::new(),
         welcomes: Welcomes::default(),
+        draining: BTreeMap::new(),
         counted: BTreeMap::new(),
         reached: BTreeMap::new(),
         reannounce: Reannounce::default(),
@@ -738,6 +773,8 @@ pub(crate) async fn run_member_led(
         ephemeral_connection: crate::ephemeral::ephemeral_connection(),
         #[cfg(test)]
         deferred_checks: Vec::new(),
+        #[cfg(test)]
+        after_settle: Vec::new(),
     };
     let ended = drive(&mut driver, &mut inbox, &mut outgoing, &mut further).await;
     // The ephemeral slot values this connection delivered go with it
@@ -1462,11 +1499,19 @@ impl Driver {
 
     /// Sends the `Ack`s due on an attach (units.md, 3.14 "Sync", step 5),
     /// after noting whether both sides have sent `Admit` for it and whether
-    /// the device follows its space only to check a welcome: no `Ack` goes
-    /// before the one or during the other, and those held back go once
-    /// neither holds.
+    /// its space is not the device's own yet, followed only to check a
+    /// welcome or held for the application: no `Ack` goes before the one or
+    /// during the other, and those held back go once neither holds. None
+    /// goes for a space the device holds for its application.
     async fn acknowledge(&mut self, attach: u32) -> Result<()> {
         self.note_gates(attach).await;
+        // Nothing of a space held for the application.
+        let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
+            return Ok(());
+        };
+        if self.device.is_held(&space).await {
+            return Ok(());
+        }
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
         };
@@ -1486,13 +1531,14 @@ impl Driver {
     }
 
     /// Notes on an attach's session whether both sides have sent `Admit`
-    /// for it and whether the device follows its space only to check a
-    /// welcome, the gates of its `Ack`s.
+    /// for it and whether its space is not the device's own yet, followed
+    /// only to check a welcome or held for the application, the gates of
+    /// its `Ack`s.
     async fn note_gates(&mut self, attach: u32) {
         let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
             return;
         };
-        let checking = self.device.is_checking(&space).await;
+        let checking = self.device.is_hidden(&space).await;
         let Some(state) = self.attaches.get_mut(&attach) else {
             return;
         };
@@ -1854,13 +1900,88 @@ impl Driver {
 
     /// A welcome's check settled its space. A space the device forgot for
     /// it leaves this connection: its attach ends (`done`), and it is
-    /// offered no more. Then the next welcome waiting its turn is taken.
+    /// offered no more. One the device holds for its application leaves it
+    /// too, once its attach took what the other side offered on it, as while
+    /// the check ran, or [`TAKE_OFFERED`] passed (admission.md, 3.10
+    /// Welcomes, "A welcome held for the application"). Then the next
+    /// welcome waiting its turn is taken.
     async fn on_checked(&mut self, space: EventId) -> Result<()> {
-        if self.device.read(&space, |_| ()).await.is_err() {
-            self.to_offer.retain(|offered| *offered != space);
+        if self.device.is_held(&space).await && self.attaches.values().any(|a| a.space == space) {
+            self.draining.insert(space, Instant::now() + TAKE_OFFERED);
         }
+        if !self.device.attachable(&space).await {
+            self.to_offer.retain(|offered| *offered != space);
+            self.end_unfollowed().await?;
+        }
+        #[cfg(test)]
+        self.after_settle(space).await?;
+        self.end_drained(space).await?;
         self.welcomes.done(&space);
         self.take_welcomes().await
+    }
+
+    /// Whether the connection takes what the other side sends of `space`:
+    /// the device follows it as one of its own or for a welcome's check,
+    /// or holds it for its application while its attach still takes what
+    /// was offered, from the moment the check settled it
+    /// ([`Self::on_checked`]).
+    async fn takes(&self, space: &EventId) -> bool {
+        if self.device.attachable(space).await {
+            return true;
+        }
+        (self.draining.contains_key(space) || self.welcomes.checking.contains(space))
+            && self.device.is_held(space).await
+    }
+
+    /// Ends the attach of `space`, held for the application, once it took
+    /// what the other side offered: the device holds every head the other
+    /// side last sent on it, or [`TAKE_OFFERED`] passed. Not for a space
+    /// accepted meanwhile, whose attach goes on as any.
+    async fn end_drained(&mut self, space: EventId) -> Result<()> {
+        let Some(until) = self.draining.get(&space).copied() else {
+            return Ok(());
+        };
+        let mut done = Instant::now() >= until || !self.device.is_held(&space).await;
+        if !done {
+            done = true;
+            for state in self.attaches.values().filter(|a| a.space == space) {
+                if !self.device.holds_offered(&state.sync).await {
+                    done = false;
+                }
+            }
+        }
+        if done {
+            self.draining.remove(&space);
+            self.end_unfollowed().await?;
+        }
+        Ok(())
+    }
+
+    /// Takes the messages [`hooks::AFTER_SETTLE`] held back for `space`, as
+    /// [`Self::on_sync`] would have.
+    #[cfg(test)]
+    async fn after_settle(&mut self, space: EventId) -> Result<()> {
+        let (held, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.after_settle)
+            .into_iter()
+            .partition(|(of, _, _)| *of == space);
+        self.after_settle = kept;
+        for (_, attach, message) in held {
+            if !self.takes(&space).await {
+                return self.end_unfollowed().await;
+            }
+            let Some(remote) = self.session.remote_device().copied() else {
+                return Ok(());
+            };
+            let Some(state) = self.attaches.get_mut(&attach) else {
+                continue;
+            };
+            let replies = self
+                .device
+                .sync_receive(&mut state.sync, Acknowledger::Member(remote.0), message)
+                .await?;
+            self.queue(attach, replies).await?;
+        }
+        Ok(())
     }
 
     /// Sends units.md's messages on an attach's sync stream, or keeps them
@@ -1889,6 +2010,13 @@ impl Driver {
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
         };
+        #[cfg(test)]
+        if messages
+            .iter()
+            .any(|m| matches!(m.message, UnitMessage::Ack { .. }))
+        {
+            hooks::add(&hooks::ACKS_SENT, (self.device.device_id(), state.space));
+        }
         for message in messages {
             state.queued.push(
                 Sync {
@@ -1954,7 +2082,7 @@ impl Driver {
         let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
             return Ok(());
         };
-        if self.device.read(&space, |_| ()).await.is_err() {
+        if !self.takes(&space).await {
             return self.end_unfollowed().await;
         }
         if self
@@ -2027,6 +2155,34 @@ impl Driver {
         if let UnitMessage::Ack { heads } = &units_message.message {
             hooks::add(&hooks::ACKS_TAKEN, (me, remote, heads.clone()));
         }
+        #[cfg(test)]
+        let units_message = {
+            let mut units_message = units_message;
+            if let UnitMessage::Events { events } = &mut units_message.message
+                && self.device.is_checking(&space).await
+            {
+                let (later, now): (Vec<_>, Vec<_>) =
+                    std::mem::take(events).into_iter().partition(|event| {
+                        crate::intake::read_event(event)
+                            .is_ok_and(|event| hooks::has(&hooks::AFTER_SETTLE, &(me, event.id())))
+                    });
+                *events = now;
+                if !later.is_empty() {
+                    self.after_settle.push((
+                        space,
+                        attach,
+                        frasil_units::messages::SyncMessage {
+                            space,
+                            message: UnitMessage::Events { events: later },
+                        },
+                    ));
+                }
+            }
+            units_message
+        };
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return Ok(());
+        };
         if let Local::Probation(probation) = &mut state.local
             && let frasil_units::messages::Message::Events { events } = &units_message.message
         {
@@ -2050,13 +2206,20 @@ impl Driver {
         {
             hooks::add(&hooks::HELD_BACK, (me, remote));
         }
-        self.queue(attach, replies).await
+        self.queue(attach, replies).await?;
+        self.end_drained(space).await
     }
 
     /// The device placed events: live delivery to each attach of the
     /// space, and the re-check.
     async fn on_notice(&mut self, notice: Notice) -> Result<()> {
         self.hand_welcomes().await?;
+        // A space held for the application, its attach ending or gone:
+        // nothing goes for it (admission.md, 3.10 Welcomes, "A welcome
+        // held for the application").
+        if self.device.is_held(&notice.space).await && !self.takes(&notice.space).await {
+            return self.end_unfollowed().await;
+        }
         // Events of a space the connection does not carry, as when the
         // device joins a space or admits the other device to one: the next
         // tick looks again for spaces it shares with the other device.
@@ -2447,13 +2610,16 @@ impl Driver {
     }
 
     /// Ends (`done`) every proved attach of a space the device no longer
-    /// follows, as one the application forgot meanwhile: the connection
-    /// carries it no more, and nothing more of it reaches the device.
+    /// follows, as one the application forgot meanwhile, or holds for its
+    /// application once the attach took what was offered on it
+    /// (admission.md, 3.10 Welcomes, "A welcome held for the
+    /// application"): the connection carries it no more, and nothing more
+    /// of it reaches the device.
     async fn end_unfollowed(&mut self) -> Result<()> {
         let mut gone = Vec::new();
         for (attach, state) in &self.attaches {
             if self.session.state(*attach).is_some()
-                && self.device.read(&state.space, |_| ()).await.is_err()
+                && !self.takes(&state.space).await
                 && !self.device.residue_only(&state.space).await
             {
                 gone.push(*attach);
@@ -2474,6 +2640,10 @@ impl Driver {
         if let Some(closed) = self.session.deadline(self.started.elapsed().as_secs()) {
             self.connection.close(closed.code);
             return Ok(false);
+        }
+        let draining: Vec<EventId> = self.draining.keys().copied().collect();
+        for space in draining {
+            self.end_drained(space).await?;
         }
         self.end_unfollowed().await?;
         let probations: Vec<u32> = self

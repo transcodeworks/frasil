@@ -70,6 +70,17 @@ pub struct Notice {
     pub wanted: Vec<frasil_adapter::Locator>,
 }
 
+/// What became of a welcome whose checks passed (admission.md, 3.10
+/// Welcomes, "A welcome held for the application").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WelcomeNews {
+    /// The space is held for the application.
+    Held(EventId),
+    /// The space is the device's: a welcome kept it, or the application
+    /// accepted it.
+    Kept(EventId),
+}
+
 /// What a unit carries beside its content.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnitParts {
@@ -170,6 +181,10 @@ pub(crate) struct State {
     pub(crate) checking: BTreeMap<EventId, crate::received::Checking>,
     /// The number the next such check gets.
     pub(crate) next_check: u64,
+    /// The spaces whose welcome's checks passed that this device holds for
+    /// its application, and those the application expects (admission.md,
+    /// 3.10 Welcomes, "A welcome held for the application").
+    pub(crate) holding: crate::holding::Holding,
     /// Logs found at load that the device followed only to check a
     /// welcome: forgotten as the device opens (at-rest.md, "Tables", `log`
     /// kind 3).
@@ -267,6 +282,14 @@ impl KeySource for HeldKeys<'_> {
 }
 
 impl State {
+    /// Whether `space` is no space of the device's own yet: it follows it
+    /// only to check a welcome, or holds it for its application
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome" and "A welcome held
+    /// for the application"). It lists it nowhere and signs nothing in it.
+    pub(crate) fn hidden(&self, space: &EventId) -> bool {
+        self.checking.contains_key(space) || self.holding.contains(space)
+    }
+
     /// The pseudonym this device enrolled in an administrator slot of a
     /// space, if it holds it.
     pub(crate) fn pseudonym(&self, space: &EventId, slot: &SlotId) -> Option<&Signer> {
@@ -374,6 +397,12 @@ struct Shared {
     /// Serializes restoring and deciding an erasure while upkeep runs.
     erasure_settling: Mutex<()>,
     notices: broadcast::Sender<Notice>,
+    /// What became of welcomes whose checks passed: a space held for the
+    /// application, or kept.
+    welcome_news: broadcast::Sender<WelcomeNews>,
+    /// Whether the device holds the space of a welcome nobody asked for
+    /// once its checks pass ([`crate::WelcomePolicy`]).
+    holds_unrequested: std::sync::atomic::AtomicBool,
     /// The requests for chunks of objects made of this device and still
     /// wanted, which its connections serve.
     fetches: Arc<crate::fetch::Requests>,
@@ -527,6 +556,7 @@ impl Engine {
         device.lock().await.person = person;
         device.load().await?;
         device.load_forgotten().await?;
+        device.load_holding().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         device.load_welcomes().await?;
         device.find_personal_space().await;
@@ -613,6 +643,7 @@ impl Engine {
                     checking: BTreeMap::new(),
                     next_check: 0,
                     checked_at_open: Vec::new(),
+                    holding: crate::holding::Holding::default(),
                     #[cfg(feature = "adapter-loro")]
                     lent: BTreeMap::new(),
                     #[cfg(feature = "adapter-loro")]
@@ -637,6 +668,8 @@ impl Engine {
                     readers,
                 }),
                 notices,
+                welcome_news: broadcast::channel(256).0,
+                holds_unrequested: std::sync::atomic::AtomicBool::new(false),
                 fetches: Arc::default(),
                 losses: broadcast::channel(256).0,
                 write_ready: broadcast::channel(256).0,
@@ -1270,6 +1303,21 @@ impl Engine {
         &self.shared.notices
     }
 
+    /// What becomes of welcomes whose checks pass, from now on.
+    pub(crate) fn subscribe_welcomes(&self) -> broadcast::Receiver<WelcomeNews> {
+        self.shared.welcome_news.subscribe()
+    }
+
+    /// Tells the application's events what became of a welcome.
+    pub(crate) fn welcome_news(&self, news: WelcomeNews) {
+        let _ = self.shared.welcome_news.send(news);
+    }
+
+    /// Whether the device holds unrequested welcomes, as a cell.
+    pub(crate) fn holds_unrequested_cell(&self) -> &std::sync::atomic::AtomicBool {
+        &self.shared.holds_unrequested
+    }
+
     /// Asks the space's connections for the chunks `chunks` of an object,
     /// at a priority: each connection to a peer that serves the space
     /// fetches those the device lacks, most urgent first, and each member
@@ -1658,7 +1706,9 @@ impl Engine {
                 state.checked_at_open.push(space);
                 continue;
             }
-            if kind != LogKind::Space {
+            // A space held for the application is loaded as any space, and
+            // stays held (at-rest.md, "Tables", `log` kind 4).
+            if kind != LogKind::Space && kind != LogKind::Held {
                 continue;
             }
             let mut replica = Replica::new(space);
@@ -2115,7 +2165,7 @@ impl Engine {
         state
             .replicas
             .keys()
-            .filter(|space| !state.checking.contains_key(space))
+            .filter(|space| !state.hidden(space))
             .copied()
             .collect()
     }
@@ -2287,8 +2337,9 @@ impl Engine {
     /// or deposit anything of it in a peer's mailbox. Never an unhosted
     /// one, one whose genesis it holds but cannot read, or one it follows
     /// by a member connection until it has read the genesis
-    /// (ext-unhosted-spaces.md, "The client's rule"), in every build. A
-    /// space it no longer holds is shown only for its erasure residue.
+    /// (ext-unhosted-spaces.md, "The client's rule"), in every build; nor
+    /// one it holds for its application. A space it no longer holds is
+    /// shown only for its erasure residue.
     pub async fn shown_to_peers(&self, space: &EventId) -> bool {
         let state = self.lock().await;
         Self::shown_in(&state, space)
@@ -2296,6 +2347,10 @@ impl Engine {
 
     fn shown_in(state: &State, space: &EventId) -> bool {
         match state.replicas.get(space) {
+            // A space held for the application is shown to no peer
+            // (admission.md, 3.10 Welcomes, "A welcome held for the
+            // application").
+            Some(_) if state.holding.contains(space) => false,
             Some(replica) => replica.shown_to_peers(),
             None => state.erasing.contains_key(space),
         }
@@ -2352,6 +2407,8 @@ impl Engine {
                     .get(space)
                     .is_none_or(crate::received::Checking::presented)
             })
+            // A space held for the application is presented to no peer.
+            .filter(|space| !state.holding.contains(space))
             .filter(|space| {
                 #[cfg(feature = "ext-invite-links")]
                 {
@@ -2594,16 +2651,21 @@ impl Engine {
         if state.vault.log_kind(&space.0) == Some(LogKind::DeviceList) {
             return Err(Error::UnknownSpace);
         }
-        let carried = state
+        let mut carried = state
             .checking
             .get(space)
             .map(|checking| crate::received::carried_by(&state.checking, checking))
             .unwrap_or_default();
+        // The logs held with a space held for the application go with it.
+        if state.holding.space(space).is_some() {
+            carried.extend(state.holding.carried(space));
+        }
         for log in &carried {
             Box::pin(self.forget_in(state, log)).await?;
         }
         state.vault.forget(&space.0).await?;
         state.checking.remove(space);
+        state.holding.remove(space);
         state.replicas.remove(space);
         state.outboxes.remove(space);
         state.pseudonyms.remove(space);
@@ -3296,7 +3358,7 @@ impl Engine {
         // that check ends, and its log goes, before the list's log is added
         // (at-rest.md, "Tables", `log`).
         for person in &touched {
-            if state.checking.contains_key(&EventId(*person)) {
+            if state.hidden(&EventId(*person)) {
                 self.end_check_in(state, &EventId(*person)).await?;
             }
         }
@@ -3902,7 +3964,7 @@ impl Engine {
         state
             .replicas
             .iter()
-            .filter(|(space, _)| !state.checking.contains_key(space))
+            .filter(|(space, _)| !state.hidden(space))
             .filter(|(_, replica)| {
                 matches!(
                     Self::standing_in(&state, replica, device),
@@ -3932,6 +3994,10 @@ impl Engine {
         space: &EventId,
     ) -> Vec<((EventId, RotationSet), Secret)> {
         let state = self.lock().await;
+        // A space held for the application is offered on no connection.
+        if state.holding.contains(space) {
+            return Vec::new();
+        }
         state
             .replicas
             .get(space)
@@ -3950,7 +4016,7 @@ impl Engine {
         state
             .replicas
             .iter()
-            .filter(|(space, _)| !state.checking.contains_key(space))
+            .filter(|(space, _)| !state.hidden(space))
             .flat_map(|(_, replica)| member_states(replica, 256))
             .collect()
     }
@@ -3971,7 +4037,7 @@ impl Engine {
             .replicas
             .values()
             // Nor one followed only to check a welcome.
-            .filter(|replica| !state.checking.contains_key(&replica.space()))
+            .filter(|replica| !state.hidden(&replica.space()))
             .filter(|replica| Self::announces(replica))
             .filter(|replica| {
                 !matches!(
@@ -4001,7 +4067,7 @@ impl Engine {
             .replicas
             .values()
             // Not for a space followed only to check a welcome.
-            .filter(|replica| !state.checking.contains_key(&replica.space()))
+            .filter(|replica| !state.hidden(&replica.space()))
             .map(|replica| {
                 let keys = member_states(replica, 4)
                     .into_iter()
@@ -4734,7 +4800,7 @@ impl Engine {
     /// [`Error::UnknownSpace`] for a space being checked;
     /// [`Error::SyncBeforeWriting`].
     pub(crate) fn check_may_sign(state: &State, space: &EventId) -> Result<()> {
-        if state.checking.contains_key(space) {
+        if state.hidden(space) {
             return Err(Error::UnknownSpace);
         }
         if !state.vault.head().may_sign(&space.0) {
@@ -6712,7 +6778,7 @@ fn put_own(
     event: &Event,
     record: &EventRecord,
 ) -> Result<()> {
-    if state.checking.contains_key(space) {
+    if state.hidden(space) {
         return Err(Error::UnknownSpace);
     }
     let vault = &state.vault;
