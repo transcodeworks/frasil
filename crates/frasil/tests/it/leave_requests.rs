@@ -5,8 +5,9 @@
 //! restart too; a request waits for its rank delay in memory only; a
 //! device in the space only through its person leaves by a request for its
 //! person; an administrator's request is acted on only by a device of a
-//! rank at least its own; and a request is checked again when it comes
-//! due. None of it needs an extension.
+//! rank at least its own; a request is checked again when it comes due;
+//! and one whose signer's keys have not arrived waits for them, within
+//! bounds. None of it needs an extension.
 #![cfg(feature = "adapter-loro")]
 
 use frasil::Error;
@@ -757,4 +758,141 @@ async fn a_request_for_the_deciding_device_s_own_person_removes_the_person() {
     assert_eq!(level(&alice, space, &alice).await, Some(Level::Administer));
     assert_eq!(level(&alice, space, &phone).await, None);
     write(&alice, space, "still administering").await.unwrap();
+}
+
+/// How long an administering device keeps a request it cannot verify yet:
+/// `welcome_check_limit` (overview.md, "Every timer").
+const PENDING_LIFETIME: u64 = 600;
+
+/// Alice, Carol and Bob in a space where Carol, an administrator Alice
+/// granted, granted Bob `write`, and Bob's leave request, which Alice takes
+/// before Carol's grant of Bob reaches her: she does not hold Bob's keys,
+/// and the request waits for them (admission.md, 3.17 Leave requests,
+/// step 2).
+async fn pending_for_its_grant(
+    clock: &Arc<ManualClock>,
+) -> (Engine, Engine, Engine, EventId, Vec<u8>) {
+    let alice = device(1, clock).await;
+    let bob = device(2, clock).await;
+    let carol = device(3, clock).await;
+    let space = alice.create_space().await.unwrap();
+    administrator(&alice, space, &carol, 100).await;
+    admit(&carol, space, &bob).await;
+    let signed = bob.leave(space).await.unwrap().signed.remove(0);
+    (alice, bob, carol, space, signed)
+}
+
+/// Requests for `space` that read, each naming a device no one holds the
+/// keys of, so that an administering device can verify none of them.
+fn unverifiable(space: EventId, count: u8) -> Vec<Vec<u8>> {
+    use frasil_admission::leave::LeaveRequest;
+    use frasil_crypto::device::DeviceId;
+    let signer = frasil_crypto::schemes::Signer::from_seeds(&[90; 32], &[91; 32], None);
+    (0..count)
+        .map(|i| {
+            let device = DeviceId([i; 32]);
+            LeaveRequest {
+                space: space.0,
+                member: MemberRef::device(device),
+                grants: vec![EventId([i; 32])],
+                request: [i; 16],
+                device,
+            }
+            .sign(&signer)
+        })
+        .collect()
+}
+
+/// Once Carol's grant of Bob reaches Alice, the request Alice could not
+/// verify is taken again and acted on, after Alice's rank delay.
+async fn acted_on_once_the_grant_arrives(
+    alice: &Engine,
+    bob: &Engine,
+    carol: &Engine,
+    space: EventId,
+    clock: &Arc<ManualClock>,
+) {
+    let step = frasil_base::time::Timer::RotationStep
+        .spec()
+        .default
+        .unwrap();
+    carry(carol, alice, space).await;
+    alice.act_on_leave_requests(space).await.unwrap();
+    clock.advance(step);
+    alice.act_on_leave_requests(space).await.unwrap();
+    assert!(!member(alice, space, bob).await);
+}
+
+/// A request that arrives before its signer's grant waits for it, and is
+/// acted on once the grant arrives.
+#[tokio::test]
+async fn a_request_that_arrives_before_its_signer_s_grant_is_acted_on_once_the_grant_arrives() {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (alice, bob, carol, space, signed) = pending_for_its_grant(&clock).await;
+    let taken = alice.take_leave_request(space, &signed).await;
+    assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    assert_eq!(alice.leave_requests_waiting(space).await, 0);
+    // Taken again at each upkeep while the keys are missing.
+    assert_eq!(alice.act_on_leave_requests(space).await.unwrap(), None);
+    acted_on_once_the_grant_arrives(&alice, &bob, &carol, space, &clock).await;
+}
+
+/// A flood of requests no one can verify, such as anyone who holds the
+/// device's public keys may seal to its mailbox, does not keep out a
+/// genuine request that arrives after it and waits for its signer's grant.
+#[tokio::test]
+async fn a_flood_of_unverifiable_requests_does_not_keep_out_a_request_whose_signer_s_keys_arrive_later()
+ {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (alice, bob, carol, space, signed) = pending_for_its_grant(&clock).await;
+    for request in unverifiable(space, 64) {
+        let taken = alice.take_leave_request(space, &request).await;
+        assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    }
+    let taken = alice.take_leave_request(space, &signed).await;
+    assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    acted_on_once_the_grant_arrives(&alice, &bob, &carol, space, &clock).await;
+}
+
+/// A flood of requests no one can verify in one space does not push out a
+/// request waiting for its signer's grant in another.
+#[tokio::test]
+async fn a_flood_in_one_space_does_not_push_out_a_request_waiting_in_another() {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (alice, bob, carol, space, signed) = pending_for_its_grant(&clock).await;
+    let other = alice.create_space().await.unwrap();
+    let taken = alice.take_leave_request(space, &signed).await;
+    assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    for request in unverifiable(other, 64) {
+        let taken = alice.take_leave_request(other, &request).await;
+        assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    }
+    acted_on_once_the_grant_arrives(&alice, &bob, &carol, space, &clock).await;
+}
+
+/// A request that waited for its signer's keys for `welcome_check_limit`
+/// from its first sight is dropped, however often it was taken again: the
+/// grant that arrives after it removes no one.
+#[tokio::test]
+async fn a_request_waiting_for_its_signer_s_keys_is_dropped_after_its_bound() {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (alice, bob, carol, space, signed) = pending_for_its_grant(&clock).await;
+    let taken = alice.take_leave_request(space, &signed).await;
+    assert_eq!(taken.unwrap_err(), Error::Class("NoHybridKey"));
+    clock.advance(PENDING_LIFETIME - 1);
+    assert_eq!(alice.act_on_leave_requests(space).await.unwrap(), None);
+    clock.advance(1);
+    carry(&carol, &alice, space).await;
+    for _ in 0..3 {
+        assert_eq!(alice.act_on_leave_requests(space).await.unwrap(), None);
+        clock.advance(PENDING_LIFETIME);
+    }
+    assert_eq!(alice.leave_requests_waiting(space).await, 0);
+    assert!(member(&alice, space, &bob).await);
+    // Taken again, from its mailbox item, it is acted on.
+    alice.take_leave_request(space, &signed).await.unwrap();
+    alice.act_on_leave_requests(space).await.unwrap();
+    clock.advance(PENDING_LIFETIME);
+    alice.act_on_leave_requests(space).await.unwrap();
+    assert!(!member(&alice, space, &bob).await);
 }

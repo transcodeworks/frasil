@@ -21,6 +21,12 @@
 //!   in memory: after a restart, a request comes back when the device
 //!   collects its device mailbox from the start again, as a fresh
 //!   connection to a peer does, and its delay runs from that sight.
+//! - **A request it cannot verify yet**: an administering device that does
+//!   not hold the signing device's keys (step 2, `NoHybridKey`) keeps the
+//!   request in memory and takes it again at each upkeep, at most 64 of
+//!   them, at most 16 for one space, each for at most 10 minutes from its
+//!   first sight; past a bound the oldest goes. One dropped comes back only
+//!   from its device mailbox item, as after a restart.
 
 use crate::device::{Engine, State};
 use crate::error::{Error, Result};
@@ -60,14 +66,74 @@ pub(crate) struct LeaveState {
     /// most one for each member.
     pub waiting: BTreeMap<EventId, Vec<PendingLeave>>,
     /// Leave requests whose signer's keys this device did not hold yet
-    /// (`NoHybridKey`, pending), by space: taken again at the next upkeep,
-    /// once the keys may have arrived. At most [`PENDING_REQUESTS`].
-    pub unverified: Vec<(EventId, Vec<u8>)>,
+    /// (step 2, `NoHybridKey`), oldest first: taken again at each upkeep,
+    /// once the keys may have arrived. At most [`PENDING_REQUESTS`], at
+    /// most [`PENDING_PER_SPACE`] for one space, each for at most
+    /// [`PENDING_LIFETIME`].
+    pub unverified: Vec<Unverified>,
+}
+
+/// A leave request whose signing device's keys this device did not hold
+/// when it took it (admission.md, 3.17 Leave requests, step 2).
+#[derive(Debug, Clone)]
+pub(crate) struct Unverified {
+    /// The space it was taken for.
+    pub space: EventId,
+    /// The signed request.
+    pub signed: Vec<u8>,
+    /// This device's first sight of it.
+    pub first: Reading,
 }
 
 /// The most leave requests a device keeps while it waits for their
-/// signers' keys.
+/// signers' keys (admission.md, 3.17 Leave requests, step 2).
 const PENDING_REQUESTS: usize = 64;
+
+/// The most of them for one space, so that the requests of one space do
+/// not push out another's.
+const PENDING_PER_SPACE: usize = 16;
+
+/// How long, on its timeline from its first sight, a device keeps a leave
+/// request waiting for its signer's keys: `welcome_check_limit`
+/// (overview.md, "Every timer").
+const PENDING_LIFETIME: u64 = crate::received::WELCOME_CHECK_LIMIT.as_secs();
+
+/// Drops the leave requests waiting for their signers' keys whose space
+/// this device no longer holds, or that it has kept for
+/// [`PENDING_LIFETIME`].
+fn drop_stale_unverified(state: &mut State, now: &Reading) {
+    let replicas = &state.replicas;
+    state.leaves.unverified.retain(|kept| {
+        replicas.contains_key(&kept.space)
+            && frasil_base::time::lower(&kept.first, now) < PENDING_LIFETIME
+    });
+}
+
+/// Keeps a leave request that waits for its signer's keys, from its first
+/// sight `now`, unless it is kept already: past [`PENDING_PER_SPACE`] the
+/// space's oldest goes, and past [`PENDING_REQUESTS`] the oldest of all.
+fn keep_unverified(state: &mut State, space: EventId, signed: &[u8], now: Reading) {
+    drop_stale_unverified(state, &now);
+    let unverified = &mut state.leaves.unverified;
+    if unverified
+        .iter()
+        .any(|kept| kept.space == space && kept.signed == signed)
+    {
+        return;
+    }
+    if unverified.iter().filter(|kept| kept.space == space).count() >= PENDING_PER_SPACE {
+        if let Some(oldest) = unverified.iter().position(|kept| kept.space == space) {
+            unverified.remove(oldest);
+        }
+    } else if unverified.len() >= PENDING_REQUESTS {
+        unverified.remove(0);
+    }
+    unverified.push(Unverified {
+        space,
+        signed: signed.to_vec(),
+        first: now,
+    });
+}
 
 /// What [`Engine::leave`] signed and sealed.
 #[derive(Debug, Clone)]
@@ -437,21 +503,39 @@ impl Engine {
     /// steps 5 to 8 again and removes its member. The device keeps one
     /// waiting request for a member: the one it holds, with its first
     /// sight, while that one still passes steps 5 to 8, and otherwise this
-    /// one, from now. A request taken again keeps its first sight. A device
-    /// that does not administer checks the request's signature and keeps
-    /// nothing, and so does one that is no candidate (the member itself).
+    /// one, from now. A request taken again keeps its first sight. One whose
+    /// signing device's keys this device does not hold yet (step 2) it keeps,
+    /// within the bounds the module describes, and takes again at each
+    /// upkeep. A device that does not administer checks the request's
+    /// signature and keeps nothing, and so does one that is no candidate
+    /// (the member itself).
     ///
     /// # Errors
     ///
     /// At an administering device, the class of the first step that fails;
     /// at any device, the class of steps 1 to 3; [`Error::UnknownSpace`].
     pub async fn take_leave_request(&self, space: EventId, signed: &[u8]) -> Result<()> {
+        self.take_request(space, signed, false).await
+    }
+
+    /// [`take_leave_request`](Engine::take_leave_request), for a request
+    /// that arrives, or `again` for one this device kept while it waited
+    /// for its signer's keys: taken again, one still without them stays
+    /// kept if it is kept still, and is not kept anew, so that it does not
+    /// outlast its bound or come back once a later request pushed it out.
+    pub(crate) async fn take_request(
+        &self,
+        space: EventId,
+        signed: &[u8],
+        again: bool,
+    ) -> Result<()> {
         let me = self.device_id();
         let mut state = self.lock().await;
         let now = self.read_timeline(&mut state).await?;
         // 1 to 3: the maps, the signing device's keys, from any source and
-        // checked by their hash, then the signature. Without the keys the
-        // request is pending, and taken again at the next upkeep.
+        // checked by their hash, then the signature. Without the keys an
+        // administering device keeps the request, with its first sight, and
+        // takes it again at each upkeep; otherwise it keeps it no longer.
         let administers = state
             .replicas
             .get(&space)
@@ -463,12 +547,16 @@ impl Engine {
             && class.name() == "NoHybridKey"
             && administers
         {
-            let unverified = &mut state.leaves.unverified;
-            if unverified.len() < PENDING_REQUESTS
-                && !unverified.iter().any(|(s, r)| *s == space && r == signed)
-            {
-                unverified.push((space, signed.to_vec()));
+            if again {
+                drop_stale_unverified(&mut state, &now);
+            } else {
+                keep_unverified(&mut state, space, signed, now);
             }
+        } else {
+            state
+                .leaves
+                .unverified
+                .retain(|kept| kept.space != space || kept.signed != signed);
         }
         let request = verified.map_err(Error::class)?;
         // A device that does not administer keeps nothing, as
@@ -556,17 +644,23 @@ impl Engine {
     ///
     /// As [`Engine::sign_roster`].
     pub async fn act_on_leave_requests(&self, space: EventId) -> Result<Option<EventId>> {
-        // Leave requests that waited for their signers' keys, taken again.
+        // Leave requests that waited for their signers' keys, taken again:
+        // each stays kept, with its first sight, while the keys are still
+        // missing.
         let unverified: Vec<Vec<u8>> = {
             let mut state = self.lock().await;
-            let (here, rest) = std::mem::take(&mut state.leaves.unverified)
-                .into_iter()
-                .partition(|(s, _)| *s == space);
-            state.leaves.unverified = rest;
-            here.into_iter().map(|(_, signed)| signed).collect()
+            let now = self.read_timeline(&mut state).await?;
+            drop_stale_unverified(&mut state, &now);
+            state
+                .leaves
+                .unverified
+                .iter()
+                .filter(|kept| kept.space == space)
+                .map(|kept| kept.signed.clone())
+                .collect()
         };
         for signed in unverified {
-            let _ = self.take_leave_request(space, &signed).await;
+            let _ = self.take_request(space, &signed, true).await;
         }
         let me = self.device_id();
         let (members, administrators) = {
