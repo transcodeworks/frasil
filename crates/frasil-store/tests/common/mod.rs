@@ -169,6 +169,17 @@ pub fn opened_json(value: &TableValue) -> Json {
             }
             out
         }
+        TableValue::Expected(since) => json!({"1": since}),
+        TableValue::Hold(hold) => {
+            let mut out = json!({"1": hold.since});
+            if hold.was_forgotten {
+                out["2"] = json!(1);
+            }
+            if let Some(with) = &hold.with {
+                out["3"] = hex(with);
+            }
+            out
+        }
         TableValue::Announced(key) => hex(key),
         TableValue::Event(event) => {
             let mut out = json!({

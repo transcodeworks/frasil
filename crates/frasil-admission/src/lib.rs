@@ -103,6 +103,10 @@ frasil_base::error_classes! {
         /// admission it forgot the space under (admission.md, 3.10
         /// Welcomes, "The forgotten list").
         Forgotten = "forgotten", Decision;
+        /// A welcome whose checks passed and that the device holds for
+        /// its application to answer (admission.md, 3.10 Welcomes, "A
+        /// welcome held for the application").
+        Held = "held", Decision;
         /// A welcome whose key 10 disagrees with its space's genesis
         /// (admission.md, "The welcome").
         MarkMismatch = "mark_mismatch", Decision;

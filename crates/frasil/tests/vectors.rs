@@ -342,9 +342,13 @@ fn records_and_refusals() {
         }
     }
     for row in rows(&records) {
+        // A log other than the space's comes with its key.
         let log = row["log"].as_str().map(|_| {
             let id: [u8; 32] = array(&row["log"]);
-            store.log(&id, &log_keys[&id])
+            match row["log_key"].as_str() {
+                Some(_) => store.log(&id, &array(&row["log_key"])),
+                None => store.log(&id, &log_keys[&id]),
+            }
         });
         let opened = open_record(
             &store,

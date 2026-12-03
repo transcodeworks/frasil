@@ -155,6 +155,10 @@ tables! {
     /// roster granted it, by the space ID: the device's forgotten list
     /// (admission.md, 3.10 Welcomes, "The forgotten list").
     Forgotten = 0x08, "forgotten", Device;
+    /// `0x09`, a space the application expects, whose welcome the device
+    /// keeps rather than holds, by the space ID (admission.md, 3.10
+    /// Welcomes, "A welcome held for the application").
+    Expected = 0x09, "expected", Device;
     /// `0x10`, an event, its state, flags, verdict class and first sight.
     Event = 0x10, "event", Log;
     /// `0x11`, an object's header or one of its chunks (units.md).
@@ -211,6 +215,11 @@ tables! {
     /// member connection or deposited at a peer, by its newcomer's device
     /// ID (admission.md, 3.10 Welcomes, "A welcome that waits").
     Welcome = 0x23, "welcome", Log;
+    /// `0x24`, what the device keeps of a log of kind 4: since when it
+    /// holds the space for its application, and whether the space was on
+    /// the forgotten list, or the held space a carried log is held with
+    /// (admission.md, 3.10 Welcomes, "A welcome held for the application").
+    Hold = 0x24, "hold", Log;
 }
 
 // ---------------------------------------------------------------------------
@@ -345,7 +354,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Epoch
         | Table::NextEndpoint
         | Table::State
-        | Table::Peers => item.is_empty(),
+        | Table::Peers
+        | Table::Hold => item.is_empty(),
         Table::Log
         | Table::Event
         | Table::Ack
@@ -361,7 +371,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Dropped
         | Table::Retention
         | Table::Welcome
-        | Table::Forgotten => item.len() == 32,
+        | Table::Forgotten
+        | Table::Expected => item.len() == 32,
         Table::Token => item.len() == 64,
         Table::Deposit => item.len() == 16,
         Table::Object => item.len() == 36,
@@ -625,6 +636,11 @@ pub enum LogKind {
     /// (admission.md, 3.10 Welcomes, "Taking a welcome"). A log of this
     /// kind when the device opens is forgotten.
     Checking,
+    /// Kind 4: a space whose welcome's checks passed that this device
+    /// holds for its application (admission.md, 3.10 Welcomes, "A welcome
+    /// held for the application"). A log of this kind when the device opens
+    /// stays held.
+    Held,
 }
 
 impl LogKind {
@@ -634,6 +650,7 @@ impl LogKind {
             Self::Space => 1,
             Self::DeviceList => 2,
             Self::Checking => 3,
+            Self::Held => 4,
         }
     }
 
@@ -643,6 +660,7 @@ impl LogKind {
             1 => Some(Self::Space),
             2 => Some(Self::DeviceList),
             3 => Some(Self::Checking),
+            4 => Some(Self::Held),
             _ => None,
         }
     }
@@ -1256,6 +1274,19 @@ pub struct ForgottenRecord {
     pub welcomed: Vec<[u8; 32]>,
 }
 
+/// A `hold` record: what the device keeps of a log of kind 4 (admission.md,
+/// 3.10 Welcomes, "A welcome held for the application").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldRecord {
+    /// Key 1: the timeline's `T` at which the device held the space.
+    pub since: u64,
+    /// Key 2: whether the space was on the forgotten list as it was held.
+    pub was_forgotten: bool,
+    /// Key 3: for a log along the grant path that a held space's snapshot
+    /// carried, that space's ID; never with key 2.
+    pub with: Option<[u8; 32]>,
+}
+
 /// A record's value, by table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableValue {
@@ -1279,6 +1310,9 @@ pub enum TableValue {
     Deposit(DepositRecord),
     /// `forgotten`: a space on the device's forgotten list.
     Forgotten(ForgottenRecord),
+    /// `expected`: the timeline's `T` at which the application last named
+    /// the space the item names.
+    Expected(u64),
     /// `event`.
     Event(EventRecord),
     /// `object`: part 0, the object's header; part `i` ≥ 1, chunk `i − 1` as
@@ -1318,6 +1352,8 @@ pub enum TableValue {
     Retention(Retention),
     /// `welcome`: a welcome that waits for its newcomer.
     Welcome(WelcomeRecord),
+    /// `hold`: what the device keeps of a log of kind 4.
+    Hold(HoldRecord),
     /// `announced`: the next member endpoint key the member the item names
     /// announced.
     Announced([u8; 32]),
@@ -1503,6 +1539,26 @@ fn read_forgotten(value: &[u8]) -> Result<ForgottenRecord, ErrorClass> {
     })
 }
 
+/// A `hold` value (at-rest.md, "Tables").
+fn read_hold(value: &[u8]) -> Result<HoldRecord, ErrorClass> {
+    let malformed = ErrorClass::Malformed;
+    let map = map_with(value, &[1], &[2, 3])?;
+    let was_forgotten = match map.get(&2) {
+        None => false,
+        Some(Value::Unsigned(1)) => true,
+        Some(_) => return Err(malformed),
+    };
+    let with = map.get(&3).map(Value::as_byte_array::<32>).transpose()?;
+    if was_forgotten && with.is_some() {
+        return Err(malformed);
+    }
+    Ok(HoldRecord {
+        since: map[&1].as_unsigned()?,
+        was_forgotten,
+        with,
+    })
+}
+
 /// A `welcome` value (at-rest.md, "Tables").
 fn read_welcome(value: &[u8]) -> Result<WelcomeRecord, ErrorClass> {
     let malformed = ErrorClass::Malformed;
@@ -1567,6 +1623,7 @@ impl TableValue {
             Self::Token(_) => Table::Token,
             Self::Deposit(_) => Table::Deposit,
             Self::Forgotten(_) => Table::Forgotten,
+            Self::Expected(_) => Table::Expected,
             Self::Event(_) => Table::Event,
             Self::Object(_) => Table::Object,
             Self::Key(_) => Table::Key,
@@ -1587,6 +1644,7 @@ impl TableValue {
             Self::Dropped(_) => Table::Dropped,
             Self::Retention(_) => Table::Retention,
             Self::Welcome(_) => Table::Welcome,
+            Self::Hold(_) => Table::Hold,
         }
     }
 
@@ -1637,6 +1695,7 @@ impl TableValue {
             }
             Table::Deposit => Self::Deposit(read_deposit(value)?),
             Table::Forgotten => Self::Forgotten(read_forgotten(value)?),
+            Table::Expected => Self::Expected(map_with(value, &[1], &[])?[&1].as_unsigned()?),
             Table::Event => Self::Event(read_event(item, value, log)?),
             Table::Object => {
                 check_object_value(item, value)?;
@@ -1846,6 +1905,7 @@ impl TableValue {
                 }
             }
             Table::Welcome => Self::Welcome(read_welcome(value)?),
+            Table::Hold => Self::Hold(read_hold(value)?),
             Table::Peers => {
                 let map = map_with(value, &[], &[1, 2])?;
                 let url = |value: &Value| {
@@ -1949,6 +2009,22 @@ impl TableValue {
                 map.insert(6, deposit.next.into());
                 if let Some(token) = &deposit.token {
                     map.insert(7, token.expose().as_slice().into());
+                }
+                Value::Map(map).encode()
+            }
+            Self::Expected(since) => {
+                let mut map = Map::new();
+                map.insert(1, (*since).into());
+                Value::Map(map).encode()
+            }
+            Self::Hold(hold) => {
+                let mut map = Map::new();
+                map.insert(1, hold.since.into());
+                if hold.was_forgotten {
+                    map.insert(2, 1_u64.into());
+                }
+                if let Some(space) = hold.with {
+                    map.insert(3, space.into());
                 }
                 Value::Map(map).encode()
             }
