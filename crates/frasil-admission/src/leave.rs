@@ -23,17 +23,24 @@
 //! 3. The signature verifies.                                     else BadSignature
 //! 4. The space ID is this space's.                               else WrongSpace
 //! 5. The member is in the merged roster.                         else NoSuchMember
-//! 6. The signing device is the member, or a device that
-//!    the person's list vouches for.                              else NotTheMember
+//! 6. The signing device is the member, or for a person an
+//!    active list member of the person's merged list that is
+//!    a device or a passkey member, has not forked, and is
+//!    not waiting (identity.md, 3.5 What a list vouches for).     else NotTheMember
 //! 7. The named grants are exactly the member's grants in force.  else Stale
-//! 8. The member is not a device member at administer.            else MemberAdministers
-//! 9. After its rank delay over the space's administering
-//!    devices (keys.md), with SHA-256 of the signed request as
-//!    the trigger, unless a removal of the member has arrived:
-//!    remove the member in a roster event that rotates.
+//! 8. The member is below administer, or this device's rank is
+//!    at least the member's (roster.md, 3.6 Authority at the
+//!    place, step 2).                                             else HigherRank
+//! 9. After its rank delay over the request's candidates
+//!    (keys.md), with SHA-256 of the signed request as the
+//!    trigger, unless a removal of the member has arrived:
+//!    steps 5 to 8 again, then remove the member in a roster
+//!    event that rotates.
 //! ```
 //!
-//! Any other outcome sends nothing. Steps 4 to 8 and the rank delay are
+//! The candidates are the administering devices, other than the member,
+//! that step 8 lets remove it ("Who acts"). Any other outcome sends
+//! nothing. Steps 4 to 8, the candidates and the rank delay are
 //! `frasil_space::leave`'s; the mailbox item is `frasil_transport`'s
 //! (`mailbox::content::LEAVE_REQUEST`).
 
@@ -48,7 +55,7 @@ use frasil_crypto::labels::LEAVE_REQUEST;
 use frasil_crypto::primitives::sha256;
 use frasil_crypto::schemes::Signer;
 use frasil_events::EventId;
-use frasil_space::leave::{LeaveClaim, LeaveClass, check_leave, rank_delay};
+use frasil_space::leave::{LeaveClaim, LeaveClass, check_leave, leave_candidates, rank_delay};
 use frasil_space::{MemberRef, MemberType, Space};
 
 /// The leave request's format version, key 1.
@@ -187,17 +194,22 @@ impl LeaveRequest {
         Ok(request)
     }
 
-    /// Steps 4 to 8, against the merged roster. `vouches(person, device)`
-    /// says whether the person's list vouches for the device.
+    /// Steps 4 to 8, against the merged roster, at the administering
+    /// device `me`. `signs_for(person, device)` says whether the device
+    /// signs for the person (step 6): an active list member of the
+    /// person's merged list that is a device or a passkey member, has not
+    /// forked, and is not waiting
+    /// (`frasil_identity::MergedList::signs_for_person`).
     ///
     /// # Errors
     ///
     /// `WrongSpace`, `NoSuchMember`, `NotTheMember`, `Stale`,
-    /// `MemberAdministers`.
+    /// `HigherRank`.
     pub fn check(
         &self,
         space: &Space<'_>,
-        vouches: impl Fn(&[u8; 32], &[u8; 32]) -> bool,
+        me: &DeviceId,
+        signs_for: impl Fn(&[u8; 32], &[u8; 32]) -> bool,
     ) -> Result<(), LeaveClass> {
         let claim = LeaveClaim {
             space: &self.space,
@@ -205,7 +217,7 @@ impl LeaveRequest {
             grants: &self.grants,
             device: &self.device.0,
         };
-        check_leave(space, &claim, vouches)
+        check_leave(space, &claim, &me.0, signs_for)
     }
 }
 
@@ -216,22 +228,24 @@ pub fn leave_trigger(signed: &[u8]) -> [u8; 32] {
 }
 
 /// What an administering device does with a leave request that passed
-/// steps 1 to 8: after `delay` seconds, its rank's, it removes the member
-/// in a roster event that rotates, unless a removal has arrived.
+/// steps 1 to 8: after `delay` seconds, its rank's, it runs steps 5 to 8
+/// again and removes the member in a roster event that rotates, unless a
+/// removal has arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LeaveDecision {
-    /// Its rank over the space's administering devices, 0 first.
+    /// Its rank over the request's candidates, 0 first.
     pub rank: u64,
     /// Its delay, in seconds.
     pub delay: u64,
 }
 
 /// "Leave requests", steps 1 to 9, at the administering device `me`.
-/// `keys` and `vouches` are as [`LeaveRequest::verify`] and
-/// [`LeaveRequest::check`] take them; `administering` is the space's
-/// administering devices in this device's view.
+/// `keys` and `signs_for` are as [`LeaveRequest::verify`] and
+/// [`LeaveRequest::check`] take them. The rank is over the request's
+/// candidates in the merged roster ("Who acts").
 ///
-/// Returns `None` when `me` does not administer.
+/// Returns `None` when `me` is no candidate: it does not administer, or it
+/// is the member.
 ///
 /// # Errors
 ///
@@ -240,20 +254,27 @@ pub fn on_leave(
     signed: &[u8],
     space: &Space<'_>,
     me: &DeviceId,
-    administering: &[DeviceId],
     keys: &impl KeySource,
-    vouches: impl Fn(&[u8; 32], &[u8; 32]) -> bool,
+    signs_for: impl Fn(&[u8; 32], &[u8; 32]) -> bool,
     rotation_step: u64,
 ) -> Result<Option<LeaveDecision>, LeaveClass> {
     let request = LeaveRequest::verify(signed, keys).map_err(|class| {
         LeaveClass::from_name(class.name()).unwrap_or(ErrorClass::Malformed.into())
     })?;
-    request.check(space, vouches)?;
+    if space
+        .roster()
+        .state(&MemberRef::device(*me))
+        .map(|s| s.level)
+        != Some(frasil_space::Level::Administer)
+    {
+        return Ok(None);
+    }
+    request.check(space, me, signs_for)?;
     let trigger = leave_trigger(signed);
     Ok(rank_delay(
         &space.log().id(),
         &trigger,
-        &administering.iter().map(|id| id.0).collect::<Vec<_>>(),
+        &leave_candidates(space.roster(), &request.member),
         &me.0,
         rotation_step,
     )

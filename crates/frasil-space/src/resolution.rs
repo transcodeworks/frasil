@@ -348,10 +348,7 @@ impl<'s> Judge<'s> {
         if !roster.is_administrator(&author.0) {
             return Err(ErrorClass::NotAnAdministrator.into());
         }
-        let mine = roster
-            .state(&me)
-            .and_then(|state| state.rank)
-            .unwrap_or(crate::change::MAX_RANK);
+        let mine = roster.authority_rank(&author);
         // 2.
         let changes = self.changes(event);
         for change in changes {
@@ -399,8 +396,7 @@ impl<'s> Judge<'s> {
                     // rank above its own; a rank is set when a device
                     // becomes an administrator, never changed in place.
                     let at_administer = current.level == Level::Administer;
-                    if at_administer && member != me && current.rank.is_some_and(|rank| rank > mine)
-                    {
+                    if roster.outranks(&member, &author) {
                         return Err(SpaceClass::HigherRank.into());
                     }
                     if change.op == Op::Change && change.rank.is_some_and(|rank| rank > mine) {

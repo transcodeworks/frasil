@@ -1,21 +1,26 @@
 //! Leave requests at a device (admission.md, 3.17 Leave requests).
 //!
-//! - **Leaving** ([`Engine::leave`]): a member that does not administer
-//!   signs a leave request for its own device member, seals it to each
-//!   administering device's device mailbox, sends it to them as an
-//!   ephemeral message where the ephemeral channel is built in, and from
-//!   then on seals nothing in the space (`Left`). The grants it named are
-//!   kept as `state` key 4 first, so that `Left` outlasts a restart.
+//! - **Leaving** ([`Engine::leave`]): a device that does not administer
+//!   signs a leave request for its own device member and one for its
+//!   person, each that the roster holds, seals them to each administering
+//!   device's device mailbox, sends them to them as ephemeral messages
+//!   where the ephemeral channel is built in, and from then on, while it
+//!   is below `administer`, seals nothing in the space (`Left`). The
+//!   grants they named, at most 64, are kept as `state` key 4 first, so
+//!   that `Left` outlasts a restart.
 //! - **Acting on one** ([`Engine::take_leave_request`],
 //!   [`Engine::take_mailbox_item`]): an administering device checks a
-//!   request, steps 1 to 8, and once its rank delay has passed from its
-//!   first sight of the request, removes the member in one roster event
+//!   request, steps 1 to 8; one that roster.md lets remove the member is a
+//!   candidate, and keeps one waiting request for each member. Once its
+//!   rank delay over the request's candidates has passed from its first
+//!   sight of the request, it checks steps 5 to 8 again and removes the
+//!   member, both under the lock it signs under
 //!   ([`Engine::act_on_leave_requests`], which the device's upkeep runs).
-//!   The requests waiting for their delay
-//!   ([`Engine::leave_requests_waiting`]) are kept in memory: after a
-//!   restart, a request comes back when the device collects its device
-//!   mailbox from the start again, as a fresh connection to a peer does,
-//!   and its delay runs from that sight.
+//!   A device that does not administer keeps nothing. The requests
+//!   waiting for their delay ([`Engine::leave_requests_waiting`]) are kept
+//!   in memory: after a restart, a request comes back when the device
+//!   collects its device mailbox from the start again, as a fresh
+//!   connection to a peer does, and its delay runs from that sight.
 
 use crate::device::{Engine, State};
 use crate::error::{Error, Result};
@@ -25,20 +30,22 @@ use frasil_base::errors::Class;
 use frasil_base::time::Reading;
 use frasil_crypto::device::{DeviceId, KeySource};
 use frasil_events::EventId;
+use frasil_space::leave::{LeaveClaim, check_claim, leave_candidates};
 use frasil_space::leave::{LeaveClass, rank_delay};
-use frasil_space::{Change, Level, MemberRef, MemberType};
+use frasil_space::{Change, Level, MemberRef};
 use frasil_store::tables::{LogState, Table, TableValue};
 use frasil_transport::mailbox;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A leave request an administering device has checked, waiting for its
-/// rank delay.
+/// rank delay: what steps 5 to 8 read, so that they run again when it
+/// comes due (admission.md, 3.17 Leave requests, "When it signs").
 #[derive(Debug, Clone)]
 pub(crate) struct PendingLeave {
-    /// The leaving member.
-    pub member: MemberRef,
-    /// Its delay, in seconds.
-    pub delay: u64,
+    /// The request: its member, the grants it names and its signing device.
+    pub request: LeaveRequest,
+    /// Its trigger, SHA-256 of the signed request.
+    pub trigger: [u8; 32],
     /// This device's first sight of the request.
     pub first: Reading,
 }
@@ -49,7 +56,8 @@ pub(crate) struct LeaveState {
     /// The grants each leave request this device sent named, by space
     /// (`Left`, `state` key 4).
     pub left: BTreeMap<EventId, BTreeSet<EventId>>,
-    /// Leave requests waiting for this device's rank delay, by space.
+    /// Leave requests waiting for this device's rank delay, by space: at
+    /// most one for each member.
     pub waiting: BTreeMap<EventId, Vec<PendingLeave>>,
     /// Leave requests whose signer's keys this device did not hold yet
     /// (`NoHybridKey`, pending), by space: taken again at the next upkeep,
@@ -64,12 +72,13 @@ const PENDING_REQUESTS: usize = 64;
 /// What [`Engine::leave`] signed and sealed.
 #[derive(Debug, Clone)]
 pub struct Leaving {
-    /// The signed leave request.
-    pub signed: Vec<u8>,
-    /// One item for each administering device: its device mailbox's
-    /// address and the request sealed to it.
+    /// The signed leave requests: one for this device's own device member
+    /// and one for its person, each that the roster holds, in that order.
+    pub signed: Vec<Vec<u8>>,
+    /// One item for each request and administering device: its device
+    /// mailbox's address and the request sealed to it.
     pub deposits: Vec<([u8; 32], Vec<u8>)>,
-    /// Whether the request went out on the ephemeral channel, on the
+    /// Whether every request went out on the ephemeral channel, on the
     /// member connections to administering devices open then
     /// (ext-ephemeral.md): sent, not known to have arrived.
     pub sent: bool,
@@ -92,9 +101,106 @@ pub(crate) fn administering(replica: &Replica) -> Vec<DeviceId> {
         .collect()
 }
 
-/// The administering devices' IDs as bytes, for the rank order.
+/// The administering devices' IDs as bytes, for the rank order of a due
+/// guest (ext-guests.md).
+#[cfg(feature = "ext-guests")]
 pub(crate) fn ranked(administering: &[DeviceId]) -> Vec<[u8; 32]> {
     administering.iter().map(|device| device.0).collect()
+}
+
+/// "Leave requests", steps 4 to 8, at the administering device `me`,
+/// against the merged roster and the persons' lists it holds now.
+fn check_request(
+    state: &State,
+    space: &EventId,
+    replica: &Replica,
+    request: &LeaveRequest,
+    me: &DeviceId,
+) -> std::result::Result<(), LeaveClass> {
+    let claim = LeaveClaim {
+        space: &request.space,
+        member: &request.member,
+        grants: &request.grants,
+        device: &request.device.0,
+    };
+    // 6: an active device or passkey member of the person's merged list,
+    // not forked and not waiting.
+    let signs_for = |person: &[u8; 32], device: &[u8; 32]| {
+        state
+            .lists
+            .get(person)
+            .is_some_and(|list| list.merge().signs_for_person(&DeviceId(*device)))
+    };
+    check_claim(space, replica.roster(), &claim, &me.0, signs_for)
+}
+
+/// Steps 5, 7 and 8 again, and the side of the partition, against the
+/// replica a removal is signed over: what [`Engine::act_on_leave_requests`]
+/// checks under the lock it signs under. Step 6 was checked when the
+/// removal was planned, under the lock before. A guest due by its
+/// session's expiry carries no request.
+fn still_due(
+    space: &EventId,
+    replica: &Replica,
+    due: &Due,
+    me: &DeviceId,
+    administrator: bool,
+) -> bool {
+    let roster = replica.roster();
+    let Some(state) = roster.state(&due.member) else {
+        return false;
+    };
+    if (state.level == Level::Administer) != administrator {
+        return false;
+    }
+    match &due.request {
+        Some(request) => {
+            let claim = LeaveClaim {
+                space: &request.space,
+                member: &request.member,
+                grants: &request.grants,
+                device: &request.device.0,
+            };
+            check_claim(space, roster, &claim, &me.0, |_, _| true).is_ok()
+        }
+        None => frasil_space::leave::may_remove(roster, &me.0, &due.member),
+    }
+}
+
+/// A member due for removal, with the request that made it due, if any.
+#[derive(Debug, Clone)]
+struct Due {
+    member: MemberRef,
+    request: Option<LeaveRequest>,
+}
+
+/// This device's position and delay among a request's candidates (step
+/// 9), `None` when it is no candidate.
+fn candidate_delay(
+    space: &EventId,
+    replica: &Replica,
+    pending: &PendingLeave,
+    me: &DeviceId,
+) -> Option<u64> {
+    rank_delay(
+        space,
+        &pending.trigger,
+        &leave_candidates(replica.roster(), &pending.request.member),
+        &me.0,
+        crate::maintenance::rotation_step(),
+    )
+    .map(|(_, delay)| delay)
+}
+
+/// The members this device leaves as in a replica's merged roster: its own
+/// device member, then its person, each that the roster holds.
+fn own_members(replica: &Replica, me: &DeviceId, person: Option<[u8; 32]>) -> Vec<MemberRef> {
+    let roster = replica.roster();
+    [Some(MemberRef::device(*me)), person.map(MemberRef::person)]
+        .into_iter()
+        .flatten()
+        .filter(|member| roster.is_in(member))
+        .collect()
 }
 
 /// A member's grants in force in a replica's merged roster.
@@ -107,17 +213,29 @@ fn grants_in_force(replica: &Replica, member: &MemberRef) -> Option<BTreeSet<Eve
 
 impl Engine {
     /// Whether this device has left a space by request (admission.md, 3.17
-    /// Leave requests, `Left`): a grant of it in force is among the grants
-    /// a leave request it sent named.
+    /// Leave requests, `Left`): its own device member is below
+    /// `administer`, and a grant in force of its device member or of its
+    /// person is among the grants a leave request it sent named. A device
+    /// raised to `administer` while its request waits is not `Left`: it
+    /// leaves as an administrator does.
     pub(crate) fn has_left(state: &State, space: &EventId, me: &DeviceId) -> bool {
         let Some(named) = state.leaves.left.get(space) else {
             return false;
         };
-        state
-            .replicas
-            .get(space)
-            .and_then(|replica| grants_in_force(replica, &MemberRef::device(*me)))
-            .is_some_and(|in_force| in_force.iter().any(|g| named.contains(g)))
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        if replica.roster().level(&MemberRef::device(*me)) == Some(Level::Administer) {
+            return false;
+        }
+        [
+            Some(MemberRef::device(*me)),
+            state.person.map(MemberRef::person),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|member| grants_in_force(replica, &member))
+        .any(|in_force| in_force.iter().any(|g| named.contains(g)))
     }
 
     /// Before this device seals anything in a space: `Left` once it has
@@ -141,56 +259,86 @@ impl Engine {
     }
 
     /// Leaves a space this device does not administer (admission.md, 3.17
-    /// Leave requests): signs a leave request for its own device member,
-    /// seals it to each administering device's device mailbox
+    /// Leave requests): signs a leave request for its own device member and
+    /// one for its person, each that the roster holds, since leaving
+    /// through one alone would leave it in the space through the other;
+    /// seals each to each administering device's device mailbox
     /// (transport.md, "Mailboxes") and sends it to them where the ephemeral
-    /// channel is built in, and from then on seals nothing there (`Left`).
-    /// With ext-guests.md, a space kept in memory only is forgotten at once.
-    /// Returns the signed request and the mailbox items, which the caller
-    /// deposits at the space's peers.
+    /// channel is built in, and from then on seals nothing there (`Left`),
+    /// while its own device member is below `administer`. A request for
+    /// its person ends every device's path through the person; a device
+    /// of the person's that is also a device member, or is in through
+    /// another path, stays in. With ext-guests.md, a space kept in memory
+    /// only is forgotten at once. Returns the signed requests and the
+    /// mailbox items, which the caller deposits at the space's peers.
     ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for an administering device, which leaves by
-    /// lowering itself, and for a device that is no device member of the
-    /// space: a leave request names this device's own device member, so a
-    /// device in the space only through its person sends none, and asks an
-    /// administrator to remove it or forgets the space instead; `Left` and
-    /// the writer's decision's classes; the store's.
+    /// lowering itself; for a device that the roster holds neither as a
+    /// device member nor through its person, such as one in the space only
+    /// through a granted space; and for one whose requests would name, with
+    /// those it named before in the space, more than the 64 grants `state`
+    /// key 4 holds (at-rest.md), which signs nothing. `Left` and the
+    /// writer's decision's classes; the store's.
     pub async fn leave(&self, space: EventId) -> Result<Leaving> {
         let me = self.device_id();
         let (signed, admins, deposits, forget) = {
             let mut state = self.lock().await;
             self.seal_check(&mut state, &space).await?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            let member = MemberRef::device(me);
-            let level = replica
+            if replica
                 .roster()
-                .state(&member)
+                .state(&MemberRef::device(me))
                 .map(|s| s.level)
-                .ok_or(Error::NotAllowed(
-                    "this device is no device member of the space and sends no leave request: ask an administrator to remove it or its person, or forget the space",
-                ))?;
-            if level == Level::Administer {
+                == Some(Level::Administer)
+            {
                 return Err(Error::NotAllowed(
                     "an administering device leaves by lowering itself",
                 ));
             }
-            let grants: Vec<EventId> = grants_in_force(replica, &member)
-                .map(|g| g.into_iter().collect())
-                .unwrap_or_default();
-            let request = LeaveRequest {
-                space: space.0,
-                member,
-                grants,
-                request: self.platform().nonce::<16>()?,
-                device: me,
-            };
-            let signed = request.sign(self.signer());
+            let members = own_members(replica, &me, state.person);
+            if members.is_empty() {
+                return Err(Error::NotAllowed(
+                    "the roster holds neither this device nor its person and it sends no leave request: ask an administrator to remove what grants it, or forget the space",
+                ));
+            }
             let admins = administering(replica);
-            let named = request.grants.clone();
-            // One item for each administering device, sealed to the X-Wing
-            // key its device ID commits to, from its grant or any source.
+            let grants: Vec<(MemberRef, Vec<EventId>)> = members
+                .into_iter()
+                .map(|member| {
+                    let grants = grants_in_force(replica, &member)
+                        .map(|g| g.into_iter().collect())
+                        .unwrap_or_default();
+                    (member, grants)
+                })
+                .collect();
+            // `state` key 4 holds at most 64 grants: a device that would
+            // name more signs nothing (admission.md, 3.17 Leave requests).
+            let mut kept: BTreeSet<EventId> =
+                state.leaves.left.get(&space).cloned().unwrap_or_default();
+            kept.extend(grants.iter().flat_map(|(_, g)| g.iter().copied()));
+            if kept.len() > frasil_store::tables::MAX_LEFT_GRANTS {
+                return Err(Error::NotAllowed(
+                    "these leave requests would name more grants than the 64 a device keeps for a space: ask an administrator to remove this device",
+                ));
+            }
+            let mut signed = Vec::new();
+            let mut named = Vec::new();
+            for (member, grants) in grants {
+                named.extend(grants.iter().copied());
+                let request = LeaveRequest {
+                    space: space.0,
+                    member,
+                    grants,
+                    request: self.platform().nonce::<16>()?,
+                    device: me,
+                };
+                signed.push(request.sign(self.signer()));
+            }
+            // One item for each request and administering device, sealed to
+            // the X-Wing key its device ID commits to, from its grant or any
+            // source.
             let mut deposits = Vec::new();
             for admin in &admins {
                 let Some(keys) = replica
@@ -202,12 +350,14 @@ impl Engine {
                 else {
                     continue;
                 };
-                let randomness = self
-                    .platform()
-                    .draw::<{ frasil_crypto::wrap::ENCAPSULATION_RANDOMNESS }>()?;
-                let item = mailbox::seal_leave_item_with(&signed, &keys, &randomness)
-                    .map_err(Error::class)?;
-                deposits.push((mailbox::address(mailbox::Kind::Device, &admin.0), item));
+                for request in &signed {
+                    let randomness = self
+                        .platform()
+                        .draw::<{ frasil_crypto::wrap::ENCAPSULATION_RANDOMNESS }>()?;
+                    let item = mailbox::seal_leave_item_with(request, &keys, &randomness)
+                        .map_err(Error::class)?;
+                    deposits.push((mailbox::address(mailbox::Kind::Device, &admin.0), item));
+                }
             }
             // ext-guests.md, "Nothing at rest": a space kept in memory only
             // goes when its leave request does.
@@ -216,21 +366,27 @@ impl Engine {
                 replica.guest_facts().nothing_at_rest || state.vault.is_memory_only(&space.0);
             #[cfg(not(feature = "ext-guests"))]
             let forget = false;
-            // Kept before the request leaves (`state` key 4), so that
+            // Kept before the requests leave (`state` key 4), so that
             // `Left` outlasts a restart.
             self.keep_left(&mut state, space, named).await?;
             (signed, admins, deposits, forget)
         };
         #[cfg(feature = "ephemeral")]
-        let sent = self
-            .send_targeted(
-                space,
-                frasil_ephemeral::names::LEAVE_REQUEST,
-                &admins,
-                &signed,
-            )
-            .await
-            .is_ok();
+        let sent = {
+            let mut sent = true;
+            for request in &signed {
+                sent &= self
+                    .send_targeted(
+                        space,
+                        frasil_ephemeral::names::LEAVE_REQUEST,
+                        &admins,
+                        request,
+                    )
+                    .await
+                    .is_ok();
+            }
+            sent
+        };
         #[cfg(not(feature = "ephemeral"))]
         let sent = {
             let _ = admins;
@@ -274,15 +430,21 @@ impl Engine {
     }
 
     /// Takes a signed leave request at an administering device
-    /// (admission.md, 3.17 Leave requests, steps 1 to 9, over the merged
-    /// roster this device holds): one that passes waits for this device's
-    /// rank delay from now, then
-    /// [`act_on_leave_requests`](Engine::act_on_leave_requests) removes its
-    /// member. A request taken again while it waits keeps its first sight.
+    /// (admission.md, 3.17 Leave requests, steps 1 to 8, over the merged
+    /// roster this device holds): one that passes, at a device that is one
+    /// of its candidates, waits for this device's rank delay from now, and
+    /// then [`act_on_leave_requests`](Engine::act_on_leave_requests) checks
+    /// steps 5 to 8 again and removes its member. The device keeps one
+    /// waiting request for a member: the one it holds, with its first
+    /// sight, while that one still passes steps 5 to 8, and otherwise this
+    /// one, from now. A request taken again keeps its first sight. A device
+    /// that does not administer checks the request's signature and keeps
+    /// nothing, and so does one that is no candidate (the member itself).
     ///
     /// # Errors
     ///
-    /// The class of the first step that fails; [`Error::UnknownSpace`].
+    /// At an administering device, the class of the first step that fails;
+    /// at any device, the class of steps 1 to 3; [`Error::UnknownSpace`].
     pub async fn take_leave_request(&self, space: EventId, signed: &[u8]) -> Result<()> {
         let me = self.device_id();
         let mut state = self.lock().await;
@@ -290,12 +452,16 @@ impl Engine {
         // 1 to 3: the maps, the signing device's keys, from any source and
         // checked by their hash, then the signature. Without the keys the
         // request is pending, and taken again at the next upkeep.
-        if !state.replicas.contains_key(&space) {
-            return Err(Error::UnknownSpace);
-        }
+        let administers = state
+            .replicas
+            .get(&space)
+            .ok_or(Error::UnknownSpace)?
+            .level_of(&me)
+            == Some(Level::Administer);
         let verified = LeaveRequest::verify(signed, &state.keys());
         if let Err(class) = &verified
             && class.name() == "NoHybridKey"
+            && administers
         {
             let unverified = &mut state.leaves.unverified;
             if unverified.len() < PENDING_REQUESTS
@@ -305,89 +471,86 @@ impl Engine {
             }
         }
         let request = verified.map_err(Error::class)?;
-        let decision = {
+        // A device that does not administer keeps nothing, as
+        // `frasil_admission::leave::on_leave` decides for it.
+        if !administers {
+            return Ok(());
+        }
+        let pending = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            let roster = replica.roster();
-            // 4. The space.
-            if request.space != space.0 {
-                return Err(Error::class(LeaveClass::WrongSpace));
-            }
-            // 5. The member is in the merged roster.
-            let member_state = roster
-                .state(&request.member)
-                .ok_or(Error::class(LeaveClass::NoSuchMember))?;
-            // 6. The signing device is the member, or one its list vouches
-            // for.
-            let theirs = match request.member.kind {
-                MemberType::Device => request.member.id == request.device.0,
-                MemberType::Person => state
-                    .lists
-                    .get(&request.member.id)
-                    .is_some_and(|list| list.merge().active(&request.device).is_some()),
-                _ => false,
+            // 4 to 8.
+            check_request(&state, &space, replica, &request, &me).map_err(Error::class)?;
+            // 9: only a candidate waits.
+            let pending = PendingLeave {
+                request,
+                trigger: leave_trigger(signed),
+                first: now,
             };
-            if !theirs {
-                return Err(Error::class(LeaveClass::NotTheMember));
-            }
-            // 7. The grants in force.
-            let named: BTreeSet<EventId> = request.grants.iter().copied().collect();
-            if named != member_state.grants {
-                return Err(Error::class(LeaveClass::Stale));
-            }
-            // 8. Not a device member at administer.
-            if request.member.kind == MemberType::Device && member_state.level == Level::Administer
-            {
-                return Err(Error::class(LeaveClass::MemberAdministers));
-            }
-            // 9. The rank delay, with SHA-256 of the signed request.
-            rank_delay(
-                &space,
-                &leave_trigger(signed),
-                &ranked(&administering(replica)),
-                &me.0,
-                crate::maintenance::rotation_step(),
-            )
-            .map(|(_, delay)| (request.member, delay))
+            candidate_delay(&space, replica, &pending, &me).map(|_| pending)
         };
-        if let Some((member, delay)) = decision {
-            let waiting = state.leaves.waiting.entry(space).or_default();
-            if !waiting.iter().any(|l| l.member == member) {
-                waiting.push(PendingLeave {
-                    member,
-                    delay,
-                    first: now,
-                });
-            }
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        // One waiting request for a member: every valid request for it
+        // names the same grants (step 7), so the one held stays while it
+        // still passes steps 5 to 8, with its first sight.
+        let held = state.leaves.waiting.get(&space).and_then(|waiting| {
+            waiting
+                .iter()
+                .position(|l| l.request.member == pending.request.member)
+        });
+        let keeps_held = held.is_some_and(|at| {
+            let replica = &state.replicas[&space];
+            let held = &state.leaves.waiting[&space][at];
+            check_request(&state, &space, replica, &held.request, &me).is_ok()
+        });
+        let waiting = state.leaves.waiting.entry(space).or_default();
+        match held {
+            Some(_) if keeps_held => {}
+            Some(at) => waiting[at] = pending,
+            None => waiting.push(pending),
         }
         Ok(())
     }
 
     /// How many leave requests this device has checked in a space and
     /// holds, waiting for its rank delay (admission.md, 3.17 Leave
-    /// requests, step 9), whose member is still in the merged roster it
-    /// holds. They are held in memory only: a device opened again holds
-    /// none until it takes them again, from its device mailbox or the
-    /// ephemeral channel. A request still waiting for its signer's keys
-    /// does not count.
+    /// requests, step 9), that still pass steps 5 to 8 against the merged
+    /// roster it holds and of which it is still a candidate. They are held
+    /// in memory only: a device opened again holds none until it takes them
+    /// again, from its device mailbox or the ephemeral channel. A request
+    /// still waiting for its signer's keys does not count.
     pub async fn leave_requests_waiting(&self, space: EventId) -> usize {
+        let me = self.device_id();
         let state = self.lock().await;
         let (Some(replica), Some(waiting)) =
             (state.replicas.get(&space), state.leaves.waiting.get(&space))
         else {
             return 0;
         };
-        let roster = replica.roster();
         waiting
             .iter()
-            .filter(|leave| roster.is_in(&leave.member))
+            .filter(|leave| {
+                check_request(&state, &space, replica, &leave.request, &me).is_ok()
+                    && candidate_delay(&space, replica, leave, &me).is_some()
+            })
             .count()
     }
 
     /// The leave requests due at this device in a space it administers
     /// (admission.md, 3.17 Leave requests, step 9), and with ext-guests.md
-    /// the guests due by their session's expiry: once its rank delay has
-    /// passed, every member due that is still in is removed in one roster
-    /// event, which rotates. Returns that event.
+    /// the guests due by their session's expiry. A waiting request is
+    /// checked again first, steps 5 to 8, and dropped if it fails one or
+    /// this device is no longer among its candidates ("When it signs"); its
+    /// delay is this device's position among the candidates now, counted
+    /// from its first sight. Every member due is removed, with a rotation:
+    /// the members below `administer` in one roster event, and each
+    /// administrator in an event of its own (roster.md, 3.6 Authority at
+    /// the place, step 3), which names its twin. Each event is signed only
+    /// once steps 5, 7 and 8 and the member's side of that split hold under
+    /// the lock it is signed under, so that no merge comes between the
+    /// check and the signature; when one no longer holds, nothing more is
+    /// signed until the next call. Returns the last event signed.
     ///
     /// # Errors
     ///
@@ -406,37 +569,82 @@ impl Engine {
             let _ = self.take_leave_request(space, &signed).await;
         }
         let me = self.device_id();
-        let due: Vec<MemberRef> = {
+        let (members, administrators) = {
             let mut state = self.lock().await;
             let now = self.read_timeline(&mut state).await?;
+            let mut waiting = state.leaves.waiting.remove(&space).unwrap_or_default();
             let Some(replica) = state.replicas.get(&space) else {
                 return Ok(None);
             };
             if replica.level_of(&me) != Some(Level::Administer) {
+                state.leaves.waiting.insert(space, waiting);
                 return Ok(None);
             }
             #[cfg(feature = "ext-guests")]
-            let mut due = crate::guests::guests_due(replica, &space, &me, &now);
+            let mut due: Vec<Due> = crate::guests::guests_due(replica, &space, &me, &now)
+                .into_iter()
+                .map(|member| Due {
+                    member,
+                    request: None,
+                })
+                .collect();
             #[cfg(not(feature = "ext-guests"))]
-            let mut due: Vec<MemberRef> = Vec::new();
-            let in_roster: BTreeSet<MemberRef> =
-                replica.roster().members_in().map(|(m, _)| *m).collect();
-            let waiting = state.leaves.waiting.entry(space).or_default();
-            waiting.retain(|leave| in_roster.contains(&leave.member));
-            for leave in waiting.iter() {
-                if frasil_base::time::lower(&leave.first, &now) >= leave.delay
-                    && !due.contains(&leave.member)
+            let mut due: Vec<Due> = Vec::new();
+            // "When it signs": steps 5 to 8 again, and the candidates now.
+            waiting.retain(|leave| {
+                check_request(&state, &space, replica, &leave.request, &me).is_ok()
+                    && candidate_delay(&space, replica, leave, &me).is_some()
+            });
+            for leave in &waiting {
+                let delay = candidate_delay(&space, replica, leave, &me).unwrap_or(u64::MAX);
+                if frasil_base::time::lower(&leave.first, &now) >= delay
+                    && !due.iter().any(|d| d.member == leave.request.member)
                 {
-                    due.push(leave.member);
+                    due.push(Due {
+                        member: leave.request.member,
+                        request: Some(leave.request.clone()),
+                    });
                 }
             }
-            due
+            let roster = replica.roster();
+            let (administrators, members): (Vec<Due>, Vec<Due>) = due
+                .into_iter()
+                .partition(|due| roster.level(&due.member) == Some(Level::Administer));
+            state.leaves.waiting.insert(space, waiting);
+            (members, administrators)
         };
-        if due.is_empty() {
-            return Ok(None);
+        let mut last = None;
+        let mut batches: Vec<(Vec<Due>, bool)> = Vec::new();
+        if !members.is_empty() {
+            batches.push((members, false));
         }
-        let changes: Vec<Change> = due.into_iter().map(Change::remove).collect();
-        self.sign_roster(space, changes).await.map(Some)
+        batches.extend(administrators.into_iter().map(|due| (vec![due], true)));
+        for (batch, administrator) in batches {
+            let changes: Vec<Change> = batch.iter().map(|d| Change::remove(d.member)).collect();
+            let refused = std::sync::atomic::AtomicBool::new(false);
+            let signed = self
+                .sign_roster_guarded(space, changes, |replica| {
+                    if batch
+                        .iter()
+                        .all(|due| still_due(&space, replica, due, &me, administrator))
+                    {
+                        Ok(())
+                    } else {
+                        refused.store(true, std::sync::atomic::Ordering::Relaxed);
+                        Err(Error::NotAllowed(
+                            "a leave request due no longer passes its checks",
+                        ))
+                    }
+                })
+                .await;
+            match signed {
+                Ok((event, _)) => last = Some(event),
+                // What a merge changed is read again at the next call.
+                Err(_) if refused.load(std::sync::atomic::Ordering::Relaxed) => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(last)
     }
 
     /// Keeps the grants a leave request names (admission.md, 3.17 Leave
@@ -464,6 +672,7 @@ impl Engine {
         let held = Self::held_log_state(&state.vault, &space).await?;
         let mut named: Vec<[u8; 32]> = state.leaves.left[&space].iter().map(|g| g.0).collect();
         named.sort_unstable();
+        // Never more than key 4 holds: `leave` names no more.
         named.truncate(frasil_store::tables::MAX_LEFT_GRANTS);
         let value = frasil_store::leave::with_left(held.as_ref(), named);
         let mut batch = crate::at_rest::Batch::default();

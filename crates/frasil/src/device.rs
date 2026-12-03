@@ -5213,7 +5213,6 @@ impl Engine {
     /// the space's replica under the lock the signing holds, so that what
     /// it checks still holds when the event is signed. A guard that fails
     /// signs nothing.
-    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub(crate) async fn sign_roster_guarded(
         &self,
         space: EventId,

@@ -104,16 +104,17 @@ pub mod invite_links {
 }
 
 pub mod leaving {
-    //! Leave requests (admission.md, 3.17 Leave requests): a leave request,
-    //! sealed to each administering device's mailbox, through
+    //! Leave requests (admission.md, 3.17 Leave requests): one for this
+    //! device's own device member and one for its person, each that the
+    //! roster holds, sealed to each administering device's mailbox, through
     //! [`Engine::leave`](crate::advanced::Engine::leave). An administering
-    //! device takes one with
+    //! device that may remove the member takes one with
     //! [`Engine::take_leave_request`](crate::advanced::Engine::take_leave_request)
     //! or [`Engine::take_mailbox_item`](crate::advanced::Engine::take_mailbox_item),
     //! [`Engine::leave_requests_waiting`](crate::advanced::Engine::leave_requests_waiting)
     //! says how many wait for its rank delay, and
     //! [`Engine::act_on_leave_requests`](crate::advanced::Engine::act_on_leave_requests)
-    //! removes the members whose delay has passed.
+    //! checks each again and removes the members whose delay has passed.
     pub use crate::leave_requests::Leaving;
 }
 

@@ -322,6 +322,8 @@ mod invite_links;
 mod known_members;
 #[cfg(test)]
 mod later_version_tests;
+#[cfg(test)]
+mod leave_request_tests;
 mod leave_requests;
 mod links;
 mod lists;

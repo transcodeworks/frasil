@@ -44,15 +44,16 @@ impl Space {
     }
 
     /// Leaves the space, then forgets it on this device. An administering
-    /// device removes its person, when its person is a member, with every
-    /// device on the person's list, then itself; the space rotates its
-    /// keys for the person's removal, and another writer heals after its
-    /// own (roster.md, "The event alone"). Once a connected peer holds the
-    /// removals, the device forgets the space as [`Space::forget`] does,
-    /// with no entry on the forgotten list: the roster no longer reaches
-    /// this device, so the welcome it was admitted by brings nothing back,
-    /// and an administrator's new grant does. A device that is no longer a
-    /// member forgets it as soon as what it wrote is durable.
+    /// device removes its person, when its person is a member, which ends
+    /// every device's path through the person, then itself; the space
+    /// rotates its keys for the person's removal, and another writer heals
+    /// after its own (roster.md, "The event alone"). Once a connected peer
+    /// holds the removals, the device forgets the space as
+    /// [`Space::forget`] does, with no entry on the forgotten list: the
+    /// roster no longer reaches this device, so the welcome it was
+    /// admitted by brings nothing back, and an administrator's new grant
+    /// does. A device that is no longer a member forgets it as soon as what
+    /// it wrote is durable.
     ///
     /// In an unhosted space only another member's device can hold the
     /// removals: an administering device leaves only while a device the
@@ -67,21 +68,29 @@ impl Space {
     /// connected now, which take it only if it reaches them then
     /// (ext-unhosted-spaces.md, "Leaving").
     ///
-    /// Only an administering device signs roster events. A device member
-    /// that does not administer sends a leave request to the administering
-    /// devices instead, and from then on writes nothing there
-    /// (admission.md, 3.17 Leave requests): any administering device
-    /// removes it after its rank delay. The space stays on this device
-    /// until it is removed, or until it [forgets](Space::forget) it. A
-    /// leave request names this device's own device member, so a device
-    /// that is in the space only through its person cannot send one: an
-    /// administrator removes it or its person, or it forgets the space.
+    /// Only an administering device signs roster events. A device that
+    /// does not administer sends leave requests to the administering
+    /// devices instead, one for its own device member and one for its
+    /// person, each that the roster holds, and from then on writes nothing
+    /// there (admission.md, 3.17 Leave requests): an administering device
+    /// that may remove the member removes it after its rank delay. A
+    /// request for its person removes the person, which ends every
+    /// device's path through the person; a device of the person's that is
+    /// also a device member, or is in through another path, stays in. The
+    /// person's other devices write on until that removal reaches them,
+    /// and then read it as any removal of their person. The space stays on
+    /// this device until it is removed, or until it
+    /// [forgets](Space::forget) it. A device raised to `administer` while
+    /// its request waits writes again and leaves as an administrator does,
+    /// and an administering device of a rank at least its own may still
+    /// act on its request.
     ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for the last administering device, which hands
     /// `administer` to another device first, and for a device that does
-    /// not administer and is in the space only through its person;
+    /// not administer and that the roster holds neither as a device member
+    /// nor through its person;
     /// [`Error::Connection`] when no connected peer holds the
     /// removals within 30 seconds: the space stays on this device, and a
     /// later call finishes leaving; the store's.
@@ -188,16 +197,17 @@ impl Space {
         Ok(())
     }
 
-    /// Asks the space's administering devices to remove this device, and
-    /// from now on writes nothing there (admission.md, 3.17 Leave
-    /// requests). With ext-guests.md, a space kept in memory only is
-    /// forgotten at once.
+    /// Asks the space's administering devices to remove this device's own
+    /// device member and its person, each that the roster holds, and from
+    /// now on writes nothing there (admission.md, 3.17 Leave requests).
+    /// With ext-guests.md, a space kept in memory only is forgotten at
+    /// once.
     ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for a device that administers the space, which
-    /// steps down instead, and for a device that is in the space only
-    /// through its person, which has no device member to name.
+    /// steps down instead, and for a device that the roster holds neither
+    /// as a device member nor through its person.
     async fn request_leave(&self) -> Result<()> {
         // In an unhosted space the request reaches only an administering
         // device connected now, over the ephemeral channel: nothing is
@@ -232,7 +242,7 @@ impl Space {
                 "the leave request could not be sent to a connected administering device; this device writes nothing more there, and may forget the space".into(),
             ));
         }
-        // The request, sealed to each administering device, in its device
+        // The requests, sealed to each administering device, in its device
         // mailbox at every peer the device is connected to.
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         {

@@ -245,7 +245,7 @@ impl Engine {
         let me = self.device_id();
         let mut state = self.lock().await;
         let now = self.read_timeline(&mut state).await?;
-        if state.leaves.left.contains_key(&space) || Self::check_may_sign(&state, &space).is_err() {
+        if Self::has_left(&state, &space, &me) || Self::check_may_sign(&state, &space).is_err() {
             return Ok(None);
         }
         let Some(replica) = state.replicas.get(&space) else {
