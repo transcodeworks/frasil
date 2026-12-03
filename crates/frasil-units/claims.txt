@@ -1,4 +1,4 @@
-# units.md: tests/formats.rs, tests/snapshots.rs and tests/procedures.rs
+# units.md: tests/it/formats.rs, tests/it/snapshots.rs and tests/it/procedures.rs
 units.json fixtures
 units.json parameters
 units.json units
@@ -26,11 +26,11 @@ units.json settled
 units.json held_acknowledgements
 units.json partial_replica
 # ext-restricted-spaces.md, sections 2.4 and 3.7: the move record, late
-# writes and their re-application: tests/ext_restricted_spaces.rs
+# writes and their re-application: tests/it/ext_restricted_spaces.rs
 [ext-restricted-spaces] ext-restricted-spaces.json move_records
 [ext-restricted-spaces] ext-restricted-spaces.json move_record_refusals
 [ext-restricted-spaces] ext-restricted-spaces.json late_writes
 # ext-guests.md, "The writer's decision" and "Heartbeats":
-# tests/ext_guests.rs
+# tests/it/ext_guests.rs
 [ext-guests] ext-guests.json writer_decisions
 [ext-guests] ext-guests.json heartbeats

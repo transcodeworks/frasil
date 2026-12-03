@@ -177,10 +177,10 @@ plain `cargo test`:
 - `frasil-resolve` (`src/proptests.rs`): over random logs, the verdicts
   do not depend on the order events arrive in, and equal those of a
   step-by-step transcription of the procedure;
-- the adapters (`tests/orders.rs` of each): a stream's units, handed over
+- the adapters (`tests/it/orders.rs` of each): a stream's units, handed over
   in any order and any number of times, give one state, and a snapshot of
   any causal cut rebuilds to it;
-- `frasil-crypto` (`tests/properties.rs`): the key checks and the wrap on
+- `frasil-crypto` (`tests/it/properties.rs`): the key checks and the wrap on
   arbitrary input.
 
 ## Adding a target

@@ -3,8 +3,6 @@
 //! (`loro-kv-store`'s SSTable) written by hand with their checksums, whose
 //! entries are taken from real exports or written by hand.
 
-#![allow(dead_code)]
-
 use super::crafted::{self, SEED, xxh32};
 use frasil_adapter_loro::snapshot::{SnapshotState, snapshot_tables};
 use loro::{ExportMode, LoroDoc};

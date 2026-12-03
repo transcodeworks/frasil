@@ -1,4 +1,4 @@
-# adapter-loro.md: tests/adapter_loro.rs
+# adapter-loro.md: tests/it/adapter_loro.rs
 adapter-loro.json parameters
 adapter-loro.json peer_ids
 adapter-loro.json contents

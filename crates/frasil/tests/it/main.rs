@@ -1,0 +1,76 @@
+//! `frasil`'s integration tests, one module per area, built as one test
+//! program.
+
+mod support {
+    pub mod provider;
+    pub mod scripts;
+}
+
+mod administer;
+mod admit_member;
+mod app_feeds;
+mod app_keys;
+mod app_requests;
+mod at_rest;
+mod attribution;
+mod blob_waits;
+mod cascades;
+mod checkpoints;
+#[cfg(feature = "server-socket")]
+mod collecting;
+mod compaction;
+mod connections;
+mod core;
+#[cfg(all(feature = "ext-deposit-tokens", feature = "server-socket"))]
+mod deposit_tokens;
+mod drive;
+mod envelope_cuts;
+mod ephemeral;
+mod expected_person;
+mod file_versions;
+mod from_now_on;
+mod granted;
+mod guest_history;
+mod guests;
+mod held;
+mod held_vectors;
+mod history;
+#[cfg(all(feature = "index", feature = "iroh"))]
+mod index;
+#[cfg(feature = "index-diesel")]
+mod index_diesel;
+mod invitation_cancel;
+mod key_ring;
+mod lent;
+mod member_ack;
+mod object_intake;
+mod object_source;
+mod object_sources;
+mod partial_order;
+mod pending_changes;
+mod pending_limits;
+mod persons;
+mod readmission;
+mod reads;
+mod reads_keys;
+mod records_metadata;
+mod records_values;
+mod recovery;
+mod recovery_agent;
+#[cfg(feature = "server-socket")]
+mod refused_for_now;
+mod reserved_capabilities;
+mod restricted;
+mod rewrite_measure;
+mod root_adapters;
+mod set_text;
+mod space_file_vectors;
+mod space_files;
+mod stack;
+mod state_size;
+mod stubs;
+mod toolkit;
+mod unhosted;
+mod vectors;
+mod welcome_checks;
+mod welcome_policy;

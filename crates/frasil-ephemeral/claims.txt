@@ -1,4 +1,4 @@
-# ext-ephemeral.md, every family: tests/vectors.rs
+# ext-ephemeral.md, every family: tests/it/vectors.rs
 ext-ephemeral.json parameters
 ext-ephemeral.json fixtures
 ext-ephemeral.json frames

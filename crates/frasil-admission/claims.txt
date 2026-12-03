@@ -1,27 +1,27 @@
-# admission.md, sections 2.2 to 2.8, 3.1, 3.2 and 3.6: tests/exchange.rs
+# admission.md, sections 2.2 to 2.8, 3.1, 3.2 and 3.6: tests/it/exchange.rs
 admission.json parameters
 admission.json transcript
 admission.json negative
 admission.json exchange_mailbox
 # admission.md, section 3.2, "A device in the roster already", steps 1 to
-# 4: tests/readmission.rs
+# 4: tests/it/readmission.rs
 admission.json readmission
-# admission.md, section 3.4: tests/new_device.rs
+# admission.md, section 3.4: tests/it/new_device.rs
 admission.json new_device
-# admission.md, sections 2.9 and 3.8: tests/setup.rs
+# admission.md, sections 2.9 and 3.8: tests/it/setup.rs
 admission.json setup
-# admission.md, sections 2.10, 3.3 and 3.10: tests/welcome.rs
+# admission.md, sections 2.10, 3.3 and 3.10: tests/it/welcome.rs
 admission.json welcome
 # admission.md, section 2.10, key 10, which every client reads:
-# tests/unhosted_welcome.rs
+# tests/it/unhosted_welcome.rs
 ext-unhosted-spaces.json welcome_key
-# admission.md, sections 3.11 and 3.12: tests/top_up.rs
+# admission.md, sections 3.11 and 3.12: tests/it/top_up.rs
 admission.json top_up
-# admission.md, sections 2.11, 2.12, 3.9 and 3.14: tests/records.rs
+# admission.md, sections 2.11, 2.12, 3.9 and 3.14: tests/it/records.rs
 admission.json lookup
 admission.json access_request
 admission.json welcome_request
-# ext-invite-links.md: tests/ext_invite_links.rs.
+# ext-invite-links.md: tests/it/ext_invite_links.rs.
 # "The secret, its keys and the link", "The drop and its messages", "Making
 # an invite and keeping drops", "Invites in the roster", "Raced claims",
 # "Claiming" and "Administering devices"
@@ -31,7 +31,7 @@ admission.json welcome_request
 [ext-invite-links] ext-invite-links.json histories
 [ext-invite-links] ext-invite-links.json claims
 [ext-invite-links] ext-invite-links.json expiry
-# ext-guests.md: tests/ext_guests.rs. "Names, labels and error classes",
+# ext-guests.md: tests/it/ext_guests.rs. "Names, labels and error classes",
 # "The guest preset", "Admitting a guest", "Ending a session", "A leave
 # request", "Followed", "A session with no peer" and "A carve-out's guest"
 [ext-guests] ext-guests.json parameters

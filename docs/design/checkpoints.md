@@ -356,7 +356,7 @@ The reference code in `docs/spec/reference` builds the same three models,
 and `generate.py` runs short versions of them among its self-tests.
 
 - **Space checkpoints** (`FRASIL_CHECKPOINT_SEEDS=400 cargo test --release
-  --all-features -p frasil-space --test checkpoint_model`, about 8
+  --all-features -p frasil-space --test it checkpoint_model::`, about 8
   minutes): 400 histories, 198 with invite links, 267 with a granted team
   and 267 with guests, 160 with a person member whose device list
   checkpoints, and 100 drawn for collusion. They hold 21,981 events and
@@ -372,13 +372,13 @@ and `generate.py` runs short versions of them among its self-tests.
   checkpoints, 83 in effect and 62 forgetting replicas on 3,135 verdicts
   with every feature, 4,022 events and 76 in effect with the defaults.
 - **List checkpoints** (`FRASIL_LIST_MODEL_SEEDS=80`, `-p frasil-identity
-  --test list_checkpoints model_check`): 80 histories, 20 drawn for
+  --test it list_checkpoints::model_check`): 80 histories, 20 drawn for
   collusion, 2,233 events, 313 checkpoints, 56 in effect, 35 forgetting
   holders compared on 765 verdicts, 17 holding a rival, 38 splits. Of 39
   attacks, 6 take effect, each by a device that no victim outranks (the
   person's first device, or one whose seniors were revoked already).
-- **Skeleton cuts** (`FRASIL_SKELETON_SEEDS=40`, `-p frasil-peers --test
-  skeleton_cuts`): 1,334 events, 131 cuts, 37 in effect, 35 truncating
+- **Skeleton cuts** (`FRASIL_SKELETON_SEEDS=40`, `-p frasil-peers --test it
+  skeleton_cuts::`): 1,334 events, 131 cuts, 37 in effect, 35 truncating
   peers compared on 940 verdicts. Of 58 attempts on a higher rank, 51 are
   void at the peer as `HigherRank` and the other 7 for another reason first
   (`NotAnAdministrator`, `UnknownAdministratorSlot`, `NotAuthorized`).

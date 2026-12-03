@@ -1,4 +1,4 @@
-# overview.md, sections 5 and 6: tests/overview.rs
+# overview.md, sections 5 and 6: tests/it/overview.rs
 overview.json timers
 overview.json online_freshness_when_on
 overview.json policy_values

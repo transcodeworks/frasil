@@ -137,6 +137,13 @@ service. Do not report checks you did not run as passing.
   `frasil::advanced` or the protocol crates only when the task needs to.
 - Keep secrets in zeroizing types, compare them in constant time
   (`subtle`), and never log key material or plaintext.
+- A crate with more than one integration-test file builds them as one
+  program, `tests/it`. A new test file goes in `tests/it/` with a `mod`
+  line in its `main.rs`, under `#[cfg(feature = ...)]` when it needs
+  features beyond the defaults, and reaches shared helpers through
+  `crate::`; a crate's second test file moves the first there too. A file
+  that needs a program of its own (a global allocator, a wasm32-only
+  runner) stays beside it.
 
 ## Writing documentation
 

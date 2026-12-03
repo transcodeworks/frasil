@@ -4,7 +4,7 @@
 //! The functions here take every random value as bytes: the blind and the
 //! proof's random scalar are each a canonical, non-zero scalar of 32 bytes,
 //! which the VOPRF draws through an RNG that replays them. So RFC 9497's own
-//! vectors run through the same path as Frasil's (`tests/voprf.rs`). The
+//! vectors run through the same path as Frasil's (`tests/it/voprf.rs`). The
 //! forms without `_with` draw from the platform.
 //!
 //! - A batch is evaluated under one key with one proof over the whole list
