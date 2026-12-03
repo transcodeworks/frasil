@@ -9,7 +9,6 @@
 //!   admitted, the first ended in one event, and offer key 13;
 //! - `nothing_at_rest_meet` ("Admitting a guest"): concurrent grants keep
 //!   the capability by the meet;
-//! - `leave_requests` ("The leave request", "A leave request");
 //! - `followed` ("Followed");
 //! - `off_grid` ("A session with no peer");
 //! - `carve_out_guest` ("A carve-out's guest").
@@ -46,7 +45,7 @@ fn a_core_joiner_refuses_key_13() {
 mod with_guests {
     use super::common::history::{History, Recipient};
     use super::*;
-    use frasil_admission::ext_guests::{LeaveRequest, guest_offer, leave_trigger, on_leave};
+    use frasil_admission::ext_guests::guest_offer;
     use frasil_admission::grant::{
         Authenticated, ExpectedJoiner, check_grant, open_admitting_event,
     };
@@ -55,12 +54,10 @@ mod with_guests {
     use frasil_admission::{Approver, Ctx};
     use frasil_base::cbor::{self, Value};
     use frasil_base::time::Reading;
-    use frasil_crypto::device::{DeviceId, KeyRing};
-    use frasil_crypto::labels::LEAVE_REQUEST;
     use frasil_events::{EventId, Ref};
     use frasil_space::ext_guests::{
         NOTHING_AT_REST, Preset, SESSION_BYTES, SESSION_LIFETIME_MAX, SESSION_SKEW, end_session,
-        followed, followers, is_guest, nothing_at_rest, roster_keys,
+        followed, followers, is_guest, nothing_at_rest,
     };
     use frasil_space::member::RESERVED_CAPABILITY_PREFIX;
     use frasil_space::{
@@ -68,15 +65,11 @@ mod with_guests {
         Level, MemberRef, MemberType, OtherLogs, Space, Standing, Via,
     };
     use frasil_testkit::hex;
-    use frasil_transport::mailbox::content;
     use serde_json::{Map, json};
     use std::collections::{BTreeMap, BTreeSet};
     use zeroize::Zeroizing;
 
-    /// The rotation step, `rotation_step`'s default.
-    const ROTATION_STEP: u64 = 2;
-
-    /// The first 16 bytes of an example: a session or a request ID.
+    /// The first 16 bytes of an example: a session.
     fn session(name: &str) -> [u8; SESSION_BYTES] {
         example16(name)
     }
@@ -165,16 +158,13 @@ mod with_guests {
         assert_eq!(p["nothing_at_rest"], NOTHING_AT_REST);
         assert_eq!(p["reserved_capability_prefix"], RESERVED_CAPABILITY_PREFIX);
         assert!(NOTHING_AT_REST.starts_with(RESERVED_CAPABILITY_PREFIX));
-        assert_eq!(p["leave_request_content"], content::LEAVE_REQUEST);
-        assert!(content::implemented(content::LEAVE_REQUEST));
-        assert_eq!(text(&p["label"]).as_bytes(), LEAVE_REQUEST);
         assert_eq!(p["session_bytes"].as_u64(), Some(SESSION_BYTES as u64));
         assert_eq!(
             p["session_lifetime_max"].as_u64(),
             Some(SESSION_LIFETIME_MAX)
         );
         assert_eq!(p["session_skew"].as_u64(), Some(SESSION_SKEW));
-        assert_eq!(p.as_object().unwrap().len(), 7);
+        assert_eq!(p.as_object().unwrap().len(), 5);
     }
 
     // -- sessions
@@ -304,8 +294,8 @@ mod with_guests {
 
     // -- nothing_at_rest_meet
 
-    /// guests.py's start of `_nothing_at_rest_meet` and `_leave_vectors`: H
-    /// grants K administer, and both sync.
+    /// guests.py's start of `_nothing_at_rest_meet`: H grants K administer,
+    /// and both sync.
     fn h_and_k(prefix: &str) -> History {
         let mut r = History::new("H", prefix);
         let k = Change::grant_administrator(
@@ -354,129 +344,6 @@ mod with_guests {
             .collect();
         assert_eq!(json!(caps), v["capabilities"]);
         assert_eq!(Some(nothing_at_rest(state)), v["nothing_at_rest"].as_bool());
-    }
-
-    // -- leave_requests
-
-    #[test]
-    fn leave_requests() {
-        let v = guests("leave_requests");
-        let mut r = h_and_k("guests/leave");
-        let s = session("guests/leave/session");
-        let change = preset_grant(&r, "G", &Preset::new(Level::Write, s));
-        let gr = r.rotate_flags("H", vec![change], "H admits G", false, true);
-        r.sync(&["H", "K", "G"]);
-        let (h, k, g) = (r.device("H"), r.device("K"), r.device("G"));
-        assert_eq!(
-            text(&v["guest"]["ed25519_seed"]),
-            hex::encode(History::seed("guests/leave", "G"))
-        );
-        let rid = example16("guests/leave/request");
-        let request =
-            |space: [u8; 32], member: DeviceId, grants: Vec<EventId>, device| LeaveRequest {
-                space,
-                member: MemberRef::device(member),
-                grants,
-                request: rid,
-                device,
-            };
-        let space_id = r.id().0;
-        let leave = request(space_id, g, vec![gr], g);
-        let signed = leave.sign(&r.signer("G"));
-        assert_eq!(hex::encode(leave.encode()), text(&v["record"]));
-        assert_eq!(hex::encode(&signed), text(&v["signed"]));
-        assert_eq!(hex::encode(leave_trigger(&signed)), text(&v["trigger"]));
-        let read = LeaveRequest::read(&leave.encode()).unwrap();
-        assert_eq!((read.space(), read.device()), (&leave.space, &leave.device));
-
-        let keys = r.keyring();
-        let others = OtherLogs::default();
-        let decided = |signed: &[u8], me: &DeviceId| {
-            let space = resolve(&r, &keys, &others);
-            let mut ring = KeyRing::new();
-            for device in [h, k, g] {
-                ring.add_device(roster_keys(&space, &device).unwrap());
-            }
-            on_leave(
-                signed,
-                &space,
-                me,
-                &[h, k],
-                &ring,
-                |_, _| false,
-                ROTATION_STEP,
-            )
-        };
-        let mut decisions = Map::new();
-        for (name, me) in [("H", h), ("K", k)] {
-            let d = decided(&signed, &me).unwrap().unwrap();
-            decisions.insert(
-                name.into(),
-                json!({"outcome": "Remove", "rank": d.rank, "delay": d.delay}),
-            );
-        }
-        assert_eq!(Json::Object(decisions), v["decisions"]);
-
-        // Refused requests.
-        let forged = request(space_id, g, vec![gr], k).sign(&r.signer("K"));
-        let stale = request(
-            space_id,
-            g,
-            vec![EventId(example("guests/leave/old-grant"))],
-            g,
-        )
-        .sign(&r.signer("G"));
-        let tampered = {
-            let other = LeaveRequest {
-                request: example16("guests/leave/other-request"),
-                ..leave.clone()
-            };
-            let Ok(Value::Map(outer)) = cbor::decode(&signed) else {
-                panic!("a signed request is a map");
-            };
-            let mut map = cbor::Map::new();
-            map.insert(1, Value::from(other.encode()));
-            map.insert(2, outer[&2].clone());
-            Value::Map(map).encode()
-        };
-        let elsewhere = request(example("guests/leave/other"), g, vec![gr], g).sign(&r.signer("G"));
-        let k_grants: Vec<EventId> = {
-            let space = resolve(&r, &keys, &others);
-            let state = space.roster().state(&MemberRef::device(k)).unwrap();
-            state.grants.iter().copied().collect()
-        };
-        let administers = request(space_id, k, k_grants, k).sign(&r.signer("K"));
-        let refusals = [
-            ("signed by another device", forged),
-            ("naming a grant no longer in force", stale),
-            ("a changed request ID", tampered),
-            ("for another space", elsewhere),
-            ("a device member at administer", administers),
-        ];
-        let want = v["refusals"].as_array().unwrap();
-        assert_eq!(want.len(), refusals.len());
-        for ((name, signed), want) in refusals.iter().zip(want) {
-            assert_eq!(want["name"], *name);
-            let got = verdict(decided(signed, &h));
-            assert_eq!(got, text(&want["outcome"]), "{name}");
-        }
-
-        // The first in rank removes G, which rotates the content key only.
-        let removal = r.rotate(
-            "K",
-            vec![Change::remove(MemberRef::device(g))],
-            "K removes G on its leave request",
-        );
-        assert_eq!(
-            hex::encode(r.log.event(removal).unwrap().signed()),
-            text(&v["removal"])
-        );
-        let keys = r.keyring();
-        let space = resolve(&r, &keys, &others);
-        assert_eq!(
-            summary(&r, &space, &names(&r, &["H", "K", "G"])),
-            v["after"]
-        );
     }
 
     // -- followed

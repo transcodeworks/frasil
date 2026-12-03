@@ -9,9 +9,8 @@
 
 use frasil_base::time::Reading;
 use frasil_space::Policy;
-use frasil_space::ext_guests::GuestClass;
 use frasil_testkit::hex;
-use frasil_units::ext_guests::{WriterState, heartbeat, may_seal};
+use frasil_units::ext_guests::{Refusal, WriterState, heartbeat, may_seal};
 use serde_json::{Value as Json, json};
 
 const FILE: &str = "ext-guests.json";
@@ -32,7 +31,7 @@ fn optional(value: &Json) -> Option<Reading> {
     (!value.is_null()).then(|| reading(value))
 }
 
-fn shown(result: Result<(), GuestClass>) -> &'static str {
+fn shown(result: Result<(), Refusal>) -> &'static str {
     use frasil_base::errors::Class;
     match result {
         Ok(()) => "MayWrite",

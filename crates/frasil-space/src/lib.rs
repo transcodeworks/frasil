@@ -73,6 +73,10 @@
 //! ([`keygraph::GrantedNotices`]). A notice's own checks decide whether it
 //! admits a principal, never a verdict.
 //!
+//! A leave request's checks against the merged roster, and the rank delay
+//! of the administering device that acts on it, are in [`leave`]
+//! (admission.md, 3.17 Leave requests).
+//!
 //! The extensions' hooks are in [`ext`]: features `ext-invite-links` and
 //! `ext-restricted-spaces`. Without them a core implementation holds what
 //! uses them as `ExtensionRequired`. ext-invite-links.md's rules are in
@@ -108,6 +112,7 @@ pub mod ext_recovery_agent;
 pub mod ext_restricted_spaces;
 pub mod graph;
 pub mod keygraph;
+pub mod leave;
 pub mod member;
 pub mod part;
 pub mod policy;

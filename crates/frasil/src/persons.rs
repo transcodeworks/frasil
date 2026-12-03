@@ -469,8 +469,8 @@ impl Engine {
     }
 
     /// Takes one item of this device's own device mailbox (transport.md,
-    /// "The item seal"): a reader's list events, or with ext-guests.md a
-    /// leave request.
+    /// "The item seal"): a reader's list events, or a leave request
+    /// (admission.md, 3.17 Leave requests).
     ///
     /// # Errors
     ///
@@ -488,7 +488,6 @@ impl Engine {
         if opened.content == mailbox::content::LIST_EVENTS {
             return self.take_list_events(&opened.body).await;
         }
-        #[cfg(feature = "ext-guests")]
         if opened.content == mailbox::content::LEAVE_REQUEST {
             return self.take_mailbox_item(item).await;
         }

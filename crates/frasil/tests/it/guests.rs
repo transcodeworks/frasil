@@ -1,7 +1,7 @@
 //! Guests through the engine (ext-guests.md), with the events carried by
 //! hand: a session ended in one event, a session's expiry at the guest and
-//! at its administrator, a leave request, and a guest that keeps nothing
-//! at rest.
+//! at its administrator, a guest's leave request, and a guest that keeps
+//! nothing at rest.
 #![cfg(all(feature = "adapter-loro", feature = "ext-guests"))]
 
 use frasil::Error;
@@ -105,7 +105,7 @@ async fn a_session_expires_at_the_guest_and_at_its_administrator() {
     .await
     .unwrap();
     // Nothing is due before the session's end.
-    assert_eq!(alice.expire_guests(space).await.unwrap(), None);
+    assert_eq!(alice.act_on_leave_requests(space).await.unwrap(), None);
     // Past the session's end and the clocks' allowed skew.
     clock.advance(3_700);
     clock.set_wall(Some(NOW + 3_700));
@@ -117,19 +117,21 @@ async fn a_session_expires_at_the_guest_and_at_its_administrator() {
         .await;
     assert_eq!(late.unwrap_err(), Error::Class("SessionEnded"));
     // ...and its administrator removes it.
-    assert!(alice.expire_guests(space).await.unwrap().is_some());
+    assert!(alice.act_on_leave_requests(space).await.unwrap().is_some());
     assert!(!member(&alice, space, &bob).await);
 }
 
+/// A guest leaves as any member that does not administer does
+/// (admission.md, 3.17 Leave requests; tests/it/leave_requests.rs), and the
+/// sweep that ends sessions removes it with the guests due.
 #[tokio::test]
-async fn a_member_leaves_by_request() {
+async fn a_guest_leaves_by_request() {
     let clock = Arc::new(ManualClock::new(0, Some(NOW)));
     let (alice, _) = device(1, &clock).await;
     let (bob, _) = device(2, &clock).await;
     let space = alice.create_space().await.unwrap();
     admit(&alice, space, &bob, &guest(Level::Write, 1)).await;
     let signed = bob.leave(space).await.unwrap().signed;
-    // Once it has asked, it seals nothing more there.
     let note = alice.new_document().unwrap();
     let after = bob
         .edit_document(space, &note, |doc| {
@@ -137,14 +139,9 @@ async fn a_member_leaves_by_request() {
         })
         .await;
     assert_eq!(after.unwrap_err(), Error::Class("Left"));
-    // An administrator cannot leave by request.
-    assert!(alice.leave(space).await.is_err());
-    // Its administrator removes it after its rank delay, none here.
     alice.take_leave_request(space, &signed).await.unwrap();
-    assert!(alice.expire_guests(space).await.unwrap().is_some());
+    assert!(alice.act_on_leave_requests(space).await.unwrap().is_some());
     assert!(!member(&alice, space, &bob).await);
-    // A request whose grants are no longer in force is stale.
-    assert!(alice.take_leave_request(space, &signed).await.is_err());
 }
 
 #[tokio::test]
@@ -244,60 +241,4 @@ async fn heartbeats_keep_a_bounded_window_open() {
         })
         .await;
     assert_eq!(late.unwrap_err(), Error::Class("WindowElapsed"));
-}
-
-#[tokio::test]
-async fn a_leave_request_arrives_through_a_device_mailbox() {
-    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
-    let (alice, _) = device(1, &clock).await;
-    let (bob, _) = device(2, &clock).await;
-    let (carol, _) = device(3, &clock).await;
-    let space = alice.create_space().await.unwrap();
-    admit(&alice, space, &bob, &guest(Level::Write, 1)).await;
-    let leaving = bob.leave(space).await.unwrap();
-    // One item, for the one administering device's mailbox.
-    assert_eq!(leaving.deposits.len(), 1);
-    let (address, item) = &leaving.deposits[0];
-    assert_eq!(
-        *address,
-        frasil_transport::mailbox::address(
-            frasil_transport::mailbox::Kind::Device,
-            &alice.device_id().0
-        )
-    );
-    // Only its recipient opens it.
-    assert!(carol.take_mailbox_item(item).await.is_err());
-    alice.take_mailbox_item(item).await.unwrap();
-    assert!(alice.expire_guests(space).await.unwrap().is_some());
-    assert!(!member(&alice, space, &bob).await);
-}
-
-#[tokio::test]
-async fn left_outlasts_a_restart() {
-    use frasil::advanced::{DeviceBoundSlot, MemorySlot, MemoryStore};
-    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
-    let (alice, _) = device(1, &clock).await;
-    let store = Arc::new(MemoryStore::new());
-    let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
-    let platform = Platform::new(store, slot).with_clock(clock.clone());
-    let registry = AdapterRegistry::with_builtins();
-    let (bob, sealed) = Engine::create(platform.clone(), &[2; 32], registry.clone())
-        .await
-        .unwrap();
-    let space = alice.create_space().await.unwrap();
-    admit(&alice, space, &bob, &guest(Level::Write, 1)).await;
-    bob.leave(space).await.unwrap();
-    bob.keep_reading().await.unwrap();
-    drop(bob);
-    // Opened again before its removal arrives, Bob still seals nothing.
-    let bob = Engine::open(platform, &sealed, &[2; 32], registry)
-        .await
-        .unwrap();
-    let note = alice.new_document().unwrap();
-    let after = bob
-        .edit_document(space, &note, |doc| {
-            doc.get_text("body").insert(0, "after a restart").unwrap();
-        })
-        .await;
-    assert_eq!(after.unwrap_err(), Error::Class("Left"));
 }

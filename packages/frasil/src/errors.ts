@@ -27,10 +27,11 @@
  *   build: nothing was signed, and nothing more is signed there; update the app).
  * - `unhosted`: the space is unhosted (ext-unhosted-spaces.md), and the call needs an always-on
  *   peer, or a member connection this device does not have. Nothing was signed, sent or kept.
- * - Why this device may not write in a space now (ext-guests.md, "The writer's decision"): `left`
- *   (it asked to leave), `session_ended` (its guest session is over), `window_elapsed` (it has
- *   not heard from another member within the space's bounded window), `not_online` (it has not
- *   synced with a peer recently enough). The change was not made; it can still read.
+ * - Why this device may not write in a space now: `left` (it asked to leave; admission.md, "Leave
+ *   requests"), and with ext-guests.md ("The writer's decision") `session_ended` (it is a guest
+ *   whose session is over), and, for every writer under the space's policy, `window_elapsed` (it
+ *   has not heard from another member within the space's bounded window) and `not_online` (it has
+ *   not synced with a peer recently enough). The change was not made; it can still read.
  * - This package: `disposed` (an object used after `free()`), `panicked` (the WebAssembly module
  *   stopped; reload), `unknown` (a failure this version of the package cannot name).
  */

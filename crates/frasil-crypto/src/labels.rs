@@ -322,6 +322,9 @@ pub const ACCESS_REQUEST: &[u8] = b"frasil/access-request/v1";
 /// signature signs.
 pub const WELCOME_REQUEST: &[u8] = b"frasil/welcome-request/v1";
 
+/// `frasil/leave-request/v1`: prefix of what a leave request's signature signs.
+pub const LEAVE_REQUEST: &[u8] = b"frasil/leave-request/v1";
+
 // at-rest.md
 
 /// `frasil/sealed-device-keys/v1`: associated-data prefix of sealed device
@@ -378,11 +381,6 @@ pub const INVITE_LOCATOR: &[u8] = b"frasil/invite/locator/v1";
 /// `frasil/invite/drop/v1`: HKDF info of an invite drop's key, and its
 /// associated-data prefix.
 pub const INVITE_DROP: &[u8] = b"frasil/invite/drop/v1";
-
-// ext-guests.md
-
-/// `frasil/leave-request/v1`: prefix of what a leave request's signature signs.
-pub const LEAVE_REQUEST: &[u8] = b"frasil/leave-request/v1";
 
 // ext-restricted-spaces.md
 
@@ -978,7 +976,7 @@ pub const REGISTRY: &[Label] = &[
     Label {
         bytes: LEAVE_REQUEST,
         used_as: "prefix of what a leave request's signature signs",
-        document: "ext-guests.md",
+        document: "admission.md",
     },
     Label {
         bytes: RESTRICTED_KEY,

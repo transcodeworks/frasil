@@ -49,7 +49,7 @@ pub use frame::{Outer, Sealed, seal_with};
 pub use inner::{Inner, Kind};
 pub use membership::Membership;
 pub use receive::{
-    Accepted, AdapterCheck, CheckContext, Delivered, Extension, Refusal, SpaceKind, View, receive,
+    Accepted, AdapterCheck, CheckContext, Delivered, Refusal, SpaceKind, View, receive,
 };
 
 frasil_base::error_classes! {

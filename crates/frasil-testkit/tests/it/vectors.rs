@@ -214,6 +214,7 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "access_request",
             "welcome_request",
             "readmission",
+            "leave_requests",
         ],
     ),
     (
@@ -253,7 +254,6 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "parameters",
             "sessions",
             "nothing_at_rest_meet",
-            "leave_requests",
             "session_expiry",
             "writer_decisions",
             "followed",

@@ -51,8 +51,6 @@ use frasil_keys::names::KeyName;
 use frasil_keys::names::{RotationId, RotationSet};
 use zeroize::Zeroizing;
 
-pub use crate::names::Extension;
-
 /// How a space the receiver follows reads its key references.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpaceKind {
@@ -110,9 +108,6 @@ pub trait View {
     /// Step 4: `k(S)` of the state a key reference names, if the receiver
     /// holds it (in a restricted space, `k_F` of the restricted reference).
     fn content_key(&self, space: &[u8; 32], reference: &[u8]) -> Option<Zeroizing<[u8; 32]>>;
-
-    /// Step 11: whether the receiver implements an extension.
-    fn implements(&self, extension: Extension) -> bool;
 
     /// Step 12: the sender's standing in the receiver's current view
     /// (section 3.6).
@@ -305,8 +300,7 @@ pub fn receive(
         return refuse(10, EphemeralClass::Own);
     }
     // 11. Frasil's names.
-    check_reserved(&inner, &space, |extension| view.implements(extension))
-        .map_err(Refusal::at(11))?;
+    check_reserved(&inner, &space).map_err(Refusal::at(11))?;
     // 12. Membership, against the receiver's current view. A sender found
     // out, rather than not judged, loses its ephemeral slots here
     // ("Membership against the current view").

@@ -16,8 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # The client without SQLite or iroh, with the browser's tasks, clocks and
 # server binding (`frasil::browser`; transport.md, section 3.15).
-# Guests (ext-guests.md): a guest's grant, leaving by request, ending a
-# session, and the writer's decision. Space files (ext-space-files.md):
+# Guests (ext-guests.md): a guest's grant, ending a session, and the
+# writer's decision. Space files (ext-space-files.md):
 # a space exported to bytes and imported from them. Deposit tokens
 # (ext-deposit-tokens.md): grants, drawing ahead of need, paid deposits.
 frasil = { path = "../frasil", default-features = false, features = ["browser", "server-socket", "adapter-loro", "adapter-records", "adapter-blobs", "ext-guests", "ext-invite-links", "ext-restricted-spaces", "ephemeral", "ext-app-requests", "ext-libraries", "ext-deposit-tokens", "ext-drive", "ext-file-versions", "space-files", "ext-unhosted-spaces"] }

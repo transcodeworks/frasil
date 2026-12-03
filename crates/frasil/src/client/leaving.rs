@@ -67,19 +67,22 @@ impl Space {
     /// connected now, which take it only if it reaches them then
     /// (ext-unhosted-spaces.md, "Leaving").
     ///
-    /// Only an administering device signs roster events. With the
-    /// `ext-guests` feature, a member that does not administer sends a
-    /// leave request to the administering devices instead, and from then
-    /// on writes nothing there (ext-guests.md, "The leave request"); the
-    /// space stays on this device until it is removed, or until it
-    /// [forgets](Space::forget) it. Without the feature such a member asks
-    /// an administrator to remove it.
+    /// Only an administering device signs roster events. A device member
+    /// that does not administer sends a leave request to the administering
+    /// devices instead, and from then on writes nothing there
+    /// (admission.md, 3.17 Leave requests): any administering device
+    /// removes it after its rank delay. The space stays on this device
+    /// until it is removed, or until it [forgets](Space::forget) it. A
+    /// leave request names this device's own device member, so a device
+    /// that is in the space only through its person cannot send one: an
+    /// administrator removes it or its person, or it forgets the space.
     ///
     /// # Errors
     ///
-    /// [`Error::NotAllowed`] for a member that does not administer, without
-    /// the `ext-guests` feature, and for the last administering device, which hands `administer` to another
-    /// device first; [`Error::Connection`] when no connected peer holds the
+    /// [`Error::NotAllowed`] for the last administering device, which hands
+    /// `administer` to another device first, and for a device that does
+    /// not administer and is in the space only through its person;
+    /// [`Error::Connection`] when no connected peer holds the
     /// removals within 30 seconds: the space stays on this device, and a
     /// later call finishes leaving; the store's.
     /// [`Error::Unhosted`] in an unhosted space with no device connected
@@ -173,14 +176,7 @@ impl Space {
                 }
                 self.device().present(space);
             }
-            #[cfg(feature = "ext-guests")]
             Some(_) => return self.request_leave().await,
-            #[cfg(not(feature = "ext-guests"))]
-            Some(_) => {
-                return Err(Error::NotAllowed(
-                    "only an administering device removes itself: ask an administrator, or forget the space",
-                ));
-            }
         }
         if engine.is_unhosted(&space).await {
             self.removal_held().await?;
@@ -189,6 +185,77 @@ impl Space {
         }
         engine.forget_space(&space).await?;
         self.device().unpresent(&space);
+        Ok(())
+    }
+
+    /// Asks the space's administering devices to remove this device, and
+    /// from now on writes nothing there (admission.md, 3.17 Leave
+    /// requests). With ext-guests.md, a space kept in memory only is
+    /// forgotten at once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`] for a device that administers the space, which
+    /// steps down instead, and for a device that is in the space only
+    /// through its person, which has no device member to name.
+    async fn request_leave(&self) -> Result<()> {
+        // In an unhosted space the request reaches only an administering
+        // device connected now, over the ephemeral channel: nothing is
+        // deposited, and with none connected nothing is signed or recorded
+        // (ext-unhosted-spaces.md, "Leaving").
+        let unhosted = self.device().engine().is_unhosted(&self.id().event()).await;
+        if unhosted {
+            let connected = self.device().engine().links().connected(&self.id().event());
+            let reached = self
+                .read(|replica| {
+                    replica.devices().into_iter().any(|(device, level)| {
+                        level == Level::Administer && connected.contains(&device)
+                    })
+                })
+                .await?;
+            if !cfg!(feature = "ephemeral") {
+                return Err(Error::Unhosted(
+                    "a leave request reaches an administrator over the ephemeral channel, which this build lacks",
+                ));
+            }
+            if !reached {
+                return Err(Error::Unhosted(
+                    "no administering device of the space is connected to take the leave request",
+                ));
+            }
+        }
+        let leaving = self.device().engine().leave(self.id().event()).await?;
+        // Sent on the ephemeral channel is all this device can know: a
+        // frame may be lost, and no one carries it later.
+        if unhosted && !leaving.sent {
+            return Err(Error::Connection(
+                "the leave request could not be sent to a connected administering device; this device writes nothing more there, and may forget the space".into(),
+            ));
+        }
+        // The request, sealed to each administering device, in its device
+        // mailbox at every peer the device is connected to.
+        #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+        {
+            // A space kept in memory only keeps its deposits in memory too.
+            let at_rest = !self
+                .device
+                .engine()
+                .is_memory_only(&self.id().event())
+                .await;
+            for peer in self.device().peers() {
+                if unhosted || !peer.status().connected {
+                    continue;
+                }
+                for (address, item) in &leaving.deposits {
+                    let _ = self
+                        .device
+                        .deposit(peer.url(), *address, item.clone(), at_rest)
+                        .await;
+                }
+            }
+        }
+        #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
+        let _ = leaving;
         Ok(())
     }
 

@@ -17,29 +17,24 @@
 //!   3. Otherwise.                                                  Open
 //! ```
 //!
-//! - an administering device's checks of a leave request against the
-//!   merged roster, steps 4 to 8 of "A leave request" ([`check_leave`]),
-//!   and the rank delay of step 9 ([`rank_delay`]); the request's format
-//!   and steps 1 to 3 are `frasil-admission`'s;
 //! - which events follow this device's own, and `followed` ("Followed"),
 //!   which the writer's decision reads; the decision itself is
 //!   `frasil-units`'.
 //!
-//! The content name `frasil/leave-request` is `frasil-transport`'s, offer
-//! key 13 `frasil-admission`'s and `state` key 3 `frasil-store`'s, each
-//! under the same feature. Replicas run no check for the capability, and no
-//! replica reads a clock.
+//! A guest leaves by admission.md's leave request, which is core
+//! ([`crate::leave`]). Offer key 13 is `frasil-admission`'s and `state` key
+//! 3 `frasil-store`'s, each under the same feature. Replicas run no check
+//! for the capability, and no replica reads a clock.
 
-use crate::keygraph::rank::{delay, rank_order};
 use crate::{
-    Capability, CapabilityMode, Change, DeviceKeys, HistoryMode, Level, MemberRef, MemberState,
-    MemberType, Op, Roster, Space, Via,
+    Capability, CapabilityMode, Change, DeviceKeys, HistoryMode, Level, MemberRef, MemberState, Op,
+    Roster, Space, Via,
 };
 use frasil_base::collect::CollectMap;
 use frasil_base::time::{Reading, check_expiry, lower};
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The capability that asks the guest's client to keep the space in
 /// memory only. It narrows.
@@ -64,22 +59,9 @@ pub const MAX_CHANGES: usize = 256;
 
 frasil_base::error_classes! {
     /// ext-guests.md's own classes ("Names, labels and error classes"),
-    /// with every shared class.
+    /// with every shared class. The writer's decision's `Left` is
+    /// admission.md's ([`crate::leave::LeaveClass::Left`]).
     pub enum GuestClass {
-        /// A leave request for another space.
-        WrongSpace = "wrong_space", Decision;
-        /// A leave request for a member not in the merged roster: roster.md's
-        /// class, here an administering device's decision on the request.
-        NoSuchMember = "no_such_member", Decision;
-        /// A leave request signed by a device that is not the member's.
-        NotTheMember = "not_the_member", Decision;
-        /// A leave request whose grants are not the member's grants in
-        /// force.
-        Stale = "stale", Decision;
-        /// A leave request for a device member at `administer`.
-        MemberAdministers = "member_administers", Decision;
-        /// This device has sent a leave request for its membership.
-        Left = "left", Report;
         /// This device's session has ended by its own clock.
         SessionEnded = "session_ended", Report;
         /// This device has not been followed within the bounded window.
@@ -304,89 +286,6 @@ pub fn earliest_expiry(space: &Space<'_>, member: &MemberRef) -> Option<u64> {
     grant_expiries(space, member).into_values().flatten().min()
 }
 
-/// The rank and delay, in seconds, before `device` acts on a due guest or a
-/// leave request: its rank delay (keys.md) over the space's administering
-/// devices, with `trigger` (the grant's event ID, or SHA-256 of the signed
-/// request). `None` for a device that does not administer.
-pub fn rank_delay(
-    space: &EventId,
-    trigger: &[u8],
-    administering: &[[u8; 32]],
-    device: &[u8; 32],
-    rotation_step: u64,
-) -> Option<(u64, u64)> {
-    let order = rank_order(space.as_bytes(), trigger, administering);
-    let position = order.iter().position(|d| d == device)? as u64;
-    Some((position, delay(position, rotation_step)))
-}
-
-// ---------------------------------------------------------------------------
-// A leave request, at an administering device.
-
-/// What a leave request names, once its signature has verified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LeaveClaim<'r> {
-    /// Key 2: the space.
-    pub space: &'r [u8; 32],
-    /// Key 3: the leaving member, a device or a person.
-    pub member: &'r MemberRef,
-    /// Key 4: the member's grants in force, as the leaver held them.
-    pub grants: &'r [EventId],
-    /// Key 6: the signing device.
-    pub device: &'r [u8; 32],
-}
-
-/// "A leave request", steps 4 to 8, against the merged roster.
-/// `vouches(person, device)` says whether the person's list vouches for the
-/// device.
-///
-/// # Errors
-///
-/// In order: `WrongSpace`, `NoSuchMember`, `NotTheMember`, `Stale`,
-/// `MemberAdministers`.
-pub fn check_leave(
-    space: &Space<'_>,
-    claim: &LeaveClaim<'_>,
-    vouches: impl Fn(&[u8; 32], &[u8; 32]) -> bool,
-) -> Result<(), GuestClass> {
-    // 4.
-    if claim.space != space.log().id().as_bytes() {
-        return Err(GuestClass::WrongSpace);
-    }
-    // 5.
-    let state = space
-        .roster()
-        .state(claim.member)
-        .ok_or(GuestClass::NoSuchMember)?;
-    // 6.
-    let theirs = match claim.member.kind {
-        MemberType::Device => claim.member.id == *claim.device,
-        MemberType::Person => vouches(&claim.member.id, claim.device),
-        _ => false,
-    };
-    if !theirs {
-        return Err(GuestClass::NotTheMember);
-    }
-    // 7.
-    let named: BTreeSet<EventId> = claim.grants.iter().copied().collect();
-    if named != state.grants {
-        return Err(GuestClass::Stale);
-    }
-    // 8.
-    if claim.member.kind == MemberType::Device && state.level == Level::Administer {
-        return Err(GuestClass::MemberAdministers);
-    }
-    Ok(())
-}
-
-/// A device's keys as far as the roster goes: those its grant carries, if
-/// it is a device member in. A person's device's keys are in that person's
-/// list, which the caller holds; any source serves, by hash.
-pub fn roster_keys(space: &Space<'_>, device: &DeviceId) -> Option<DeviceKeys> {
-    let state = space.roster().state(&MemberRef::device(*device))?;
-    Some(DeviceKeys::clone(state.keys.as_ref()?))
-}
-
 // ---------------------------------------------------------------------------
 // Followed.
 
@@ -450,8 +349,13 @@ mod tests {
             Some(SESSION_LIFETIME_MAX)
         );
         assert!(nothing_at_rest_capability().is_reserved());
-        assert_eq!(GuestClass::Left.sort(), Sort::Report);
-        assert_eq!(GuestClass::Stale.sort(), Sort::Decision);
+        for &class in GuestClass::OWN {
+            assert_eq!(class.sort(), Sort::Report);
+            assert_eq!(
+                class.wire_name(),
+                frasil_base::errors::snake_case(class.name())
+            );
+        }
     }
 
     #[test]

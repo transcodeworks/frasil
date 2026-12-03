@@ -33,9 +33,53 @@
 //! `followed` is `frasil_space::ext_guests::followed`; the earliest
 //! `expires_at`, `frasil_space::ext_guests::earliest_expiry`.
 
+use frasil_base::errors::{Class, Sort};
 use frasil_base::time::{Reading, lower, upper};
 use frasil_space::Policy;
 use frasil_space::ext_guests::{GuestClass, check_session_expiry};
+use frasil_space::leave::LeaveClass;
+
+/// Why the writer's decision refuses: admission.md's `Left` (3.17 Leave
+/// requests), or one of ext-guests.md's own classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// `Left`: this device has sent a leave request for its membership.
+    Left,
+    /// `SessionEnded`, `WindowElapsed` or `NotOnline`.
+    Guest(GuestClass),
+}
+
+impl Refusal {
+    fn class(self) -> (&'static str, &'static str, Sort) {
+        match self {
+            Self::Left => {
+                let left = LeaveClass::Left;
+                (left.name(), left.wire_name(), left.sort())
+            }
+            Self::Guest(class) => (class.name(), class.wire_name(), class.sort()),
+        }
+    }
+}
+
+impl Class for Refusal {
+    fn name(self) -> &'static str {
+        self.class().0
+    }
+
+    fn wire_name(self) -> &'static str {
+        self.class().1
+    }
+
+    fn sort(self) -> Sort {
+        self.class().2
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.wire_name())
+    }
+}
 
 /// What the writer's decision reads of this device and the space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,22 +123,22 @@ impl WriterState {
 /// # Errors
 ///
 /// `Left`, `SessionEnded`, `WindowElapsed` or `NotOnline`, each a report.
-pub fn may_seal(state: &WriterState, now: &Reading) -> Result<(), GuestClass> {
+pub fn may_seal(state: &WriterState, now: &Reading) -> Result<(), Refusal> {
     // 1.
     if state.left {
-        return Err(GuestClass::Left);
+        return Err(Refusal::Left);
     }
     // 2.
     if let Some(expires_at) = state.session_expires_at
         && check_session_expiry(expires_at, now.wall).is_err()
     {
-        return Err(GuestClass::SessionEnded);
+        return Err(Refusal::Guest(GuestClass::SessionEnded));
     }
     // 3.
     if let Some(window) = state.bounded_window {
         let followed = state.followed.unwrap_or(state.admitted);
         if upper(&followed, now).at_least(window) {
-            return Err(GuestClass::WindowElapsed);
+            return Err(Refusal::Guest(GuestClass::WindowElapsed));
         }
     }
     // 4.
@@ -103,7 +147,7 @@ pub fn may_seal(state: &WriterState, now: &Reading) -> Result<(), GuestClass> {
             .last_sync
             .is_some_and(|synced| !upper(&synced, now).at_least(freshness));
         if !fresh {
-            return Err(GuestClass::NotOnline);
+            return Err(Refusal::Guest(GuestClass::NotOnline));
         }
     }
     Ok(())
@@ -170,23 +214,20 @@ mod tests {
         state.online_freshness = Some(300);
         assert_eq!(
             may_seal(&state, &r(10, Some(110), 1)),
-            Err(GuestClass::NotOnline)
+            Err(Refusal::Guest(GuestClass::NotOnline))
         );
         state.bounded_window = Some(3600);
         assert_eq!(
             may_seal(&state, &r(5, None, 2)),
-            Err(GuestClass::WindowElapsed)
+            Err(Refusal::Guest(GuestClass::WindowElapsed))
         );
         state.session_expires_at = Some(50);
         assert_eq!(
             may_seal(&state, &r(10, Some(110), 1)),
-            Err(GuestClass::SessionEnded)
+            Err(Refusal::Guest(GuestClass::SessionEnded))
         );
         state.left = true;
-        assert_eq!(
-            may_seal(&state, &r(10, Some(110), 1)),
-            Err(GuestClass::Left)
-        );
+        assert_eq!(may_seal(&state, &r(10, Some(110), 1)), Err(Refusal::Left));
     }
 
     #[test]

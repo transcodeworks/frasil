@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(inner.adapter.as_deref().is_none_or(adapter_ok));
             assert!(inner.kind == Kind::Message || inner.targets.is_none());
             assert!(inner.fresh.is_none() || inner.targets.is_some());
-            if let Err(class) = check_reserved(&inner, &space, |_| true) {
+            if let Err(class) = check_reserved(&inner, &space) {
                 assert!(
                     matches!(
                         class,

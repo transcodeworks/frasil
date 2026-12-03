@@ -123,7 +123,7 @@ impl Error {
 
     /// What to do about it, in a sentence an application can show or log.
     /// For a class, the sentence is the class's where admission names one
-    /// that a person acts on (admission.md, 2.13 Error classes; roster.md,
+    /// that a person acts on (admission.md, 2.14 Error classes; roster.md,
     /// 3.6 Authority at the place; identity.md, 2.11 Error classes).
     pub fn what_to_do(&self) -> &'static str {
         match self {

@@ -19,6 +19,8 @@
 //!   "Retention").
 //! - [`record`]: sealing a record and opening one (at-rest.md, "Opening a
 //!   record").
+//! - [`leave`]: `state` key 4, the grants a leave request this device sent
+//!   named (admission.md, 3.17 Leave requests).
 //! - [`continuity`](mod@continuity): the mark, the restore modes,
 //!   `continuity`, and the head after a restore (at-rest.md, "The mark",
 //!   "Continuity", "After a restore").
@@ -42,6 +44,7 @@ pub mod ext_guests;
 #[cfg(feature = "ext-invite-links")]
 pub mod ext_invite_links;
 pub mod keys;
+pub mod leave;
 pub mod record;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
