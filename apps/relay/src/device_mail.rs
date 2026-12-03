@@ -35,6 +35,7 @@
 //! nobody collects.
 
 use crate::state::Window;
+use crate::util::{Noted, Touched};
 use frasil_deposit_tokens::budget::{Held as Budgeted, Mailboxes};
 use frasil_transport::caps::{Cap, claimed, item_kept};
 use frasil_transport::mailbox::ITEMS_BYTES;
@@ -100,6 +101,19 @@ pub(crate) struct DeviceMail {
     parts: BTreeMap<String, Mailboxes>,
     items: BTreeMap<[u8; 16], Kept>,
     claims: BTreeMap<[u8; 32], Claim>,
+    /// The items deposited or forgotten while the records are read again
+    /// ([`Self::since_read`]).
+    touched_items: Touched<Item>,
+    /// The claims made, renewed or lapsed meanwhile.
+    touched_claims: Touched<[u8; 32]>,
+}
+
+/// What memory changed of the device mailboxes while a reading ran
+/// ([`DeviceMail::read_ends`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Changed {
+    items: Noted<Item>,
+    claims: Noted<[u8; 32]>,
 }
 
 impl DeviceMail {
@@ -110,6 +124,8 @@ impl DeviceMail {
             parts: BTreeMap::new(),
             items: BTreeMap::new(),
             claims: BTreeMap::new(),
+            touched_items: Touched::default(),
+            touched_claims: Touched::default(),
         }
     }
 
@@ -262,10 +278,12 @@ impl DeviceMail {
         let mut evicted = Vec::with_capacity(planned.len());
         for old in planned {
             if let Some(kept) = self.items.remove(&old) {
+                self.touched_items.note((kept.address, old));
                 self.part(part).remove(&kept.address, &old);
                 evicted.push((kept.address, old));
             }
         }
+        self.touched_items.note((address, id));
         self.load(
             part,
             address,
@@ -285,6 +303,7 @@ impl DeviceMail {
         if self.items.remove(id).is_none() {
             return false;
         }
+        self.touched_items.note((*address, *id));
         self.part(part).remove(address, id);
         true
     }
@@ -304,6 +323,7 @@ impl DeviceMail {
             _ => now,
         };
         let claim = Claim { last: now, since };
+        self.touched_claims.note(address);
         self.claims.insert(address, claim);
         self.part(part).set_claimed(&address, true);
         (claim, !held)
@@ -360,10 +380,95 @@ impl DeviceMail {
             })
             .collect();
         for (address, part) in &lapsed {
+            self.touched_claims.note(*address);
             self.claims.remove(address);
             self.part(part).set_claimed(address, false);
         }
         lapsed.into_iter().map(|(address, _)| address).collect()
+    }
+
+    /// A reading again of the records begins: each item and claim memory
+    /// changes from now on is noted, for [`Self::since_read`].
+    pub(crate) fn reading(&mut self) {
+        self.touched_items.begin();
+        self.touched_claims.begin();
+    }
+
+    /// The reading ends: the items and claims memory changed since it
+    /// began.
+    pub(crate) fn read_ends(&mut self) -> Changed {
+        Changed {
+            items: self.touched_items.end(),
+            claims: self.touched_claims.end(),
+        }
+    }
+
+    /// An item as memory keeps it, if it is in that mailbox.
+    fn item(&self, part: &str, address: &[u8; 32], id: &[u8; 16]) -> Option<Held> {
+        let kept = self.items.get(id).filter(|kept| kept.address == *address)?;
+        let item = self
+            .parts
+            .get(part)?
+            .mailboxes()
+            .get(address)?
+            .items
+            .iter()
+            .find(|item| item.id == *id)?;
+        Some(Held {
+            id: *id,
+            len: usize::try_from(item.bytes).unwrap_or(usize::MAX),
+            sight: kept.sight,
+            paid: item.paid,
+            unclaimed: kept.unclaimed,
+        })
+    }
+
+    /// Takes the mailboxes a reading of the records found, `read`, with
+    /// what memory changed while it read: each item and claim `changed`
+    /// names stays as memory has it, present or absent, since the reading
+    /// may predate the change; every other one is as the reading found it.
+    /// `part` names each mailbox's part; a claim counts as a reading's
+    /// does, at `at` under `retention`. Only the items and claims named are
+    /// taken out or put in again.
+    pub(crate) fn since_read(
+        &mut self,
+        changed: Changed,
+        mut read: Self,
+        part: impl Fn(&[u8; 32]) -> String,
+        at: u64,
+        retention: u64,
+    ) {
+        let now = &*self;
+        for (address, id) in changed.items.keys {
+            let part = part(&address);
+            if read
+                .items
+                .get(&id)
+                .is_some_and(|kept| kept.address == address)
+            {
+                read.remove(&part, &address, &id);
+            }
+            if let Some(held) = now.item(&part, &address, &id) {
+                read.load(&part, address, held);
+            }
+        }
+        for address in changed.claims.keys {
+            let part = part(&address);
+            match now.claims.get(&address) {
+                Some(claim) => {
+                    read.claims.insert(address, *claim);
+                    let claimed = claimed(Some(claim.last), at, retention);
+                    read.part(&part).set_claimed(&address, claimed);
+                }
+                None => {
+                    read.claims.remove(&address);
+                    read.part(&part).set_claimed(&address, false);
+                }
+            }
+        }
+        read.touched_items = Touched::default();
+        read.touched_claims = Touched::default();
+        *self = read;
     }
 
     /// The items each kind holds in a part: anonymous, then token items,
@@ -464,6 +569,79 @@ mod tests {
     ) -> Result<Vec<u8>, Full> {
         mail.deposit("p", [address; 32], id(n), len, paid, 0, RETENTION)
             .map(|evicted| evicted.iter().map(|(_, id)| id[15]).collect())
+    }
+
+    /// A reading of the records taken while memory changed: an item
+    /// deposited and one removed meanwhile stay as memory has them, a
+    /// mailbox's other items are as the reading found them, among them
+    /// one another node deposited, and a claim made meanwhile stays.
+    #[test]
+    fn a_reading_keeps_the_items_and_claims_memory_changed_meanwhile() {
+        let mut before = mail(64, 100_000);
+        put(&mut before, 1, 1, 10, false).unwrap();
+        put(&mut before, 1, 2, 10, false).unwrap();
+        // Memory meanwhile removes item 1, as a sweep does, takes item 4,
+        // and claims mailbox 1.
+        let mut now = before.clone();
+        now.reading();
+        assert!(now.remove("p", &[1; 32], &id(1)));
+        put(&mut now, 1, 4, 10, false).unwrap();
+        now.collect("p", [1; 32], 5, RETENTION);
+        // The reading predates all that, and holds item 3, which another
+        // node deposited in the same mailbox.
+        let mut read = before.clone();
+        put(&mut read, 1, 3, 10, false).unwrap();
+        let changed = now.read_ends();
+        let mut merged = now;
+        merged.since_read(changed, read, |_| "p".into(), 5, RETENTION);
+        let ids: Vec<u8> = merged
+            .items("p", &[1; 32])
+            .iter()
+            .map(|held| held.id[15])
+            .collect();
+        assert_eq!(ids, [2, 3, 4], "in ID order");
+        assert_eq!(merged.claim(&[1; 32]), Some(Claim { last: 5, since: 5 }));
+        assert!(merged.is_claimed(&[1; 32], 5, RETENTION));
+    }
+
+    /// What memory holds and did not change while the records were read is
+    /// as the reading found it: an item another node deleted at rest goes,
+    /// as do the items of a mailbox whose shard this node no longer keeps,
+    /// which the reading does not scan, and a claim another node renewed
+    /// is the reading's. An item deposited and taken out again meanwhile
+    /// is absent, though the reading found it.
+    #[test]
+    fn a_reading_takes_what_memory_did_not_change() {
+        let mut now = mail(64, 100_000);
+        put(&mut now, 1, 1, 10, false).unwrap();
+        put(&mut now, 1, 2, 10, false).unwrap();
+        // Mailbox 2's shard went to another node.
+        put(&mut now, 2, 3, 10, false).unwrap();
+        now.collect("p", [1; 32], 5, RETENTION);
+        now.reading();
+        // Deposited and taken out again, as a deposit not kept is.
+        put(&mut now, 1, 4, 10, false).unwrap();
+        assert!(now.remove("p", &[1; 32], &id(4)));
+        // Another node deleted item 1 and renewed the claim; the reading
+        // found item 4 in between.
+        let mut read = mail(64, 100_000);
+        put(&mut read, 1, 2, 10, false).unwrap();
+        put(&mut read, 1, 4, 10, false).unwrap();
+        read.load_claim("p", [1; 32], Claim { last: 9, since: 5 }, 9, RETENTION);
+        let changed = now.read_ends();
+        let mut merged = now;
+        merged.since_read(changed, read, |_| "p".into(), 9, RETENTION);
+        let ids = |address: u8| -> Vec<u8> {
+            merged
+                .items("p", &[address; 32])
+                .iter()
+                .map(|held| held.id[15])
+                .collect()
+        };
+        assert_eq!(ids(1), [2]);
+        assert!(ids(2).is_empty(), "the lost shard's items are not kept");
+        assert_eq!(merged.claim(&[1; 32]), Some(Claim { last: 9, since: 5 }));
+        assert_eq!(merged.parts["p"].mailboxes().len(), 1, "mailbox 2 is gone");
     }
 
     #[test]

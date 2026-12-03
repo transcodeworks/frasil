@@ -34,9 +34,22 @@
 //!   new owner reads the earlier owner's last acknowledged batch before it
 //!   writes (crate `shards`, module `shard`, "Opening").
 //! - A node answers for a shard it owned at its last reading of the state
-//!   no one shard keeps at once, and for one it gained once it read that
-//!   state again; only a shard's first open waits for every member to
-//!   confirm.
+//!   no one shard keeps at once and at every epoch since, as a member
+//!   since that reading, and for one it gained once it read that state
+//!   again, whole; only a shard's first open waits for every member to
+//!   confirm. An epoch the node did not see, or one at which it was no
+//!   member, counts as one at which it owned nothing. A reading reads the
+//!   index, the libraries, the mailboxes and the drops each on its own,
+//!   with what memory changed meanwhile kept (crate `state`,
+//!   `Core::reload_parts`), so only a part that cannot be read fails it.
+//!   The parts that failed are read again, while the epoch stands, after a
+//!   wait drawn between half and the whole of a value that starts at a
+//!   renewal and doubles with each failure up to a lease, and every part
+//!   once more when the epoch settles, where the wait for it ended first;
+//!   one reading runs at a time. Meanwhile the node answers "not mine" for
+//!   what it gained, sweeps none of it, and gateways refuse the devices
+//!   `busy` once their wait for an owner ends. Which node owns a shard
+//!   never depends on its readings.
 //! - A renewal travels on the link to the leader, which sends the
 //!   cluster's own traffic before its clients' (module `link`, "Two shares
 //!   of a connection"). A link to the leader that goes dead is noticed and
@@ -101,6 +114,7 @@ use crate::PeerError;
 use crate::shards::Shards;
 use crate::shards::bucket::{Bucket, BucketError, BucketIo};
 use crate::shards::fence::Ownership;
+use crate::state::Unread;
 use crate::util::log;
 use frasil_store::{BoxFuture, StoreError};
 use json::Join;
@@ -132,6 +146,10 @@ pub const ZERO_KEY: &str = "the cluster key is all zeros: draw 32 random bytes f
 /// How long a node remembers the batches of hashed shards it made for
 /// other nodes, so that one sent again is made once.
 const BATCHES_KEPT: Duration = Duration::from_secs(60);
+
+/// How many epochs' placements a node keeps while its readings of what no
+/// one shard keeps fail (`Cluster::answering`).
+const PLACEMENTS_KEPT: usize = 64;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -272,12 +290,14 @@ pub struct Cluster {
     pub(crate) owners: route::Owners,
     /// The last epoch this node handled and confirmed.
     handled: AtomicU64,
-    /// The last epoch at which this node's peer read again what no one
-    /// shard keeps.
+    /// The last epoch at which this node's peer read again, whole, what no
+    /// one shard keeps.
     reloaded: AtomicU64,
-    /// The placement at that reading: a shard this node owned then is one
-    /// whose state its peer knows.
-    answered: Mutex<Vec<(NodeId, u32)>>,
+    /// The placement at that reading, then that of each epoch since, by
+    /// epoch: a shard this node owned under every one of them, with none
+    /// missing, is one whose state its peer knows, since no other node
+    /// wrote for it meanwhile.
+    answered: Mutex<Placements>,
     /// Another cluster, or another process under this node's name, took
     /// over: the node serves nothing more.
     fenced: AtomicBool,
@@ -645,14 +665,43 @@ impl Cluster {
     }
 
     /// Whether this node's peer answers for a shard now: while it serves,
-    /// for a shard it owned when it last read what no one shard keeps, or
-    /// any once it read that again at this epoch.
+    /// for a shard it owned when it last read what no one shard keeps and
+    /// at every epoch since, or any once it read that again at this epoch.
+    /// A shard it took up before a reading that failed is answered "not
+    /// mine" until a reading succeeds: memory may lack what another node
+    /// wrote for it, such as a library's attachment.
     pub(crate) fn answering(&self, shard: &str) -> bool {
-        if !self.serving() || self.owner(shard) != Some(self.me) {
+        if !self.serving() {
             return false;
         }
-        self.reloaded.load(Ordering::SeqCst) >= self.epoch()
-            || placement::owner(shard, &lock(&self.answered)) == Some(self.me)
+        let state = self.membership();
+        if placement::owner(shard, &state.placed()) != Some(self.me) {
+            return false;
+        }
+        if self.reloaded.load(Ordering::SeqCst) >= state.epoch {
+            return true;
+        }
+        owned_throughout(shard, self.me, state.epoch, &lock(&self.answered))
+    }
+
+    /// Notes an epoch's placement, under which this node answers only for
+    /// the shards it also owned at its last reading and at every epoch
+    /// since. `joined` is the epoch of its latest join, 0 while it is no
+    /// member, whose placement is then empty. An epoch skipped since the
+    /// last noted, a join since the reading, or more than
+    /// [`PLACEMENTS_KEPT`] epochs, and it answers for none until a reading
+    /// succeeds.
+    fn placed_at(&self, epoch: u64, placed: Vec<(NodeId, u32)>, joined: u64) {
+        note_placed(&mut lock(&self.answered), epoch, placed, joined);
+    }
+
+    /// Notes a reading, whole, of what no one shard keeps, made once every
+    /// node had handled `epoch`, under its placement: the placements of
+    /// earlier epochs no longer narrow what this node answers for. A
+    /// reading for an epoch before the last one noted changes nothing.
+    fn read_at(&self, epoch: u64, placed: Vec<(NodeId, u32)>) {
+        note_read(&mut lock(&self.answered), epoch, placed);
+        self.reloaded.fetch_max(epoch, Ordering::SeqCst);
     }
 
     /// Whether a shard is open here, or may open now.
@@ -691,9 +740,10 @@ impl Cluster {
     pub(crate) fn attach_peer(&self, shared: &Arc<crate::Shared>) {
         let _ = self.shared.set(Arc::downgrade(shared));
         // The peer read everything as it opened.
-        *lock(&self.answered) = self.membership().placed();
-        self.reloaded
-            .fetch_max(self.handled.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.read_at(
+            self.handled.load(Ordering::SeqCst),
+            self.membership().placed(),
+        );
     }
 
     pub(crate) fn peer(&self) -> Option<Arc<crate::Shared>> {
@@ -1526,13 +1576,16 @@ impl Cluster {
             .get(&self.me)
             .filter(|member| member.run == self.run);
         let Some(member) = member else {
-            // No member as this process: nothing it holds open is its own.
+            // No member as this process: nothing it holds open is its own,
+            // and another node may own any shard.
+            self.placed_at(epoch, Vec::new(), 0);
             self.break_all().await;
             self.handled.fetch_max(epoch, Ordering::SeqCst);
             return;
         };
         self.lease.set_joined(member.joined);
         let placed = state.placed();
+        self.placed_at(epoch, placed.clone(), member.joined);
         if let Some(shards) = self.shards.get().cloned() {
             let me = self.me;
             let lease = self.lease.clone();
@@ -1599,9 +1652,14 @@ impl Cluster {
         self.handled.fetch_max(epoch, Ordering::SeqCst);
         // Once every node gave up what it lost: what no one shard keeps read
         // again, the hashed shards this node gained opened, and the
-        // gateways' spaces at their new owners.
+        // gateways' spaces at their new owners. The parts of a reading that
+        // fail are read again, after a wait drawn between half and the
+        // whole of a value that doubles from a renewal to a lease, while
+        // the epoch stands and the node runs: until all are read, the node
+        // answers "not mine" for the shards it took up. The task is among
+        // those `stop` ends.
         let cluster = self.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let deadline = Instant::now() + cluster.config.timing.ended_after() * 4;
             while !cluster.membership().settled() && Instant::now() < deadline {
                 if cluster.epoch() != epoch {
@@ -1609,30 +1667,121 @@ impl Cluster {
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            if cluster.epoch() != epoch {
-                return;
-            }
-            if let Some(shared) = cluster.peer() {
-                let core = shared.clone();
-                let reloaded = tokio::task::spawn_blocking(move || core.core.reload_shared()).await;
-                if let Ok(Err(error)) = reloaded {
-                    log(format_args!("the shared state was not read again: {error}"));
+            // A part read once the epoch settled stays whole: no other node
+            // keeps a shard this one gained, and what changes the part later
+            // is this node's own doing. The wait above may end before then,
+            // while a node that has not confirmed the epoch may still write
+            // for a shard it lost: every part is then read again once the
+            // epoch settles, while it stands.
+            let mut settled = cluster.membership().settled();
+            let mut unread = Unread::ALL;
+            let mut taken_up = false;
+            let mut rerouted = false;
+            let mut wait = cluster.config.timing.renew;
+            loop {
+                if cluster.leaves(epoch) {
+                    return;
                 }
+                if !settled && cluster.membership().settled() {
+                    settled = true;
+                    unread = Unread::ALL;
+                }
+                let read = unread.none() || cluster.read_shared(epoch, &placed, &mut unread).await;
+                if read && !taken_up {
+                    cluster.took_up().await;
+                    taken_up = true;
+                }
+                if !rerouted {
+                    cluster.gateway_reroute().await;
+                    rerouted = true;
+                }
+                if read && settled {
+                    return;
+                }
+                let pause = if read {
+                    cluster.config.timing.renew
+                } else {
+                    let pause = wait.mul_f64(0.5 + jitter() / 2.0);
+                    wait = (wait * 2).min(cluster.config.timing.lease);
+                    pause
+                };
+                tokio::time::sleep(pause).await;
             }
-            *lock(&cluster.answered) = placed;
-            cluster.reloaded.fetch_max(epoch, Ordering::SeqCst);
-            if let Some(shards) = cluster.shards.get().cloned() {
-                let _ = tokio::task::spawn_blocking(move || shards.open_kept()).await;
-            }
-            // ext-deposit-tokens.md: the keeper of the keys' shard begins
-            // the first key as it takes the shard up.
-            if let Some(shared) = cluster.peer() {
-                let now = shared.clock.now();
-                let _ =
-                    tokio::task::spawn_blocking(move || shared.core.begin_deposit_keys(now)).await;
-            }
-            cluster.gateway_reroute().await;
         });
+        self.keep_task(task);
+    }
+
+    /// Whether a task that follows `epoch` stops: the node stopped or was
+    /// fenced, or the epoch changed.
+    fn leaves(&self, epoch: u64) -> bool {
+        self.stopped.load(Ordering::SeqCst) || self.fenced() || self.epoch() != epoch
+    }
+
+    /// Keeps a task among those [`Self::stop`] ends, forgetting those that
+    /// ended; one kept once the node stopped ends at once.
+    fn keep_task(&self, task: tokio::task::JoinHandle<()>) {
+        let mut tasks = lock(&self.tasks);
+        if self.stopped.load(Ordering::SeqCst) {
+            task.abort();
+            return;
+        }
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    /// Reads again the parts of what no one shard keeps that `unread`
+    /// names, for `epoch`, taking each read out of it; whether every part
+    /// is read.
+    async fn read_shared(
+        self: &Arc<Self>,
+        epoch: u64,
+        placed: &[(NodeId, u32)],
+        unread: &mut Unread,
+    ) -> bool {
+        let Some(shared) = self.peer() else {
+            // No peer yet: it reads everything as it opens (`attach_peer`).
+            return true;
+        };
+        if crate::testing::readings_fail(self.me) {
+            log("the shared state was not read again: a test fails its readings");
+            return false;
+        }
+        let mut left = *unread;
+        // A part not begun yet is left once the node stops or the epoch
+        // changes: the blocking reading is not ended with the task.
+        let cluster = self.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let read = shared
+                .core
+                .reload_parts(&mut left, &|| !cluster.leaves(epoch));
+            (left, read)
+        })
+        .await;
+        let Ok((left, read)) = read else {
+            return false;
+        };
+        *unread = left;
+        if let Err(error) = read {
+            log(format_args!("the shared state was not read again: {error}"));
+        }
+        if !left.none() {
+            return false;
+        }
+        self.read_at(epoch, placed.to_vec());
+        true
+    }
+
+    /// Once this node answers for the shards it gained: the hashed shards
+    /// it keeps opened, and, by ext-deposit-tokens.md, the first deposit
+    /// key begun by the keeper of the keys' shard.
+    async fn took_up(&self) {
+        if let Some(shards) = self.shards.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || shards.open_kept()).await;
+        }
+        if let Some(shared) = self.peer() {
+            let now = shared.clock.now();
+            let _ = tokio::task::spawn_blocking(move || shared.core.begin_deposit_keys(now)).await;
+        }
     }
 
     /// Every lease: tells every member this node's device connections,
@@ -1938,6 +2087,51 @@ pub fn excess(mine: u64, loads: &[u64]) -> u64 {
     (mine - average).min((mine / 100).max(1))
 }
 
+/// The placements a node answers under, by epoch (`Cluster::answering`):
+/// its last reading's first, then each epoch's since, in order.
+type Placements = Vec<(u64, Vec<(NodeId, u32)>)>;
+
+/// Whether `me` owned `shard` under every placement of `answered`, of
+/// which there is at least one, and `answered` notes every epoch before
+/// `epoch`, the membership's now, since its reading: an epoch it does not
+/// note may have placed the shard on another node.
+fn owned_throughout(shard: &str, me: NodeId, epoch: u64, answered: &Placements) -> bool {
+    answered
+        .last()
+        .is_some_and(|(last, _)| last.saturating_add(1) >= epoch)
+        && answered
+            .iter()
+            .all(|(_, placed)| placement::owner(shard, placed) == Some(me))
+}
+
+/// An epoch's placement added to `answered`, for a node whose latest join
+/// was at the epoch `joined`. Where the epoch before is not the last
+/// noted, the join is later than the reading, or [`PLACEMENTS_KEPT`] are
+/// noted, another node may have owned any shard meanwhile: one placement
+/// under which no shard has an owner takes the place of those before.
+fn note_placed(answered: &mut Placements, epoch: u64, placed: Vec<(NodeId, u32)>, joined: u64) {
+    let skipped = answered
+        .last()
+        .is_some_and(|(last, _)| last.saturating_add(1) < epoch);
+    let rejoined = answered.first().is_some_and(|(read, _)| joined > *read);
+    if skipped || rejoined || answered.len() >= PLACEMENTS_KEPT {
+        answered.clear();
+        answered.push((epoch, Vec::new()));
+    }
+    answered.push((epoch, placed));
+}
+
+/// A reading made at `epoch` under `placed`: it replaces the placements of
+/// that epoch and earlier ones. One for an epoch before the first noted,
+/// which a later reading or a gap replaced, changes nothing.
+fn note_read(answered: &mut Placements, epoch: u64, placed: Vec<(NodeId, u32)>) {
+    if answered.first().is_some_and(|(first, _)| *first > epoch) {
+        return;
+    }
+    answered.retain(|(at, _)| *at > epoch);
+    answered.insert(0, (epoch, placed));
+}
+
 /// A random fraction in [0, 1).
 fn jitter() -> f64 {
     frasil_crypto::random_bytes::<8>()
@@ -1963,6 +2157,10 @@ fn claimed(bytes: &[u8]) -> String {
 impl Ownership for Cluster {
     fn owns(&self, shard: &str) -> bool {
         self.owner(shard) == Some(self.me)
+    }
+
+    fn answers(&self, shard: &str) -> bool {
+        self.answering(shard)
     }
 
     /// At once, never waiting: a caller that may not open the shard yet
@@ -2133,6 +2331,115 @@ impl Bucket for TimedBucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two shards: one `a` owns with `b` placed, then one `b` owns.
+    fn kept_and_moved(a: NodeId, b: NodeId) -> (String, String) {
+        let both = vec![(a, 100), (b, 100)];
+        let find = |owner| {
+            (0..64)
+                .map(|n| format!("spaces/{n:04x}"))
+                .find(|shard| placement::owner(shard, &both) == Some(owner))
+                .unwrap()
+        };
+        (find(a), find(b))
+    }
+
+    /// A shard a node took up while its readings failed is answered only
+    /// once one succeeds, even where the node owned it at its last
+    /// reading, if another node owned it in between.
+    #[test]
+    fn a_shard_owned_in_between_by_another_node_waits_for_a_reading() {
+        let (a, b) = (1, 2);
+        let both = vec![(a, 100), (b, 100)];
+        let (kept, moved) = kept_and_moved(a, b);
+        let alone = vec![(a, 100)];
+        let mut answered = Placements::new();
+        note_read(&mut answered, 1, alone.clone());
+        assert!(owned_throughout(&moved, a, 1, &answered));
+        // `b` joins and takes `moved`; `a`'s reading fails. `b` leaves
+        // again, and `a`'s reading fails again.
+        note_placed(&mut answered, 2, both.clone(), 1);
+        note_placed(&mut answered, 3, alone.clone(), 1);
+        assert!(owned_throughout(&kept, a, 3, &answered));
+        assert!(!owned_throughout(&moved, a, 3, &answered));
+        // A reading at epoch 3 covers both.
+        note_read(&mut answered, 3, alone.clone());
+        assert_eq!(answered.len(), 1);
+        assert!(owned_throughout(&moved, a, 3, &answered));
+        // Past the placements kept, none is answered until a reading.
+        for epoch in 4..4 + PLACEMENTS_KEPT as u64 {
+            note_placed(&mut answered, epoch, alone.clone(), 1);
+        }
+        let last = 3 + PLACEMENTS_KEPT as u64;
+        assert!(!owned_throughout(&kept, a, last, &answered));
+        note_read(&mut answered, last, alone);
+        assert!(owned_throughout(&kept, a, last, &answered));
+    }
+
+    /// A node removed and joined again, its shards placed as before, does
+    /// not answer for them until a reading: while it was no member, another
+    /// node owned them and may have written for them.
+    #[test]
+    fn a_node_removed_and_joined_again_waits_for_a_reading() {
+        let (a, b) = (1, 2);
+        let both = vec![(a, 100), (b, 100)];
+        let (kept, _) = kept_and_moved(a, b);
+        // Read at epoch 5, a member since epoch 1.
+        let mut answered = Placements::new();
+        note_read(&mut answered, 5, both.clone());
+        assert!(owned_throughout(&kept, a, 5, &answered));
+        // Removed at epoch 6, which it sees as no member, then joined
+        // again at 7, placed as at 5.
+        note_placed(&mut answered, 6, Vec::new(), 0);
+        note_placed(&mut answered, 7, both.clone(), 7);
+        assert!(!owned_throughout(&kept, a, 7, &answered));
+        // The same where it never saw epoch 6: its join, later than its
+        // reading, counts, as does the epoch it skipped.
+        let mut answered = Placements::new();
+        note_read(&mut answered, 5, both.clone());
+        note_placed(&mut answered, 7, both.clone(), 7);
+        assert!(!owned_throughout(&kept, a, 7, &answered));
+        let mut answered = Placements::new();
+        note_read(&mut answered, 5, both.clone());
+        note_placed(&mut answered, 7, both.clone(), 1);
+        assert!(!owned_throughout(&kept, a, 7, &answered));
+        // A reading at 7 answers for it again.
+        note_read(&mut answered, 7, both);
+        assert!(owned_throughout(&kept, a, 7, &answered));
+    }
+
+    /// The membership at an epoch this node has yet to note: a shard is
+    /// answered from its placements only if they note the epoch before.
+    #[test]
+    fn an_epoch_not_noted_yet_counts_only_after_the_last_noted() {
+        let (a, b) = (1, 2);
+        let both = vec![(a, 100), (b, 100)];
+        let (kept, _) = kept_and_moved(a, b);
+        let mut answered = Placements::new();
+        note_read(&mut answered, 5, both);
+        assert!(owned_throughout(&kept, a, 6, &answered));
+        assert!(!owned_throughout(&kept, a, 7, &answered));
+    }
+
+    /// A reading for an earlier epoch that ends after a later one changes
+    /// nothing, nor does one that predates a gap.
+    #[test]
+    fn an_older_reading_that_ends_last_changes_nothing() {
+        let (a, b) = (1, 2);
+        let both = vec![(a, 100), (b, 100)];
+        let alone = vec![(a, 100)];
+        let (_, moved) = kept_and_moved(a, b);
+        let mut answered = Placements::new();
+        note_read(&mut answered, 5, alone.clone());
+        note_placed(&mut answered, 6, both.clone(), 1);
+        note_read(&mut answered, 6, both.clone());
+        note_read(&mut answered, 5, alone.clone());
+        assert_eq!(answered, vec![(6, both.clone())]);
+        // A gap: what an older reading saw does not cover it.
+        note_placed(&mut answered, 9, alone.clone(), 1);
+        note_read(&mut answered, 7, alone.clone());
+        assert!(!owned_throughout(&moved, a, 9, &answered));
+    }
 
     /// A node refuses an all-zero cluster key before it starts anything.
     #[tokio::test]

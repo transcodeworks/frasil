@@ -425,7 +425,8 @@ impl Core {
     /// The sweep of copies (ext-libraries.md, 3.8 Keeping a held object):
     /// a copy no hold points at, or whose source the peer erased, goes,
     /// with its pieces; in a cluster, each node sweeps the copies of the
-    /// libraries whose shards it keeps. A copy a move under way may need
+    /// libraries whose shards it keeps, once it has read what no one shard
+    /// keeps (`Core::sweeps_space`). A copy a move under way may need
     /// stays. Returns the pieces to delete.
     pub(crate) async fn sweep_copies(&self) -> Vec<String> {
         let moving: BTreeSet<EventId> = lock(&self.moves).keys().copied().collect();
@@ -437,7 +438,7 @@ impl Core {
                 .map(|(library, _)| library.clone())
                 .filter(|library| {
                     self.shards.as_ref().is_none_or(|shards| {
-                        shards.keeps_shard(&crate::shards::library_shard(library.as_str()))
+                        shards.answers_shard(&crate::shards::library_shard(library.as_str()))
                     })
                 })
                 .collect();
@@ -499,13 +500,14 @@ impl Core {
     ///
     /// In a cluster each node sweeps the holds of the spaces whose shards
     /// it keeps, and the sources it keeps: no node opens or writes a shard
-    /// another keeps. A hold whose hosted space does not open now is judged
-    /// at a later sweep.
+    /// another keeps. A node that took a shard up sweeps it once it has
+    /// read what no one shard keeps (`Core::sweeps_space`). A hold whose
+    /// hosted space does not open now is judged at a later sweep.
     pub(crate) async fn sweep_holds(&self, now: Reading) -> Vec<String> {
         let held: Vec<(EventId, [u8; 64])> = lock(&self.libraries)
             .holds()
             .keys()
-            .filter(|(space, _)| self.keeps_space(space))
+            .filter(|(space, _)| self.sweeps_space(space))
             .copied()
             .collect();
         if held.is_empty() {
@@ -575,7 +577,7 @@ impl Core {
         let mut pieces = Vec::new();
         for source in sources
             .into_iter()
-            .filter(|source| self.keeps_space(source))
+            .filter(|source| self.sweeps_space(source))
         {
             if let Ok(writing) = self.write(source).await {
                 pieces.extend(self.sweep_space(&writing, now).await);
@@ -667,7 +669,7 @@ impl Core {
             let records = self.records.clone();
             let settings = self.settings.clone();
             match blocking(move || Libraries::open(&settings, &records)).await {
-                Ok(libraries) => *lock(&self.libraries) = libraries,
+                Ok(libraries) => lock(&self.libraries).replace(libraries),
                 Err(error) => log(format_args!("the library records were not read: {error}")),
             }
         }
@@ -698,7 +700,7 @@ impl Core {
         if let Err(error) = &result {
             log(format_args!("a library record was not kept: {error}"));
             match crate::spaces::blocking_here(|| Libraries::open(&self.settings, &self.records)) {
-                Ok(reread) => *libraries = reread,
+                Ok(reread) => libraries.replace(reread),
                 Err(error) => log(format_args!("the library records were not read: {error}")),
             }
         }

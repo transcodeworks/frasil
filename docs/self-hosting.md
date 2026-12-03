@@ -873,6 +873,56 @@ to 30 seconds, until a node stores it, so a write made during a takeover
 is stored once the takeover ends, however long it takes, with nothing
 asked of the application.
 
+A node that takes shards over answers for them only once it has read
+again what the nodes share beyond any one shard: the space index, the
+libraries and their attachments, the mailboxes and the invite drops. So
+it never refuses a space it has not read as one it does not host, and
+never hands out a mailbox item number another node already used. The
+same holds for a node that was removed from the cluster and joined
+again, and for one that missed an epoch: what other nodes wrote for its
+shards meanwhile is read before it answers for any of them. What the
+node itself changes while it reads is kept, so the reading succeeds
+however busy the node is. It fails only where a part cannot be read: the
+node cannot reach the bucket, or another node that keeps some of those
+records does not answer. The node then logs
+
+```text
+frasil-relay: the shared state was not read again: <error>
+```
+
+and reads again only the parts that failed, after a wait drawn between
+half and the whole of a value that starts at the renewal interval and
+doubles at each failure up to the lease, for as long as the epoch
+stands. Meanwhile the devices' messages in the spaces of the shards it
+took over are held and refused `busy` as above, and the spaces of the
+shards it kept throughout are served as ever. The node sweeps nothing of
+the shards it took over until the reading succeeds: no mailbox item,
+claim, exchange message, invite drop, hold or space is judged by what it
+held before another node kept them. Once the reading succeeds, every
+node moves the devices it holds in those spaces to the node within a
+lease, those that only listen included. A node that read before every
+node had given the shards up, as when one is slow to confirm the epoch,
+reads everything once more when they have. The shards stay with that
+node meanwhile: which node keeps a shard follows the nodes' leases
+alone.
+
+A single record that does not read, as one cut short on a damaged disk
+or written by a later version of the peer, holds up nothing: the peer
+passes it over as it starts and at each reading, and logs it with its
+address, for instance
+
+```text
+frasil-relay: a mailbox record that does not read is passed over: 6d0404…2328
+```
+
+with `a mailbox`, `an exchange`, `a drop` or `a tombstone` for the kind
+of record; a library record that does not read is passed over too, logged
+as `a library record that does not read`. Such a record is neither served
+nor swept, so it stays at rest, and a mailbox item's number stays used. One such line now and then is a
+record lost; many of them mean the store is damaged, or that a node of a
+later version wrote it, and the store is restored from a backup or the
+nodes run the same version.
+
 The links between the nodes send the cluster's own traffic, its Raft log,
 lease renewals and shard writes, before the devices' traffic, and answer
 each under a budget of its own, so that devices never delay a renewal. A

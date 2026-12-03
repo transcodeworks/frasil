@@ -651,6 +651,34 @@ impl ObjectRecord {
     }
 }
 
+/// The records among `found` that `read` reads. One that does not, as a
+/// record cut short or written in a form this peer does not know, is left
+/// out and logged with its address, so that it holds up nothing else: it
+/// stays at rest, served by no node, until the operator deletes it
+/// (docs/self-hosting.md). `what` names the kind of record, with its
+/// article.
+fn readable<T>(
+    found: frasil_store::store::Records,
+    what: &str,
+    read: impl Fn(&[u8], &[u8]) -> Option<T>,
+) -> Vec<T> {
+    found
+        .into_iter()
+        .filter_map(|(address, record)| {
+            let read = read(&address, &record);
+            if read.is_none() {
+                // Written here and not through the crate's log: the record
+                // readers are also built alone, as a fuzz target's module.
+                eprintln!(
+                    "frasil-relay: {what} record that does not read is passed over: {}",
+                    frasil_base::notation::hex::encode(&address)
+                );
+            }
+            read
+        })
+        .collect()
+}
+
 /// What the peer keeps of one held event, beside the event in the log: its
 /// journal index, its first sight, and the entry it was stored under.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1418,18 +1446,17 @@ impl Records {
         of_space(TOMBSTONE, space)
     }
 
-    /// Every tombstone: the space and its erasure event.
+    /// Every tombstone: the space and its erasure event. One whose address
+    /// names no space is left out and logged ([`readable`]).
     pub(crate) fn tombstones(&self) -> Result<Vec<(EventId, Vec<u8>)>, StoreError> {
-        self.scan(&[TOMBSTONE])?
-            .into_iter()
-            .map(|(address, record)| {
-                let space: [u8; 32] = address
-                    .get(1..33)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(|| StoreError::new("a tombstone address of another length"))?;
-                Ok((EventId(space), record))
-            })
-            .collect()
+        Ok(readable(
+            self.scan(&[TOMBSTONE])?,
+            "a tombstone",
+            |address, record| {
+                let space: [u8; 32] = address.get(1..33)?.try_into().ok()?;
+                Some((EventId(space), record.to_vec()))
+            },
+        ))
     }
 
     // -- Objects
@@ -1477,27 +1504,24 @@ impl Records {
 
     /// The mailbox items among `found`, the records scanned under a
     /// [`Self::mailbox_prefix`]: each one's mailbox's address, its ID, and
-    /// what its record says besides the item, with the item's length.
+    /// what its record says besides the item, with the item's length. One
+    /// that does not read is left out and logged ([`readable`]).
     #[allow(clippy::type_complexity)]
     pub(crate) fn mailbox_items(
         found: frasil_store::store::Records,
-    ) -> Result<Vec<([u8; 32], [u8; 16], MailboxItem, usize)>, StoreError> {
-        let unread = || StoreError::new("a mailbox record that does not read");
-        found
-            .into_iter()
-            .map(|(address, record)| {
-                let mailbox: [u8; 32] = address
-                    .get(1..33)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(|| StoreError::new("a mailbox address of another length"))?;
-                let id: [u8; 16] = address
-                    .get(33..)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(|| StoreError::new("a mailbox address of another length"))?;
-                let (kept, item) = Self::read_mailbox_record(&record).ok_or_else(unread)?;
-                Ok((mailbox, id, kept, item.len()))
-            })
-            .collect()
+    ) -> Vec<([u8; 32], [u8; 16], MailboxItem, usize)> {
+        readable(found, "a mailbox", |address, record| {
+            let mailbox: [u8; 32] = address.get(1..33)?.try_into().ok()?;
+            let id: [u8; 16] = address.get(33..)?.try_into().ok()?;
+            let (kept, item) = Self::read_mailbox_record(record)?;
+            Some((mailbox, id, kept, item.len()))
+        })
+    }
+
+    /// The ID a mailbox item's address names, whether its record reads or
+    /// not.
+    pub(crate) fn mailbox_item_id(address: &[u8]) -> Option<[u8; 16]> {
+        address.get(33..)?.try_into().ok()
     }
 
     /// A mailbox item, if it is kept.
@@ -1631,24 +1655,21 @@ impl Records {
     }
 
     /// Every exchange message kept: its mailbox's address, its deposit's
-    /// wall clock, its source and the message.
+    /// wall clock, its source and the message. One that does not read is
+    /// left out and logged ([`readable`]).
     #[allow(clippy::type_complexity)]
     pub(crate) fn exchange_messages(
         &self,
     ) -> Result<Vec<([u8; 32], u64, String, Vec<u8>)>, StoreError> {
-        let unread = || StoreError::new("an exchange record that does not read");
-        self.scan(&[EXCHANGE])?
-            .into_iter()
-            .map(|(address, record)| {
-                let mailbox: [u8; 32] = address
-                    .get(1..33)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(unread)?;
-                let (wall, source, message) =
-                    Self::read_exchange_record(&record).ok_or_else(unread)?;
-                Ok((mailbox, wall, source, message))
-            })
-            .collect()
+        Ok(readable(
+            self.scan(&[EXCHANGE])?,
+            "an exchange",
+            |address, record| {
+                let mailbox: [u8; 32] = address.get(1..33)?.try_into().ok()?;
+                let (wall, source, message) = Self::read_exchange_record(record)?;
+                Some((mailbox, wall, source, message))
+            },
+        ))
     }
 
     // -- Invite drops (ext-invite-links.md)
@@ -1694,37 +1715,21 @@ impl Records {
         map.get(&1)?.as_bytes().ok()?.try_into().ok()
     }
 
-    /// Every drop kept at rest.
+    /// Every drop kept at rest. One that does not read is left out and
+    /// logged ([`readable`]).
     pub(crate) fn drops(&self) -> Result<Vec<KeptDrop>, StoreError> {
-        let unread = || StoreError::new("a drop record that does not read");
-        self.scan(&[DROP])?
-            .into_iter()
-            .map(|(address, record)| {
-                let space: [u8; 32] = address
-                    .get(1..33)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(unread)?;
-                let mailbox: [u8; 32] = address
-                    .get(33..)
-                    .and_then(|s| s.try_into().ok())
-                    .ok_or_else(unread)?;
-                let value = cbor::decode(&record).map_err(|_| unread())?;
-                let map = value.as_map().map_err(|_| unread())?;
-                let entry: [u8; 32] = map
-                    .get(&1)
-                    .and_then(|v| v.as_bytes().ok())
-                    .and_then(|b| b.try_into().ok())
-                    .ok_or_else(unread)?;
-                let unsigned = |key| {
-                    map.get(&key)
-                        .and_then(|v| v.as_unsigned().ok())
-                        .ok_or_else(unread)
-                };
-                let drop = map
-                    .get(&4)
-                    .and_then(|v| v.as_bytes().ok())
-                    .ok_or_else(unread)?;
-                Ok(KeptDrop {
+        Ok(readable(
+            self.scan(&[DROP])?,
+            "a drop",
+            |address, record| {
+                let space: [u8; 32] = address.get(1..33)?.try_into().ok()?;
+                let mailbox: [u8; 32] = address.get(33..)?.try_into().ok()?;
+                let value = cbor::decode(record).ok()?;
+                let map = value.as_map().ok()?;
+                let entry: [u8; 32] = map.get(&1)?.as_bytes().ok()?.try_into().ok()?;
+                let unsigned = |key| map.get(&key)?.as_unsigned().ok();
+                let drop = map.get(&4)?.as_bytes().ok()?;
+                Some(KeptDrop {
                     space,
                     address: mailbox,
                     entry,
@@ -1732,8 +1737,8 @@ impl Records {
                     lifetime: unsigned(3)?,
                     drop: drop.to_vec(),
                 })
-            })
-            .collect()
+            },
+        ))
     }
 
     // -- The revision

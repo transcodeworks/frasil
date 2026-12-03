@@ -511,9 +511,6 @@ struct Mail {
     /// The device mailboxes' index; their items stay in the records.
     devices: DeviceMail,
     next_item: u128,
-    /// Counts the changes made in memory, so that a reading of the records
-    /// replaces memory only if none was made meanwhile.
-    changes: u64,
 }
 
 impl Mail {
@@ -529,13 +526,33 @@ impl Mail {
         now: u64,
         retention: u64,
     ) -> Result<Self, StoreError> {
+        let (devices, next_item) = Self::read_devices(records, shards, caps, now, retention)?;
+        let mut mail = Mail {
+            exchange: Default::default(),
+            exchange_requests: BTreeMap::new(),
+            exchange_kinds: BTreeMap::new(),
+            devices,
+            next_item,
+        };
+        mail.take_exchange(records.exchange_messages()?);
+        Ok(mail)
+    }
+
+    /// The device mailboxes as [`Self::read`] reads them, and the ID after
+    /// the last of their items. Blocking.
+    fn read_devices(
+        records: &Records,
+        shards: Option<&crate::shards::Shards>,
+        caps: Caps,
+        now: u64,
+        retention: u64,
+    ) -> Result<(DeviceMail, u128), StoreError> {
         let mut mail = Mail {
             exchange: Default::default(),
             exchange_requests: BTreeMap::new(),
             exchange_kinds: BTreeMap::new(),
             devices: DeviceMail::new(caps),
             next_item: 1,
-            changes: 0,
         };
         let scan = |prefix: &[u8]| match shards {
             // With shards, only the mailboxes this node keeps.
@@ -544,7 +561,14 @@ impl Mail {
         };
         for first in 0..=u8::MAX {
             let found = scan(&Records::mailbox_prefix(first))?;
-            for (address, id, kept, len) in Records::mailbox_items(found)? {
+            // Every ID at rest counts, a record that does not read too.
+            for (address, _) in &found {
+                if let Some(id) = Records::mailbox_item_id(address) {
+                    let after = u128::from_be_bytes(id).saturating_add(1);
+                    mail.next_item = mail.next_item.max(after);
+                }
+            }
+            for (address, id, kept, len) in Records::mailbox_items(found) {
                 let part = mail_part(shards.is_some(), &address);
                 let held = Held {
                     id,
@@ -554,7 +578,6 @@ impl Mail {
                     unclaimed: kept.unclaimed,
                 };
                 mail.devices.load(&part, address, held);
-                mail.next_item = mail.next_item.max(u128::from_be_bytes(id) + 1);
             }
         }
         for (address, last, since) in Records::claims(scan(&[crate::records::CLAIM])?) {
@@ -562,19 +585,30 @@ impl Mail {
             mail.devices
                 .load_claim(&part, address, Claim { last, since }, now, retention);
         }
-        for (address, wall, source, message) in records.exchange_messages()? {
+        Ok((mail.devices, mail.next_item))
+    }
+
+    /// Takes in the exchange messages read from the records that memory
+    /// lacks, each put as when it came. An exchange mailbox only gains
+    /// messages until its lifetime passes, and a put of one past it is
+    /// dropped at the next sweep, so memory keeps every message it holds.
+    fn take_exchange(&mut self, read: Vec<([u8; 32], u64, String, Vec<u8>)>) {
+        for (address, wall, source, message) in read {
             let Ok(read) = frasil_admission::message::read_message(&message) else {
                 continue;
             };
-            if crate::source::exchange_put(&mut mail.exchange, &source, &message, wall).is_ok() {
-                mail.exchange_requests.insert(address, read.request);
-                mail.exchange_kinds
-                    .entry(address)
-                    .or_default()
-                    .insert(read.kind.code());
+            let kind = read.kind.code();
+            let held = self
+                .exchange_kinds
+                .get(&address)
+                .is_some_and(|kinds| kinds.contains(&kind));
+            if held
+                || crate::source::exchange_put(&mut self.exchange, &source, &message, wall).is_ok()
+            {
+                self.exchange_requests.insert(address, read.request);
+                self.exchange_kinds.entry(address).or_default().insert(kind);
             }
         }
-        Ok(mail)
     }
 }
 
@@ -776,6 +810,39 @@ pub(crate) struct Core {
     pub replays: AtomicU64,
     /// The shards the records are kept in, when they are.
     pub(crate) shards: Option<Arc<crate::shards::Shards>>,
+    /// Held by a reading again of what no one shard holds
+    /// ([`Self::reload_parts`]), so that one runs at a time.
+    reading: Mutex<()>,
+}
+
+/// The parts of the state no one shard holds that [`Core::reload_parts`]
+/// has yet to read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unread {
+    /// The index: its placements, the spaces hosted and waiting, the
+    /// tombstones, the moves under way and the departures.
+    pub index: bool,
+    /// ext-libraries.md: the libraries.
+    pub libraries: bool,
+    /// The device and exchange mailboxes.
+    pub mailboxes: bool,
+    /// ext-invite-links.md: the drops.
+    pub drops: bool,
+}
+
+impl Unread {
+    /// Every part.
+    pub(crate) const ALL: Self = Self {
+        index: true,
+        libraries: true,
+        mailboxes: true,
+        drops: true,
+    };
+
+    /// Whether every part was read.
+    pub(crate) fn none(&self) -> bool {
+        !(self.index || self.libraries || self.mailboxes || self.drops)
+    }
 }
 
 impl core::fmt::Debug for Core {
@@ -872,6 +939,7 @@ impl Core {
             relays: Mutex::new(Relays::default()),
             replays: AtomicU64::new(0),
             shards,
+            reading: Mutex::new(()),
         })
     }
 
@@ -2254,7 +2322,7 @@ impl Core {
     pub(crate) async fn sweep(&self, now: Reading) -> Vec<String> {
         let mut pieces = Vec::new();
         for id in self.to_sweep() {
-            if !self.keeps_space(&id) {
+            if !self.sweeps_space(&id) {
                 continue;
             }
             let writing = match self.write(id).await {
@@ -2526,7 +2594,6 @@ impl Core {
                         .entry(*address)
                         .or_default()
                         .insert(kind);
-                    mail.changes += 1;
                     self.writer.submit(Commit::new(
                         vec![(
                             Records::exchange_address(address, kind),
@@ -2611,12 +2678,11 @@ impl Core {
                 )
                 .map_err(|_| ("busy".to_owned(), 503))?;
             let unclaimed = !mail.devices.is_claimed(address, now.timeline, retention);
-            mail.next_item += 1;
+            mail.next_item = mail.next_item.saturating_add(1);
             let deletes: Vec<Vec<u8>> = evicted
                 .iter()
                 .map(|(at, old)| Records::mailbox_address(at, old))
                 .collect();
-            mail.changes += 1;
             let kept = crate::records::MailboxItem {
                 sight: now.timeline,
                 paid,
@@ -2634,10 +2700,7 @@ impl Core {
         };
         if made(pending.await).is_err() {
             // Not kept: memory forgets it too.
-            let mut mail = lock(&self.mail);
-            if mail.devices.remove(&part, address, &id) {
-                mail.changes += 1;
-            }
+            lock(&self.mail).devices.remove(&part, address, &id);
             return Err(("busy".to_owned(), 503));
         }
         Ok(id)
@@ -2754,7 +2817,6 @@ impl Core {
         let stale =
             before.is_none_or(|old| claim.last.saturating_sub(old.last) >= CLAIM_KEPT_EVERY);
         if began || stale {
-            mail.changes += 1;
             drop(self.writer.submit(Commit::new(
                 vec![(
                     Records::claim_address(address),
@@ -2769,7 +2831,10 @@ impl Core {
     /// device mailboxes": `mailbox_retention`, or `uncollected_retention`
     /// for an item that came while its mailbox was not claimed and was not
     /// collected by then), the claims that lapsed, and exchange mailboxes
-    /// past their lifetime.
+    /// past their lifetime. Items and claims are swept in the mailboxes
+    /// this node sweeps ([`Self::sweeps_space`]): one whose claim another
+    /// node made while it owned the mailbox is not judged by a copy that
+    /// lacks it.
     async fn sweep_mailboxes(&self, now: Reading) {
         let retention = self.settings.mailbox_retention;
         lock(&self.deposits).prune(now.timeline);
@@ -2778,7 +2843,7 @@ impl Core {
             let mut guard = lock(&self.mail);
             let mail = &mut *guard;
             let mut deletes = Vec::new();
-            let keeps = |address: &[u8; 32]| self.keeps_address("mailboxes", address);
+            let keeps = |address: &[u8; 32]| self.sweeps_address("mailboxes", address);
             let old = mail.devices.expired(
                 keeps,
                 now.timeline,
@@ -2799,22 +2864,23 @@ impl Core {
             if let Some(wall) = now.wall.or_else(wall_now) {
                 mail.exchange.sweep(wall);
             }
-            // An exchange mailbox past its lifetime: its messages at rest go.
+            // An exchange mailbox past its lifetime is forgotten, whichever
+            // node keeps it, and its messages at rest go where this node
+            // sweeps it.
             let gone: Vec<[u8; 32]> = mail
                 .exchange_requests
                 .iter()
-                .filter(|(address, _)| self.keeps_address("exchange", address))
                 .filter(|(_, request)| mail.exchange.read(request).is_none())
                 .map(|(address, _)| *address)
                 .collect();
             for address in gone {
                 mail.exchange_requests.remove(&address);
-                for kind in mail.exchange_kinds.remove(&address).unwrap_or_default() {
-                    deletes.push(Records::exchange_address(&address, kind));
+                let kinds = mail.exchange_kinds.remove(&address).unwrap_or_default();
+                if self.sweeps_address("exchange", &address) {
+                    for kind in kinds {
+                        deletes.push(Records::exchange_address(&address, kind));
+                    }
                 }
-            }
-            if !deletes.is_empty() {
-                mail.changes += 1;
             }
             (!deletes.is_empty()).then(|| self.writer.submit(Commit::new(Vec::new(), deletes)))
         };
@@ -3057,11 +3123,32 @@ impl Core {
             .is_none_or(|shards| shards.keeps_address(family, address))
     }
 
+    /// Whether this node sweeps a space's shard: it keeps it, and, in a
+    /// cluster, has read what no one shard keeps since another node owned
+    /// it, so that what memory holds of the shard is not stale. A sweep
+    /// acts on memory and deletes at rest by it: one made on a copy older
+    /// than another node's writes would delete what that node kept, such
+    /// as an item a claim made there keeps.
+    pub(crate) fn sweeps_space(&self, space: &EventId) -> bool {
+        self.shards
+            .as_ref()
+            .is_none_or(|shards| shards.answers_space(space.as_bytes()))
+    }
+
+    /// [`Self::sweeps_space`] for the shard of an address, of the family
+    /// `mailboxes`, `exchange` or `index`.
+    pub(crate) fn sweeps_address(&self, family: &str, address: &[u8; 32]) -> bool {
+        self.shards
+            .as_ref()
+            .is_none_or(|shards| shards.answers_address(family, address))
+    }
+
     /// Whether this node runs the sweeps of state that belongs to no shard
     /// it can name, such as tickets past their lifetime: on one node; in a
-    /// cluster, the owner of the first index shard alone.
+    /// cluster, the owner of the first index shard alone, once it answers
+    /// for it ([`Self::sweeps_space`]).
     pub(crate) fn sweeps_shared(&self) -> bool {
-        self.keeps_address("index", &[0; 32])
+        self.sweeps_address("index", &[0; 32])
     }
 
     /// Sends a connection something, as a delivery would: false if it is
@@ -3134,15 +3221,69 @@ impl Core {
         Ok(())
     }
 
-    /// Reads again what memory keeps of the state no one shard holds: the
-    /// spaces hosted and waiting, the tombstones, the mailboxes and, with
-    /// the extensions, the libraries and drops; and the index's
-    /// placements. As shards move between nodes, so that a node that takes
-    /// a shard up knows what other nodes wrote for it. Blocking.
+    /// Reads again what memory keeps of the state no one shard holds, as
+    /// shards move between nodes, so that a node that takes a shard up
+    /// knows what other nodes wrote for it: every part
+    /// [`Self::reload_parts`] reads. Blocking.
     ///
-    /// A space created, erased or forgotten here while the records are
-    /// read stays as that change left it: the reading may predate it.
+    /// # Errors
+    ///
+    /// If a part was not read.
     pub(crate) fn reload_shared(&self) -> Result<(), StoreError> {
+        let mut unread = Unread::ALL;
+        self.reload_parts(&mut unread, &|| true)
+    }
+
+    /// Reads again each part of the state no one shard holds that `unread`
+    /// names, and takes each part read out of it: the index first, then,
+    /// with ext-libraries, the libraries, then the mailboxes, then, with
+    /// ext-invite-links, the drops. A part that is not read stays in
+    /// `unread`; the others are read all the same. A part is begun only
+    /// while `going` holds. One reading runs at a time: another waits for
+    /// it. Blocking.
+    ///
+    /// What memory changed in a part while it was read stays as memory has
+    /// it, since the reading may predate it: a space created, erased or
+    /// forgotten here, a move or departure taken or ended, and each library
+    /// record, device-mailbox item, claim and drop memory added, replaced
+    /// or removed. Every other record is as the reading found it, and the
+    /// exchange messages memory lacks are added. So what the peer does
+    /// while a part is read neither fails the reading nor is undone by it.
+    ///
+    /// # Errors
+    ///
+    /// The first error of a part that was not read.
+    pub(crate) fn reload_parts(
+        &self,
+        unread: &mut Unread,
+        going: &dyn Fn() -> bool,
+    ) -> Result<(), StoreError> {
+        let _alone = lock(&self.reading);
+        let extensions = self.settings.extensions;
+        unread.libraries &= extensions.libraries;
+        unread.drops &= extensions.invite_links;
+        let mut failed = None;
+        let mut read = |part: &mut bool, reading: &dyn Fn() -> Result<(), StoreError>| {
+            if *part && going() {
+                match reading() {
+                    Ok(()) => *part = false,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+            }
+        };
+        read(&mut unread.index, &|| self.reload_index());
+        read(&mut unread.libraries, &|| self.reload_libraries());
+        read(&mut unread.mailboxes, &|| self.reload_mail());
+        read(&mut unread.drops, &|| self.reload_drops());
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// The index read again, for [`Self::reload_parts`]: its placements,
+    /// the spaces hosted and waiting, the tombstones, and, with
+    /// ext-libraries, the moves under way, and the departures. Blocking.
+    fn reload_index(&self) -> Result<(), StoreError> {
         if let Some(shards) = &self.shards {
             shards.reload_placements()?;
         }
@@ -3167,10 +3308,9 @@ impl Core {
             self.records.tombstones()?.into_iter().collect();
         let departures: BTreeMap<EventId, crate::records::Departure> =
             self.records.departures()?.into_iter().collect();
-        let extensions = self.settings.extensions;
         // A move memory takes or lets go of while the index is read stays
         // as that change left it (crate `libraries`, module `moves`).
-        if extensions.libraries {
+        if self.settings.extensions.libraries {
             let since = self.moves_reading();
             match self.records.moves() {
                 Ok(read) => self.moves_read(since, Some(read.into_iter().collect())),
@@ -3212,7 +3352,6 @@ impl Core {
             }
             *held = tombstones;
         }
-        self.reload_mail()?;
         {
             // A hand-over's departure taken here, or ended by an import,
             // while the records were read stays as that change left it.
@@ -3233,79 +3372,86 @@ impl Core {
             }
             *held = departures;
         }
-        if extensions.libraries {
-            self.reload_libraries()?;
-        }
-        if extensions.invite_links {
-            self.reload_drops()?;
-        }
         Ok(())
     }
 
-    /// The mailboxes read again, for [`Self::reload_shared`]: taken only if
-    /// memory did not change meanwhile, once every commit submitted before
-    /// the reading was made, and tried again otherwise, as
-    /// `reload_libraries` does. Blocking.
+    /// The mailboxes read again, for [`Self::reload_parts`]: the device
+    /// mailboxes as [`DeviceMail::since_read`] takes them, once every
+    /// commit submitted before the reading was made, and the exchange
+    /// messages memory lacks. The next item's ID stays above every ID
+    /// memory or the records hold. Memory notes what it changes from the
+    /// reading's start to its end; under the lock, only that is put back.
+    /// Blocking.
     fn reload_mail(&self) -> Result<(), StoreError> {
-        for _ in 0..4 {
-            let before = lock(&self.mail).changes;
-            self.writer.barrier_blocking()?;
-            let mut read = Mail::read(
+        lock(&self.mail).devices.reading();
+        let sharded = self.shards.is_some();
+        let now = self.clock.now().timeline;
+        let retention = self.settings.mailbox_retention;
+        let read = self.writer.barrier_blocking().and_then(|()| {
+            let (devices, next_item) = Mail::read_devices(
                 &self.records,
                 self.shards.as_deref(),
-                mail_caps(&self.settings, self.shards.is_some()),
-                self.clock.now().timeline,
-                self.settings.mailbox_retention,
+                mail_caps(&self.settings, sharded),
+                now,
+                retention,
             )?;
-            let mut held = lock(&self.mail);
-            if held.changes == before {
-                read.next_item = read.next_item.max(held.next_item);
-                read.changes = before;
-                *held = read;
-                return Ok(());
-            }
-        }
-        log("the mailboxes changed as they were read again: memory keeps its own");
+            Ok((devices, next_item, self.records.exchange_messages()?))
+        });
+        let mut held = lock(&self.mail);
+        let changed = held.devices.read_ends();
+        let (devices, next_item, exchange) = read?;
+        held.devices.since_read(
+            changed,
+            devices,
+            |address| mail_part(sharded, address),
+            now,
+            retention,
+        );
+        held.next_item = held.next_item.max(next_item);
+        held.take_exchange(exchange);
         Ok(())
     }
 
     /// ext-invite-links.md: the drops read again, for
-    /// [`Self::reload_shared`], as [`Self::reload_mail`] reads the
-    /// mailboxes. Blocking.
+    /// [`Self::reload_parts`], as [`crate::drops::Drops::since_read`] takes
+    /// them, once every commit submitted before the reading was made.
+    /// Blocking.
     fn reload_drops(&self) -> Result<(), StoreError> {
-        for _ in 0..4 {
-            let before = lock(&self.drops).changes;
-            self.writer.barrier_blocking()?;
-            let mut read = crate::drops::Drops::open(&self.records)?;
-            let mut held = lock(&self.drops);
-            if held.changes == before {
-                read.changes = before;
-                *held = read;
-                return Ok(());
-            }
-        }
-        log("the drops changed as they were read again: memory keeps its own");
+        lock(&self.drops).reading();
+        let read = self
+            .writer
+            .barrier_blocking()
+            .and_then(|()| crate::drops::Drops::open(&self.records));
+        let mut held = lock(&self.drops);
+        let touched = held.read_ends();
+        held.since_read(touched, read?);
         Ok(())
     }
 
     /// ext-libraries.md, 2.5 What a peer keeps: the libraries read again,
-    /// for [`Self::reload_shared`]. A change made here as they are read,
-    /// such as a create's attachment, is held in memory before its record
-    /// is at rest: the reading is taken only if memory did not change
-    /// meanwhile, once every commit submitted before it was made, and is
-    /// tried again otherwise. Blocking.
+    /// for [`Self::reload_parts`], as
+    /// [`crate::libraries::Libraries::since_read`] takes them, once every
+    /// commit submitted before the reading was made: a change made here as
+    /// they are read, such as a create's attachment, is held in memory
+    /// before its record is at rest. Blocking.
     fn reload_libraries(&self) -> Result<(), StoreError> {
-        for _ in 0..4 {
-            let before = lock(&self.libraries).clone();
-            self.writer.barrier_blocking()?;
-            let read = crate::libraries::Libraries::open(&self.settings, &self.records)?;
-            let mut held = lock(&self.libraries);
-            if *held == before {
-                *held = read;
-                return Ok(());
-            }
+        lock(&self.libraries).reading();
+        let read = self
+            .writer
+            .barrier_blocking()
+            .and_then(|()| crate::libraries::Libraries::open(&self.settings, &self.records));
+        let mut held = lock(&self.libraries);
+        let touched = held.read_ends();
+        // Memory replaced whole meanwhile was read at a time this reading
+        // does not know, perhaps before the epoch: it stays, and the part
+        // counts as unread, to be read again.
+        let replaced = touched.every;
+        held.since_read(touched, read?);
+        if replaced {
+            return Err(StoreError::new(
+                "the libraries were read whole again during the reading",
+            ));
         }
-        log("the libraries changed as they were read again: memory keeps its own");
         Ok(())
     }
 }
@@ -3376,7 +3522,13 @@ mod tests {
 }
 
 #[cfg(test)]
+mod reload_tests;
+
+#[cfg(test)]
 mod retirement_tests;
+
+#[cfg(test)]
+mod sweep_tests;
 
 #[cfg(test)]
 mod truncation_tests;
