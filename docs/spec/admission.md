@@ -349,6 +349,7 @@ of sort decision:
 | `WrongApprover`, `WrongSpace`, `NotFollowing`, `WrongMember`, `OfferMismatch` | a grant or `add` other than the one the code authenticated |
 | `Forgotten` | a welcome of a space the device forgot, which rests on the admission it forgot the space under (section 3.10, "The forgotten list") |
 | `MarkMismatch` | a welcome whose key 10 disagrees with its space's genesis (section 2.10) |
+| `Held` | a welcome whose checks passed and whose space the device holds for its application, or would hold with 64 held already, when it forgets the space (section 3.10, "A welcome held for the application") |
 | `WrongPerson`, `NotInList` | a ctx `0x01` Response or Result for another person than the one expected, or a Result whose `add` is not valid |
 | `Cancelled` | at J, I's Cancel of the exchange; at I, J's Cancel before the code is shown (section 3.2, "While the person compares"); or a peer's refusal of a message for an exchange mailbox a Cancel marked (section 3.6) |
 | `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
@@ -1123,8 +1124,9 @@ a welcome collected from a peer, and for one handed over a member
 connection that names peers (key 8) and lacks key 10, which it fetches
 from those peers as well as over that connection. It puts the space's `log` record as kind 3, a log
 followed only for the check, in one commit as it follows the space, and
-puts it again as kind 1, a space, in the commit that keeps it
-([at-rest.md](at-rest.md), "Tables", `log`). Each log along the grant
+puts it again as kind 1, a space, in the commit that keeps it, or as
+kind 4 in the commit that holds it ("A welcome held for the
+application"; [at-rest.md](at-rest.md), "Tables", `log`). Each log along the grant
 path that the space's snapshot carries ("The newcomer's snapshot") while
 the check runs, and that the device did not hold, it follows under the
 same check, by the same rules: its `log` record goes as kind 3 in a
@@ -1214,6 +1216,131 @@ collects it from, and to whoever that peer tells: a device that takes it
 presents the space there to fetch it ([transport.md](transport.md), 3.12
 What a peer learns of a device) until the check ends, and one that does
 not take it presents nothing new.
+
+**A welcome held for the application.** An application MAY ask its
+device to **hold** the space of a welcome that nobody using the device
+asked for, rather than keep it, and to keep it only once the application
+says so. The policy is the device's own, and nothing changes on the wire.
+It concerns only a welcome taken from the device mailbox or over a member
+connection: a route of the device's own (above) takes no welcome to
+check, and so is never held. Such a welcome is followed and checked as
+above. When its outcome is to keep the space, a device whose policy holds
+holds the space instead, unless one of these is true, in which case it
+keeps it as above:
+
+- the space is being restored after the device's erasure;
+- the application **expects** the space: it named the space's ID before
+  the welcome's checks passed, less than `welcome_retention`
+  ([overview.md](overview.md), "Every timer") before on the device's
+  timeline. The device keeps the expectation at rest, as an `expected`
+  record ([at-rest.md](at-rest.md), "Tables"), until the space is kept by
+  a welcome or followed by a route of the device's own, or until
+  `welcome_retention` has passed since the application last named it,
+  from when it expects nothing, and keeps at most 4,096, the oldest out
+  first. Naming a space the device holds keeps it at once (below);
+  naming one it keeps already expects nothing; naming a log held with a
+  held space forgets that log alone (below), so that a welcome for it is
+  taken; naming any other space takes it off the forgotten list (below);
+- the **granter** is a device that the device's own person's list vouches
+  for ([identity.md](identity.md)), as the device holds that list. The
+  granter is the author of the grant by which the space's roster reaches
+  the device: the most senior grant in force ([roster.md](roster.md), 3.2
+  The roster at a place) of the device, or, when the roster does not
+  grant the device directly, of its person. A person's devices that grant
+  one another follow one another's spaces as if no policy held. A device
+  removed from the person still counts as one of the person's at a device
+  that has not received its removal yet.
+
+The device holds the space as it held it while the check ran ("Until a
+welcome's checks pass"), as no space of its own, with these differences:
+it offers it on no member connection, and on the one the welcome came
+over its attach of the space ends (`done`) once that attach took what the
+other side offered, as below; it presents it to no peer, not even to
+fetch it; it sends no `Ack` in it; and it fetches nothing more of it. In
+the commit that would keep the space, it puts the space's `log` record as
+kind 4, a space held for the application, and a `hold` record
+([at-rest.md](at-rest.md), "Tables") with the `T` of its timeline at which
+it held it and whether the space was on the forgotten list. The space's
+entry on the forgotten list (below), if it has one, stays as it is, and
+lists nothing while the space is held. Each log along the grant path
+that the space's snapshot carried under the check is held with it, in
+the same commit, its `hold` record naming the space. A held space
+survives a restart as it is, whatever policy the device opens with next:
+the policy decides only what arrives after it. One kept in memory only
+([at-rest.md](at-rest.md), "A memory-only log") is held in memory only,
+and a restart loses it.
+
+A held space holds what arrived of it until its checks passed: for a
+welcome taken from the device mailbox, what the device fetched from peers
+until then; for one handed over a member connection, what the attach the
+welcome came over took. That attach goes on taking what the other side
+offers, as while the check ran, until the device holds every head the
+other side last sent on it, or `welcome_check_deadline`
+([overview.md](overview.md), "Every timer") has passed since the space was
+held, and then ends; to the other side, the check had not ended until
+then. So a held space holds at least the welcome's event and what it
+depends on: its past for a grant with history, the newcomer's snapshot
+and what follows it for one from now on. The content of objects the
+check did not fetch, and anything signed after the attach ended, the
+device fetches once the space is accepted, from the next member or peer
+it syncs the space with.
+
+A held space stays held until one of these ends it, and nothing else, no
+time among them:
+
+- The application **accepts** it. In one commit the device puts the `log`
+  record of the space, and of each log held with it, again as kind 1 with
+  the same log key, and deletes their `hold` records, and the space's
+  `expected` record and its entry on the forgotten list, if it has them.
+  The space is then
+  one of the device's, as if its checks had just passed: listed, opened,
+  offered on member connections and presented to peers by the rules of any
+  space, its peer hints those of the welcome. Accepting needs no
+  connection, no peer, and nothing more of the granter.
+- The application **ignores** it. The device forgets it by its own choice,
+  which puts it on the forgotten list (below) with the grants by which its
+  roster reaches the device and the events its entry there remembered, if
+  it had one, but those among the grants, and forgets each log held with
+  it, which goes on no list. Nothing is sent. The same grant's welcome
+  then costs no fetch, and a new grant's is followed, checked and held
+  again.
+- A route of the device's own takes the space up. The held space is
+  forgotten with what was held with it, as a check such a route ends is,
+  and the route starts afresh.
+- The device can no longer show it: by the device's own resolution, the
+  space's roster no longer reaches the device or its person, as after the
+  device's person changed. The device forgets it as a check that failed,
+  with what was held with it, no later than when it next opens, lists
+  what it holds, or counts its slots (below). Each held space is so one
+  the application is shown and may answer.
+
+A log held with a held space is no space of the application's. A route
+of the device's own that takes such a log up, and a welcome the device
+takes for it, forget it alone, as a check such a route ends forgets a log
+a check carried, and the route or the welcome's check starts afresh; the
+space stays held without it.
+
+A held space syncs with no one, so the device learns nothing more of it,
+its removal included, until it is accepted. The device holds at most 64
+spaces, the logs held with them not counted, and each check under way
+that may end held takes a slot as well: one for a welcome the device took
+while its policy held, for a space it did not expect, whose approver its
+own person's list did not vouch for. With every slot taken, a device whose
+policy holds takes no welcome that may end held. It follows nothing and
+fetches nothing for such a welcome, which stays in the device mailbox, or
+waiting at its signer ("A welcome that waits"), and comes again. A welcome
+whose checks pass while 64 are held, and whose space they would hold, is
+forgotten as one whose check failed, and every welcome of that space then
+counts as one that may end held, its approver whatever it is, until a held
+space is answered or forgotten. Nothing held is ever let go to make room.
+
+To a peer and to the welcome's signer, a held space is one whose check
+has not ended, or whose check failed: the device has signed nothing in
+it, acknowledges nothing of it, presents it nowhere, dials no member for
+it, and takes its welcome no more when it comes again, since it takes no
+welcome for a space it holds; an ignored space is one on the forgotten
+list, which knows the welcome. Neither sends anything a device whose
+policy keeps every welcome would not send.
 
 **The forgotten list.** Forgetting a space does not leave its roster: a
 signer still hands over, and a peer still holds, the welcome of the grant

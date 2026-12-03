@@ -374,6 +374,41 @@
       "note": "admission.md, \"Taking a welcome\": a log of kind 3 when the device opens is forgotten, and its forgotten record kept; the commit that keeps the space puts the record again as kind 1 with the same log key"
     },
     {
+      "name": "the log key of a space held for the application",
+      "table": 1,
+      "table_name": "log",
+      "log": null,
+      "item": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "value": "04c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "opened": {
+        "kind": 4,
+        "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5"
+      },
+      "address": "000000000000000000000000000000000177fa26f6523f6d40419ffb52d6fcca26",
+      "plaintext": "000000200f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa104c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000177fa26f6523f6d40419ffb52d6fcca26",
+      "nonce": "1af8a8ea4d3460f9d9480fdc8f26f87ed3b8d8545137477b",
+      "record": "011af8a8ea4d3460f9d9480fdc8f26f87ed3b8d8545137477b959b47dada8a4eb02a85ca00a289cbdbbcf97e70910db239fd521f058d2200e5d84168d9131206b5533804621155341c159a3d01a58b4eea6e2bf9a4059731cbb3ea39584a618b6d8b62e40eda76e8cb14cfc3b123",
+      "note": "admission.md, \"A welcome held for the application\": the commit that holds the space puts its log record as kind 4 with a hold record; accepting it puts the record again as kind 1 with the same log key"
+    },
+    {
+      "name": "a space the application expects",
+      "table": 9,
+      "table_name": "expected",
+      "log": null,
+      "item": "6d9a4d329f2b969afdcbc6134c9c3f5cd0013596bbdfeb3dfe943382b30f2479",
+      "value": "a1011a0003f480",
+      "opened": {
+        "1": 259200
+      },
+      "address": "0000000000000000000000000000000009a1cc8091dcc5789c4aa6fd5b1c54b40c",
+      "plaintext": "000000206d9a4d329f2b969afdcbc6134c9c3f5cd0013596bbdfeb3dfe943382b30f2479a1011a0003f480",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f7631010000000000000000000000000000000009a1cc8091dcc5789c4aa6fd5b1c54b40c",
+      "nonce": "dabe1ea760964b6d2c1e198fa27dc09197508a8ec9a9d1d7",
+      "record": "01dabe1ea760964b6d2c1e198fa27dc09197508a8ec9a9d1d728f55b6e1e7411786aad9dc270d1d292593f41eefe36ef0ac371f87948d4c4db1d99875957f2a0816c2dbd588dd16c7b0698c67c7e7ca8b804a7b1",
+      "note": "admission.md, \"A welcome held for the application\": the item is the space ID; key 1 the T at which the application last named it"
+    },
+    {
       "name": "the timeline's last reading",
       "table": 2,
       "table_name": "timeline",
@@ -1352,6 +1387,62 @@
       "note": "key 4: each peer's origin, the T of its latest deposit and the count of deposits there, strictly ascending by origin, each put in the commit that keeps its deposit; four deposits at the first peer, so none more there"
     },
     {
+      "name": "a space held for the application",
+      "table": 36,
+      "table_name": "hold",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "item": "",
+      "value": "a1011a0002a300",
+      "opened": {
+        "1": 172800
+      },
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "plaintext": "00000000a1011a0002a300",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "nonce": "e49b10f53fede9190122987931a431c77ae15be5decb26d9",
+      "record": "01e49b10f53fede9190122987931a431c77ae15be5decb26d993d9cdf193b3b784f5b823fd5ec8fbd3a506d35d5e8efa6c59862c",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "note": "admission.md, \"A welcome held for the application\": key 1 the T at which the device held the space"
+    },
+    {
+      "name": "a space held for the application that was on the forgotten list",
+      "table": 36,
+      "table_name": "hold",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "item": "",
+      "value": "a2011a0002a3000201",
+      "opened": {
+        "1": 172800,
+        "2": 1
+      },
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "plaintext": "00000000a2011a0002a3000201",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "nonce": "80d622748c2e8aa38cb4526bee7d68b7916ebb64bdcd670c",
+      "record": "0180d622748c2e8aa38cb4526bee7d68b7916ebb64bdcd670c986067541bef4234129ae63e8c65c73690be30adf08616bb5db4dd92e3",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "note": "key 2: the space was on the forgotten list as it was held, and left it then; a new grant brought it back"
+    },
+    {
+      "name": "a log a held space's snapshot carried, held with it",
+      "table": 36,
+      "table_name": "hold",
+      "log": "cca9fd1a9e412ad1e4006e37bc1aeb4f0f4e7f951803742592e51ba42d94a3d2",
+      "item": "",
+      "value": "a2011a0002a3000358200f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "opened": {
+        "1": 172800,
+        "3": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1"
+      },
+      "address": "0fdc46476d053d661bb6cbf9eaeede6d24b66e4332a216295be84258141ca81611",
+      "plaintext": "00000000a2011a0002a3000358200f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f7631010fdc46476d053d661bb6cbf9eaeede6d24b66e4332a216295be84258141ca81611",
+      "nonce": "00f5992558434ee496891766bf310185f6c935d2e73a5331",
+      "record": "0100f5992558434ee496891766bf310185f6c935d2e73a533155eef96fa8fa1184ab10e8399ed582891e78c415bcb25bba81a3560bcee8c09bac346816a05efd07ed57ee0f8940f574cb17035dd520da256097850569ed",
+      "log_key": "939afd0d98094e5f433dd6a51402e5458ff0b19d5f80f0a0de5551dcf6243bc6",
+      "note": "key 3: the held space, accepted or forgotten with this log"
+    },
+    {
       "name": "the space's peers and its home peer",
       "table": 30,
       "table_name": "peers",
@@ -1832,13 +1923,94 @@
       "reason": "the item is a space ID, 32 bytes"
     },
     {
-      "name": "a log record of an unknown kind",
-      "address": "0000000000000000000000000000000001ce24515f9ae2596616deb82f896f3c46",
-      "record": "016a6e42d7cb6d9102810f2e7d7cdf78fc18dd661b81efae12f24027be40a4235d6dce3b5423475d2c66ddae845dea09b17573b7d5f52f27662fa9f6d2f0ebf195292dcc8fb6e6962e2fffd77397adf49d3c812e1c3881bb28cdb436b62f62546c51b4197bbae558403fdfa79574",
+      "name": "a hold record with keys 2 and 3",
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "record": "01051a914944d80d917d12b65b33192f82c8893b1cde1d602aa38c6e366264b3e71aaadf7f57146585df9a2b74fd5c955fd3bf49bc9079e5496f158ccdb76acdb1c0819cc013f32c4b544d64807843eadc1072c765dc908b37",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "keys 2 and 3 never together"
+    },
+    {
+      "name": "a hold record with a key 2 of 2",
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "record": "0195bc454b091f2daccee9d6de45546f76babac746a427eadf7f1313d4ab181081914178cf4df9951e5d8234fa38d6a302d5ac782ce2",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "key 2, when present, is the unsigned integer 1"
+    },
+    {
+      "name": "a hold record whose space is not a space ID",
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "record": "01c03ba81ae63b6d2408c94d8bea715f47f886acf03576dfecffda08090298c959c9c4378a35b3683f53f486a9b95e0c8ee2c3e1bd2d4823fee3760a50acaae07902d16ded059c0cedf8ea2ee6eb41f9f2b2b2c6562c",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "key 3 is a space ID, 32 bytes"
+    },
+    {
+      "name": "a hold record with no time it was held",
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "record": "01af9f69613535c948f80915240920c4eae969b5888ede0dcba7d7c8f95fe44251dde9c2f3eaac30d2a095da2fcee8d7",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "key 1 is present"
+    },
+    {
+      "name": "a hold record with an unknown key",
+      "address": "f381c4723707088d7900937cc3811ead248ef7240f18e89a408f9cef87f11c192b",
+      "record": "011dd08d171052a5aa649ace77dd58812994e78a52b982bb66b74ac38e9249c52629df3a4e0138b85f0cdfa9f17987f92bd46ff97544",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "keys 1 to 3 only"
+    },
+    {
+      "name": "a hold record with an item",
+      "address": "f381c4723707088d7900937cc3811ead24238ff26993082af59119c07e200fd006",
+      "record": "01ab9912d6ada31efb4f6d8dd3dd99604b05583da8cca7ac7a18009899d3aa6daca225613e55bdf68ed5517685088fc83da5b416763b43013c2eb6ab80a39a13fd93fc9ffd54cbee4c60ec7a8f34bb5a6e5a4253",
+      "log": "0f21b8fe4380735ddfe55d7cb48a98a2c3e3063772f15472766570af95711aa1",
+      "log_key": "c71c39b62ee8236ac0b4cf994cdf7e102475bd3174f6aed7ab26ad9f709a1ce5",
+      "error": "Malformed",
+      "reason": "the item is empty"
+    },
+    {
+      "name": "an expected record with no time it was named",
+      "address": "0000000000000000000000000000000009a1cc8091dcc5789c4aa6fd5b1c54b40c",
+      "record": "015ea0d96ab5e8ba01e304d568900e7cbc39eb463db5719522fd1877cfaf4f712cc30e2c913c5e2e8536299501d4b889996238e8f797325073246f9a5044147175d6d65cbac81067e990e85d8ff2",
       "log": null,
       "log_key": null,
       "error": "Malformed",
-      "reason": "a log is of kind 1, 2 or 3"
+      "reason": "key 1 is present"
+    },
+    {
+      "name": "an expected record with an unknown key",
+      "address": "0000000000000000000000000000000009a1cc8091dcc5789c4aa6fd5b1c54b40c",
+      "record": "0114555c38c881f8b43c36460499c66634d59e4666f47e1ce93dcbd87decd6dc3568051048611b2cea7b7fe2db138764504d37a27b493380366d797adcb81c5612033887c72a1877ff3294c8130fcefd8a7fa6b41383",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 only"
+    },
+    {
+      "name": "an expected record whose item is not a space ID",
+      "address": "000000000000000000000000000000000969773e477884cceec09082a8d46eb543",
+      "record": "01aac6052142981b09866603c4966d816b9da175ae2eb1750cf0edf097038ea88cc50e89221a7f675df119e4ab6b2151963e77a4242e40a1aae98885206ebc02060cede2d9c3fce4ad56ac19ec9fbf7c1b8ce0",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "the item is a space ID, 32 bytes"
+    },
+    {
+      "name": "a log record of an unknown kind",
+      "address": "0000000000000000000000000000000001ce24515f9ae2596616deb82f896f3c46",
+      "record": "016a6e42d7cb6d9102810f2e7d7cdf78fc18dd661b81efae12f24027be40a4235d6dce3b5423475d2c66ddae845dea09b17573b7d5f52f27662fa9f6d2f1ebf195292dcc8fb6e6962e2fffd77397adf49d3c812e1c3881bb28cdb436b62ffff0def022f7761fe0b4fbed318cbbde",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a log is of kind 1, 2, 3 or 4"
     },
     {
       "name": "a retention record whose item is not an object ID",

@@ -37,14 +37,26 @@ impl Drop for BatchConnections {
 pub struct SpaceAdmission {
     /// The space.
     pub space: SpaceId,
-    /// Whether the grant was committed (sender) or verified (receiver).
-    /// A sender's delivery can fail after its atomic grant committed.
+    /// Whether the grant was committed (sender), or verified and the space
+    /// kept as the device's own (receiver). A sender's delivery can fail
+    /// after its atomic grant committed.
     pub granted: bool,
     /// Whether delivery (sender) or verification (receiver) succeeded. A
     /// sender's welcome that the peer did not take yet is
     /// [`Error::Delayed`](crate::Error::Delayed): the device keeps it and
-    /// sends it again by itself.
+    /// sends it again by itself. A received welcome whose space the device
+    /// holds for the application, or would with every slot taken, fails
+    /// with the class `Held`, and [`Self::hold`] says which.
     pub result: Result<()>,
+    /// For a received welcome whose checks passed, whether the device
+    /// holds its space for the application
+    /// ([`WelcomeHold::Held`](crate::WelcomeHold::Held), listed by
+    /// [`Device::held_welcomes`]) or forgot it with
+    /// [`MAX_HELD`](crate::MAX_HELD) held already
+    /// ([`WelcomeHold::Full`](crate::WelcomeHold::Full), taken again once
+    /// the application answered one); otherwise
+    /// [`WelcomeHold::NotHeld`](crate::WelcomeHold::NotHeld).
+    pub hold: crate::WelcomeHold,
 }
 
 impl Device {
@@ -135,6 +147,7 @@ impl Device {
                 space,
                 granted: false,
                 result: Ok(()),
+                hold: crate::WelcomeHold::NotHeld,
             };
             let prepared: Result<_> = async {
                 let id = space.event();
@@ -339,6 +352,7 @@ impl Device {
                             space,
                             granted: false,
                             result: Err(error.clone()),
+                            hold: crate::WelcomeHold::NotHeld,
                         };
                         progress(&report);
                         reports.push(report);
@@ -365,6 +379,7 @@ impl Device {
                             space,
                             granted: false,
                             result: Err(error),
+                            hold: crate::WelcomeHold::NotHeld,
                         };
                         progress(&report);
                         reports.push(report);
@@ -383,6 +398,7 @@ impl Device {
                                 space,
                                 granted: false,
                                 result: Err(error.clone()),
+                                hold: crate::WelcomeHold::NotHeld,
                             };
                             progress(&report);
                             reports.push(report);
@@ -415,6 +431,7 @@ impl Device {
                     space,
                     granted: result.is_ok(),
                     result,
+                    hold: crate::WelcomeHold::NotHeld,
                 };
                 progress(&report);
                 reports.push(report);
@@ -432,6 +449,7 @@ impl Device {
                         space,
                         granted: false,
                         result: Err(Error::Timeout),
+                        hold: crate::WelcomeHold::NotHeld,
                     };
                     progress(&report);
                     reports.push(report);

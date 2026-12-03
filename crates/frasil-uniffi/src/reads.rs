@@ -676,6 +676,7 @@ mod tests {
             blob_cache: None,
             keep_all_blobs: false,
             loopback: true,
+            welcome_policy: None,
         };
         let device = Device::open_in_memory(vec![key; 32], Some(options))
             .await
@@ -703,6 +704,7 @@ mod tests {
             blob_cache: None,
             keep_all_blobs: false,
             loopback: true,
+            welcome_policy: None,
         };
         let holder = Device::open_in_memory(vec![31; 32], Some(options))
             .await
@@ -831,6 +833,7 @@ mod tests {
             blob_cache: Some(4096),
             keep_all_blobs: false,
             loopback: true,
+            welcome_policy: None,
         };
         assert_eq!(open(Some(options)).await, 4096);
     }

@@ -55,6 +55,7 @@ mod streams;
 ))]
 mod tokens;
 mod unhosted;
+mod welcomes;
 // The root API's later additions, one file per area.
 #[cfg(feature = "ext-recovery-agent")]
 mod agent;
@@ -188,6 +189,7 @@ pub use undo::RecordsUndo;
 pub use undo::Undo;
 #[cfg(feature = "adapter-records")]
 pub use versions::{Marked, Version};
+pub use welcomes::HeldWelcome;
 
 use crate::adapters::AdapterRegistry;
 use crate::device::Engine;
@@ -261,6 +263,7 @@ pub struct Options {
     /// given.
     blob_cache: Option<u64>,
     keep_all_blobs: bool,
+    welcome_policy: crate::WelcomePolicy,
     /// `version_compaction_interval`, in seconds (ext-file-versions.md).
     #[cfg(feature = "ext-file-versions")]
     version_compaction_interval: Option<u64>,
@@ -288,6 +291,7 @@ impl core::fmt::Debug for Options {
             .field("partial", &self.partial)
             .field("blob_cache", &self.blob_cache)
             .field("keep_all_blobs", &self.keep_all_blobs)
+            .field("welcome_policy", &self.welcome_policy)
             .finish_non_exhaustive()
     }
 }
@@ -482,6 +486,22 @@ impl Options {
     #[must_use]
     pub fn keep_all_blobs(mut self) -> Self {
         self.keep_all_blobs = true;
+        self
+    }
+
+    /// What the device does with a welcome nobody using it asked for,
+    /// once its checks pass: one collected from its device mailbox at a
+    /// peer, or handed over a member connection.
+    /// [`WelcomePolicy::FollowAll`](crate::WelcomePolicy::FollowAll), the
+    /// default, keeps every such space;
+    /// [`WelcomePolicy::HoldUnrequested`](crate::WelcomePolicy::HoldUnrequested)
+    /// holds it until the application answers
+    /// ([`Device::held_welcomes`]). The policy is not stored: give it at
+    /// each open. It decides only what arrives after the open; a space
+    /// held stays held whatever policy the device opens with.
+    #[must_use]
+    pub fn welcome_policy(mut self, policy: crate::WelcomePolicy) -> Self {
+        self.welcome_policy = policy;
         self
     }
 
@@ -819,6 +839,7 @@ impl Device {
         if options.keep_all_blobs {
             engine.keep_all_blobs();
         }
+        engine.set_welcome_policy(options.welcome_policy);
         #[cfg(feature = "ext-file-versions")]
         let version_interval = options
             .version_compaction_interval

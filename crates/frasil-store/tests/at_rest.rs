@@ -207,7 +207,7 @@ fn records() {
     let space = browser.space();
     let rows = family("records");
     let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 54);
+    assert_eq!(rows.len(), 59);
     let mut tables = Vec::new();
     for row in rows {
         let name = text(row, "name");
@@ -215,12 +215,17 @@ fn records() {
         let table = Table::from_code(code).unwrap_or_else(|| panic!("{name}: table {code}"));
         assert_eq!(table.name(), text(row, "table_name"), "{name}");
         tables.push(table);
+        // A log other than the space's comes with its log key.
+        let other = optional::<32>(row, "log")
+            .filter(|log| *log != browser.space)
+            .map(|log| browser.store.log(&log, &array(row, "log_key")));
         let log = optional::<32>(row, "log").map(|log| {
-            assert_eq!(
-                log, browser.space,
-                "{name}: every log record is the space's"
-            );
-            &space
+            if log == browser.space {
+                assert!(row.get("log_key").is_none(), "{name}");
+                &space
+            } else {
+                other.as_ref().expect("its log key")
+            }
         });
         let item = bytes(row, "item");
         let value = bytes(row, "value");
@@ -271,7 +276,7 @@ fn record_refusals() {
     let browser = Browser::new();
     let cases = family("record_refusals");
     let cases = cases.as_array().unwrap();
-    assert_eq!(cases.len(), 53);
+    assert_eq!(cases.len(), 62);
     for case in cases {
         let name = text(case, "name");
         // The log and the key the case opens it under; a log other than the

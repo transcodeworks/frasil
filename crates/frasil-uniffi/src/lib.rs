@@ -1051,6 +1051,102 @@ pub struct DeviceOptions {
     /// no relay: nothing leaves the machine. For tests and examples.
     #[uniffi(default = false)]
     pub loopback: bool,
+    /// What the device does with a welcome nobody using it asked for, once
+    /// its checks pass: one collected from its mailbox at a peer, or handed
+    /// over a member connection. `FollowAll` when left out. It decides only
+    /// what arrives after the open; a space held stays held whatever policy
+    /// the device opens with.
+    #[uniffi(default = None)]
+    pub welcome_policy: Option<WelcomePolicy>,
+}
+
+/// What a device does with a welcome nobody using it asked for (admission.md,
+/// 3.10 Welcomes, "A welcome held for the application").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WelcomePolicy {
+    /// Keeps the space of every welcome whose checks pass.
+    FollowAll,
+    /// Holds the space of such a welcome until the application accepts or
+    /// ignores it, unless the application expects the space or the grant
+    /// was signed by a device of its own person.
+    HoldUnrequested,
+}
+
+/// A space a welcome brought that the device holds for the application:
+/// its checks passed, and the device neither lists it nor syncs it until
+/// the application accepts or ignores it. Every fact here is one the device
+/// verified, by the space's roster and descriptor, but for `label` and
+/// `via`, which the granter wrote and nothing checks.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HeldWelcome {
+    /// The space's ID.
+    pub space: String,
+    /// The grant by which the space's roster reaches this device, of the
+    /// device or else of its person.
+    pub grant: String,
+    /// The ID of the device that signed that grant, when known.
+    pub granter: Option<String>,
+    /// The person whose device list vouches for the granter, among the
+    /// lists this device holds.
+    pub granter_person: Option<String>,
+    /// Whether the grant is of this device's person rather than of it.
+    pub through_person: bool,
+    /// The level at which the space reaches this device: `read`, `write`
+    /// or `administer`.
+    pub level: String,
+    /// Whether this device reads what was written before the grant:
+    /// `with-history` or `from-now-on`.
+    pub history: String,
+    /// The name the grant gave this device or its person, if any: shown,
+    /// never checked.
+    pub label: Option<String>,
+    /// How the granter says it learned this device's keys: `code`, `link`,
+    /// `lookup` or `none`; shown, never checked.
+    pub via: String,
+    /// The kind of space the application made it, from its descriptor.
+    pub kind: Option<String>,
+    /// Whether the space's descriptor marks it unhosted.
+    pub unhosted: bool,
+    /// How long the device has held it, in seconds of its timeline.
+    pub held_for_seconds: u64,
+    /// Whether the space was on the forgotten list when the device held it.
+    pub forgotten_before: bool,
+}
+
+impl From<frasil::HeldWelcome> for HeldWelcome {
+    fn from(welcome: frasil::HeldWelcome) -> Self {
+        Self {
+            space: welcome.space.to_string(),
+            grant: welcome.grant.to_string(),
+            granter: welcome.granter.map(|id| id.to_string()),
+            granter_person: welcome.granter_person.map(|id| id.to_string()),
+            through_person: welcome.through_person,
+            level: welcome.level.name().to_owned(),
+            history: match welcome.history {
+                frasil::HistoryMode::WithHistory => "with-history",
+                frasil::HistoryMode::FromNowOn => "from-now-on",
+            }
+            .to_owned(),
+            label: welcome.label,
+            via: welcome.via.name().to_owned(),
+            kind: welcome.kind,
+            unhosted: welcome.unhosted,
+            held_for_seconds: welcome.held_for.as_secs(),
+            forgotten_before: welcome.forgotten_before,
+        }
+    }
+}
+
+/// Hears what becomes of the welcomes a device takes.
+#[uniffi::export(with_foreign)]
+pub trait WelcomeListener: Send + Sync {
+    /// A welcome's checks passed, and the device holds its space for the
+    /// application: answer with `accept_welcome` or `ignore_welcome`.
+    fn held(&self, welcome: HeldWelcome);
+    /// A welcome brought a space that is now the device's: its checks
+    /// passed and the device kept it, or the application accepted it once
+    /// held.
+    fn welcomed(&self, space: String);
 }
 
 impl DeviceOptions {
@@ -1068,6 +1164,12 @@ impl DeviceOptions {
         }
         if options.loopback {
             crossed = crossed.loopback();
+        }
+        match options.welcome_policy {
+            Some(WelcomePolicy::HoldUnrequested) => {
+                crossed = crossed.welcome_policy(frasil::WelcomePolicy::HoldUnrequested);
+            }
+            Some(WelcomePolicy::FollowAll) | None => {}
         }
         crossed
     }
@@ -1207,6 +1309,75 @@ impl Device {
         let id = parse(&id)?;
         let device = self.inner.clone();
         Ok(run(async move { device.unblock_forgotten(id).await }).await?)
+    }
+
+    /// The spaces this device holds for the application, the one held
+    /// longest ago first. A device opened with
+    /// `WelcomePolicy::HoldUnrequested` holds the space of a welcome nobody
+    /// asked for once its checks pass, unless the application expects it
+    /// (`expect_space`) or the grant was signed by a device of its own
+    /// person. A held space is kept at rest, in no list of spaces, signs
+    /// and acknowledges nothing, and is shown to no peer. At most 64 are
+    /// held, checks under way that may end held counted with them; past
+    /// that, a welcome the device would hold waits where it is and comes
+    /// again once an answer frees a slot.
+    pub async fn held_welcomes(&self) -> Vec<HeldWelcome> {
+        let device = self.inner.clone();
+        run(async move {
+            device
+                .held_welcomes()
+                .await
+                .into_iter()
+                .map(HeldWelcome::from)
+                .collect()
+        })
+        .await
+    }
+
+    /// Accepts a space held for the application: it becomes one of this
+    /// device's, as if its welcome's checks had just passed. Needs no
+    /// connection and nothing more of the granter.
+    pub async fn accept_welcome(&self, id: String) -> Result<Arc<Space>> {
+        let id = parse(&id)?;
+        let device = self.inner.clone();
+        let space = run(async move { device.accept_welcome(id).await }).await?;
+        Ok(self.space_of(space))
+    }
+
+    /// Ignores a space held for the application: the device forgets it onto
+    /// the forgotten list and sends nothing. The same grant's welcome then
+    /// costs no fetch; a new grant's is checked, and held, again.
+    pub async fn ignore_welcome(&self, id: String) -> Result<()> {
+        let id = parse(&id)?;
+        let device = self.inner.clone();
+        Ok(run(async move { device.ignore_welcome(id).await }).await?)
+    }
+
+    /// Notes that the application expects a space, as after it asked for
+    /// access to it: its welcome is kept rather than held. The expectation
+    /// lasts until a welcome or a route of the device's own brings the
+    /// space, or 30 days; at most 4,096 are kept. Naming a space the
+    /// device keeps already expects nothing, and naming a held one accepts
+    /// it at once; any other leaves the forgotten list. Whether it was
+    /// held.
+    pub async fn expect_space(&self, id: String) -> Result<bool> {
+        let id = parse(&id)?;
+        let device = self.inner.clone();
+        Ok(run(async move { device.expect_space(id).await }).await?)
+    }
+
+    /// Follows what becomes of the welcomes the device takes, from now on.
+    pub fn welcome_reports(&self, listener: Arc<dyn WelcomeListener>) -> Arc<Subscription> {
+        let mut events = self.inner.events();
+        Subscription::spawn(&self.runtime, async move {
+            while let Some(event) = events.next().await {
+                match event {
+                    frasil::Event::WelcomeHeld { welcome } => listener.held(welcome.into()),
+                    frasil::Event::SpaceWelcomed { space } => listener.welcomed(space.to_string()),
+                    _ => {}
+                }
+            }
+        })
     }
 
     /// The IDs of the spaces this device holds.

@@ -45,6 +45,7 @@ export {
   type Event,
   Events,
   type GuestTerms,
+  type HeldWelcome,
   type HistoryMode,
   type Ingested,
   Joining,
@@ -76,7 +77,10 @@ export {
   type SlotHeldEvent,
   type SpaceAdmission,
   SpaceFileInvitation,
+  type SpaceWelcomedEvent,
   type UndeliveredEvent,
+  type WelcomeHeldEvent,
+  type WelcomePolicy,
   type WithheldEvent,
   type WriteReadyEvent,
 } from "./device.js";

@@ -186,6 +186,7 @@ SEALED_CHUNK_MIN = 24 + 16
 
 T_HEAD, T_LOG, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT = 0x00, 0x01, 0x02, 0x03, 0x04
 T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT, T_FORGOTTEN = 0x05, 0x06, 0x07, 0x08
+T_EXPECTED = 0x09
 T_EVENT, T_OBJECT, T_KEY, T_OUTBOX = 0x10, 0x11, 0x12, 0x13
 T_ACK, T_LISTING, T_STATE, T_PSEUDONYM = 0x14, 0x15, 0x16, 0x17
 T_INVITE, T_CLAIM, T_REPLAY, T_VOUCHED, T_ENDPOINT, T_HOST = 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20
@@ -193,11 +194,13 @@ T_HELD, T_PEERS, T_ANNOUNCED = 0x1D, 0x1E, 0x1F
 T_DROPPED = 0x21
 T_RETENTION = 0x22
 T_WELCOME = 0x23
+T_HOLD = 0x24
 TABLES = {
     T_HEAD: ("head", DEVICE), T_LOG: ("log", DEVICE), T_TIMELINE: ("timeline", DEVICE),
     T_EPOCH: ("epoch", DEVICE), T_NEXT_ENDPOINT: ("next_endpoint", DEVICE),
     T_DEPOSIT_KEYS: ("deposit_keys", DEVICE), T_TOKEN: ("token", DEVICE),
     T_DEPOSIT: ("deposit", DEVICE), T_FORGOTTEN: ("forgotten", DEVICE),
+    T_EXPECTED: ("expected", DEVICE),
     T_EVENT: ("event", LOG), T_OBJECT: ("object", LOG), T_KEY: ("key", LOG),
     T_OUTBOX: ("outbox", LOG), T_ACK: ("ack", LOG), T_LISTING: ("listing", LOG),
     T_STATE: ("state", LOG), T_PSEUDONYM: ("pseudonym", LOG), T_INVITE: ("invite", LOG),
@@ -205,11 +208,13 @@ TABLES = {
     T_ENDPOINT: ("endpoint", LOG), T_HELD: ("held", LOG), T_PEERS: ("peers", LOG),
     T_ANNOUNCED: ("announced", LOG),
     T_HOST: ("host", LOG), T_DROPPED: ("dropped", LOG),
-    T_RETENTION: ("retention", LOG), T_WELCOME: ("welcome", LOG),
+    T_RETENTION: ("retention", LOG), T_WELCOME: ("welcome", LOG), T_HOLD: ("hold", LOG),
 }
-# Log kinds: a space, a person's device list, and a space the device follows
-# only to check a welcome (admission.md, "Taking a welcome").
-LOG_SPACE, LOG_LIST, LOG_CHECKING = 1, 2, 3
+# Log kinds: a space, a person's device list, a space the device follows
+# only to check a welcome (admission.md, "Taking a welcome"), and a space
+# whose welcome's checks passed that it holds for its application ("A
+# welcome held for the application").
+LOG_SPACE, LOG_LIST, LOG_CHECKING, LOG_HELD = 1, 2, 3, 4
 K_ROTATION, K_STATE, K_BODY, K_GAP, K_RECORD = 1, 2, 3, 4, 5
 # dropped: an event the device held and dropped, or a parent a peer answered
 # Missing for (roster.md, "Forgetting, and starting from a checkpoint").
@@ -342,11 +347,11 @@ def slot_reference(commitment: bytes, index: int, maker: bytes) -> bytes:
 
 
 def item_ok(table: int, item: bytes) -> bool:
-    if table in (T_HEAD, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT, T_STATE, T_PEERS):
+    if table in (T_HEAD, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT, T_STATE, T_PEERS, T_HOLD):
         return item == b""
     if table in (T_LOG, T_EVENT, T_ACK, T_LISTING, T_REPLAY, T_INVITE, T_CLAIM, T_VOUCHED,
                  T_ENDPOINT, T_HELD, T_ANNOUNCED, T_DEPOSIT_KEYS, T_DROPPED,
-                 T_RETENTION, T_WELCOME, T_FORGOTTEN):
+                 T_RETENTION, T_WELCOME, T_FORGOTTEN, T_EXPECTED):
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
@@ -447,7 +452,7 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
             raise SpecError("Malformed")
         return m
     if table == T_LOG:
-        if len(value) != 33 or value[0] not in (LOG_SPACE, LOG_LIST, LOG_CHECKING):
+        if len(value) != 33 or value[0] not in (LOG_SPACE, LOG_LIST, LOG_CHECKING, LOG_HELD):
             raise SpecError("Malformed")
         return {"kind": value[0], "log_key": value[1:]}
     if table == T_TIMELINE:
@@ -670,6 +675,21 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
                 and all(is_bytes(e, 32) for e in welcomed)
                 and len({bytes(e) for e in welcomed}) == len(welcomed)
                 and not {bytes(e) for e in welcomed} & {bytes(g) for g in grants}):
+            raise SpecError("Malformed")
+        return m
+    if table == T_EXPECTED:
+        # Key 1, the T at which the application last named the space.
+        m = _map(value, {1}, {1})
+        if not is_uint(m[1]):
+            raise SpecError("Malformed")
+        return m
+    if table == T_HOLD:
+        # Key 1, the T at which the space was held; key 2, 1 when it was on
+        # the forgotten list; key 3, for a log a held space's snapshot
+        # carried, that space's ID. Keys 2 and 3 never together.
+        m = _map(value, {1, 2, 3}, {1})
+        if not (is_uint(m[1]) and (2 not in m or m[2] == 1)
+                and (3 not in m or is_bytes(m[3], 32)) and not (2 in m and 3 in m)):
             raise SpecError("Malformed")
         return m
     if table == T_DEPOSIT:
@@ -1317,7 +1337,10 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
             "item": h(item), "value": h(value), "opened": _plain(opened["value"]),
             "address": h(sealed["address"]), "plaintext": h(sealed["plaintext"]),
             "aad": h(sealed["aad"]), "nonce": h(sealed["nonce"]),
-            "record": h(sealed["record"]), **({"note": note} if note else {}),
+            "record": h(sealed["record"]),
+            **({"log_key": h(store.log_keys[log_id])}
+               if log_id is not None and log_id != space else {}),
+            **({"note": note} if note else {}),
         })
         return sealed
 
@@ -1332,6 +1355,18 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         note="admission.md, \"Taking a welcome\": a log of kind 3 when the device opens is "
              "forgotten, and its forgotten record kept; the commit that keeps the space puts "
              "the record again as kind 1 with the same log key")
+    held_space, carried_log = example("at-rest/held/space"), example("at-rest/held/carried")
+    store.log_keys[held_space] = example("at-rest/held/log-key")
+    store.log_keys[carried_log] = example("at-rest/held/carried-log-key")
+    add("the log key of a space held for the application", T_LOG, held_space,
+        bytes([LOG_HELD]) + store.log_keys[held_space], label="log/held",
+        note="admission.md, \"A welcome held for the application\": the commit that holds "
+             "the space puts its log record as kind 4 with a hold record; accepting it puts "
+             "the record again as kind 1 with the same log key")
+    add("a space the application expects", T_EXPECTED, example("at-rest/expected/space"),
+        cbor({1: 259200}), label="expected",
+        note="admission.md, \"A welcome held for the application\": the item is the space "
+             "ID; key 1 the T at which the application last named it")
     add("the timeline's last reading", T_TIMELINE, b"", cbor(reading))
     add("the ephemeral epoch", T_EPOCH, b"", (7).to_bytes(8, "big"),
         note="ext-ephemeral.md's epoch")
@@ -1534,6 +1569,17 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         note="key 4: each peer's origin, the T of its latest deposit and the count of deposits "
              "there, strictly ascending by origin, each put in the commit that keeps its "
              "deposit; four deposits at the first peer, so none more there")
+    add("a space held for the application", T_HOLD, b"", cbor({1: 172800}), held_space,
+        label="hold/space",
+        note="admission.md, \"A welcome held for the application\": key 1 the T at which "
+             "the device held the space")
+    add("a space held for the application that was on the forgotten list", T_HOLD, b"",
+        cbor({1: 172800, 2: 1}), held_space, label="hold/forgotten",
+        note="key 2: the space was on the forgotten list as it was held, and left it then; "
+             "a new grant brought it back")
+    add("a log a held space's snapshot carried, held with it", T_HOLD, b"",
+        cbor({1: 172800, 3: held_space}), carried_log, label="hold/carried",
+        note="key 3: the held space, accepted or forgotten with this log")
     add("the space's peers and its home peer", T_PEERS, b"",
         cbor({1: ["https://peer.example", "https://other.example"],
               2: "https://home.example"}), space,
@@ -1723,11 +1769,40 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
                          item if item is not None else example("at-rest/forgotten/space"),
                          value, None, f"refused/{label}")
         refuse(name, bad["address"], bad["record"], None, reason)
+    held_space = example("at-rest/held/space")
+    for name, item, value, label, reason in (
+            ("a hold record with keys 2 and 3", b"", cbor({1: 172800, 2: 1, 3: held_space}),
+             "hold-both", "keys 2 and 3 never together"),
+            ("a hold record with a key 2 of 2", b"", cbor({1: 172800, 2: 2}),
+             "hold-forgotten-2", "key 2, when present, is the unsigned integer 1"),
+            ("a hold record whose space is not a space ID", b"",
+             cbor({1: 172800, 3: held_space[:31]}),
+             "hold-short-space", "key 3 is a space ID, 32 bytes"),
+            ("a hold record with no time it was held", b"", cbor({2: 1}),
+             "hold-since", "key 1 is present"),
+            ("a hold record with an unknown key", b"", cbor({1: 172800, 4: 1}),
+             "hold-unknown-key", "keys 1 to 3 only"),
+            ("a hold record with an item", held_space, cbor({1: 172800}),
+             "hold-item", "the item is empty")):
+        bad = store.seal(T_HOLD, item, value, held_space, f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], held_space, reason)
+    for name, item, value, label, reason in (
+            ("an expected record with no time it was named", None, cbor({}),
+             "expected-since", "key 1 is present"),
+            ("an expected record with an unknown key", None, cbor({1: 259200, 2: 1}),
+             "expected-unknown-key", "key 1 only"),
+            ("an expected record whose item is not a space ID",
+             example("at-rest/expected/space")[:31], cbor({1: 259200}),
+             "expected-item", "the item is a space ID, 32 bytes")):
+        bad = store.seal(T_EXPECTED,
+                         item if item is not None else example("at-rest/expected/space"),
+                         value, None, f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], None, reason)
     unknown_kind = store.seal(T_LOG, example("at-rest/checking/space"),
-                              bytes([4]) + example("at-rest/checking/log-key"), None,
+                              bytes([5]) + example("at-rest/checking/log-key"), None,
                               "refused/log-kind")
     refuse("a log record of an unknown kind", unknown_kind["address"], unknown_kind["record"],
-           None, "a log is of kind 1, 2 or 3")
+           None, "a log is of kind 1, 2, 3 or 4")
     short = store.seal(T_RETENTION, example("at-rest/space/dropped/retention-item")[:31],
                        retention_value(R_KEPT), space, "refused/retention-item")
     refuse("a retention record whose item is not an object ID", short["address"],
@@ -2111,6 +2186,10 @@ def self_test() -> None:
         "01", "02", "03", "04", "05"}
     forgotten = [r["opened"] for r in a["records"] if r["table"] == T_FORGOTTEN]
     assert [sorted(f) for f in forgotten] == [["1", "2"], ["1", "2", "3"]], forgotten
+    holds = [r["opened"] for r in a["records"] if r["table"] == T_HOLD]
+    assert [sorted(o) for o in holds] == [["1"], ["1", "2"], ["1", "3"]], holds
+    assert [r["opened"]["kind"] for r in a["records"] if r["table"] == T_LOG] == [
+        LOG_SPACE, LOG_LIST, LOG_CHECKING, LOG_HELD]
     welcomes = [r["opened"] for r in a["records"] if r["table"] == T_WELCOME]
     assert [sorted(w) for w in welcomes] == [["1", "2", "3"], ["1", "2", "3", "4"]], welcomes
     errors = {c["name"]: c["error"] for c in a["record_refusals"]}
@@ -2165,6 +2244,15 @@ def self_test() -> None:
         "a forgotten record that remembers one of its grants": "Malformed",
         "a forgotten record with an unknown key": "Malformed",
         "a forgotten record whose item is not a space ID": "Malformed",
+        "a hold record with keys 2 and 3": "Malformed",
+        "a hold record with a key 2 of 2": "Malformed",
+        "a hold record whose space is not a space ID": "Malformed",
+        "a hold record with no time it was held": "Malformed",
+        "a hold record with an unknown key": "Malformed",
+        "a hold record with an item": "Malformed",
+        "an expected record with no time it was named": "Malformed",
+        "an expected record with an unknown key": "Malformed",
+        "an expected record whose item is not a space ID": "Malformed",
         "a retention record whose item is not an object ID": "Malformed",
         "a claim naming another space": "Malformed",
         "a device-wide record sealed under a log key": "Decrypt",

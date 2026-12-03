@@ -108,10 +108,10 @@ const agent = {
   /** The spaces of the events the device told, in order. */
   told: [],
 
-  async create(name) {
+  async create(name, options) {
     const unlockKey = crypto.getRandomValues(new Uint8Array(32));
     localStorage.setItem(name, hex(unlockKey));
-    this.device = await frasil.Device.open(frasil.Storage.indexedDb(name), unlockKey);
+    this.device = await frasil.Device.open(frasil.Storage.indexedDb(name), unlockKey, options);
     this.watch();
     return {
       id: this.device.id,

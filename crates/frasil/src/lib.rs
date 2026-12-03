@@ -98,7 +98,10 @@
 //!   welcome, over a member connection and in its device mailbox at the
 //!   granting device's peers; a device collects its mailbox there and keeps
 //!   a space once the space's roster admits it
-//!   ([`Device::receive_welcomes_via_peer`] does so on request).
+//!   ([`Device::receive_welcomes_via_peer`] does so on request). Opened
+//!   with [`WelcomePolicy::HoldUnrequested`], it holds a space nobody asked
+//!   for until the application accepts or ignores it
+//!   ([`Device::held_welcomes`]).
 //! - **Delayed deliveries.** A welcome, a leave request or a person's list
 //!   that a peer answers `busy` or `rate_limited`, or that cannot reach the
 //!   peer, is kept at rest and sent again by the device, with a growing
@@ -302,6 +305,14 @@ mod held;
 mod hints;
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]
 mod history;
+mod holding;
+#[cfg(all(test, feature = "iroh", feature = "adapter-loro"))]
+mod holding_member_tests;
+#[cfg(all(
+    test,
+    any(feature = "server", feature = "iroh", feature = "server-socket")
+))]
+mod holding_tests;
 #[cfg(feature = "index")]
 pub mod index;
 mod intake;
@@ -419,9 +430,9 @@ pub use client::Undo;
 #[cfg(feature = "ext-recovery-agent")]
 pub use client::{AgentKeys, AgentPolicy, NamedAgent};
 pub use client::{
-    Arrival, Arrivals, BlobId, Device, Event, Events, Member, MemberId, MemberKind, Observation,
-    Observed, Options, Origin, Receipt, Space, SpaceChange, SpaceChanges, SpaceId, Status, Storage,
-    StreamId, StreamInfo, StreamKind, UnitId, VersionId,
+    Arrival, Arrivals, BlobId, Device, Event, Events, HeldWelcome, Member, MemberId, MemberKind,
+    Observation, Observed, Options, Origin, Receipt, Space, SpaceChange, SpaceChanges, SpaceId,
+    Status, Storage, StreamId, StreamInfo, StreamKind, UnitId, VersionId,
 };
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,
@@ -485,7 +496,7 @@ pub use frasil_crypto::device::DeviceId;
 /// `Device::give_deposit_grant`.
 #[cfg(feature = "ext-libraries")]
 pub use frasil_libraries::link::TicketLink;
-pub use frasil_space::{HistoryMode, Level};
+pub use frasil_space::{HistoryMode, Level, Via};
 /// A boxed asynchronous adapter result; Send on native targets.
 pub use frasil_store::BoxFuture;
 /// A durable continuity mark excluded from backups, for [Options::device_bound].
@@ -500,6 +511,7 @@ pub use history::{Author, Change, Detail, Effect, Kind, RowChange, Standing};
 pub use history::{DocumentChange, Span};
 #[cfg(feature = "adapter-records")]
 pub use history::{Replay, Tables};
+pub use holding::{MAX_HELD, WelcomeHold, WelcomePolicy};
 /// Who claims an invite link: a device, or the person of the device that
 /// opens it.
 #[cfg(feature = "ext-invite-links")]
