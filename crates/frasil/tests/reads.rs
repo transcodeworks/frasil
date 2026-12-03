@@ -481,7 +481,9 @@ async fn a_feed_that_falls_behind_says_so() {
     let records = space.create_records().unwrap();
     let mut rows = records.changes();
     let mut changes = space.changes();
-    // More writes than a feed keeps while nobody reads it.
+    // More writes than a feed keeps while nobody reads it, their refreshes
+    // not checked from scratch: the feeds are what this test checks.
+    frasil::advanced::Replica::pause_refresh_checks(true);
     for k in 0..1100u32 {
         records
             .write(|tx| {
@@ -490,6 +492,7 @@ async fn a_feed_that_falls_behind_says_so() {
             .await
             .unwrap();
     }
+    frasil::advanced::Replica::pause_refresh_checks(false);
     assert_eq!(
         within(rows.next()).await.unwrap().unwrap(),
         RecordChange::All
