@@ -342,7 +342,7 @@ async fn calls_that_need_a_peer_refuse_at_once() {
 /// A member that does not administer leaves by a request that reaches only
 /// an administering device connected now: with none, the call is refused,
 /// nothing is recorded, and the member writes on.
-#[cfg(all(feature = "ext-guests", feature = "ephemeral"))]
+#[cfg(feature = "ephemeral")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_request_needs_a_connected_administrator() {
     let alice = device(12).await;
@@ -364,7 +364,7 @@ async fn a_leave_request_needs_a_connected_administrator() {
 
 /// A member that does not administer leaves while an administrator is
 /// connected: its request reaches the administrator, which removes it.
-#[cfg(all(feature = "ext-guests", feature = "ephemeral"))]
+#[cfg(feature = "ephemeral")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_request_reaches_a_connected_administrator() {
     let alice = device(14).await;

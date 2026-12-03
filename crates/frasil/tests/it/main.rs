@@ -41,6 +41,7 @@ mod index;
 mod index_diesel;
 mod invitation_cancel;
 mod key_ring;
+mod leave_requests;
 mod lent;
 mod member_ack;
 mod object_intake;

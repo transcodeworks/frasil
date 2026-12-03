@@ -242,8 +242,9 @@
 //!
 //! - `ext-drive`: [`Drive`], folders, files and documents of a space in
 //!   one Loro document, which every application reads and writes alike.
-//! - `ext-guests`: guests, admitted for a session, that leave by request,
-//!   and the space policies that stop an uninformed writer.
+//! - `ext-guests`: guests, admitted for a session, and the space policies
+//!   that stop an uninformed writer. A guest leaves by a leave request, as
+//!   every member that does not administer does in every build.
 //! - `ext-next-endpoints`: each device tells the members it is connected
 //!   to the member endpoint key it takes next, so members with no peer,
 //!   such as a host and its guest, meet again after both rotate.
@@ -321,6 +322,7 @@ mod invite_links;
 mod known_members;
 #[cfg(test)]
 mod later_version_tests;
+mod leave_requests;
 mod links;
 mod lists;
 mod maintenance;

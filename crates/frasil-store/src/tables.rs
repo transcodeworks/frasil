@@ -21,7 +21,7 @@ pub const MAX_ACK_HEADS: usize = 256;
 /// The most base heads a `state` record holds.
 pub const MAX_BASE_HEADS: usize = 256;
 /// The most grants `state` key 4 keeps: a leave request names 1 to 64
-/// (ext-guests.md).
+/// (admission.md, 2.13 The leave request).
 pub const MAX_LEFT_GRANTS: usize = 64;
 /// The longest item of a `host` record.
 pub const MAX_HOST_ITEM: usize = 256;
@@ -1056,7 +1056,7 @@ pub struct LogState {
     /// Key 3: the reading of the last completed sync.
     pub last_sync: Option<Reading>,
     /// Key 4: the grants a leave request this device sent named, 1 to 64,
-    /// strictly ascending (ext-guests.md, "A leave request").
+    /// strictly ascending (admission.md, 3.17 Leave requests).
     pub left: Option<Vec<[u8; 32]>>,
     /// Key 5, `1`: the log is the person's personal space (identity.md,
     /// "The person ID and the personal space").

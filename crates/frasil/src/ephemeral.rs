@@ -25,9 +25,7 @@ use frasil_ephemeral::inner::{Inner, Kind};
 use frasil_ephemeral::limits::ORIGIN_BYTES;
 use frasil_ephemeral::limits::RECEIVER_NONCE_BYTES;
 use frasil_ephemeral::membership::Membership;
-use frasil_ephemeral::receive::{
-    AdapterCheck, CheckContext, Delivered, Extension, SpaceKind, View,
-};
+use frasil_ephemeral::receive::{AdapterCheck, CheckContext, Delivered, SpaceKind, View};
 use frasil_ephemeral::replay::{Delivery, ReplayState, SlotKey};
 use frasil_ephemeral::sending::LiveSlots;
 use frasil_events::EventId;
@@ -138,16 +136,6 @@ impl View for Viewing<'_> {
     fn content_key(&self, space: &[u8; 32], reference: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         let replica = self.state.replicas.get(&EventId(*space))?;
         replica.object_key(reference).map(|(key, _)| key)
-    }
-
-    fn implements(&self, extension: Extension) -> bool {
-        #[cfg(feature = "ext-guests")]
-        return extension == Extension::Guests;
-        #[cfg(not(feature = "ext-guests"))]
-        {
-            let _ = extension;
-            false
-        }
     }
 
     fn member(&self, space: &[u8; 32], sender: &DeviceId) -> Membership {
@@ -451,7 +439,6 @@ impl Engine {
     /// # Errors
     ///
     /// As [`Engine::send_ephemeral`].
-    #[cfg_attr(not(feature = "ext-guests"), allow(dead_code))]
     pub(crate) async fn send_targeted(
         &self,
         space: EventId,
@@ -482,10 +469,10 @@ impl Engine {
         let nonce = self.platform().nonce::<24>()?;
         let mut state = self.lock().await;
         // A device that may not write seals no ephemeral message
-        // (ext-guests.md, "The writer's decision").
-        #[cfg(feature = "ext-guests")]
+        // (admission.md, 3.17 Leave requests, `Left`; ext-guests.md, "The
+        // writer's decision"), but for its leave request itself.
         if name != frasil_ephemeral::names::LEAVE_REQUEST {
-            self.writer_check(&mut state, &space).await?;
+            self.seal_check(&mut state, &space).await?;
         }
         // In a restricted space, k_F and the restricted key reference
         // (ext-ephemeral.md, "The ephemeral key").
@@ -637,8 +624,7 @@ impl Engine {
             return Ok(());
         }
         // A leave request, at an administering device it targets
-        // (ext-guests.md, "A leave request").
-        #[cfg(feature = "ext-guests")]
+        // (admission.md, 3.17 Leave requests).
         if accepted.inner.name == frasil_ephemeral::names::LEAVE_REQUEST {
             drop(state);
             return self.take_leave_request(space, &accepted.inner.data).await;

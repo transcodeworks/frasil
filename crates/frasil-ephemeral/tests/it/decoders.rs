@@ -80,7 +80,7 @@ fn inner_property(data: &[u8]) {
             assert_eq!(inner.encode(), data);
             assert!(name_ok(&inner.name));
             assert!(inner.adapter.as_deref().is_none_or(adapter_ok));
-            let _ = check_reserved(&inner, &space, |_| true);
+            let _ = check_reserved(&inner, &space);
         }
         Err(class) => assert!(
             matches!(

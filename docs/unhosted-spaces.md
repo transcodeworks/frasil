@@ -136,11 +136,11 @@ it pauses sync with peers, which an unhosted space never has.
   calling `Space::leave` again finishes once a member holds the removal,
   after a restart too: from then on each connection to a member hands it
   the removal, before or after the call.
-  A member that does not administer (with the `ext-guests` and `ephemeral`
-  features) sends its leave request to the administrators connected at
-  that moment; with none connected the call returns `Error::Unhosted`,
-  nothing is recorded, and the member can still write, or forget the space
-  with `Space::forget`. The request travels on the ephemeral channel, as a
+  A member that does not administer (with the `ephemeral` feature) sends
+  its leave request to the administrators connected at that moment; with
+  none connected the call returns `Error::Unhosted`, nothing is recorded,
+  and the member can still write, or forget the space with
+  `Space::forget`. The request travels on the ephemeral channel, as a
   datagram that may be lost, and no one carries it later: it reaches an
   administrator only if it arrives then. The call's success says it was
   sent, not that it arrived. From then on the device writes nothing in the

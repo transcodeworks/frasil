@@ -231,9 +231,11 @@ pub(crate) struct State {
     /// (ext-recovery-agent.md).
     #[cfg(feature = "ext-recovery-agent")]
     pub(crate) agents: crate::recovery_agent::AgentState,
-    /// Leaves, completed syncs and leave requests (ext-guests.md).
+    /// Completed syncs and heartbeats (ext-guests.md).
     #[cfg(feature = "ext-guests")]
     pub(crate) guests: crate::guests::GuestState,
+    /// Leave requests sent and taken (admission.md, 3.17 Leave requests).
+    pub(crate) leaves: crate::leave_requests::LeaveState,
     /// The objects the application holds through its providers
     /// (at-rest.md, "Held objects").
     pub(crate) held: crate::held::HeldObjects,
@@ -663,6 +665,7 @@ impl Engine {
                     agents: crate::recovery_agent::AgentState::default(),
                     #[cfg(feature = "ext-guests")]
                     guests: crate::guests::GuestState::default(),
+                    leaves: crate::leave_requests::LeaveState::default(),
                     held: crate::held::HeldObjects::default(),
                     retained: crate::retention::Retained::default(),
                     readers,
@@ -1807,19 +1810,20 @@ impl Engine {
                 if let TableValue::State(log_state) = &value {
                     claiming = log_state.claiming;
                 }
-                // ext-guests.md's keys 3 and 4: the last completed sync, and
-                // the grants a sent leave request named.
+                // Key 4: the grants a sent leave request named (admission.md,
+                // 3.17 Leave requests).
+                if let Some(grants) = frasil_store::leave::left(&value) {
+                    state
+                        .leaves
+                        .left
+                        .insert(EventId(log), grants.iter().copied().map(EventId).collect());
+                }
+                // ext-guests.md's key 3: the last completed sync.
                 #[cfg(feature = "ext-guests")]
-                if let TableValue::State(log_state) = &value {
-                    if let Some(at) = log_state.last_sync {
-                        state.guests.last_sync.insert(EventId(log), at);
-                    }
-                    if let Some(grants) = &log_state.left {
-                        state
-                            .guests
-                            .left
-                            .insert(EventId(log), grants.iter().copied().map(EventId).collect());
-                    }
+                if let TableValue::State(log_state) = &value
+                    && let Some(at) = log_state.last_sync
+                {
+                    state.guests.last_sync.insert(EventId(log), at);
                 }
                 // Key 8: the incarnations a lent document's holder expressed
                 // again, whose units are not re-submitted.
@@ -5269,8 +5273,7 @@ impl Engine {
         guard(state.replicas.get(&space).ok_or(Error::UnknownSpace)?)?;
         self.publish_own_lists(&mut state, space).await?;
         Self::check_may_sign(&state, &space)?;
-        #[cfg(feature = "ext-guests")]
-        self.writer_check(&mut state, &space).await?;
+        self.seal_check(&mut state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) != Some(Level::Administer) && !signs_unchecked() {
             return Err(Error::NotAllowed("roster events need administer"));
@@ -6282,8 +6285,7 @@ impl Engine {
         parts: impl FnOnce(&Replica, u64, &[EventId]) -> Result<UnitParts>,
     ) -> Result<EventId> {
         Self::check_may_sign(state, &space)?;
-        #[cfg(feature = "ext-guests")]
-        self.writer_check(state, &space).await?;
+        self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("units need write"));

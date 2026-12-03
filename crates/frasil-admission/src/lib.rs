@@ -3,8 +3,8 @@
 //! with it.
 //!
 //! Frasil's admission: the admission code and its exchange, the setup code,
-//! the welcome, the newcomer's snapshot keys and top-ups, lookups and access
-//! requests.
+//! the welcome, the newcomer's snapshot keys and top-ups, lookups, access
+//! requests and leave requests.
 //!
 //! Specified by `docs/spec/admission.md`. Its vectors are
 //! `docs/spec/vectors/admission.json`.
@@ -22,7 +22,9 @@
 //! - [`lookup`]: the lookup prompt and the Join ("The lookup prompt and the
 //!   Join", "Lookups");
 //! - [`access`]: the access request and its checks ("The access request",
-//!   "Access requests").
+//!   "Access requests");
+//! - [`leave`]: the leave request, its checks and an administering
+//!   device's decision on it ("The leave request", "Leave requests").
 //!
 //! The procedures, each a value or a state machine that takes bytes in and
 //! gives bytes out:
@@ -55,6 +57,7 @@ pub mod ext_guests;
 pub mod ext_invite_links;
 pub mod grant;
 pub mod joiner;
+pub mod leave;
 pub mod lookup;
 pub mod mailbox;
 pub mod message;

@@ -14,16 +14,6 @@ use frasil_transport::mailbox::{
 };
 use frasil_transport::peer::{Purpose, peer_binding};
 
-fn implements_all(name: &str) -> bool {
-    [
-        content::ACCESS_REQUEST,
-        content::LEAVE_REQUEST,
-        content::LIST_EVENTS,
-        content::WELCOME_REQUEST,
-    ]
-    .contains(&name)
-}
-
 fn implements_core(name: &str) -> bool {
     content::CORE.contains(&name)
 }
@@ -174,7 +164,8 @@ fn items() {
         .iter()
         .map(text)
         .collect();
-    assert!(implements.iter().all(|name| implements_all(name)));
+    assert!(implements.iter().all(|name| implements_core(name)));
+    assert!(implements.iter().all(|name| content::implemented(name)));
     assert_eq!(implements.len(), 4);
 
     for row in family["items"].as_array().unwrap() {
@@ -188,15 +179,9 @@ fn items() {
         assert_eq!(item, bytes(&row["item"]), "{content}");
         assert_eq!(item.len() as u64, number(&row["item_bytes"]));
         assert_eq!(item[3..3 + 1120], bytes(&row["enc"]));
-        let opened = open_item(&item, &me, &seed, implements_all).unwrap();
+        // A core device opens a leave request and a list-events item.
+        let opened = open_item(&item, &me, &seed, implements_core).unwrap();
         assert_eq!(opened, read);
-        // A core device drops a leave request; it opens a list-events item.
-        let core = open_item(&item, &me, &seed, implements_core);
-        if content == content::LEAVE_REQUEST {
-            assert_eq!(class(core), Some("UnknownContent"));
-        } else {
-            assert_eq!(core.unwrap(), read);
-        }
         // It travels in a MailboxPut to the device's mailbox.
         let put = MailboxPut {
             request: 1,
@@ -220,7 +205,7 @@ fn items() {
 
     for row in family["item_refusals"].as_array().unwrap() {
         assert_eq!(
-            class(open_item(&bytes(&row["item"]), &me, &seed, implements_all)),
+            class(open_item(&bytes(&row["item"]), &me, &seed, implements_core)),
             Some(text(&row["error"])),
             "{}",
             text(&row["description"])

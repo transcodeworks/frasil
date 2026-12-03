@@ -30,7 +30,7 @@ text or here.
 | [`units.py`](units.py) | [units.md](../units.md): units, objects, compaction, stubs, head statements, sync messages, the space snapshot |
 | [`handshakes.py`](handshakes.py) | [transport.md](../transport.md): the member and device-to-peer handshakes, framing, mailboxes, the local network |
 | [`storage.py`](storage.py) | [peers.md](../peers.md): credentials and proofs, recovery entries, the administrator skeleton, stability, release and collection |
-| [`admission.py`](admission.py) | [admission.md](../admission.md): the admission code and its exchange, the setup code, the welcome, top-ups, lookups |
+| [`admission.py`](admission.py) | [admission.md](../admission.md): the admission code and its exchange, the setup code, the welcome, top-ups, lookups, access, welcome and leave requests |
 | [`at_rest.py`](at_rest.py) | [at-rest.md](../at-rest.md): sealed device keys, the store's keys, records and restore detection |
 | [`ext_invite_links.py`](ext_invite_links.py) | [ext-invite-links.md](../ext-invite-links.md) |
 | [`guests.py`](guests.py) | [ext-guests.md](../ext-guests.md) |

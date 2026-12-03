@@ -83,13 +83,12 @@ ext-restricted-spaces = [
     "frasil-ephemeral?/ext-restricted-spaces",
 ]
 # Guests (ext-guests.md): the guest preset, sessions ended in one event
-# and by their expiry, leave requests, the writer's decision, and nothing
-# at rest.
+# and by their expiry, the writer's decision, and nothing at rest. A guest
+# leaves by admission.md's leave request, which is core.
 ext-guests = [
     "frasil-admission/ext-guests",
     "frasil-space/ext-guests",
     "frasil-store/ext-guests",
-    "frasil-transport/ext-guests",
     "frasil-units/ext-guests",
 ]
 # Announced next endpoints (ext-next-endpoints.md): each member endpoint

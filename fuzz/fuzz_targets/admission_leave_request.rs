@@ -1,13 +1,12 @@
-//! frasil-admission's readers of ext-guests.md on arbitrary bytes: a leave
-//! request ("The leave request"), its checks before the roster's ("A leave
-//! request", steps 1 to 3), and an offer that may carry key 13 ("The guest
-//! preset"). They never panic, each refuses only with its procedure's
-//! classes, and what a reader accepts is the one encoding of what it
-//! returns.
+//! frasil-admission's readers of a leave request on arbitrary bytes
+//! (admission.md, 2.13 The leave request), and its checks before the
+//! roster's (3.17 Leave requests, steps 1 to 3). They never panic, each
+//! refuses only with its procedure's classes, and what a reader accepts is
+//! the one encoding of what it returns.
 #![no_main]
 
-use frasil_admission::ext_guests::LeaveRequest;
-use frasil_admission::{AdmissionClass, JoinerType, Offer};
+use frasil_admission::AdmissionClass;
+use frasil_admission::leave::LeaveRequest;
 use frasil_base::ErrorClass;
 use frasil_crypto::device::{DeviceKeys, KeyRing};
 use frasil_crypto::schemes::Signer;
@@ -45,15 +44,5 @@ fuzz_target!(|data: &[u8]| {
             ),
             "{error:?}"
         );
-    }
-
-    for joiner in [JoinerType::Device, JoinerType::Person] {
-        match Offer::read(data, joiner) {
-            Ok(offer) => {
-                assert!(offer.expires_at.is_none() || offer.session.is_some());
-                assert_eq!(Offer::read(&offer.encode(), joiner), Ok(offer));
-            }
-            Err(error) => assert_eq!(error, AdmissionClass::Shared(ErrorClass::Malformed)),
-        }
     }
 });

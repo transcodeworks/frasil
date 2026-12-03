@@ -281,10 +281,6 @@ impl frasil_ephemeral::View for OneSender {
         Some(zeroize::Zeroizing::new(KEY))
     }
 
-    fn implements(&self, _extension: frasil_ephemeral::Extension) -> bool {
-        false
-    }
-
     fn member(&self, _space: &[u8; 32], _sender: &DeviceId) -> frasil_ephemeral::Membership {
         self.standing.get()
     }

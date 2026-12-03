@@ -289,7 +289,7 @@ pub fn seal_with(
     {
         return Err(malformed());
     }
-    crate::names::check_reserved(inner, space, |_| true)?;
+    crate::names::check_reserved(inner, space)?;
     let ek = ephemeral_key(content_key);
     let handle = (inner.kind == Kind::Slot)
         .then(|| slot_handle(&ek, &inner.sender, &inner.name, inner.stream.as_ref()));

@@ -20,8 +20,7 @@ use frasil_ephemeral::receive::read_restricted_reference;
 use frasil_ephemeral::relay::{Relay, Relayed};
 use frasil_ephemeral::replay::{ReplayState, SlotKey, Window};
 use frasil_ephemeral::{
-    AdapterCheck, CheckContext, EphemeralClass, Extension, Outer, SpaceKind, View, receive,
-    seal_with,
+    AdapterCheck, CheckContext, EphemeralClass, Outer, SpaceKind, View, receive, seal_with,
 };
 use frasil_keys::RotationSet;
 use frasil_keys::derive::{SecretKind, state_secret};
@@ -198,10 +197,6 @@ impl Fixtures {
                 .keys()
                 .cloned()
                 .collect(),
-            guests: fixture["implements"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("ext-guests")),
         }
     }
 }
@@ -221,7 +216,6 @@ struct Receiver {
     nonces: Vec<[u8; 16]>,
     fresh_only: Vec<String>,
     adapters: BTreeSet<String>,
-    guests: bool,
 }
 
 impl View for Receiver {
@@ -242,12 +236,6 @@ impl View for Receiver {
             .keys
             .get(reference)
             .map(|k| Zeroizing::new(*k))
-    }
-
-    fn implements(&self, extension: Extension) -> bool {
-        match extension {
-            Extension::Guests => self.guests,
-        }
     }
 
     fn member(&self, _space: &[u8; 32], sender: &DeviceId) -> Membership {
@@ -554,7 +542,6 @@ fn frame_refusals() {
                 scope = map[&3].as_byte_array().unwrap();
                 assert!(!receiver.spaces.contains_key(&scope));
             }
-            "the receiver does not implement ext-guests" => receiver.guests = false,
             "the receiver holds a fork of alice's chain" => {
                 receiver
                     .membership

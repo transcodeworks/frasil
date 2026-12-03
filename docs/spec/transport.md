@@ -316,13 +316,11 @@ plaintext = {1: content name (text, 1 to 64 bytes), 2: body (bytes)}
 |---|---|---|
 | `frasil/access-request` | a signed access request. A requester deposits one item in the device mailbox of each administering device it names; an access request is never broadcast | [admission.md](admission.md), "Access requests" |
 | `frasil/welcome-request` | a signed welcome request from a member that holds no key of the space, for each administering device it names | [admission.md](admission.md), "Welcome requests" |
-| `frasil/leave-request` | a signed leave request, for each administering device that will act on it | [ext-guests.md](ext-guests.md) |
+| `frasil/leave-request` | a signed leave request, for each administering device that will act on it | [admission.md](admission.md), "Leave requests" |
 | `frasil/list-events` | signed device-list events from a device that cannot publish them itself (a read-only person's, or a device a recovery agent added, [ext-recovery-agent.md](ext-recovery-agent.md)), with the space to forward them into, for a writer's device (section 3.9) | [units.md](units.md), "Frasil's own units" |
 
 Any other name is the application's. [ext-ephemeral.md](ext-ephemeral.md)
-uses the same names for the same records. A core implementation that does
-not implement [ext-guests.md](ext-guests.md) drops a leave request
-(`UnknownContent`).
+uses the same names for the same records.
 
 ### 2.8 Tickets
 

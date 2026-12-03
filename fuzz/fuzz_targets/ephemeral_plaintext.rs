@@ -15,7 +15,7 @@ use frasil_ephemeral::membership::Membership;
 use frasil_ephemeral::receive::read_restricted_reference;
 use frasil_ephemeral::replay::ReplayState;
 use frasil_ephemeral::{
-    AdapterCheck, CheckContext, EphemeralClass, Extension, Kind, Outer, SpaceKind, View, receive,
+    AdapterCheck, CheckContext, EphemeralClass, Kind, Outer, SpaceKind, View, receive,
 };
 use frasil_keys::names::RotationId;
 use libfuzzer_sys::fuzz_target;
@@ -41,9 +41,6 @@ impl View for Open {
     }
     fn content_key(&self, _: &[u8; 32], _: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
         Some(Zeroizing::new(CONTENT_KEY))
-    }
-    fn implements(&self, _: Extension) -> bool {
-        true
     }
     fn member(&self, _: &[u8; 32], _: &DeviceId) -> Membership {
         Membership::In

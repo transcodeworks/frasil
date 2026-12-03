@@ -16,7 +16,7 @@ cargo-fuzz = true
 members = ["."]
 
 [features]
-ext-guests = ["frasil-admission/ext-guests", "frasil-space/ext-guests", "frasil-transport/ext-guests"]
+ext-guests = ["frasil-admission/ext-guests", "frasil-space/ext-guests"]
 ext-restricted-spaces = ["frasil-keys/ext-restricted-spaces", "frasil-units/ext-restricted-spaces"]
 ext-invite-links = ["frasil-admission/ext-invite-links", "frasil-space/ext-invite-links", "frasil-transport/ext-invite-links"]
 ext-next-endpoints = ["frasil-transport/ext-next-endpoints"]
@@ -396,6 +396,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "admission_leave_request"
+path = "fuzz_targets/admission_leave_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "client_sync"
 path = "fuzz_targets/client_sync.rs"
 test = false
@@ -457,8 +464,8 @@ bench = false
 required-features = ["ext-restricted-spaces"]
 
 [[bin]]
-name = "ext_guests_leave_request"
-path = "fuzz_targets/ext_guests_leave_request.rs"
+name = "ext_guests_offer"
+path = "fuzz_targets/ext_guests_offer.rs"
 test = false
 doc = false
 bench = false

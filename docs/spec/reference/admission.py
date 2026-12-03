@@ -17,6 +17,7 @@ import base64
 import hmac
 from dataclasses import dataclass
 
+import clocks
 import events
 import history_sigs as hs
 import identity
@@ -46,12 +47,16 @@ WELCOME_LABEL = b"frasil/welcome/v1"
 ACCESS_REQUEST_LABEL = b"frasil/access-request/v1"
 WELCOME_REQUEST_LABEL = b"frasil/welcome-request/v1"
 PROMPT_LABEL = b"frasil/admission/prompt/v1"
+LEAVE_REQUEST_LABEL = b"frasil/leave-request/v1"
 NEW_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL, SETUP_MAC_LABEL,
               SETUP_TAG_LABEL, INVITE_LOCATOR_LABEL, INVITE_DROP_LABEL, WELCOME_LABEL,
-              ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, PROMPT_LABEL]
+              ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, PROMPT_LABEL, LEAVE_REQUEST_LABEL]
 ADMISSION_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL,
                     SETUP_MAC_LABEL, SETUP_TAG_LABEL, PROMPT_LABEL, WELCOME_LABEL,
-                    ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL]
+                    ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, LEAVE_REQUEST_LABEL]
+LEAVE_REQUEST_CONTENT = "frasil/leave-request"
+LEAVE_VERSION = 1
+LEAVE_MAX_GRANTS = 64
 
 # Labels this module derives with from other documents: the invite key's
 # (ext-invite-links.md, "The secret, its keys and the link") and the mailbox
@@ -1495,6 +1500,79 @@ def verify_access_request(signed: bytes, keys_of) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Leave requests (admission.md, "The leave request" and "Leave requests").
+
+
+def leave_request(space: bytes, member: tuple, grants, request_id: bytes,
+                  device: bytes) -> bytes:
+    return cbor({1: LEAVE_VERSION, 2: space, 3: [member[0], member[1]], 4: sorted(set(grants)),
+                 5: request_id, 6: device})
+
+
+def sign_leave(record: bytes, signer: hs.Signer) -> bytes:
+    return sign_record(LEAVE_REQUEST_LABEL, record, signer)
+
+
+def read_leave(signed: bytes, keys_of) -> dict:
+    """"Leave requests", steps 1 to 3: both maps, the keys, the signature.
+    `keys_of(device, member)` gives the device's (Ed25519, ML-DSA-65,
+    X-Wing) key sets from any source; only one can hash to its device ID
+    (crypto.md, "A device's keys")."""
+    outer = _map(signed, {1, 2}, {1, 2})
+    if not is_bytes(outer[1]) or not is_bytes(outer[2], hs.HYBRID_SIGNATURE_BYTES):
+        raise SpecError("Malformed")
+    v = _map(outer[1], set(range(1, 7)), set(range(1, 7)))
+    if v[1] != LEAVE_VERSION:
+        raise SpecError("UnsupportedVersion")
+    if not (is_bytes(v[2], 32) and isinstance(v[3], list) and len(v[3]) == 2
+            and v[3][0] in (roster.DEVICE, roster.PERSON) and is_bytes(v[3][1], 32)
+            and isinstance(v[4], list) and 1 <= len(v[4]) <= LEAVE_MAX_GRANTS
+            and all(is_bytes(x, 32) for x in v[4]) and all(a < b for a, b in zip(v[4], v[4][1:]))
+            and is_bytes(v[5], 16) and is_bytes(v[6], 32)):
+        raise SpecError("Malformed")
+    held = next((k for k in keys_of(v[6], tuple(v[3])) if hs.device_id_of(*k) == v[6]), None)
+    if held is None:
+        raise SpecError("NoHybridKey")
+    if not identity.proof_ok(held[0], held[1], LEAVE_REQUEST_LABEL + field(outer[1]),
+                             outer[2]):
+        raise SpecError("BadSignature")
+    return {"space": v[2], "member": tuple(v[3]), "grants": v[4], "request": v[5],
+            "device": v[6], "trigger": sha256(signed)}
+
+
+def on_leave(signed: bytes, sp: roster.Space, me: bytes, administrators, step: int = 2) -> dict:
+    """"Leave requests", at an administering device, steps 1 to 9: whether
+    it removes the member, and after what delay."""
+    def keys_of(device: bytes, member: tuple):
+        """Step 2: the keys this device holds, from the device's grant, the
+        person's list, or any other source the space's records give."""
+        return sp.key_sets()
+
+    try:
+        req = read_leave(signed, keys_of)
+    except SpecError as error:
+        return {"outcome": error.error}
+    if req["space"] != sp.log.id:
+        return {"outcome": "WrongSpace"}
+    st = sp.roster.get(req["member"])
+    if st is None or not st.present:
+        return {"outcome": "NoSuchMember"}
+    if req["member"][0] == roster.DEVICE and req["member"][1] != req["device"]:
+        return {"outcome": "NotTheMember"}
+    if req["member"][0] == roster.PERSON:
+        lst = sp.lists.get(req["member"][1])
+        if lst is None or req["device"] not in lst.writers():
+            return {"outcome": "NotTheMember"}
+    if set(req["grants"]) != set(st.grants):
+        return {"outcome": "Stale"}
+    if req["member"][0] == roster.DEVICE and st.level == roster.ADMINISTER:
+        return {"outcome": "MemberAdministers"}
+    order = kg.rank_order(sp.log.id, req["trigger"], sorted(administrators))
+    pos = order.index(me)
+    return {"outcome": "Remove", "rank": pos, "delay": clocks.rotation_delay(pos, step)}
+
+
+# ---------------------------------------------------------------------------
 # Welcome requests (admission.md, "The access request" and "Welcome requests").
 WELCOME_REASON_ERASURE_LATE = 1
 
@@ -1604,6 +1682,8 @@ def _parameters() -> dict:
             "new_per_source_per_minute": MAILBOX_NEW_PER_MINUTE,
             "open_per_source": MAILBOX_MAX_PER_SOURCE, "per_peer": MAILBOX_MAX_TOTAL,
             "bytes_per_peer": MAILBOX_MAX_BYTES},
+        "leave_request_content": LEAVE_REQUEST_CONTENT,
+        "leave_request_label": LEAVE_REQUEST_LABEL.decode(),
     }
 
 
@@ -2196,6 +2276,56 @@ def _lookup_vectors() -> dict:
             "approver_xwing_seed": h(admin.hybrid_seed)}
 
 
+def _leave_request_vectors() -> dict:
+    """A guest G of H and K leaves by request (section 3.17)."""
+    r = roster.Roster("H", "guests/leave")
+    r.hist.view["H"] = set(r.log.events)
+    r.grant("H", "K", roster.ADMINISTER, roster.WITH_HISTORY, label="H grants K administer")
+    r.sync("H", "K")
+    g = roster_device_keys(r, "G")
+    s = example("guests/leave/session")[:16]
+    gr = r.act("H", [guest_grant(g, roster.WRITE, s)], "H admits G")
+    r.sync("H", "K", "G")
+    sp = AdmissionSpace(r.log, None, keys=r.keyring())
+    rid = example("guests/leave/request")[:16]
+    record = leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, g.device_id)
+    signed = sign_leave(record, g.signer)
+    admins = [r.hist.device("H"), r.hist.device("K")]
+    decisions = {name: on_leave(signed, sp, r.hist.device(name), admins) for name in ("H", "K")}
+    # Another device signs a leave for G; a leave naming a grant no longer in force.
+    other = roster_device_keys(r, "K")
+    forged = sign_leave(leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, other.device_id),
+                        other.signer)
+    stale = sign_leave(leave_request(r.id, (roster.DEVICE, g.device_id),
+                                     [example("guests/leave/old-grant")], rid, g.device_id),
+                       g.signer)
+    tampered = cbor({1: leave_request(r.id, (roster.DEVICE, g.device_id), [gr],
+                                      example("guests/leave/other-request")[:16], g.device_id),
+                     2: uncbor(signed)[2]})
+    refusals = {
+        "signed by another device": on_leave(forged, sp, admins[0], admins)["outcome"],
+        "naming a grant no longer in force": on_leave(stale, sp, admins[0], admins)["outcome"],
+        "a changed request ID": on_leave(tampered, sp, admins[0], admins)["outcome"],
+        "for another space": on_leave(sign_leave(leave_request(
+            example("guests/leave/other"), (roster.DEVICE, g.device_id), [gr], rid, g.device_id),
+            g.signer), sp, admins[0], admins)["outcome"],
+        "a device member at administer": on_leave(sign_leave(leave_request(
+            r.id, (roster.DEVICE, admins[1]), sorted(sp.roster[(roster.DEVICE,
+                                                                 admins[1])].grants), rid,
+            admins[1]), other.signer), sp, admins[0], admins)["outcome"],
+    }
+    first = min(decisions, key=lambda n: decisions[n]["rank"])
+    rem = r.act(first, [roster.Change(roster.REMOVE, (roster.DEVICE, g.device_id))],
+                f"{first} removes G on its leave request")
+    after = AdmissionSpace(r.log, None, keys=r.keyring())
+    return {"record": h(record), "signed": h(signed),
+            "guest": {"ed25519_seed": h(g.signer.ed_seed)},
+            "trigger": h(sha256(signed)), "decisions": decisions,
+            "refusals": [{"name": n, "outcome": o} for n, o in refusals.items()],
+            "removal": h(r.log.events[rem].signed),
+            "after": summary(r, after)}
+
+
 def _access_request_vectors() -> dict:
     dev = device_keys("requester-phone")
     target = example("admission/access/target")
@@ -2283,6 +2413,7 @@ def admission_vectors() -> dict:
         "access_request": _access_request_vectors(),
         "welcome_request": _welcome_request_vectors(),
         "readmission": _readmission_vectors(),
+        "leave_requests": _leave_request_vectors(),
     }
 
 
@@ -2632,7 +2763,15 @@ def self_test() -> None:
     v = admission_vectors()
     assert list(v) == ["specification", "parameters", "transcript", "new_device", "negative",
                        "exchange_mailbox", "setup", "welcome", "top_up", "lookup",
-                       "access_request", "welcome_request", "readmission"], list(v)
+                       "access_request", "welcome_request", "readmission",
+                       "leave_requests"], list(v)
+    lv = v["leave_requests"]
+    assert all(d["outcome"] == "Remove" for d in lv["decisions"].values())
+    assert sorted(d["rank"] for d in lv["decisions"].values()) == [0, 1]
+    assert [r["outcome"] for r in lv["refusals"]] == [
+        "NotTheMember", "Stale", "BadSignature", "WrongSpace", "MemberAdministers"], \
+        lv["refusals"]
+    assert lv["after"]["roster"]["G"] == "out"
     verdicts = [c["verdict"] for c in v["readmission"]["cases"]]
     assert verdicts.count("SelfGrant") == 1 and verdicts.count("grant") == 1, verdicts
     assert verdicts.count("evidence") == 3 and verdicts.count("AlreadyMember") == 12, verdicts

@@ -793,7 +793,7 @@
       "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
       "nonce": "72cd19ce408c1269a82176c8a5c7660d8826bfef82a031f9",
       "record": "0172cd19ce408c1269a82176c8a5c7660d8826bfef82a031f97620dcbb16f2469b70bcfd8e48236999c984e4a9f707a053a43140f661ded4811873c886b069966a685dda97d722186ae7a493adc2341fdd3429654c9d51f017c70460c53a710ea230",
-      "note": "ext-guests.md: Left outlasts a restart"
+      "note": "admission.md: Left outlasts a restart"
     },
     {
       "name": "the log's state: the person's personal space",

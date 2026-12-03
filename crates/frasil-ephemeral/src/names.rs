@@ -23,17 +23,10 @@ pub const HEADS: &str = "frasil/heads";
 pub const LEAVE: &str = "frasil/leave";
 /// `frasil/access-request`: a signed access request, targeted.
 pub const ACCESS_REQUEST: &str = "frasil/access-request";
-/// `frasil/leave-request`: a signed leave request (ext-guests.md), targeted.
+/// `frasil/leave-request`: a signed leave request (admission.md), targeted.
 pub const LEAVE_REQUEST: &str = "frasil/leave-request";
 /// `frasil/list-events`: a reader's signed list events, targeted.
 pub const LIST_EVENTS: &str = "frasil/list-events";
-
-/// An extension a receiver may implement, which a reserved name needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Extension {
-    /// ext-guests.md, which defines `frasil/leave-request`.
-    Guests,
-}
 
 /// What a reserved name's data must be, as far as the frame's verdict goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +54,6 @@ pub struct ReservedName {
     pub targeted: bool,
     /// Its data.
     pub data: DataRule,
-    /// The extension that defines it, if not this document.
-    pub extension: Option<Extension>,
 }
 
 /// The table of Frasil's names, in the document's order.
@@ -72,49 +63,42 @@ pub const RESERVED: [ReservedName; 7] = [
         kind: Kind::Slot,
         targeted: false,
         data: DataRule::ReceiverNonce,
-        extension: None,
     },
     ReservedName {
         name: ENDPOINT,
         kind: Kind::Slot,
         targeted: false,
         data: DataRule::Record,
-        extension: None,
     },
     ReservedName {
         name: HEADS,
         kind: Kind::Slot,
         targeted: false,
         data: DataRule::Record,
-        extension: None,
     },
     ReservedName {
         name: LEAVE,
         kind: Kind::Message,
         targeted: false,
         data: DataRule::Empty,
-        extension: None,
     },
     ReservedName {
         name: ACCESS_REQUEST,
         kind: Kind::Message,
         targeted: true,
         data: DataRule::Record,
-        extension: None,
     },
     ReservedName {
         name: LEAVE_REQUEST,
         kind: Kind::Message,
         targeted: true,
         data: DataRule::Record,
-        extension: Some(Extension::Guests),
     },
     ReservedName {
         name: LIST_EVENTS,
         kind: Kind::Message,
         targeted: true,
         data: DataRule::ListEvents,
-        extension: None,
     },
 ];
 
@@ -128,30 +112,19 @@ pub fn is_reserved(name: &str) -> bool {
     name.starts_with(RESERVED_PREFIX)
 }
 
-/// "Receiving", step 11: a name that begins `frasil/` is one of the table's
-/// that this receiver implements, with its kind, targets, stream, adapter
-/// and data as the table says. An application's name passes.
+/// "Receiving", step 11: a name that begins `frasil/` is one of the
+/// table's, with its kind, targets, stream, adapter and data as the table
+/// says. An application's name passes.
 ///
 /// # Errors
 ///
-/// `UnknownName` for a `frasil/` name the table lacks, or one whose
-/// extension `implements` refuses; `Malformed` for a frame the table's row
-/// refuses.
-pub fn check_reserved(
-    inner: &Inner,
-    space: &[u8; 32],
-    implements: impl Fn(Extension) -> bool,
-) -> Result<(), EphemeralClass> {
+/// `UnknownName` for a `frasil/` name the table lacks; `Malformed` for a
+/// frame the table's row refuses.
+pub fn check_reserved(inner: &Inner, space: &[u8; 32]) -> Result<(), EphemeralClass> {
     if !is_reserved(&inner.name) {
         return Ok(());
     }
     let row = reserved(&inner.name).ok_or(EphemeralClass::UnknownName)?;
-    if row
-        .extension
-        .is_some_and(|extension| !implements(extension))
-    {
-        return Err(EphemeralClass::UnknownName);
-    }
     if inner.kind != row.kind
         || inner.stream.is_some()
         || inner.adapter.is_some()

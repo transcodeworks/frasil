@@ -2150,7 +2150,7 @@
     "items": [
       {
         "content": "frasil/leave-request",
-        "description": "a guest's signed leave request (ext-guests.md), to an administering device",
+        "description": "a guest's signed leave request (admission.md), to an administering device",
         "plaintext": {
           "blob": 9
         },

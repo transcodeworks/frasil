@@ -4,7 +4,8 @@ Protocol 1. Vectors: [admission.json](vectors/admission.json).
 This document specifies how someone outside a space comes in, and how a new
 device joins a person's device list: the admission event, the mutual
 admission code and its exchange, nearby pairing, the setup code, lookups,
-the welcome, the newcomer's snapshot and top-ups, and access requests. It
+the welcome, the newcomer's snapshot and top-ups, access requests, and how
+a member that does not administer leaves by a leave request. It
 builds on [overview.md](overview.md), [crypto.md](crypto.md),
 [identity.md](identity.md), [roster.md](roster.md), [keys.md](keys.md),
 [units.md](units.md) and [transport.md](transport.md).
@@ -24,6 +25,9 @@ builds on [overview.md](overview.md), [crypto.md](crypto.md),
   no peer.
 - **A newcomer** receives a **welcome** with a copy of its wrap, and starts
   from a space snapshot; writers top up the body keys it lacks.
+- **A member that does not administer leaves by request.** It signs a
+  **leave request** for the administering devices, which remove it after
+  their rank delay; from then on it seals nothing in the space.
 
 ## 2. Formats
 
@@ -335,10 +339,30 @@ signed  = CBOR {1: request (bytes),
                 2: the device's scheme-2 signature over "frasil/welcome-request/v1" || field(request)}
 ```
 
-### 2.13 Error classes
+### 2.13 The leave request
+
+```text
+request = CBOR {1: 1, 2: space ID (32), 3: member [type 0 or 1, ID],
+                4: the member's grants in force (1 to 64 event IDs, strictly ascending),
+                5: request ID (16 random bytes), 6: the signing device's device ID (32)}
+signed  = CBOR {1: request (bytes),
+                2: the device's scheme-2 signature over
+                   "frasil/leave-request/v1" || field(request) (3,373)}
+```
+
+`member` is the leaver's own device member, or for a person that leaves,
+the person. Naming grants, not a time, means a request cannot remove the
+member again after a re-grant.
+
+The content name `frasil/leave-request` names a signed leave request, as a
+device mailbox item ([transport.md](transport.md)) and as an ephemeral
+message ([ext-ephemeral.md](ext-ephemeral.md)). Its label, from
+[crypto.md](crypto.md)'s registry, is `frasil/leave-request/v1`.
+
+### 2.14 Error classes
 
 The classes of [overview.md](overview.md), "Error classes", and these, all
-of sort decision:
+of sort decision but `Left`, which is a report:
 
 | Class | Meaning |
 |---|---|
@@ -354,6 +378,8 @@ of sort decision:
 | `Cancelled` | at J, I's Cancel of the exchange; at I, J's Cancel before the code is shown (section 3.2, "While the person compares"); or a peer's refusal of a message for an exchange mailbox a Cancel marked (section 3.6) |
 | `MailboxInUse`, `UnknownMailbox`, `Duplicate`, `OutOfOrder`, `RateLimited`, `MailboxFull` | a peer's refusal of an exchange message |
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
+| `WrongSpace`, `NotTheMember`, `Stale`, `MemberAdministers` | a leave request for another space, signed by a device that is not the member's, whose grants are not the member's grants in force, or for a device member at `administer` (section 3.17) |
+| `Left` | why this device seals nothing in a space: it has sent a leave request for its membership (section 3.17) |
 
 A peer's refusals of exchange messages travel as [transport.md](transport.md)
 says, with these reason codes: `malformed` 400, `mailbox_in_use` 409,
@@ -1586,6 +1612,68 @@ proves nothing about the device's person, and the known space's later
 changes do not reach the new grant: a removal from the known space leaves
 the device in this one until an administrator removes it here.
 
+### 3.17 Leave requests
+
+Roster events need `administer`, and a self-removal never rotates, so a
+member that is not an administering device leaves by request: a guest
+([ext-guests.md](ext-guests.md)), a device member, or a person through one
+of its devices. An administrator leaves by its own self-lowering event, and
+a writer heals.
+
+The leaver signs one request (section 2.13) and sends it, as an item
+sealed to each administering device's mailbox ([transport.md](transport.md),
+"The item seal"), or, with [ext-ephemeral.md](ext-ephemeral.md), as an
+ephemeral message targeted at them. A member at `read` may send either. An
+administering device checks, in order:
+
+```text
+1. Both maps read, with the types, lengths and order of
+   section 2.13; key 1 is 1.                                   else Malformed / UnsupportedVersion
+2. It holds the signing device's keys, which hash to its
+   device ID: from its device grant, the person's list, or
+   any other source (crypto.md, "A device's keys").            else NoHybridKey
+3. The signature verifies.                                     else BadSignature
+4. The space ID is this space's.                               else WrongSpace
+5. The member is in the merged roster.                         else NoSuchMember
+6. The signing device is the member, or a device that
+   the person's list vouches for.                              else NotTheMember
+7. The named grants are exactly the member's grants in force.  else Stale
+8. The member is not a device member at administer.            else MemberAdministers
+9. After its rank delay over the space's administering
+   devices (keys.md), with SHA-256 of the signed request as
+   the trigger, unless a removal of the member has arrived:
+   remove the member in a roster event that rotates.
+```
+
+A refusal at any step, `NoSuchMember` included, is a decision on this
+request alone, and sends nothing.
+
+An administering device need not keep at rest a request that waits for
+its rank delay, nor how far it has collected its device mailbox at a peer
+([transport.md](transport.md), 3.14 Mailboxes). One that keeps neither and
+restarts collects its device mailbox from the start, takes each request
+still there again, and counts the rank delay from that new first sight
+([keys.md](keys.md), 3.11 The rank and the delay), so its wait only
+lengthens. A request it then holds nowhere is lost to it: one that reached
+it only as an ephemeral message, as every request does in an unhosted
+space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6 Leaving) and
+one whose deposits all failed does in any space, and one whose mailbox
+item the peer has evicted or no longer keeps. The leaver is not told: it
+stays a member until an administrator removes it (section 4, "Leaving
+depends on administering devices").
+
+Before it sends the request, the leaver's client keeps the grants the
+request names as `state` key 4 ([at-rest.md](at-rest.md)), so that what
+follows outlasts a restart. Once it has sent the request, and while a
+grant of it in force is among the grants a sent request named, it seals
+nothing under the space's keys (`Left`): no unit, system units included,
+no key event, no roster event and no ephemeral message. It still reads,
+syncs and receives, and signs anchors, which seal nothing. No replica refuses an
+event for this: the rule binds the leaver alone. It keeps what it
+received, unless [ext-guests.md](ext-guests.md)'s nothing at rest has it
+delete what it holds at once, and discards whatever is wrapped for it
+afterwards.
+
 ## 4. Security considerations
 
 - **One guess.** Towards the approver, the relay's last choice is the
@@ -1713,6 +1801,9 @@ the device in this one until an administrator removes it here.
   I's Result and, for a person's new device, after I's stream ends
   (section 3.4); a J whose person still compares reads the close as the
   end of the exchange. For a space it bounds the whole exchange.
+- **Leaving depends on administering devices.** Until one removes the
+  leaver, members keep wrapping new keys for it, and only its own honest
+  client stops after its request.
 - **A member of another space** (section 3.16) is admitted on the trust
   of the known space's roster alone: any administrator of the known space
   could have put the device ID there. A granter that admits a known
@@ -1739,7 +1830,8 @@ the device in this one until an administrator removes it here.
 
 [admission.json](vectors/admission.json):
 
-- `parameters`: ctx values, joiner and message types, lifetime, skew, sizes.
+- `parameters`: ctx values, joiner and message types, lifetime, skew, sizes,
+  and the leave request's content name and label.
 - `transcript`: four exchanges with every intermediate value and message
   byte for byte: a person's new device through a mailbox, a guest nearby
   with a channel, a person joining a space, and a replacement; a code with a
@@ -1789,3 +1881,7 @@ the device in this one until an administrator removes it here.
   `AlreadyMember` for another level, history, capabilities, label or
   kind, two grants in force, a change after the grant, a checkpoint
   record's entry, `via` lookup or none, and `administer`.
+- `leave_requests` (sections 2.13 and 3.17): a signed request; two
+  administering devices' decisions, ranks and delays; refused requests
+  (`NotTheMember`, `Stale`, `BadSignature`, `WrongSpace`,
+  `MemberAdministers`); the removal and the roster after it.

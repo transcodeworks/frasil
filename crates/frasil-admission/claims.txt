@@ -21,6 +21,8 @@ admission.json top_up
 admission.json lookup
 admission.json access_request
 admission.json welcome_request
+# admission.md, sections 2.13 and 3.17: tests/it/leave_requests.rs
+admission.json leave_requests
 # ext-invite-links.md: tests/it/ext_invite_links.rs.
 # "The secret, its keys and the link", "The drop and its messages", "Making
 # an invite and keeping drops", "Invites in the roster", "Raced claims",
@@ -32,12 +34,11 @@ admission.json welcome_request
 [ext-invite-links] ext-invite-links.json claims
 [ext-invite-links] ext-invite-links.json expiry
 # ext-guests.md: tests/it/ext_guests.rs. "Names, labels and error classes",
-# "The guest preset", "Admitting a guest", "Ending a session", "A leave
-# request", "Followed", "A session with no peer" and "A carve-out's guest"
+# "The guest preset", "Admitting a guest", "Ending a session", "Followed",
+# "A session with no peer" and "A carve-out's guest"
 [ext-guests] ext-guests.json parameters
 [ext-guests] ext-guests.json sessions
 [ext-guests] ext-guests.json nothing_at_rest_meet
-[ext-guests] ext-guests.json leave_requests
 [ext-guests] ext-guests.json followed
 [ext-guests] ext-guests.json off_grid
 [ext-guests] ext-guests.json carve_out_guest

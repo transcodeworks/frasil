@@ -636,7 +636,7 @@
         "label": "frasil/leave-request/v1",
         "hex": "66726173696c2f6c656176652d726571756573742f7631",
         "used_as": "prefix of what a leave request's signature signs",
-        "in": "ext-guests.md"
+        "in": "admission.md"
       },
       {
         "label": "frasil/restricted-key/v1",

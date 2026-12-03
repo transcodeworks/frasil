@@ -88,11 +88,10 @@ RESERVED_NAMES = {
     "frasil/heads": KIND_SLOT,              # the sender's signed head statement (units.md)
     "frasil/leave": KIND_MESSAGE,           # empty; clears every ephemeral slot of the sender
     "frasil/access-request": KIND_MESSAGE,  # a signed access request (admission.md)
-    "frasil/leave-request": KIND_MESSAGE,   # a signed leave request (ext-guests.md)
+    "frasil/leave-request": KIND_MESSAGE,   # a signed leave request (admission.md)
     "frasil/list-events": KIND_MESSAGE,     # {1: space ID, 2: 1 to 16 signed list events}
 }
 TARGETED_NAMES = {"frasil/access-request", "frasil/leave-request", "frasil/list-events"}
-EXTENSION_NAMES = {"frasil/leave-request": "ext-guests"}
 
 # Inner keys ("The inner map").
 (I_VERSION, I_KIND, I_SENDER, I_EPOCH, I_COUNTER, I_NAME, I_STREAM, I_TARGETS, I_FRESH,
@@ -447,18 +446,15 @@ class ReplayState:
 # The reserved names ("Frasil's names").
 
 
-def check_reserved(m: dict, space: bytes, implements=None) -> None:
-    """"Receiving", step 11: a frasil/ name is one this receiver implements
-    (else UnknownName), with its kind, targets, stream, adapter and data as
-    the table says (else Malformed). What a record does is its own
+def check_reserved(m: dict, space: bytes) -> None:
+    """"Receiving", step 11: a frasil/ name is one of the table's (else
+    UnknownName), with its kind, targets, stream, adapter and data as the
+    table says (else Malformed). What a record does is its own
     document's; the frame's verdict is decided here."""
     name = m["name"]
     if not name.startswith(RESERVED_PREFIX):
         return
     if name not in RESERVED_NAMES:
-        raise SpecError("UnknownName")
-    extension = EXTENSION_NAMES.get(name)
-    if extension is not None and implements is not None and extension not in implements:
         raise SpecError("UnknownName")
     if m["kind"] != RESERVED_NAMES[name] or m["stream"] is not None             or m["adapter"] is not None:
         raise SpecError("Malformed")
@@ -526,8 +522,7 @@ def receive(outer: bytes, ctx: dict) -> dict:
     bytes: content key}, "known": set of rotation ids}}, the spaces it
     follows; membership: {sender device ID: verdict}; nonces: recent receiver nonces;
     fresh_only: names that require a fresh entry; adapters: {type: check};
-    grants: {sender: effective grant}; implements: the extensions it
-    implements; replay: ReplayState. Returns the accepted frame's inner
+    grants: {sender: effective grant}; replay: ReplayState. Returns the accepted frame's inner
     fields, or raises the class."""
     kind, space, m, device = judge(outer, ctx)
     # 13. Targets.
@@ -624,7 +619,7 @@ def judge(outer: bytes, ctx: dict) -> tuple:
         raise SpecError("Own")
     # 11. Reserved names.
     STEP[0] = 11
-    check_reserved(m, space, ctx.get("implements"))
+    check_reserved(m, space)
     # 12. Membership, against the receiver's current view.
     STEP[0] = 12
     verdict = ctx["membership"].get(device, "NotAMember")
@@ -828,7 +823,6 @@ def _context(st: dict, replay: ReplayState | None = None, **over) -> dict:
         "nonces": [receiver_nonce("bob 2"), receiver_nonce("bob 1")],
         "fresh_only": ["com.example.go"],
         "adapters": {"frasil:loro": lambda m, g: True, CUES: _cues_check},
-        "implements": ["ext-guests"],
         "replay": replay if replay is not None else ReplayState(),
     }
     ctx.update(over)
@@ -1021,10 +1015,6 @@ def frame_refusal_vectors(st: dict, outers: dict) -> list:
         _signed_core(st, inner_with(sender=KEYS["bob"]), seed=SEEDS["bob"]), "Own")
     add(11, "an unknown frasil/ name", _signed_core(st, inner_with(name="frasil/unknown")),
         "UnknownName")
-    add(11, "frasil/leave-request at a receiver without ext-guests",
-        _signed_core(st, inner_with(name="frasil/leave-request", stream=None, adapter=None,
-                                    targets=[IDS["bob"]])), "UnknownName",
-        {"implements": []}, "the receiver does not implement ext-guests")
     add(11, "a reserved name of the wrong kind: frasil/nonce as an ephemeral message",
         _signed_core(st, inner_with(name="frasil/nonce", stream=None, adapter=None,
                                     data=receiver_nonce("alice 1"))), "Malformed")
@@ -1409,7 +1399,6 @@ def ext_ephemeral_vectors() -> dict:
                          "adapters": {"frasil:loro": "accepts every frame",
                                       CUES: "accepts a sender whose capabilities in the "
                                             "receiver's view carry `drive`"},
-                         "implements": ["ext-guests"],
                          "membership": {"alice": "in, with `drive`", "carol": "in",
                                         "erin": "in, without `drive`",
                                         "dave": "MembershipEnded", "mallory": "NotAMember"}}},

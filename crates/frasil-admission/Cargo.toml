@@ -18,9 +18,8 @@ ext-invite-links = [
     "frasil-space/ext-invite-links",
     "frasil-transport/ext-invite-links",
 ]
-# ext-guests.md: offer key 13, the leave request and its checks. Off by
-# default.
-ext-guests = ["frasil-space/ext-guests", "frasil-transport/ext-guests"]
+# ext-guests.md: offer key 13, a session's expiry. Off by default.
+ext-guests = ["frasil-space/ext-guests"]
 
 [dependencies]
 frasil-base = { path = "../frasil-base", version = "0.1.0" }

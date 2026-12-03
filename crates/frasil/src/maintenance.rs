@@ -641,10 +641,10 @@ impl Engine {
             // (ext-ephemeral.md, "Sending").
             #[cfg(feature = "ephemeral")]
             let _ = self.republish_slots(space, false).await;
-            // Guests due by their session's expiry or their leave
-            // requests (ext-guests.md).
-            #[cfg(feature = "ext-guests")]
-            match self.expire_guests(space).await {
+            // Members due by their leave requests (admission.md, 3.17
+            // Leave requests), and with ext-guests.md guests due by their
+            // session's expiry.
+            match self.act_on_leave_requests(space).await {
                 Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
                 Err(error) => return Err(error),
             }
@@ -749,10 +749,7 @@ impl Engine {
         // its author propagates (keys.md, "Checks against the event and its
         // place", steps 5 to 7; "Healing").
         let grant_rotation = replica.propagates(&self.device_id()) && Self::draws_grant(replica);
-        #[cfg(feature = "ext-guests")]
-        {
-            self.writer_check(state, &space).await?;
-        }
+        self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let (seq, prev) = Self::next(state, &space, &self.device_id());
         let parents = replica.parents(prev);
@@ -803,8 +800,7 @@ impl Engine {
         owed: &[Owed],
     ) -> Result<EventId> {
         self.publish_own_lists(state, space).await?;
-        #[cfg(feature = "ext-guests")]
-        self.writer_check(state, &space).await?;
+        self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let held = Self::held_state(replica)?;
         let grant = Self::held_grant(replica).ok_or(Error::NotAllowed(

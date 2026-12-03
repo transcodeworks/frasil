@@ -107,20 +107,19 @@ pub const ITEMS_BYTES: usize = MAILBOX_ITEM_BYTES;
 pub mod content {
     /// A signed access request (admission.md, "Access requests").
     pub const ACCESS_REQUEST: &str = "frasil/access-request";
-    /// A signed leave request (ext-guests.md).
+    /// A signed leave request (admission.md, "Leave requests").
     pub const LEAVE_REQUEST: &str = "frasil/leave-request";
     /// Signed device-list events, with the space to forward them into
     /// (units.md, "Frasil's own units").
     pub const LIST_EVENTS: &str = "frasil/list-events";
     /// The content names a core implementation implements.
-    pub const CORE: [&str; 3] = [ACCESS_REQUEST, LIST_EVENTS, WELCOME_REQUEST];
+    pub const CORE: [&str; 4] = [ACCESS_REQUEST, LEAVE_REQUEST, LIST_EVENTS, WELCOME_REQUEST];
     /// A signed request from an existing member for a fresh welcome.
     pub const WELCOME_REQUEST: &str = "frasil/welcome-request";
 
-    /// Whether this build implements a content name: the core's, and
-    /// `frasil/leave-request` with ext-guests.md.
+    /// Whether this build implements a content name: the core's.
     pub fn implemented(name: &str) -> bool {
-        CORE.contains(&name) || (cfg!(feature = "ext-guests") && name == LEAVE_REQUEST)
+        CORE.contains(&name)
     }
 }
 
@@ -168,6 +167,21 @@ pub fn seal_item_with(
         return Err(ErrorClass::TooLarge.into());
     }
     Ok(item)
+}
+
+/// Seals a signed leave request (admission.md, "Leave requests") as an
+/// item for one administering device, to the X-Wing key its device ID
+/// commits to, with the wrap's encapsulation randomness.
+///
+/// # Errors
+///
+/// As [`seal_item_with`].
+pub fn seal_leave_item_with(
+    signed: &[u8],
+    recipient: &DeviceKeys,
+    randomness: &[u8; ENCAPSULATION_RANDOMNESS],
+) -> Result<Vec<u8>, TransportClass> {
+    seal_item_with(content::LEAVE_REQUEST, signed, recipient, randomness)
 }
 
 /// An opened item.

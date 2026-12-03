@@ -748,11 +748,11 @@ reading order; [rationale.md](rationale.md), informative, the reasons.
 | [units.md](units.md) | Streams, units, objects, compaction and stubs, heads and statements, baseline sync, acknowledgements, the space snapshot, the adapter interface |
 | [transport.md](transport.md) | Transport requirements, the member and device-to-peer handshakes, framing, mailboxes, the server and iroh bindings, local discovery |
 | [peers.md](peers.md) | What a peer stores and checks, storage credentials, catch-up, release and restore, collection, the skeleton and twins, stability at the peer, erasure, quotas |
-| [admission.md](admission.md) | The admission event and code, lookups, the setup code, the welcome, the newcomer's snapshot and top-ups, access requests |
+| [admission.md](admission.md) | The admission event and code, lookups, the setup code, the welcome, the newcomer's snapshot and top-ups, access requests, leave requests |
 | [at-rest.md](at-rest.md) | What a device stores and how it is sealed, sealed device keys, restore detection, objects the application holds |
 | **Extensions** | |
 | [ext-invite-links.md](ext-invite-links.md) | Invite links, drops and claims; member type 3 and its successor |
-| [ext-guests.md](ext-guests.md) | The guest preset, sessions, a guest's leave, nothing at rest, the bounded window and online-only |
+| [ext-guests.md](ext-guests.md) | The guest preset, sessions, nothing at rest, the bounded window and online-only |
 | [ext-restricted-spaces.md](ext-restricted-spaces.md) | Restricted spaces and carve-outs |
 | [ext-recovery-agent.md](ext-recovery-agent.md) | The recovery agent and its waiting period |
 | [ext-ephemeral.md](ext-ephemeral.md) | The ephemeral channel |

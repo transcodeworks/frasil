@@ -166,13 +166,11 @@ targets and data below.
 | `frasil/heads` | ephemeral slot | | the sender's signed head statement of the space ([units.md](units.md)), with as many stream entries as fit in 16,384 bytes; its `space` is the frame's and its `device` is `sender` |
 | `frasil/leave` | ephemeral message | none | empty |
 | `frasil/access-request` | ephemeral message | required | a signed access request ([admission.md](admission.md), "Access requests") |
-| `frasil/leave-request` | ephemeral message | required | a signed leave request ([ext-guests.md](ext-guests.md)) |
+| `frasil/leave-request` | ephemeral message | required | a signed leave request ([admission.md](admission.md), "Leave requests") |
 | `frasil/list-events` | ephemeral message | required | the body of [units.md](units.md)'s `frasil/list-events`: `{1: space ID, 2: array of 1 to 16 signed device-list events}`, whose space ID is the frame's |
 
 The last three carry the records of the device-mailbox content names of
-the same names ([transport.md](transport.md), mailboxes). A receiver that
-lacks [ext-guests.md](ext-guests.md) treats `frasil/leave-request` as
-unknown.
+the same names ([transport.md](transport.md), mailboxes).
 
 Section 3.4's step 11 checks the data of `frasil/nonce`, `frasil/leave` and
 `frasil/list-events` as this table says. It does not read the data of
@@ -326,9 +324,9 @@ receive(outer, scope), in order:
       InvalidKey), and the signature verifies strictly over tbs
       under it.                                                   else BadSignature
   10. sender's device ID is not this receiver's own.             else Own
-  11. A name that begins "frasil/" is one of section 2.7's that
-      this receiver implements (else UnknownName), with its kind,
-      targets, stream, adapter and data as that table says.       else Malformed
+  11. A name that begins "frasil/" is one of section 2.7's
+      (else UnknownName), with its kind, targets, stream,
+      adapter and data as that table says.                        else Malformed
   12. The sender is in, by section 3.6.                           else Forked, MembershipEnded,
                                                                        NotAMember or Unjudgeable
   13. No targets, or this receiver is a target.                   else NotTargeted
@@ -351,9 +349,8 @@ receive(outer, scope), in order:
   was valid for others.
 - **A reserved name's data** is then checked by its own document: a head
   statement by [units.md](units.md), a list event by
-  [identity.md](identity.md), an access request by
-  [admission.md](admission.md), a leave request by
-  [ext-guests.md](ext-guests.md) and a ticket by
+  [identity.md](identity.md), an access request or a leave request by
+  [admission.md](admission.md) and a ticket by
   [transport.md](transport.md). Those checks decide what the record does,
   never the frame's verdict.
 
@@ -516,7 +513,7 @@ included, is a decision about one frame and never a verdict on an event;
 | `NotFollowing` | a space this receiver does not follow |
 | `WrongHandle` | an ephemeral slot whose handle is not its own |
 | `Own` | the receiver's own frame, echoed back |
-| `UnknownName` | a `frasil/` name this receiver does not implement |
+| `UnknownName` | a `frasil/` name section 2.7 does not list |
 | `Unjudgeable` | membership cannot be decided without a log the receiver lacks |
 | `NotTargeted` | targeted at other devices |
 | `Stale` | a fresh entry this receiver does not hold, or none where its name requires one |

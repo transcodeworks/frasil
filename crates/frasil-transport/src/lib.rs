@@ -43,8 +43,6 @@ pub mod caps;
 pub mod codes;
 #[cfg(feature = "ext-deposit-tokens")]
 pub mod ext_deposit_tokens;
-#[cfg(feature = "ext-guests")]
-pub mod ext_guests;
 #[cfg(feature = "ext-invite-links")]
 pub mod ext_invite_links;
 #[cfg(feature = "ext-next-endpoints")]

@@ -103,11 +103,18 @@ pub mod invite_links {
     pub use crate::invite_links::{ClaimOffer, ClaimStatus, MadeInvite, SpentInvite};
 }
 
-#[cfg(feature = "ext-guests")]
-pub mod guests {
-    //! Guests (ext-guests.md): a leave request, sealed to each
-    //! administering device's mailbox.
-    pub use crate::guests::Leaving;
+pub mod leaving {
+    //! Leave requests (admission.md, 3.17 Leave requests): a leave request,
+    //! sealed to each administering device's mailbox, through
+    //! [`Engine::leave`](crate::advanced::Engine::leave). An administering
+    //! device takes one with
+    //! [`Engine::take_leave_request`](crate::advanced::Engine::take_leave_request)
+    //! or [`Engine::take_mailbox_item`](crate::advanced::Engine::take_mailbox_item),
+    //! [`Engine::leave_requests_waiting`](crate::advanced::Engine::leave_requests_waiting)
+    //! says how many wait for its rank delay, and
+    //! [`Engine::act_on_leave_requests`](crate::advanced::Engine::act_on_leave_requests)
+    //! removes the members whose delay has passed.
+    pub use crate::leave_requests::Leaving;
 }
 
 /// History (decision: a client toolkit), through the engine: a stream's

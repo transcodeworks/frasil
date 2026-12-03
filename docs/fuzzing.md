@@ -114,6 +114,7 @@ A target that needs an extension names its feature in `required-features`.
 | `admission_message` | Admission messages, offers, seals, bodies, the welcome and the Join |
 | `admission_records` | Signed records, sealed welcomes, lists, exchange mailboxes, lookups and access requests |
 | `admission_text` | QR codes and setup codes as text |
+| `admission_leave_request` | Leave requests and their checks before the roster's |
 | `units_body` | Signed units, visible bodies, sealed parts, Frasil's own units, stream snapshots and objects |
 | `units_messages` | Sync messages |
 | `units_space_snapshot` | Space snapshots |
@@ -149,7 +150,7 @@ A target that needs an extension names its feature in `required-features`.
 | `ext_next_endpoints_message` | `NextEndpoint` (`ext-next-endpoints`) |
 | `ext_restricted_spaces_reference` | A restricted space's key reference (`ext-restricted-spaces`) |
 | `ext_restricted_spaces_move` | Move records (`ext-restricted-spaces`) |
-| `ext_guests_leave_request` | Leave requests and offers with a guest preset (`ext-guests`) |
+| `ext_guests_offer` | Offers with a guest preset's expiry (`ext-guests`) |
 | `deposit_tokens_keys_get` | `TokenKeysGet` (`ext-deposit-tokens`) |
 | `deposit_tokens_keys` | `TokenKeys` and a device's checks of a key list and its history (`ext-deposit-tokens`) |
 | `deposit_tokens_request` | `TokenRequest`, a peer's checks of it, and issuing (`ext-deposit-tokens`) |
