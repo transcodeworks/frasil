@@ -23,7 +23,10 @@ export interface Status {
 
 export interface Agent {
   told: string[];
-  create(name: string): Promise<{ id: string; keys: DeviceKeysHex }>;
+  create(
+    name: string,
+    options?: import("../../src/index.js").Options,
+  ): Promise<{ id: string; keys: DeviceKeysHex }>;
   open(name: string): Promise<{ id: string; continuity: string }>;
   makePerson(name: string): Promise<{ person: string; personalSpace: string }>;
   createRecoverySheet(): Promise<string>;

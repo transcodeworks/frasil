@@ -183,6 +183,37 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
     try await device.shutdown()
 }
 
+private final class Welcomes: WelcomeListener, @unchecked Sendable {
+    let held = Heard<HeldWelcome>()
+    let welcomed = Heard<String>()
+    func held(welcome: HeldWelcome) { held.add(welcome) }
+    func welcomed(space: String) { welcomed.add(space) }
+}
+
+@Test func aDeviceThatHoldsWelcomesAnswersForWhatItHolds() async throws {
+    let device = try await Device.openInMemory(
+        unlockKey: Data(repeating: 5, count: 32),
+        options: DeviceOptions(welcomePolicy: .holdUnrequested))
+    let welcomes = Welcomes()
+    let reports = device.welcomeReports(listener: welcomes)
+    #expect(await device.heldWelcomes().isEmpty)
+    // A space of its own is never held.
+    let space = try await device.createSpace()
+    #expect(await device.spaces() == [space.id()])
+    // Nothing held: answering fails, and expecting a space accepts nothing.
+    let other = String(repeating: "ab", count: 32)
+    await #expect(throws: FrasilError.self) {
+        _ = try await device.acceptWelcome(id: other)
+    }
+    await #expect(throws: FrasilError.self) {
+        try await device.ignoreWelcome(id: other)
+    }
+    #expect(try await device.expectSpace(id: other) == false)
+    #expect(welcomes.held.all().isEmpty)
+    reports.cancel()
+    try await device.shutdown()
+}
+
 @Test func aWrongUnlockKeyIsAnError() async throws {
     await #expect(throws: FrasilError.self) {
         _ = try await Device.openInMemory(unlockKey: Data())

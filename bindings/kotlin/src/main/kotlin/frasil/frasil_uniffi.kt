@@ -648,6 +648,12 @@ internal interface UniffiCallbackInterfaceDurableListenerMethod1 : com.sun.jna.C
 internal interface UniffiCallbackInterfaceLossListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceWelcomeListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`welcome`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceWelcomeListenerMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceWriteReadyListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`ready`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -796,6 +802,28 @@ internal open class UniffiVTableCallbackInterfaceLossListener(
     }
 
 }
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "held", "welcomed")
+internal open class UniffiVTableCallbackInterfaceWelcomeListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `held`: UniffiCallbackInterfaceWelcomeListenerMethod0? = null,
+    @JvmField internal var `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `held`: UniffiCallbackInterfaceWelcomeListenerMethod0? = null,
+        `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
+    ): UniffiVTableCallbackInterfaceWelcomeListener(`uniffiFree`,`uniffiClone`,`held`,`welcomed`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWelcomeListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `held` = other.`held`
+        `welcomed` = other.`welcomed`
+    }
+
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "writeReady", "failed")
 internal open class UniffiVTableCallbackInterfaceWriteReadyListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -902,6 +930,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_depositlistener_reported(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_accept_welcome(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_arrivals(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_checkpoint_policy(
@@ -920,13 +950,19 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_expect_space(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_give_up_space(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_held_welcomes(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_id(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_ignore_welcome(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_list_checkpoints(
     ): Int
@@ -953,6 +989,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_waiting_deposits(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_welcome_reports(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_join(
     ): Int
@@ -1024,6 +1062,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_subscription_cancel(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_failed(
@@ -1086,6 +1128,7 @@ internal object UniffiLib {
         uniffiCallbackInterfaceDepositListener.register(this)
         uniffiCallbackInterfaceDurableListener.register(this)
         uniffiCallbackInterfaceLossListener.register(this)
+        uniffiCallbackInterfaceWelcomeListener.register(this)
         uniffiCallbackInterfaceWriteReadyListener.register(this)
 
     }
@@ -1173,6 +1216,8 @@ external fun uniffi_frasil_uniffi_fn_constructor_device_open(`path`: RustBuffer.
 ): Long
 external fun uniffi_frasil_uniffi_fn_constructor_device_open_in_memory(`unlockKey`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_accept_welcome(`ptr`: Long,`id`: RustBuffer.ByValue,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_arrivals(`ptr`: Long,`listener`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_checkpoint_policy(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1191,14 +1236,20 @@ external fun uniffi_frasil_uniffi_fn_method_device_deposit_reports(`ptr`: Long,`
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_tokens(`ptr`: Long,`peer`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_expect_space(`ptr`: Long,`id`: RustBuffer.ByValue,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_forgotten_spaces(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_give_deposit_grant(`ptr`: Long,`peer`: RustBuffer.ByValue,`grant`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_device_give_up_space(`ptr`: Long,`id`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_held_welcomes(`ptr`: Long,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+external fun uniffi_frasil_uniffi_fn_method_device_ignore_welcome(`ptr`: Long,`id`: RustBuffer.ByValue,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_list_checkpoints(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_loss_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1224,6 +1275,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_trust_deposit_keys(`ptr`: Lon
 external fun uniffi_frasil_uniffi_fn_method_device_unblock_forgotten(`ptr`: Long,`id`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_waiting_deposits(`ptr`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_device_welcome_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_join(`ptr`: Long,`invitation`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`listener`: Long,`cancellation`: RustBuffer.ByValue,
 ): Long
@@ -1314,6 +1367,16 @@ external fun uniffi_frasil_uniffi_fn_clone_subscription(`handle`: Long,uniffi_ou
 external fun uniffi_frasil_uniffi_fn_free_subscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_subscription_cancel(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_clone_welcomelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_free_welcomelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_init_callback_vtable_welcomelistener(`vtable`: UniffiVTableCallbackInterfaceWelcomeListener,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_welcomelistener_held(`ptr`: Long,`welcome`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_clone_writereadylistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1555,6 +1618,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_depositlistener_reported() != 23119) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_accept_welcome() != 30130) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_arrivals() != 46067) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1582,6 +1648,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_deposit_tokens() != 48866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_expect_space() != 43653) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces() != 3634) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1591,7 +1660,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_give_up_space() != 46380) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_held_welcomes() != 32698) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_id() != 27177) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_ignore_welcome() != 9335) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_list_checkpoints() != 53594) {
@@ -1631,6 +1706,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_waiting_deposits() != 11885) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_welcome_reports() != 1838) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_join() != 34855) {
@@ -1736,6 +1814,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_held() != 63353) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed() != 45778) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
@@ -5906,6 +5990,13 @@ public object FfiConverterTypeDepositListener: FfiConverter<DepositListener, Lon
 public interface DeviceInterface {
 
     /**
+     * Accepts a space held for the application: it becomes one of this
+     * device's, as if its welcome's checks had just passed. Needs no
+     * connection and nothing more of the granter.
+     */
+    suspend fun `acceptWelcome`(`id`: kotlin.String): Space
+
+    /**
      * Follows each space and stream this device holds for the first time,
      * from now on.
      */
@@ -5958,6 +6049,17 @@ public interface DeviceInterface {
     suspend fun `depositTokens`(`peer`: kotlin.String): DepositTokens
 
     /**
+     * Notes that the application expects a space, as after it asked for
+     * access to it: its welcome is kept rather than held. The expectation
+     * lasts until a welcome or a route of the device's own brings the
+     * space, or 30 days; at most 4,096 are kept. Naming a space the
+     * device keeps already expects nothing, and naming a held one accepts
+     * it at once; any other leaves the forgotten list. Whether it was
+     * held.
+     */
+    suspend fun `expectSpace`(`id`: kotlin.String): kotlin.Boolean
+
+    /**
      * The IDs of the spaces this device forgot while their rosters
      * granted it, the one forgotten longest ago first: a welcome that
      * rests on the grants it forgot one under does not bring it back, and
@@ -5984,11 +6086,32 @@ public interface DeviceInterface {
     suspend fun `giveUpSpace`(`id`: kotlin.String)
 
     /**
+     * The spaces this device holds for the application, the one held
+     * longest ago first. A device opened with
+     * `WelcomePolicy::HoldUnrequested` holds the space of a welcome nobody
+     * asked for once its checks pass, unless the application expects it
+     * (`expect_space`) or the grant was signed by a device of its own
+     * person. A held space is kept at rest, in no list of spaces, signs
+     * and acknowledges nothing, and is shown to no peer. At most 64 are
+     * held, checks under way that may end held counted with them; past
+     * that, a welcome the device would hold waits where it is and comes
+     * again once an answer frees a slot.
+     */
+    suspend fun `heldWelcomes`(): List<HeldWelcome>
+
+    /**
      * The device's ID, as 64 hex digits: the hash of its Ed25519 key and
      * the commitment to its other keys, by which spaces name it. Show and
      * compare devices by it.
      */
     fun `id`(): kotlin.String
+
+    /**
+     * Ignores a space held for the application: the device forgets it onto
+     * the forgotten list and sends nothing. The same grant's welcome then
+     * costs no fetch; a new grant's is checked, and held, again.
+     */
+    suspend fun `ignoreWelcome`(`id`: kotlin.String)
 
     /**
      * The checkpoints of this device's person's device list: the one in
@@ -6073,6 +6196,11 @@ public interface DeviceInterface {
      * again.
      */
     suspend fun `waitingDeposits`(): kotlin.ULong
+
+    /**
+     * Follows what becomes of the welcomes the device takes, from now on.
+     */
+    fun `welcomeReports`(`listener`: WelcomeListener): Subscription
 
     /**
      * Joins a space by the text of an invitation another device shows.
@@ -6200,6 +6328,32 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         return uniffiRustCall() { status ->
             UniffiLib.uniffi_frasil_uniffi_fn_clone_device(handle, status)
         }
+    }
+
+
+    /**
+     * Accepts a space held for the application: it becomes one of this
+     * device's, as if its welcome's checks had just passed. Needs no
+     * connection and nothing more of the granter.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `acceptWelcome`(`id`: kotlin.String) : Space {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_accept_welcome(
+                uniffiHandle,
+                FfiConverterString.lower(`id`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeSpace.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
     }
 
 
@@ -6402,6 +6556,36 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
 
 
     /**
+     * Notes that the application expects a space, as after it asked for
+     * access to it: its welcome is kept rather than held. The expectation
+     * lasts until a welcome or a route of the device's own brings the
+     * space, or 30 days; at most 4,096 are kept. Naming a space the
+     * device keeps already expects nothing, and naming a held one accepts
+     * it at once; any other leaves the forgotten list. Whether it was
+     * held.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `expectSpace`(`id`: kotlin.String) : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_expect_space(
+                uniffiHandle,
+                FfiConverterString.lower(`id`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
      * The IDs of the spaces this device forgot while their rosters
      * granted it, the one forgotten longest ago first: a welcome that
      * rests on the grants it forgot one under does not bring it back, and
@@ -6476,6 +6660,38 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
 
 
     /**
+     * The spaces this device holds for the application, the one held
+     * longest ago first. A device opened with
+     * `WelcomePolicy::HoldUnrequested` holds the space of a welcome nobody
+     * asked for once its checks pass, unless the application expects it
+     * (`expect_space`) or the grant was signed by a device of its own
+     * person. A held space is kept at rest, in no list of spaces, signs
+     * and acknowledges nothing, and is shown to no peer. At most 64 are
+     * held, checks under way that may end held counted with them; past
+     * that, a welcome the device would hold waits where it is and comes
+     * again once an answer frees a slot.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `heldWelcomes`() : List<HeldWelcome> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_held_welcomes(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeHeldWelcome.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
      * The device's ID, as 64 hex digits: the hash of its Ed25519 key and
      * the commitment to its other keys, by which spaces name it. Show and
      * compare devices by it.
@@ -6491,6 +6707,33 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
     )
     }
 
+
+
+    /**
+     * Ignores a space held for the application: the device forgets it onto
+     * the forgotten list and sends nothing. The same grant's welcome then
+     * costs no fetch; a new grant's is checked, and held, again.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `ignoreWelcome`(`id`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_ignore_welcome(
+                uniffiHandle,
+                FfiConverterString.lower(`id`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
 
 
     /**
@@ -6789,6 +7032,22 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+
+    /**
+     * Follows what becomes of the welcomes the device takes, from now on.
+     */override fun `welcomeReports`(`listener`: WelcomeListener): Subscription {
+            return FfiConverterTypeSubscription.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_device_welcome_reports(
+        it,
+        FfiConverterTypeWelcomeListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+
 
 
     /**
@@ -9479,6 +9738,362 @@ public object FfiConverterTypeSubscription: FfiConverter<Subscription, Long> {
 
 
 /**
+ * Hears what becomes of the welcomes a device takes.
+ */
+public interface WelcomeListener {
+
+    /**
+     * A welcome's checks passed, and the device holds its space for the
+     * application: answer with `accept_welcome` or `ignore_welcome`.
+     */
+    fun `held`(`welcome`: HeldWelcome)
+
+    /**
+     * A welcome brought a space that is now the device's: its checks
+     * passed and the device kept it, or the application accepted it once
+     * held.
+     */
+    fun `welcomed`(`space`: kotlin.String)
+
+    companion object
+}
+
+/**
+ * Hears what becomes of the welcomes a device takes.
+ */
+open class WelcomeListenerImpl: Disposable, AutoCloseable, WelcomeListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_frasil_uniffi_fn_free_welcomelistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_frasil_uniffi_fn_clone_welcomelistener(handle, status)
+        }
+    }
+
+
+    /**
+     * A welcome's checks passed, and the device holds its space for the
+     * application: answer with `accept_welcome` or `ignore_welcome`.
+     */override fun `held`(`welcome`: HeldWelcome)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_welcomelistener_held(
+        it,
+        FfiConverterTypeHeldWelcome.lower(`welcome`),_status)
+}
+    }
+
+
+
+
+    /**
+     * A welcome brought a space that is now the device's: its checks
+     * passed and the device kept it, or the application accepted it once
+     * held.
+     */override fun `welcomed`(`space`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(
+        it,
+        FfiConverterString.lower(`space`),_status)
+}
+    }
+
+
+
+
+
+
+
+
+
+
+    /**
+     * @suppress
+     */
+    companion object
+
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceWelcomeListener {
+    internal object `held`: UniffiCallbackInterfaceWelcomeListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`welcome`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWelcomeListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`held`(
+                    FfiConverterTypeHeldWelcome.lift(`welcome`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1 {
+        override fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWelcomeListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`welcomed`(
+                    FfiConverterString.lift(`space`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeWelcomeListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeWelcomeListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceWelcomeListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `held`,
+        `welcomed`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_frasil_uniffi_fn_init_callback_vtable_welcomelistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWelcomeListener: FfiConverter<WelcomeListener, Long> {
+    internal val handleMap = UniffiHandleMap<WelcomeListener>()
+
+    override fun lower(value: WelcomeListener): Long {
+        if (value is WelcomeListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): WelcomeListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return WelcomeListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): WelcomeListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: WelcomeListener) = 8UL
+
+    override fun write(value: WelcomeListener, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * Hears whether this device may write in a space after a restore.
  */
 public interface WriteReadyListener {
@@ -10237,6 +10852,15 @@ data class DeviceOptions (
      * no relay: nothing leaves the machine. For tests and examples.
      */
     var `loopback`: kotlin.Boolean = false
+    ,
+    /**
+     * What the device does with a welcome nobody using it asked for, once
+     * its checks pass: one collected from its mailbox at a peer, or handed
+     * over a member connection. `FollowAll` when left out. It decides only
+     * what arrives after the open; a space held stays held whatever policy
+     * the device opens with.
+     */
+    var `welcomePolicy`: WelcomePolicy? = null
 
 ){
 
@@ -10256,19 +10880,167 @@ public object FfiConverterTypeDeviceOptions: FfiConverterRustBuffer<DeviceOption
             FfiConverterOptionalULong.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeWelcomePolicy.read(buf),
         )
     }
 
     override fun allocationSize(value: DeviceOptions) = (
             FfiConverterOptionalULong.allocationSize(value.`blobCache`) +
             FfiConverterBoolean.allocationSize(value.`keepAllBlobs`) +
-            FfiConverterBoolean.allocationSize(value.`loopback`)
+            FfiConverterBoolean.allocationSize(value.`loopback`) +
+            FfiConverterOptionalTypeWelcomePolicy.allocationSize(value.`welcomePolicy`)
     )
 
     override fun write(value: DeviceOptions, buf: ByteBuffer) {
             FfiConverterOptionalULong.write(value.`blobCache`, buf)
             FfiConverterBoolean.write(value.`keepAllBlobs`, buf)
             FfiConverterBoolean.write(value.`loopback`, buf)
+            FfiConverterOptionalTypeWelcomePolicy.write(value.`welcomePolicy`, buf)
+    }
+}
+
+
+
+/**
+ * A space a welcome brought that the device holds for the application:
+ * its checks passed, and the device neither lists it nor syncs it until
+ * the application accepts or ignores it. Every fact here is one the device
+ * verified, by the space's roster and descriptor, but for `label` and
+ * `via`, which the granter wrote and nothing checks.
+ */
+data class HeldWelcome (
+    /**
+     * The space's ID.
+     */
+    var `space`: kotlin.String
+    ,
+    /**
+     * The grant by which the space's roster reaches this device, of the
+     * device or else of its person.
+     */
+    var `grant`: kotlin.String
+    ,
+    /**
+     * The ID of the device that signed that grant, when known.
+     */
+    var `granter`: kotlin.String?
+    ,
+    /**
+     * The person whose device list vouches for the granter, among the
+     * lists this device holds.
+     */
+    var `granterPerson`: kotlin.String?
+    ,
+    /**
+     * Whether the grant is of this device's person rather than of it.
+     */
+    var `throughPerson`: kotlin.Boolean
+    ,
+    /**
+     * The level at which the space reaches this device: `read`, `write`
+     * or `administer`.
+     */
+    var `level`: kotlin.String
+    ,
+    /**
+     * Whether this device reads what was written before the grant:
+     * `with-history` or `from-now-on`.
+     */
+    var `history`: kotlin.String
+    ,
+    /**
+     * The name the grant gave this device or its person, if any: shown,
+     * never checked.
+     */
+    var `label`: kotlin.String?
+    ,
+    /**
+     * How the granter says it learned this device's keys: `code`, `link`,
+     * `lookup` or `none`; shown, never checked.
+     */
+    var `via`: kotlin.String
+    ,
+    /**
+     * The kind of space the application made it, from its descriptor.
+     */
+    var `kind`: kotlin.String?
+    ,
+    /**
+     * Whether the space's descriptor marks it unhosted.
+     */
+    var `unhosted`: kotlin.Boolean
+    ,
+    /**
+     * How long the device has held it, in seconds of its timeline.
+     */
+    var `heldForSeconds`: kotlin.ULong
+    ,
+    /**
+     * Whether the space was on the forgotten list when the device held it.
+     */
+    var `forgottenBefore`: kotlin.Boolean
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeldWelcome: FfiConverterRustBuffer<HeldWelcome> {
+    override fun read(buf: ByteBuffer): HeldWelcome {
+        return HeldWelcome(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeldWelcome) = (
+            FfiConverterString.allocationSize(value.`space`) +
+            FfiConverterString.allocationSize(value.`grant`) +
+            FfiConverterOptionalString.allocationSize(value.`granter`) +
+            FfiConverterOptionalString.allocationSize(value.`granterPerson`) +
+            FfiConverterBoolean.allocationSize(value.`throughPerson`) +
+            FfiConverterString.allocationSize(value.`level`) +
+            FfiConverterString.allocationSize(value.`history`) +
+            FfiConverterOptionalString.allocationSize(value.`label`) +
+            FfiConverterString.allocationSize(value.`via`) +
+            FfiConverterOptionalString.allocationSize(value.`kind`) +
+            FfiConverterBoolean.allocationSize(value.`unhosted`) +
+            FfiConverterULong.allocationSize(value.`heldForSeconds`) +
+            FfiConverterBoolean.allocationSize(value.`forgottenBefore`)
+    )
+
+    override fun write(value: HeldWelcome, buf: ByteBuffer) {
+            FfiConverterString.write(value.`space`, buf)
+            FfiConverterString.write(value.`grant`, buf)
+            FfiConverterOptionalString.write(value.`granter`, buf)
+            FfiConverterOptionalString.write(value.`granterPerson`, buf)
+            FfiConverterBoolean.write(value.`throughPerson`, buf)
+            FfiConverterString.write(value.`level`, buf)
+            FfiConverterString.write(value.`history`, buf)
+            FfiConverterOptionalString.write(value.`label`, buf)
+            FfiConverterString.write(value.`via`, buf)
+            FfiConverterOptionalString.write(value.`kind`, buf)
+            FfiConverterBoolean.write(value.`unhosted`, buf)
+            FfiConverterULong.write(value.`heldForSeconds`, buf)
+            FfiConverterBoolean.write(value.`forgottenBefore`, buf)
     }
 }
 
@@ -12507,6 +13279,52 @@ public object FfiConverterTypeVerified: FfiConverterRustBuffer<Verified> {
 
 
 
+/**
+ * What a device does with a welcome nobody using it asked for (admission.md,
+ * 3.10 Welcomes, "A welcome held for the application").
+ */
+
+enum class WelcomePolicy {
+
+    /**
+     * Keeps the space of every welcome whose checks pass.
+     */
+    FOLLOW_ALL,
+    /**
+     * Holds the space of such a welcome until the application accepts or
+     * ignores it, unless the application expects the space or the grant
+     * was signed by a device of its own person.
+     */
+    HOLD_UNREQUESTED;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWelcomePolicy: FfiConverterRustBuffer<WelcomePolicy> {
+    override fun read(buf: ByteBuffer) = try {
+        WelcomePolicy.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WelcomePolicy) = 4UL
+
+    override fun write(value: WelcomePolicy, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 
 /**
  * @suppress
@@ -12767,6 +13585,38 @@ public object FfiConverterOptionalTypeReadOptions: FfiConverterRustBuffer<ReadOp
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWelcomePolicy: FfiConverterRustBuffer<WelcomePolicy?> {
+    override fun read(buf: ByteBuffer): WelcomePolicy? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWelcomePolicy.read(buf)
+    }
+
+    override fun allocationSize(value: WelcomePolicy?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWelcomePolicy.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WelcomePolicy?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWelcomePolicy.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -12813,6 +13663,34 @@ public object FfiConverterSequenceTypeBackdatedCheckpoint: FfiConverterRustBuffe
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeBackdatedCheckpoint.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHeldWelcome: FfiConverterRustBuffer<List<HeldWelcome>> {
+    override fun read(buf: ByteBuffer): List<HeldWelcome> {
+        val len = buf.getInt()
+        return List<HeldWelcome>(len) {
+            FfiConverterTypeHeldWelcome.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HeldWelcome>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHeldWelcome.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HeldWelcome>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHeldWelcome.write(it, buf)
         }
     }
 }

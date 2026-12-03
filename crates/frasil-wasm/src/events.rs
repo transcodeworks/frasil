@@ -56,6 +56,14 @@ fn event_out(event: &Event) -> JsValue {
             .set("kind", "removed")
             .set("space", space.to_string())
             .build(),
+        Event::WelcomeHeld { welcome } => Obj::new()
+            .set("kind", "welcomeHeld")
+            .set("welcome", crate::device::held_welcome_out(welcome))
+            .build(),
+        Event::SpaceWelcomed { space } => Obj::new()
+            .set("kind", "spaceWelcomed")
+            .set("space", space.to_string())
+            .build(),
         Event::Delayed { peer, reason } => Obj::new()
             .set("kind", "delayed")
             .set("peer", peer.as_str())

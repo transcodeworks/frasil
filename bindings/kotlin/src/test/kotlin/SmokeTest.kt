@@ -11,6 +11,9 @@ import frasil.Device
 import frasil.DeviceOptions
 import frasil.DurableListener
 import frasil.FrasilException
+import frasil.HeldWelcome
+import frasil.WelcomeListener
+import frasil.WelcomePolicy
 import frasil.ReadOptions
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.delay
@@ -173,6 +176,30 @@ class SmokeTest {
         assertTrue(device.unblockForgotten(space.id()))
         assertTrue(device.forgottenSpaces().isEmpty())
         assertFalse(device.unblockForgotten(space.id()))
+        device.shutdown()
+    }
+
+    @Test fun aDeviceThatHoldsWelcomesAnswersForWhatItHolds() = runBlocking {
+        val device = Device.openInMemory(
+            ByteArray(32) { 5 },
+            DeviceOptions(welcomePolicy = WelcomePolicy.HOLD_UNREQUESTED),
+        )
+        val held = CopyOnWriteArrayList<HeldWelcome>()
+        val reports = device.welcomeReports(object : WelcomeListener {
+            override fun held(welcome: HeldWelcome) { held.add(welcome) }
+            override fun welcomed(space: String) {}
+        })
+        assertTrue(device.heldWelcomes().isEmpty())
+        // A space of its own is never held.
+        val space = device.createSpace()
+        assertEquals(listOf(space.id()), device.spaces())
+        // Nothing held: answering fails, and expecting a space accepts nothing.
+        val other = "ab".repeat(32)
+        assertFailsWith<FrasilException> { device.acceptWelcome(other) }
+        assertFailsWith<FrasilException> { device.ignoreWelcome(other) }
+        assertFalse(device.expectSpace(other))
+        assertTrue(held.isEmpty())
+        reports.cancel()
         device.shutdown()
     }
 

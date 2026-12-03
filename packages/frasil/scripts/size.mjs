@@ -41,7 +41,11 @@ const budgets = {
   // 10,868,761 and 3,275,710 on 2026-11-17, each budget a tenth above: 93,961 raw are
   // wasm-bindgen 0.2.130; the rest (10,774,800 before it) came with roster checkpoints, the
   // raised limits and streamed record reading, before any budget was raised.
-  module: { raw: 11_955_637, gzip: 3_603_281 },
+  // 11,969,427 and 3,601,654 on 2026-12-03, each budget a tenth above: 59,554 and 19,220 are
+  // welcomes held for the application, their records at rest and the calls that answer them; the
+  // rest (11,909,873 and 3,582,434 before them) came after 2026-11-17, before any budget was
+  // raised.
+  module: { raw: 13_166_370, gzip: 3_961_819 },
   // 118,346 and 17,923 on 2026-10-27 (85,780 and 14,309 on 2026-10-22): the glue of the root API's
   // bindings with those extensions; 2,721 and 520 of the growth are the space-files bindings.
   // 132,346 and 20,036 on 2026-11-04, each budget a tenth above: the drive's versions, conflicts,

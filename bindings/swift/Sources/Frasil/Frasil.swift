@@ -3043,6 +3043,13 @@ public func FfiConverterTypeDepositListener_lower(_ value: DepositListener) -> U
 public protocol DeviceProtocol: AnyObject, Sendable {
 
     /**
+     * Accepts a space held for the application: it becomes one of this
+     * device's, as if its welcome's checks had just passed. Needs no
+     * connection and nothing more of the granter.
+     */
+    func acceptWelcome(id: String) async throws  -> Space
+
+    /**
      * Follows each space and stream this device holds for the first time,
      * from now on.
      */
@@ -3095,6 +3102,17 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func depositTokens(peer: String) async  -> DepositTokens
 
     /**
+     * Notes that the application expects a space, as after it asked for
+     * access to it: its welcome is kept rather than held. The expectation
+     * lasts until a welcome or a route of the device's own brings the
+     * space, or 30 days; at most 4,096 are kept. Naming a space the
+     * device keeps already expects nothing, and naming a held one accepts
+     * it at once; any other leaves the forgotten list. Whether it was
+     * held.
+     */
+    func expectSpace(id: String) async throws  -> Bool
+
+    /**
      * The IDs of the spaces this device forgot while their rosters
      * granted it, the one forgotten longest ago first: a welcome that
      * rests on the grants it forgot one under does not bring it back, and
@@ -3121,11 +3139,32 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func giveUpSpace(id: String) async throws
 
     /**
+     * The spaces this device holds for the application, the one held
+     * longest ago first. A device opened with
+     * `WelcomePolicy::HoldUnrequested` holds the space of a welcome nobody
+     * asked for once its checks pass, unless the application expects it
+     * (`expect_space`) or the grant was signed by a device of its own
+     * person. A held space is kept at rest, in no list of spaces, signs
+     * and acknowledges nothing, and is shown to no peer. At most 64 are
+     * held, checks under way that may end held counted with them; past
+     * that, a welcome the device would hold waits where it is and comes
+     * again once an answer frees a slot.
+     */
+    func heldWelcomes() async  -> [HeldWelcome]
+
+    /**
      * The device's ID, as 64 hex digits: the hash of its Ed25519 key and
      * the commitment to its other keys, by which spaces name it. Show and
      * compare devices by it.
      */
     func id()  -> String
+
+    /**
+     * Ignores a space held for the application: the device forgets it onto
+     * the forgotten list and sends nothing. The same grant's welcome then
+     * costs no fetch; a new grant's is checked, and held, again.
+     */
+    func ignoreWelcome(id: String) async throws
 
     /**
      * The checkpoints of this device's person's device list: the one in
@@ -3210,6 +3249,11 @@ public protocol DeviceProtocol: AnyObject, Sendable {
      * again.
      */
     func waitingDeposits() async  -> UInt64
+
+    /**
+     * Follows what becomes of the welcomes the device takes, from now on.
+     */
+    func welcomeReports(listener: WelcomeListener)  -> Subscription
 
     /**
      * Joins a space by the text of an invitation another device shows.
@@ -3332,6 +3376,28 @@ public static func openInMemory(unlockKey: Data, options: DeviceOptions? = nil)a
 }
 
 
+
+    /**
+     * Accepts a space held for the application: it becomes one of this
+     * device's, as if its welcome's checks had just passed. Needs no
+     * connection and nothing more of the granter.
+     */
+open func acceptWelcome(id: String)async throws  -> Space  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_accept_welcome(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeSpace_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
 
     /**
      * Follows each space and stream this device holds for the first time,
@@ -3498,6 +3564,32 @@ open func depositTokens(peer: String)async  -> DepositTokens  {
 }
 
     /**
+     * Notes that the application expects a space, as after it asked for
+     * access to it: its welcome is kept rather than held. The expectation
+     * lasts until a welcome or a route of the device's own brings the
+     * space, or 30 days; at most 4,096 are kept. Naming a space the
+     * device keeps already expects nothing, and naming a held one accepts
+     * it at once; any other leaves the forgotten list. Whether it was
+     * held.
+     */
+open func expectSpace(id: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_expect_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
      * The IDs of the spaces this device forgot while their rosters
      * granted it, the one forgotten longest ago first: a welcome that
      * rests on the grants it forgot one under does not bring it back, and
@@ -3562,6 +3654,36 @@ open func giveUpSpace(id: String)async throws   {
 }
 
     /**
+     * The spaces this device holds for the application, the one held
+     * longest ago first. A device opened with
+     * `WelcomePolicy::HoldUnrequested` holds the space of a welcome nobody
+     * asked for once its checks pass, unless the application expects it
+     * (`expect_space`) or the grant was signed by a device of its own
+     * person. A held space is kept at rest, in no list of spaces, signs
+     * and acknowledges nothing, and is shown to no peer. At most 64 are
+     * held, checks under way that may end held counted with them; past
+     * that, a welcome the device would hold waits where it is and comes
+     * again once an answer frees a slot.
+     */
+open func heldWelcomes()async  -> [HeldWelcome]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_held_welcomes(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeHeldWelcome.lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
      * The device's ID, as 64 hex digits: the hash of its Ed25519 key and
      * the commitment to its other keys, by which spaces name it. Show and
      * compare devices by it.
@@ -3572,6 +3694,28 @@ open func id() -> String  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+
+    /**
+     * Ignores a space held for the application: the device forgets it onto
+     * the forgotten list and sends nothing. The same grant's welcome then
+     * costs no fetch; a new grant's is checked, and held, again.
+     */
+open func ignoreWelcome(id: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_ignore_welcome(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_void,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
 }
 
     /**
@@ -3819,6 +3963,18 @@ open func waitingDeposits()async  -> UInt64  {
             errorHandler: nil
 
         )
+}
+
+    /**
+     * Follows what becomes of the welcomes the device takes, from now on.
+     */
+open func welcomeReports(listener: WelcomeListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_device_welcome_reports(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeWelcomeListener_lower(listener),$0
+    )
+})
 }
 
     /**
@@ -5642,6 +5798,261 @@ public func FfiConverterTypeSubscription_lower(_ value: Subscription) -> UInt64 
 
 
 /**
+ * Hears what becomes of the welcomes a device takes.
+ */
+public protocol WelcomeListener: AnyObject, Sendable {
+
+    /**
+     * A welcome's checks passed, and the device holds its space for the
+     * application: answer with `accept_welcome` or `ignore_welcome`.
+     */
+    func held(welcome: HeldWelcome)
+
+    /**
+     * A welcome brought a space that is now the device's: its checks
+     * passed and the device kept it, or the application accepted it once
+     * held.
+     */
+    func welcomed(space: String)
+
+}
+/**
+ * Hears what becomes of the welcomes a device takes.
+ */
+open class WelcomeListenerImpl: WelcomeListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_welcomelistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_welcomelistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * A welcome's checks passed, and the device holds its space for the
+     * application: answer with `accept_welcome` or `ignore_welcome`.
+     */
+open func held(welcome: HeldWelcome)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_welcomelistener_held(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeHeldWelcome_lower(welcome),$0
+    )
+}
+}
+
+    /**
+     * A welcome brought a space that is now the device's: its checks
+     * passed and the device kept it, or the application accepted it once
+     * held.
+     */
+open func welcomed(space: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(space),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceWelcomeListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceWelcomeListener = UniffiVTableCallbackInterfaceWelcomeListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeWelcomeListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface WelcomeListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeWelcomeListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface WelcomeListener: handle missing in uniffiClone")
+            }
+        },
+        held: { (
+            uniffiHandle: UInt64,
+            welcome: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWelcomeListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.held(
+                     welcome: try FfiConverterTypeHeldWelcome_lift(welcome)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        welcomed: { (
+            uniffiHandle: UInt64,
+            space: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWelcomeListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.welcomed(
+                     space: try FfiConverterString.lift(space)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceWelcomeListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceWelcomeListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitWelcomeListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_welcomelistener(UniffiCallbackInterfaceWelcomeListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWelcomeListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<WelcomeListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = WelcomeListener
+
+    public static func lift(_ handle: UInt64) throws -> WelcomeListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return WelcomeListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: WelcomeListener) -> UInt64 {
+         if let rustImpl = value as? WelcomeListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WelcomeListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WelcomeListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomeListener_lift(_ handle: UInt64) throws -> WelcomeListener {
+    return try FfiConverterTypeWelcomeListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomeListener_lower(_ value: WelcomeListener) -> UInt64 {
+    return FfiConverterTypeWelcomeListener.lower(value)
+}
+
+
+
+
+
+
+/**
  * Hears whether this device may write in a space after a restore.
  */
 public protocol WriteReadyListener: AnyObject, Sendable {
@@ -6581,6 +6992,14 @@ public struct DeviceOptions: Equatable, Hashable {
      * no relay: nothing leaves the machine. For tests and examples.
      */
     public var loopback: Bool
+    /**
+     * What the device does with a welcome nobody using it asked for, once
+     * its checks pass: one collected from its mailbox at a peer, or handed
+     * over a member connection. `FollowAll` when left out. It decides only
+     * what arrives after the open; a space held stays held whatever policy
+     * the device opens with.
+     */
+    public var welcomePolicy: WelcomePolicy?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6605,10 +7024,18 @@ public struct DeviceOptions: Equatable, Hashable {
         /**
          * Whether the device binds its own endpoints on loopback alone, with
          * no relay: nothing leaves the machine. For tests and examples.
-         */loopback: Bool = false) {
+         */loopback: Bool = false,
+        /**
+         * What the device does with a welcome nobody using it asked for, once
+         * its checks pass: one collected from its mailbox at a peer, or handed
+         * over a member connection. `FollowAll` when left out. It decides only
+         * what arrives after the open; a space held stays held whatever policy
+         * the device opens with.
+         */welcomePolicy: WelcomePolicy? = nil) {
         self.blobCache = blobCache
         self.keepAllBlobs = keepAllBlobs
         self.loopback = loopback
+        self.welcomePolicy = welcomePolicy
     }
 
 
@@ -6629,7 +7056,8 @@ public struct FfiConverterTypeDeviceOptions: FfiConverterRustBuffer {
             try DeviceOptions(
                 blobCache: FfiConverterOptionUInt64.read(from: &buf),
                 keepAllBlobs: FfiConverterBool.read(from: &buf),
-                loopback: FfiConverterBool.read(from: &buf)
+                loopback: FfiConverterBool.read(from: &buf),
+                welcomePolicy: FfiConverterOptionTypeWelcomePolicy.read(from: &buf)
         )
     }
 
@@ -6637,6 +7065,7 @@ public struct FfiConverterTypeDeviceOptions: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.blobCache, into: &buf)
         FfiConverterBool.write(value.keepAllBlobs, into: &buf)
         FfiConverterBool.write(value.loopback, into: &buf)
+        FfiConverterOptionTypeWelcomePolicy.write(value.welcomePolicy, into: &buf)
     }
 }
 
@@ -6653,6 +7082,201 @@ public func FfiConverterTypeDeviceOptions_lift(_ buf: RustBuffer) throws -> Devi
 #endif
 public func FfiConverterTypeDeviceOptions_lower(_ value: DeviceOptions) -> RustBuffer {
     return FfiConverterTypeDeviceOptions.lower(value)
+}
+
+
+/**
+ * A space a welcome brought that the device holds for the application:
+ * its checks passed, and the device neither lists it nor syncs it until
+ * the application accepts or ignores it. Every fact here is one the device
+ * verified, by the space's roster and descriptor, but for `label` and
+ * `via`, which the granter wrote and nothing checks.
+ */
+public struct HeldWelcome: Equatable, Hashable {
+    /**
+     * The space's ID.
+     */
+    public var space: String
+    /**
+     * The grant by which the space's roster reaches this device, of the
+     * device or else of its person.
+     */
+    public var grant: String
+    /**
+     * The ID of the device that signed that grant, when known.
+     */
+    public var granter: String?
+    /**
+     * The person whose device list vouches for the granter, among the
+     * lists this device holds.
+     */
+    public var granterPerson: String?
+    /**
+     * Whether the grant is of this device's person rather than of it.
+     */
+    public var throughPerson: Bool
+    /**
+     * The level at which the space reaches this device: `read`, `write`
+     * or `administer`.
+     */
+    public var level: String
+    /**
+     * Whether this device reads what was written before the grant:
+     * `with-history` or `from-now-on`.
+     */
+    public var history: String
+    /**
+     * The name the grant gave this device or its person, if any: shown,
+     * never checked.
+     */
+    public var label: String?
+    /**
+     * How the granter says it learned this device's keys: `code`, `link`,
+     * `lookup` or `none`; shown, never checked.
+     */
+    public var via: String
+    /**
+     * The kind of space the application made it, from its descriptor.
+     */
+    public var kind: String?
+    /**
+     * Whether the space's descriptor marks it unhosted.
+     */
+    public var unhosted: Bool
+    /**
+     * How long the device has held it, in seconds of its timeline.
+     */
+    public var heldForSeconds: UInt64
+    /**
+     * Whether the space was on the forgotten list when the device held it.
+     */
+    public var forgottenBefore: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The space's ID.
+         */space: String,
+        /**
+         * The grant by which the space's roster reaches this device, of the
+         * device or else of its person.
+         */grant: String,
+        /**
+         * The ID of the device that signed that grant, when known.
+         */granter: String?,
+        /**
+         * The person whose device list vouches for the granter, among the
+         * lists this device holds.
+         */granterPerson: String?,
+        /**
+         * Whether the grant is of this device's person rather than of it.
+         */throughPerson: Bool,
+        /**
+         * The level at which the space reaches this device: `read`, `write`
+         * or `administer`.
+         */level: String,
+        /**
+         * Whether this device reads what was written before the grant:
+         * `with-history` or `from-now-on`.
+         */history: String,
+        /**
+         * The name the grant gave this device or its person, if any: shown,
+         * never checked.
+         */label: String?,
+        /**
+         * How the granter says it learned this device's keys: `code`, `link`,
+         * `lookup` or `none`; shown, never checked.
+         */via: String,
+        /**
+         * The kind of space the application made it, from its descriptor.
+         */kind: String?,
+        /**
+         * Whether the space's descriptor marks it unhosted.
+         */unhosted: Bool,
+        /**
+         * How long the device has held it, in seconds of its timeline.
+         */heldForSeconds: UInt64,
+        /**
+         * Whether the space was on the forgotten list when the device held it.
+         */forgottenBefore: Bool) {
+        self.space = space
+        self.grant = grant
+        self.granter = granter
+        self.granterPerson = granterPerson
+        self.throughPerson = throughPerson
+        self.level = level
+        self.history = history
+        self.label = label
+        self.via = via
+        self.kind = kind
+        self.unhosted = unhosted
+        self.heldForSeconds = heldForSeconds
+        self.forgottenBefore = forgottenBefore
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension HeldWelcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHeldWelcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldWelcome {
+        return
+            try HeldWelcome(
+                space: FfiConverterString.read(from: &buf),
+                grant: FfiConverterString.read(from: &buf),
+                granter: FfiConverterOptionString.read(from: &buf),
+                granterPerson: FfiConverterOptionString.read(from: &buf),
+                throughPerson: FfiConverterBool.read(from: &buf),
+                level: FfiConverterString.read(from: &buf),
+                history: FfiConverterString.read(from: &buf),
+                label: FfiConverterOptionString.read(from: &buf),
+                via: FfiConverterString.read(from: &buf),
+                kind: FfiConverterOptionString.read(from: &buf),
+                unhosted: FfiConverterBool.read(from: &buf),
+                heldForSeconds: FfiConverterUInt64.read(from: &buf),
+                forgottenBefore: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HeldWelcome, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.space, into: &buf)
+        FfiConverterString.write(value.grant, into: &buf)
+        FfiConverterOptionString.write(value.granter, into: &buf)
+        FfiConverterOptionString.write(value.granterPerson, into: &buf)
+        FfiConverterBool.write(value.throughPerson, into: &buf)
+        FfiConverterString.write(value.level, into: &buf)
+        FfiConverterString.write(value.history, into: &buf)
+        FfiConverterOptionString.write(value.label, into: &buf)
+        FfiConverterString.write(value.via, into: &buf)
+        FfiConverterOptionString.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.unhosted, into: &buf)
+        FfiConverterUInt64.write(value.heldForSeconds, into: &buf)
+        FfiConverterBool.write(value.forgottenBefore, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldWelcome_lift(_ buf: RustBuffer) throws -> HeldWelcome {
+    return try FfiConverterTypeHeldWelcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldWelcome_lower(_ value: HeldWelcome) -> RustBuffer {
+    return FfiConverterTypeHeldWelcome.lower(value)
 }
 
 
@@ -8650,6 +9274,85 @@ public func FfiConverterTypeVerified_lower(_ value: Verified) -> RustBuffer {
 }
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What a device does with a welcome nobody using it asked for (admission.md,
+ * 3.10 Welcomes, "A welcome held for the application").
+ */
+
+public enum WelcomePolicy: Equatable, Hashable {
+
+    /**
+     * Keeps the space of every welcome whose checks pass.
+     */
+    case followAll
+    /**
+     * Holds the space of such a welcome until the application accepts or
+     * ignores it, unless the application expects the space or the grant
+     * was signed by a device of its own person.
+     */
+    case holdUnrequested
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WelcomePolicy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWelcomePolicy: FfiConverterRustBuffer {
+    typealias SwiftType = WelcomePolicy
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WelcomePolicy {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .followAll
+
+        case 2: return .holdUnrequested
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WelcomePolicy, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .followAll:
+            writeInt(&buf, Int32(1))
+
+
+        case .holdUnrequested:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomePolicy_lift(_ buf: RustBuffer) throws -> WelcomePolicy {
+    return try FfiConverterTypeWelcomePolicy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomePolicy_lower(_ value: WelcomePolicy) -> RustBuffer {
+    return FfiConverterTypeWelcomePolicy.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -8845,6 +9548,30 @@ fileprivate struct FfiConverterOptionTypeReadOptions: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWelcomePolicy: FfiConverterRustBuffer {
+    typealias SwiftType = WelcomePolicy?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWelcomePolicy.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWelcomePolicy.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -8887,6 +9614,31 @@ fileprivate struct FfiConverterSequenceTypeBackdatedCheckpoint: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeBackdatedCheckpoint.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHeldWelcome: FfiConverterRustBuffer {
+    typealias SwiftType = [HeldWelcome]
+
+    public static func write(_ value: [HeldWelcome], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHeldWelcome.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HeldWelcome] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HeldWelcome]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHeldWelcome.read(from: &buf))
         }
         return seq
     }
@@ -9118,6 +9870,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_depositlistener_reported() != 23119) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_accept_welcome() != 30130) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_arrivals() != 46067) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9145,6 +9900,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_deposit_tokens() != 48866) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_expect_space() != 43653) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces() != 3634) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9154,7 +9912,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_give_up_space() != 46380) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_held_welcomes() != 32698) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_id() != 27177) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_ignore_welcome() != 9335) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_list_checkpoints() != 53594) {
@@ -9194,6 +9958,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_waiting_deposits() != 11885) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_welcome_reports() != 1838) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_join() != 34855) {
@@ -9301,6 +10068,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_welcomelistener_held() != 63353) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed() != 45778) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9367,6 +10140,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitDepositListener()
     uniffiCallbackInitDurableListener()
     uniffiCallbackInitLossListener()
+    uniffiCallbackInitWelcomeListener()
     uniffiCallbackInitWriteReadyListener()
     return InitializationResult.ok
 }()

@@ -399,6 +399,7 @@ mod tests {
             blob_cache: None,
             keep_all_blobs: false,
             loopback: true,
+            welcome_policy: None,
         };
         Device::open_in_memory(vec![key; 32], Some(options))
             .await
@@ -708,6 +709,103 @@ mod tests {
         assert!(says(&spent, "invite again"), "{spent}");
         parked.release();
         parked.returned().await;
+        newcomer.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
+    }
+
+    /// What a welcome listener hears.
+    #[derive(Default)]
+    struct Welcomes {
+        held: Mutex<Vec<crate::HeldWelcome>>,
+        welcomed: Mutex<Vec<String>>,
+    }
+
+    impl crate::WelcomeListener for Welcomes {
+        fn held(&self, welcome: crate::HeldWelcome) {
+            self.held.lock().unwrap().push(welcome);
+        }
+
+        fn welcomed(&self, space: String) {
+            self.welcomed.lock().unwrap().push(space);
+        }
+    }
+
+    /// Waits up to a minute until `done`.
+    async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            while !done().await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "not within a minute: {what}");
+    }
+
+    /// A device opened to hold unrequested welcomes joins a space by a
+    /// code, which it keeps, and is then admitted to another over the
+    /// member connection: that space is held, listed by `held_welcomes`
+    /// alone and heard by the listener, until the application accepts it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unrequested_welcome_is_held_until_accepted() {
+        let host = device(51).await;
+        let options = DeviceOptions {
+            blob_cache: None,
+            keep_all_blobs: false,
+            loopback: true,
+            welcome_policy: Some(crate::WelcomePolicy::HoldUnrequested),
+        };
+        let newcomer = Device::open_in_memory(vec![52; 32], Some(options))
+            .await
+            .unwrap();
+        let heard = Arc::new(Welcomes::default());
+        let reports = newcomer.welcome_reports(heard.clone());
+        let known = host.create_space().await.unwrap();
+        let invitation = known
+            .invite("write".into(), "host".into(), Asked::answering(true))
+            .await
+            .unwrap();
+        let joining = tokio::spawn({
+            let (newcomer, text) = (newcomer.clone(), invitation.text());
+            async move {
+                newcomer
+                    .join(text, "newcomer".into(), Asked::answering(true), None)
+                    .await
+            }
+        });
+        invitation.admitted(None).await.unwrap();
+        joining.await.unwrap().unwrap();
+        assert_eq!(newcomer.spaces().await, vec![known.id()]);
+
+        let other = host.create_space().await.unwrap();
+        other
+            .admit_member(known.id(), newcomer.id(), "read".into())
+            .await
+            .unwrap();
+        until("the space held", async || {
+            !newcomer.held_welcomes().await.is_empty()
+        })
+        .await;
+        let held = newcomer.held_welcomes().await;
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].space, other.id());
+        assert_eq!(held[0].granter, Some(host.id()));
+        assert_eq!(held[0].level, "read");
+        assert!(!held[0].unhosted);
+        assert_eq!(newcomer.spaces().await, vec![known.id()]);
+        until("the hold heard", async || {
+            heard.held.lock().unwrap().len() == 1
+        })
+        .await;
+
+        let accepted = newcomer.accept_welcome(other.id()).await.unwrap();
+        assert_eq!(accepted.id(), other.id());
+        assert!(newcomer.held_welcomes().await.is_empty());
+        assert!(newcomer.spaces().await.contains(&other.id()));
+        until("the welcome heard", async || {
+            heard.welcomed.lock().unwrap().contains(&other.id())
+        })
+        .await;
+        reports.cancel();
         newcomer.shutdown().await.unwrap();
         host.shutdown().await.unwrap();
     }

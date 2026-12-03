@@ -87,6 +87,53 @@ export interface Options {
    * is evicted, and `blobCache` counts for nothing.
    */
   readonly keepAllBlobs?: boolean;
+  /**
+   * What the device does with a welcome nobody using it asked for, once its checks pass: one
+   * collected from its mailbox at a peer, or handed over a member connection. `"followAll"`, the
+   * default, keeps every such space; `"holdUnrequested"` holds it until the application answers
+   * ({@link Device.heldWelcomes}). Not stored: give it at each open. It decides only what arrives
+   * after the open; a space held stays held whatever policy the device opens with.
+   */
+  readonly welcomePolicy?: WelcomePolicy;
+}
+
+/** What a device does with a welcome nobody using it asked for: {@link Options.welcomePolicy}. */
+export type WelcomePolicy = "followAll" | "holdUnrequested";
+
+/**
+ * A space a welcome brought that the device holds for the application, from
+ * {@link Device.heldWelcomes}: its checks passed, and the device neither lists it nor syncs it
+ * until the application accepts or ignores it. Every fact here is one the device verified, by the
+ * space's roster and descriptor, but for `label` and `via`, which the granter wrote and nothing
+ * checks.
+ */
+export interface HeldWelcome {
+  /** The space. */
+  readonly space: SpaceId;
+  /** The grant by which the space's roster reaches this device, of the device or else its person. */
+  readonly grant: string;
+  /** The device that signed that grant; `null` when unknown. */
+  readonly granter: MemberId | null;
+  /** The person whose device list vouches for the granter, among the lists this device holds. */
+  readonly granterPerson: MemberId | null;
+  /** Whether the grant is of this device's person rather than of this device. */
+  readonly throughPerson: boolean;
+  /** The level at which the space reaches this device. */
+  readonly level: Level;
+  /** Whether this device reads what was written before the grant. */
+  readonly history: HistoryMode;
+  /** The name the grant gave this device or its person, if any: shown, never checked. */
+  readonly label: string | null;
+  /** How the granter says it learned this device's keys: shown, never checked. */
+  readonly via: "code" | "link" | "lookup" | "none";
+  /** The kind of space the application made it, from its descriptor ({@link Space.kind}). */
+  readonly kind: string | null;
+  /** Whether the space's descriptor marks it unhosted. */
+  readonly unhosted: boolean;
+  /** How long the device has held it, in seconds of its timeline. */
+  readonly heldForSeconds: number;
+  /** Whether the space was on the forgotten list when the device held it. */
+  readonly forgottenBefore: boolean;
 }
 
 /** The budget of the blob cache and what the device's blobs take, from {@link Device.blobCacheUsage}. */
@@ -528,6 +575,52 @@ export class Device extends Handle<raw.Device> {
    */
   async unblockForgotten(id: SpaceId): Promise<boolean> {
     return await callAsync(() => this.raw().unblockForgotten(id) as Promise<boolean>);
+  }
+
+  /**
+   * The spaces this device holds for the application, the one held longest ago first. A device
+   * opened with `welcomePolicy: "holdUnrequested"` holds the space of a welcome nobody asked for
+   * once its checks pass, unless the application expects it ({@link Device.expectSpace}) or the
+   * grant was signed by a device of its own person. A held space is kept in the device's storage,
+   * listed nowhere else, signs and acknowledges nothing, and is shown to no peer. At most 64 are
+   * held, checks under way that may end held counted with them; past that, a welcome the device
+   * would hold waits where it is and comes again once an answer frees a slot.
+   */
+  async heldWelcomes(): Promise<HeldWelcome[]> {
+    return await callAsync(() => this.raw().heldWelcomes() as Promise<HeldWelcome[]>);
+  }
+
+  /**
+   * Accepts a space held for the application: it becomes one of this device's, as if its welcome's
+   * checks had just passed. Needs no connection and nothing more of the granter. A
+   * `"spaceWelcomed"` event follows. Rejects with `unknown_space` when the space is not held.
+   */
+  async acceptWelcome(id: SpaceId): Promise<Space> {
+    return Space.wrap(
+      await callAsync(() => this.raw().acceptWelcome(id) as Promise<raw.Space>),
+      this,
+    );
+  }
+
+  /**
+   * Ignores a space held for the application: the device forgets it onto the forgotten list
+   * ({@link Device.forgottenSpaces}) and sends nothing. The same grant's welcome then costs no
+   * fetch; a new grant's is checked, and held, again. Rejects with `unknown_space` when the space
+   * is not held.
+   */
+  async ignoreWelcome(id: SpaceId): Promise<void> {
+    await callAsync(() => this.raw().ignoreWelcome(id) as Promise<void>);
+  }
+
+  /**
+   * Notes that the application expects a space, as after it asked for access to it: its welcome is
+   * kept rather than held. The expectation lasts until a welcome or a route of the device's own
+   * brings the space, or 30 days; at most 4,096 are kept. Naming a space the device keeps already
+   * expects nothing, and naming a held one accepts it at once; any other leaves the forgotten
+   * list. Resolves to whether it was held.
+   */
+  async expectSpace(id: SpaceId): Promise<boolean> {
+    return await callAsync(() => this.raw().expectSpace(id) as Promise<boolean>);
   }
 
   /** A space the device holds. Rejects with `unknown_space` if it holds none of this ID. */
@@ -1089,6 +1182,8 @@ export class Peer extends Handle<raw.Peer> {
 export type Event =
   | ChangedEvent
   | RemovedEvent
+  | WelcomeHeldEvent
+  | SpaceWelcomedEvent
   | WriteReadyEvent
   | MovedEvent
   | PendingChangesEvent
@@ -1476,6 +1571,28 @@ export interface RemovedEvent {
 }
 
 /**
+ * A welcome's checks passed, and the device holds its space for the application, as its
+ * `welcomePolicy: "holdUnrequested"` says: answer with {@link Device.acceptWelcome} or
+ * {@link Device.ignoreWelcome}.
+ */
+export interface WelcomeHeldEvent {
+  readonly kind: "welcomeHeld";
+  /** The held space and what the device verified of it. */
+  readonly welcome: HeldWelcome;
+}
+
+/**
+ * A welcome brought a space that is now the device's: its checks passed and the device kept it,
+ * or the application accepted it once held. Not reported for a space the device's own call took
+ * up, such as a join, whose call returns the space.
+ */
+export interface SpaceWelcomedEvent {
+  readonly kind: "spaceWelcomed";
+  /** The space. */
+  readonly space: SpaceId;
+}
+
+/**
  * This device, opened as restored, has synced the space and may write there again: until now each
  * write there rejected with `sync_before_writing`. Reported once per space while the device is
  * open, and never for a space the device could already write in; {@link Space.isWriteReady} gives
@@ -1552,10 +1669,17 @@ export class Events extends Handle<raw.Events> implements AsyncIterable<Event> {
 /** Progress of one independent space admission; callback errors do not cancel the batch. */
 export interface SpaceAdmission {
   readonly space: SpaceId;
-  /** Grant committed (sender), or verified against the roster (receiver). */
+  /** Grant committed (sender), or verified against the roster and the space kept (receiver). */
   readonly granted: boolean;
   /** Undefined on success. Delivery failure can follow a committed grant; retry is safe. */
   readonly error?: Readonly<Pick<FrasilError, "code" | "message" | "class" | "whatToDo">>;
+  /**
+   * For a received welcome whose checks passed, with the error class `Held`: `"held"` when the
+   * device holds its space for the application ({@link Device.heldWelcomes}), `"full"` when it
+   * forgot the space with every slot taken, to take the welcome again once one held space is
+   * answered. Undefined otherwise.
+   */
+  readonly hold?: "held" | "full";
 }
 
 /** Evidence a residue can check without space keys. */

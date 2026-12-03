@@ -70,7 +70,8 @@ fn person_of(sealed: &[u8]) -> Option<[u8; 32]> {
 /// connections are the browser's, and `store` keeps its sealed keys when
 /// they are sealed again. From the application's `options`: `blobCache`,
 /// the budget of the blob cache in stored bytes (256 MiB unless given; 0
-/// stores nothing), and `keepAllBlobs`, which keeps every blob.
+/// stores nothing), `keepAllBlobs`, which keeps every blob, and
+/// `welcomePolicy`, `"followAll"` (the default) or `"holdUnrequested"`.
 fn browser_options(store: JsValue, options: &JsValue) -> Result<Options, JsValue> {
     // A browser runs this module on one thread: the Arcs only satisfy the
     // options' types.
@@ -89,6 +90,18 @@ fn browser_options(store: JsValue, options: &JsValue) -> Result<Options, JsValue
         }
         if field(options, "keepAllBlobs")?.is_truthy() {
             browser = browser.keep_all_blobs();
+        }
+        let policy = field(options, "welcomePolicy")?;
+        if !policy.is_undefined() {
+            browser = browser.welcome_policy(match policy.as_string().as_deref() {
+                Some("followAll") => frasil::WelcomePolicy::FollowAll,
+                Some("holdUnrequested") => frasil::WelcomePolicy::HoldUnrequested,
+                _ => {
+                    return Err(invalid(
+                        "welcomePolicy is \"followAll\" or \"holdUnrequested\".",
+                    ));
+                }
+            });
         }
     }
     Ok(browser)
@@ -262,6 +275,57 @@ impl Device {
             Ok(JsValue::from_bool(
                 device.unblock_forgotten(space).await.js()?,
             ))
+        }))
+    }
+
+    /// The spaces this device holds for the application, the one held
+    /// longest ago first (admission.md, 3.10 Welcomes, "A welcome held for
+    /// the application"): each `{ space, grant, granter, granterPerson,
+    /// throughPerson, level, history, label, via, kind, unhosted,
+    /// heldForSeconds, forgottenBefore }`.
+    #[wasm_bindgen(js_name = heldWelcomes)]
+    pub fn held_welcomes(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            Ok(array(device.held_welcomes().await, |welcome| {
+                held_welcome_out(&welcome)
+            }))
+        })
+    }
+
+    /// Accepts a space held for the application: it becomes one of this
+    /// device's, as if its welcome's checks had just passed. Needs no
+    /// connection. Resolves to the space.
+    #[wasm_bindgen(js_name = acceptWelcome)]
+    pub fn accept_welcome(&self, space: String) -> Result<Promise, JsValue> {
+        let space = crate::convert::id::<frasil::SpaceId>(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            Ok(Space::from(device.accept_welcome(space).await.js()?).into())
+        }))
+    }
+
+    /// Ignores a space held for the application: the device forgets it onto
+    /// the forgotten list, and sends nothing.
+    #[wasm_bindgen(js_name = ignoreWelcome)]
+    pub fn ignore_welcome(&self, space: String) -> Result<Promise, JsValue> {
+        let space = crate::convert::id::<frasil::SpaceId>(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            device.ignore_welcome(space).await.js()?;
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+
+    /// Notes that the application expects a space, as after it asked for
+    /// access to it: its welcome is kept rather than held. Resolves to
+    /// whether the space was held, and so accepted now.
+    #[wasm_bindgen(js_name = expectSpace)]
+    pub fn expect_space(&self, space: String) -> Result<Promise, JsValue> {
+        let space = crate::convert::id::<frasil::SpaceId>(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            Ok(JsValue::from_bool(device.expect_space(space).await.js()?))
         }))
     }
 
@@ -1000,11 +1064,19 @@ fn device_keys(keys: &JsValue, member: &frasil::MemberId) -> Result<DeviceKeys, 
     public_keys::decode(&keys, &DeviceId(*member.as_bytes())).js()
 }
 
-/// One space's progress, with a structured FrasilError on failure.
+/// One space's progress, with a structured FrasilError on failure, and
+/// `hold`, `"held"` or `"full"`, for a received welcome whose space the
+/// device holds for the application or forgot with every slot taken.
 fn admission_out(report: &frasil::SpaceAdmission) -> JsValue {
+    let hold = match report.hold {
+        frasil::WelcomeHold::Held => JsValue::from("held"),
+        frasil::WelcomeHold::Full => JsValue::from("full"),
+        _ => JsValue::UNDEFINED,
+    };
     Obj::new()
         .set("space", report.space.to_string())
         .set("granted", report.granted)
+        .set("hold", hold)
         .set(
             "error",
             report
@@ -1015,5 +1087,43 @@ fn admission_out(report: &frasil::SpaceAdmission) -> JsValue {
                 .map(crate::error::error)
                 .unwrap_or(JsValue::UNDEFINED),
         )
+        .build()
+}
+
+/// A space held for the application, as JavaScript sees it: IDs in hex,
+/// `granter` and `granterPerson` `null` when unknown, `label` and `kind`
+/// `null` when absent, the level, history mode and `via` by name, and how
+/// long it has been held in seconds.
+pub(crate) fn held_welcome_out(welcome: &frasil::HeldWelcome) -> JsValue {
+    let optional = |value: Option<String>| value.map_or(JsValue::NULL, JsValue::from);
+    Obj::new()
+        .set("space", welcome.space.to_string())
+        .set("grant", welcome.grant.to_string())
+        .set(
+            "granter",
+            optional(welcome.granter.map(|id| id.to_string())),
+        )
+        .set(
+            "granterPerson",
+            optional(welcome.granter_person.map(|id| id.to_string())),
+        )
+        .set("throughPerson", welcome.through_person)
+        .set("level", welcome.level.name())
+        .set(
+            "history",
+            match welcome.history {
+                HistoryMode::WithHistory => "with-history",
+                HistoryMode::FromNowOn => "from-now-on",
+            },
+        )
+        .set("label", optional(welcome.label.clone()))
+        .set("via", welcome.via.name())
+        .set("kind", optional(welcome.kind.clone()))
+        .set("unhosted", welcome.unhosted)
+        .set(
+            "heldForSeconds",
+            JsValue::from(welcome.held_for.as_secs() as f64),
+        )
+        .set("forgottenBefore", welcome.forgotten_before)
         .build()
 }

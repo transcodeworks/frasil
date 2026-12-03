@@ -42,8 +42,22 @@ options)` take a `DeviceOptions` record, or none for the defaults:
 | `blobCache` | The budget of the blob cache, in stored bytes; 256 MiB when left out, and 0 stores nothing once a read ends. |
 | `keepAllBlobs` | The device fetches and keeps every blob its spaces name: a full copy. |
 | `loopback` | The device's own endpoints bind on loopback alone, for tests and examples. |
+| `welcomePolicy` | `followAll` (the default) keeps the space of every welcome whose checks pass; `holdUnrequested` holds the space of a welcome nobody asked for until the application answers. |
 
 None of it is stored: give it at each open.
+
+## Welcomes held for the application
+
+A device opened with `welcomePolicy: holdUnrequested` holds the space a
+welcome from its mailbox or a member connection brings, once the welcome's
+checks pass, unless the application named it with `device.expectSpace(id)`
+or the grant was signed by a device of its own person. `device.heldWelcomes()`
+lists each held space with what the device verified of it (its granter,
+level, history mode, kind and unhosted mark), and a `WelcomeListener` given
+to `device.welcomeReports(listener)` hears `held(welcome)` and
+`welcomed(space)`. `device.acceptWelcome(id)` makes the space the device's,
+with no connection needed; `device.ignoreWelcome(id)` forgets it onto the
+forgotten list and sends nothing. See `docs/welcome-policy.md`.
 
 ## Joining a space
 
