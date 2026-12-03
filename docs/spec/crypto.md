@@ -381,7 +381,7 @@ or reserved string equals another or is a prefix of another.
 | `frasil/invite/mldsa/v1` | HKDF info of an invite key's ML-DSA-65 seed | [ext-invite-links](ext-invite-links.md) |
 | `frasil/invite/locator/v1` | HKDF info of an invite drop's locator | [ext-invite-links](ext-invite-links.md) |
 | `frasil/invite/drop/v1` | HKDF info of an invite drop's key, and its associated-data prefix | [ext-invite-links](ext-invite-links.md) |
-| `frasil/leave-request/v1` | prefix of what a leave request's signature signs | [ext-guests](ext-guests.md) |
+| `frasil/leave-request/v1` | prefix of what a leave request's signature signs | [admission](admission.md) |
 | `frasil/restricted-key/v1` | HKDF info prefix of a restricted space's content key | [ext-restricted-spaces](ext-restricted-spaces.md) |
 | `frasil/parent-reference/v1` | HKDF info of the key that seals a restricted unit's parent state, and that seal's associated-data prefix | [ext-restricted-spaces](ext-restricted-spaces.md) |
 | `frasil/ephemeral-key/v1` | HKDF info of the ephemeral key | [ext-ephemeral](ext-ephemeral.md) |
@@ -640,8 +640,8 @@ in order:
   ([identity.md](identity.md)); the founder's root
   statement, a slot's authorization and the device signature in an
   enrolment ([peers.md](peers.md)); space snapshots ([units.md](units.md));
-  access requests and lookup prompts ([admission.md](admission.md)); leave
-  requests ([ext-guests.md](ext-guests.md)).
+  access requests, lookup prompts and leave requests
+  ([admission.md](admission.md)).
 - **Scheme 0 outside the envelope,** each verified once, at once, so that a
   later forgery is never verified: account links; head statements; the
   admission transcript; a device's binding to a connection; credential

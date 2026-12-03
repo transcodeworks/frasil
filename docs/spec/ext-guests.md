@@ -2,9 +2,10 @@
 Protocol 1. Vectors: [ext-guests.json](vectors/ext-guests.json).
 
 This extension specifies the guest preset of a device grant, a session's
-expiry and its end in one roster event, a guest's leave request, "nothing
-at rest", the two write policies a space may set (the bounded window and
-online-only), a session with no peer, and what a carve-out's guest reads.
+expiry and its end in one roster event, what a guest's leave adds to
+[admission.md](admission.md)'s leave request, "nothing at rest", the two
+write policies a space may set (the bounded window and online-only), a
+session with no peer, and what a carve-out's guest reads.
 It extends [roster.md](roster.md), [admission.md](admission.md),
 [transport.md](transport.md), [at-rest.md](at-rest.md) and
 [units.md](units.md) through their hooks, and uses
@@ -22,8 +23,7 @@ A core implementation that does not implement it:
 | Offer key 13 | never puts it in an offer; as a joiner, refuses an offer that carries it as `Malformed` ([admission.md](admission.md)) |
 | The capability `frasil.nothing-at-rest` | merges it by its mode as any capability, and does not act on it |
 | Space policy keys 3 and 4 | checks, carries and merges them, and applies no writer's decision |
-| The content name `frasil/leave-request` | drops such an item (`UnknownContent`, [transport.md](transport.md)) |
-| `state` keys 3 and 4 at rest | never writes them ([at-rest.md](at-rest.md)) |
+| `state` key 3 at rest | never writes it ([at-rest.md](at-rest.md)) |
 
 ## 1. Overview
 
@@ -34,8 +34,8 @@ A core implementation that does not implement it:
   A session's `expires_at` tells administering devices when to end it; no
   replica reads a clock.
 - A guest cannot sign a roster event, and a leaver must not rotate, so a
-  guest **leaves** by a signed request that an administering device turns
-  into a removal.
+  guest **leaves** by [admission.md](admission.md)'s leave request, which
+  an administering device turns into a removal.
 - **Nothing at rest** asks the guest's client to keep the space in memory
   only. It binds honest clients only.
 - A guest learns where the other members are only on local networks:
@@ -70,37 +70,19 @@ guest invite carries `session`; its claimant takes the invite's
 
 ### 2.2 The leave request
 
-```text
-request = CBOR {1: 1, 2: space ID (32), 3: member [type 0 or 1, ID],
-                4: the member's grants in force (1 to 64 event IDs, strictly ascending),
-                5: request ID (16 random bytes), 6: the signing device's device ID (32)}
-signed  = CBOR {1: request (bytes),
-                2: the device's scheme-2 signature over
-                   "frasil/leave-request/v1" || field(request) (3,373)}
-```
-
-`member` is the leaver's own device member, or for a person that leaves,
-the person. Naming grants, not a time, means a request cannot remove the
-member again after a re-grant.
+A guest leaves by [admission.md](admission.md)'s leave request (2.13 The
+leave request), whose `member` is its own device member.
 
 ### 2.3 Names, labels and error classes
 
-- The capability `frasil.nothing-at-rest` narrows. The content name
-  `frasil/leave-request` names a signed leave request, as a device mailbox
-  item ([transport.md](transport.md)) and as an ephemeral message
-  ([ext-ephemeral.md](ext-ephemeral.md)).
-- Label, from [crypto.md](crypto.md)'s registry: `frasil/leave-request/v1`.
+- The capability `frasil.nothing-at-rest` narrows.
 - Space policy keys 3, `bounded_window`, and 4, `online_freshness`, are
   [roster.md](roster.md)'s, with their ranges in
   [overview.md](overview.md), section 6.8. Absent means off.
 
 | Class | Meaning | Sort |
 |---|---|---|
-| `WrongSpace` | a leave request for another space | decision |
-| `NotTheMember` | a leave request signed by a device that is not the member's | decision |
-| `Stale` | a leave request whose grants are not the member's grants in force | decision |
-| `MemberAdministers` | a leave request for a device member at `administer` | decision |
-| `Left`, `SessionEnded`, `WindowElapsed`, `NotOnline` | why this device may not write now (section 3.4) | report |
+| `SessionEnded`, `WindowElapsed`, `NotOnline` | why this device may not write now (section 3.4), beside [admission.md](admission.md)'s `Left` | report |
 
 ## 3. Procedures
 
@@ -159,45 +141,14 @@ A guest's units and key events concurrent with or after its removal are
 refused ([roster.md](roster.md), the write rule); what it wrote before
 stands.
 
-### 3.3 A leave request
+### 3.3 A guest's leave
 
-Roster events need `administer`, and a self-removal never rotates, so a
-member that is not an administering device leaves by request: a guest, a
-device member, or a person through one of its devices. An administrator
-leaves by its own self-lowering event, and a writer heals.
-
-The leaver signs one request and sends it, as an item sealed to each
-administering device's mailbox, or, with
-[ext-ephemeral.md](ext-ephemeral.md), as an ephemeral message targeted at
-them. A member at `read` may send either. An administering device checks,
-in order:
-
-```text
-1. Both maps read, with the types, lengths and order of
-   section 2.2; key 1 is 1.                                    else Malformed / UnsupportedVersion
-2. It holds the signing device's keys, which hash to its
-   device ID: from its device grant, the person's list, or
-   any other source (crypto.md, "A device's keys").            else NoHybridKey
-3. The signature verifies.                                     else BadSignature
-4. The space ID is this space's.                               else WrongSpace
-5. The member is in the merged roster.                         else NoSuchMember
-6. The signing device is the member, or a device that
-   the person's list vouches for.                              else NotTheMember
-7. The named grants are exactly the member's grants in force.  else Stale
-8. The member is not a device member at administer.            else MemberAdministers
-9. After its rank delay over the space's administering
-   devices, with SHA-256 of the signed request as the
-   trigger, unless a removal of the member has arrived:
-   remove the member in a roster event that rotates.
-```
-
-A refusal at any step, `NoSuchMember` included, is a decision on this
-request alone, and sends nothing. Before it sends the request, the
-leaver's client keeps the grants the request names as `state` key 4
-([at-rest.md](at-rest.md)), so that what follows outlasts a restart. Once
-it has sent the request, it seals nothing more in the space (`Left`). With
-nothing at rest it deletes what it holds at once; otherwise it keeps what
-it received. It discards whatever is wrapped for it afterwards.
+A guest leaves as any member that does not administer does, by
+[admission.md](admission.md)'s leave request (3.17 Leave requests): the
+administering devices check it and remove it after their rank delay, and
+once it has sent the request it seals nothing more in the space (`Left`).
+A guest whose grant carries `frasil.nothing-at-rest` deletes what it holds
+of the space at once when it sends the request (section 3.5).
 
 ### 3.4 The writer's decision
 
@@ -205,7 +156,8 @@ Before it seals anything in the space, a device decides, in order:
 
 ```text
 1. It has sent a leave request for its membership: a grant of it in
-   force is among the grants a sent request named.                    Left
+   force is among the grants a sent request named
+   (admission.md, 3.17 Leave requests).                               Left
 2. A grant of it in force carries expires_at, and for the earliest,
    check_expiry(expires_at, its wall clock, 2,592,000, session_skew)
    (overview.md, section 6.6) does not pass.                          SessionEnded
@@ -328,9 +280,10 @@ content.
   addresses, nor any relay, so a guest met on a venue's network cannot
   find the members it learned of there from anywhere else; it still sees
   the addresses of the connections it holds itself.
-- **Expiry and leave depend on administering devices.** Until one removes
-  the guest, members keep wrapping new keys for it, and only its own
-  honest client stops at `expires_at` or after its request.
+- **Expiry depends on administering devices,** as leaving does
+  ([admission.md](admission.md), 4 Security considerations). Until one
+  removes the guest, members keep wrapping new keys for it, and only its
+  own honest client stops at `expires_at`.
 - **An unknown wall clock** ends a guest's writing: a guest whose grant
   carries `expires_at` gets `SessionEnded` (section 3.4, step 2).
   [overview.md](overview.md)'s `check_expiry` treats an unknown wall clock
@@ -354,6 +307,8 @@ content.
 [ext-guests.json](vectors/ext-guests.json):
 
 - `parameters`: the capability name and the session's size.
+  [admission.json](vectors/admission.json)'s `leave_requests` holds a
+  guest's leave request.
 - `sessions`: a host admits two guests of one session, one with
   `expires_at` and nothing at rest, one reading, and a third of another; a
   guest's unit and key event, valid; the end of the first session in one
@@ -364,10 +319,6 @@ content.
   (`Malformed`), and at a core joiner (`Malformed`).
 - `nothing_at_rest_meet`: two concurrent grants of one guest, one with the
   capability; the meet keeps it.
-- `leave_requests`: a signed request; two administering devices'
-  decisions, ranks and delays; refused requests (`NotTheMember`, `Stale`,
-  `BadSignature`, `WrongSpace`, `MemberAdministers`); the removal and the
-  roster after it.
 - `session_expiry`: `session_expiry` at and around each bound, with and
   without a known wall clock and `expires_at`.
 - `writer_decisions`: section 3.4 over readings: the window open and

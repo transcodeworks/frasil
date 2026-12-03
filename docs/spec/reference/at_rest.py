@@ -235,7 +235,7 @@ F_VERIFIED, F_PROVISIONAL = 0x01, 0x02
 MAX_TIPS = 65536
 MAX_ACK_HEADS = 256
 MAX_BASE_HEADS = 256
-# ext-guests.md: a leave request names 1 to 64 grants, which `state` key 4 keeps.
+# admission.md: a leave request names 1 to 64 grants, which `state` key 4 keeps.
 MAX_LEFT_GRANTS = 64
 MAX_HOST_ITEM = 256
 # transport.md, "Tickets": a ticket is at most 1,024 bytes of CBOR.
@@ -1434,7 +1434,7 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
     add("the log's state: the last completed sync", T_STATE, b"", cbor({3: reading}), space)
     add("the log's state: a leave request sent, with the grants it named", T_STATE, b"",
         cbor({3: reading, 4: [example("at-rest/space/event")]}), space, label="state/left",
-        note="ext-guests.md: Left outlasts a restart")
+        note="admission.md: Left outlasts a restart")
     add("the log's state: the person's personal space", T_STATE, b"", cbor({5: 1}), space,
         label="state/personal", note="identity.md: the personal space, known after a restart")
     add("the log's state: a claim begun, not signed", T_STATE, b"",

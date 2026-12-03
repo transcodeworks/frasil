@@ -76,7 +76,7 @@ NEW_LABELS: list[bytes] = [
     ALPN_MEMBER, ALPN_PEER, ALPN_NEARBY,
 ]
 
-# ext-guests.md's label, listed by guests.py; used here only to sign the
+# admission.md's label, listed by admission.py; used here only to sign the
 # leave request that a sealed `frasil/leave-request` item carries.
 LEAVE_REQUEST_LABEL = b"frasil/leave-request/v1"
 
@@ -211,10 +211,11 @@ DEVICE_MAILBOX_ITEMS = 64
 DEVICE_MAILBOX_BYTES = 4 * 1024 * 1024
 CONTENT_NAME_BYTES = 64
 CONTENT_ACCESS_REQUEST = "frasil/access-request"
-CONTENT_LEAVE_REQUEST = "frasil/leave-request"  # ext-guests.md
+CONTENT_LEAVE_REQUEST = "frasil/leave-request"  # admission.md
 CONTENT_LIST_EVENTS = "frasil/list-events"
 CONTENT_WELCOME_REQUEST = "frasil/welcome-request"
-CORE_CONTENT = frozenset({CONTENT_ACCESS_REQUEST, CONTENT_LIST_EVENTS, CONTENT_WELCOME_REQUEST})
+CORE_CONTENT = frozenset({CONTENT_ACCESS_REQUEST, CONTENT_LEAVE_REQUEST, CONTENT_LIST_EVENTS,
+                          CONTENT_WELCOME_REQUEST})
 
 
 def h(value: bytes) -> str:
@@ -1707,7 +1708,7 @@ def sending_to_guest_vectors() -> dict:
 
 
 def _leave_request(space: bytes) -> bytes:
-    """A guest's signed leave request (ext-guests.md, "The leave request"),
+    """A guest's signed leave request (admission.md, "The leave request"),
     the body of a `frasil/leave-request` item."""
     guest = hs.device_signer("transport/guest")
     record = cbor({1: 1, 2: space, 3: [0, guest.device_id],
@@ -1808,13 +1809,12 @@ def mailboxes_vectors() -> dict:
     sealed = {}
     for content, body, note in (
             (CONTENT_LEAVE_REQUEST, leave,
-             "a guest's signed leave request (ext-guests.md), to an administering device"),
+             "a guest's signed leave request (admission.md), to an administering device"),
             (CONTENT_LIST_EVENTS, list_body,
              "a read-only person's device-list events with the space to forward them into "
              "(units.md), to a writer device")):
         s = seal_item(content, body, me, recipient_xwing, _eseed(content))
-        got = open_item(s["wrap"], me, XWING_SEEDS["listener"],
-                        CORE_CONTENT | {CONTENT_LEAVE_REQUEST})
+        got = open_item(s["wrap"], me, XWING_SEEDS["listener"], CORE_CONTENT)
         assert got == {"content": content, "body": body}
         sealed[content] = s["wrap"]
         items.append({"content": content, "description": note,
@@ -1827,7 +1827,7 @@ def mailboxes_vectors() -> dict:
     to_other = seal_item(CONTENT_LEAVE_REQUEST, leave, device("dialer"), _xwing("dialer"),
                          _eseed("to another recipient"))["wrap"]
     leave_item = sealed[CONTENT_LEAVE_REQUEST]
-    every = CORE_CONTENT | {CONTENT_LEAVE_REQUEST}
+    every = CORE_CONTENT
     refused_items = []
     for description, item, error in (
             ("the leave request sealed under another recipient's key, the dialer's", to_other,
@@ -1874,7 +1874,7 @@ def mailboxes_vectors() -> dict:
                                   "evictions": evicted_bytes}},
         "recipient": {"device_id": h(me), "x_wing_seed": h(XWING_SEEDS["listener"]),
                       "x_wing_key": h(recipient_xwing),
-                      "implements": sorted(CORE_CONTENT | {CONTENT_LEAVE_REQUEST})},
+                      "implements": sorted(CORE_CONTENT)},
         "items": items,
         "item_refusals": refused_items,
         "peer_caps": peer_caps_vectors(),
@@ -2176,10 +2176,10 @@ def self_test() -> None:
     assert drops_core_ok(), "kind 4 at a core peer"
     assert [c["error"] for c in box["item_refusals"]] == [
         "Decrypt", "UnsupportedVersion", "Malformed", "UnknownContent"]
-    # A core device drops a leave request.
+    # A core device opens a leave request.
     leave = bytes.fromhex(box["items"][0]["item"])
-    assert expect_class(open_item, leave, device("listener"), XWING_SEEDS["listener"]) == \
-        "UnknownContent"
+    assert open_item(leave, device("listener"), XWING_SEEDS["listener"])["content"] == \
+        CONTENT_LEAVE_REQUEST
     # read_offer: the attach limit, parity and the fourth offer.
     tags = [bytes(32)] * OFFER_TAGS
     assert expect_class(read_offer, encode_offer(1024, bytes(32), tags)) == "AttachLimit"

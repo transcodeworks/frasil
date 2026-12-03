@@ -1,9 +1,9 @@
 """Guests (ext-guests.md), protocol 1, written from the specification, independently
 of any implementation: the guest preset and its `frasil.nothing-at-rest`
 capability, ending a session in one roster event and a session's expiry at
-administering devices, a leave request and what an administering device
-does with it, the writer's own decision under a session's expiry, the
-bounded window and online-only, which events follow a device's own and the
+administering devices, the writer's own decision after a leave request
+(admission.py's), under a session's expiry, the bounded window and
+online-only, which events follow a device's own and the
 heartbeat decision, a session with no peer, and what a carve-out's guest
 resolves along its grant path. Resolution is roster.py's, which reads
 change key 13 itself; the timed rules use clocks.py's estimates."""
@@ -12,24 +12,15 @@ from __future__ import annotations
 
 import admission as adm
 import clocks
-import history_sigs as hs
-import identity
-import keygraph as kg
 import roster
 import spaces
-from events import cbor, h, is_bytes, uncbor
+from events import h
 from formats import example
-from primitives import SpecError, field, sha256
-
-LEAVE_REQUEST_LABEL = b"frasil/leave-request/v1"
-NEW_LABELS = [LEAVE_REQUEST_LABEL]
+from primitives import SpecError
 
 NOTHING_AT_REST = "frasil.nothing-at-rest"   # a narrowing capability
 RESERVED_CAPABILITY_PREFIX = "frasil."
-LEAVE_REQUEST_CONTENT = "frasil/leave-request"
-VERSION = 1
 SESSION_BYTES = 16
-MAX_GRANTS = 64
 SESSION_LIFETIME_MAX = 2_592_000   # session_lifetime's maximum, 30 days
 SESSION_SKEW = 60                  # session_skew (overview.md, "Every timer")
 
@@ -77,79 +68,6 @@ def guest_due(grants: list, now: dict) -> bool:
     grant is {"expires_at": ..., "first_sight": reading}."""
     return any(session_expiry(g["expires_at"], g["first_sight"], now) == "Remove"
                for g in grants)
-
-
-# ---------------------------------------------------------------------------
-# A leave request ("The leave request", "A leave request").
-
-
-def leave_request(space: bytes, member: tuple, grants, request_id: bytes,
-                  device: bytes) -> bytes:
-    return cbor({1: VERSION, 2: space, 3: [member[0], member[1]], 4: sorted(set(grants)),
-                 5: request_id, 6: device})
-
-
-def sign_leave(record: bytes, signer: hs.Signer) -> bytes:
-    return adm.sign_record(LEAVE_REQUEST_LABEL, record, signer)
-
-
-def read_leave(signed: bytes, keys_of) -> dict:
-    """"A leave request", steps 1 to 3: both maps, the keys, the signature.
-    `keys_of(device, member)` gives the device's (Ed25519, ML-DSA-65,
-    X-Wing) key sets from any source; only one can hash to its device ID
-    (crypto.md, "A device's keys")."""
-    outer = adm._map(signed, {1, 2}, {1, 2})
-    if not is_bytes(outer[1]) or not is_bytes(outer[2], hs.HYBRID_SIGNATURE_BYTES):
-        raise SpecError("Malformed")
-    v = adm._map(outer[1], set(range(1, 7)), set(range(1, 7)))
-    if v[1] != VERSION:
-        raise SpecError("UnsupportedVersion")
-    if not (is_bytes(v[2], 32) and isinstance(v[3], list) and len(v[3]) == 2
-            and v[3][0] in (roster.DEVICE, roster.PERSON) and is_bytes(v[3][1], 32)
-            and isinstance(v[4], list) and 1 <= len(v[4]) <= MAX_GRANTS
-            and all(is_bytes(x, 32) for x in v[4]) and all(a < b for a, b in zip(v[4], v[4][1:]))
-            and is_bytes(v[5], 16) and is_bytes(v[6], 32)):
-        raise SpecError("Malformed")
-    held = next((k for k in keys_of(v[6], tuple(v[3])) if hs.device_id_of(*k) == v[6]), None)
-    if held is None:
-        raise SpecError("NoHybridKey")
-    if not identity.proof_ok(held[0], held[1], LEAVE_REQUEST_LABEL + field(outer[1]),
-                             outer[2]):
-        raise SpecError("BadSignature")
-    return {"space": v[2], "member": tuple(v[3]), "grants": v[4], "request": v[5],
-            "device": v[6], "trigger": sha256(signed)}
-
-
-def on_leave(signed: bytes, sp: roster.Space, me: bytes, administrators, step: int = 2) -> dict:
-    """"A leave request", at an administering device, steps 1 to 9: whether
-    it removes the member, and after what delay."""
-    def keys_of(device: bytes, member: tuple):
-        """Step 2: the keys this device holds, from the device's grant, the
-        person's list, or any other source the space's records give."""
-        return sp.key_sets()
-
-    try:
-        req = read_leave(signed, keys_of)
-    except SpecError as error:
-        return {"outcome": error.error}
-    if req["space"] != sp.log.id:
-        return {"outcome": "WrongSpace"}
-    st = sp.roster.get(req["member"])
-    if st is None or not st.present:
-        return {"outcome": "NoSuchMember"}
-    if req["member"][0] == roster.DEVICE and req["member"][1] != req["device"]:
-        return {"outcome": "NotTheMember"}
-    if req["member"][0] == roster.PERSON:
-        lst = sp.lists.get(req["member"][1])
-        if lst is None or req["device"] not in lst.writers():
-            return {"outcome": "NotTheMember"}
-    if set(req["grants"]) != set(st.grants):
-        return {"outcome": "Stale"}
-    if req["member"][0] == roster.DEVICE and st.level == roster.ADMINISTER:
-        return {"outcome": "MemberAdministers"}
-    order = kg.rank_order(sp.log.id, req["trigger"], sorted(administrators))
-    pos = order.index(me)
-    return {"outcome": "Remove", "rank": pos, "delay": clocks.rotation_delay(pos, step)}
 
 
 # ---------------------------------------------------------------------------
@@ -284,55 +202,6 @@ def _nothing_at_rest_meet() -> dict:
     return {"events": adm.summary(r, sp)["events"],
             "capabilities": sorted([n, m] for n, m in st.caps),
             "nothing_at_rest": nothing_at_rest(st)}
-
-
-def _leave_vectors() -> dict:
-    r = roster.Roster("H", "guests/leave")
-    r.hist.view["H"] = set(r.log.events)
-    r.grant("H", "K", roster.ADMINISTER, roster.WITH_HISTORY, label="H grants K administer")
-    r.sync("H", "K")
-    g = adm.roster_device_keys(r, "G")
-    s = example("guests/leave/session")[:16]
-    gr = r.act("H", [preset(g, roster.WRITE, s)], "H admits G")
-    r.sync("H", "K", "G")
-    sp = _resolve(r)
-    rid = example("guests/leave/request")[:16]
-    record = leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, g.device_id)
-    signed = sign_leave(record, g.signer)
-    admins = [r.hist.device("H"), r.hist.device("K")]
-    decisions = {name: on_leave(signed, sp, r.hist.device(name), admins) for name in ("H", "K")}
-    # Another device signs a leave for G; a leave naming a grant no longer in force.
-    other = adm.roster_device_keys(r, "K")
-    forged = sign_leave(leave_request(r.id, (roster.DEVICE, g.device_id), [gr], rid, other.device_id),
-                        other.signer)
-    stale = sign_leave(leave_request(r.id, (roster.DEVICE, g.device_id),
-                                     [example("guests/leave/old-grant")], rid, g.device_id),
-                       g.signer)
-    tampered = cbor({1: leave_request(r.id, (roster.DEVICE, g.device_id), [gr],
-                                      example("guests/leave/other-request")[:16], g.device_id),
-                     2: uncbor(signed)[2]})
-    refusals = {
-        "signed by another device": on_leave(forged, sp, admins[0], admins)["outcome"],
-        "naming a grant no longer in force": on_leave(stale, sp, admins[0], admins)["outcome"],
-        "a changed request ID": on_leave(tampered, sp, admins[0], admins)["outcome"],
-        "for another space": on_leave(sign_leave(leave_request(
-            example("guests/leave/other"), (roster.DEVICE, g.device_id), [gr], rid, g.device_id),
-            g.signer), sp, admins[0], admins)["outcome"],
-        "a device member at administer": on_leave(sign_leave(leave_request(
-            r.id, (roster.DEVICE, admins[1]), sorted(sp.roster[(roster.DEVICE,
-                                                                 admins[1])].grants), rid,
-            admins[1]), other.signer), sp, admins[0], admins)["outcome"],
-    }
-    first = min(decisions, key=lambda n: decisions[n]["rank"])
-    rem = r.act(first, [roster.Change(roster.REMOVE, (roster.DEVICE, g.device_id))],
-                f"{first} removes G on its leave request")
-    after = _resolve(r)
-    return {"record": h(record), "signed": h(signed),
-            "guest": {"ed25519_seed": h(g.signer.ed_seed)},
-            "trigger": h(sha256(signed)), "decisions": decisions,
-            "refusals": [{"name": n, "outcome": o} for n, o in refusals.items()],
-            "removal": h(r.log.events[rem].signed),
-            "after": adm.summary(r, after)}
 
 
 W = 1_760_000_000
@@ -599,14 +468,11 @@ def ext_guests_vectors() -> dict:
     return {
         "parameters": {"nothing_at_rest": NOTHING_AT_REST,
                        "reserved_capability_prefix": RESERVED_CAPABILITY_PREFIX,
-                       "leave_request_content": LEAVE_REQUEST_CONTENT,
-                       "label": LEAVE_REQUEST_LABEL.decode(),
                        "session_bytes": SESSION_BYTES,
                        "session_lifetime_max": SESSION_LIFETIME_MAX,
                        "session_skew": SESSION_SKEW},
         "sessions": {**_session_vectors(), "offer_expiry": adm.ext_guests_offer_expiry()},
         "nothing_at_rest_meet": _nothing_at_rest_meet(),
-        "leave_requests": _leave_vectors(),
         "session_expiry": _session_expiry(),
         "writer_decisions": _writer_decisions(),
         "followed": _followed_vectors(),
@@ -617,9 +483,6 @@ def ext_guests_vectors() -> dict:
 
 
 def self_test() -> None:
-    for a in NEW_LABELS:
-        for b in adm.NEW_LABELS:
-            assert not a.startswith(b) and not b.startswith(a)
     v = ext_guests_vectors()
     s = v["sessions"]
     ev = s["events"]
@@ -635,13 +498,6 @@ def self_test() -> None:
     assert s["guests"]["H"] == {"guest": False, "nothing_at_rest": False}
     m = v["nothing_at_rest_meet"]
     assert m["nothing_at_rest"] and all(x == "valid" for x in m["events"].values())
-    lv = v["leave_requests"]
-    assert all(d["outcome"] == "Remove" for d in lv["decisions"].values())
-    assert sorted(d["rank"] for d in lv["decisions"].values()) == [0, 1]
-    assert [r["outcome"] for r in lv["refusals"]] == [
-        "NotTheMember", "Stale", "BadSignature", "WrongSpace", "MemberAdministers"], \
-        lv["refusals"]
-    assert lv["after"]["roster"]["G"] == "out"
     outcomes = [x["outcome"] for x in v["writer_decisions"]["decisions"]]
     assert outcomes == ["MayWrite", "MayWrite", "WindowElapsed", "WindowElapsed",
                         "WindowElapsed", "MayWrite", "NotOnline", "NotOnline", "NotOnline",

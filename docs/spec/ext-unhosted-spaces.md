@@ -11,11 +11,11 @@ It extends [roster.md](roster.md) (descriptor key 5),
 [transport.md](transport.md) (what a device presents to a peer, deposits in
 a peer's mailbox and does on its own removal), [units.md](units.md)
 (durability), [at-rest.md](at-rest.md) (retention),
-[admission.md](admission.md) (the routes of admission and the welcome),
+[admission.md](admission.md) (the routes of admission, the welcome and
+leave requests),
 [peers.md](peers.md) (erasure and credentials requests) and
 [identity.md](identity.md) (recovery entries), and, where an
-implementation has them, [ext-guests.md](ext-guests.md) (leave requests),
-[ext-space-files.md](ext-space-files.md),
+implementation has them, [ext-space-files.md](ext-space-files.md),
 [ext-invite-links.md](ext-invite-links.md),
 [ext-libraries.md](ext-libraries.md),
 [ext-restricted-spaces.md](ext-restricted-spaces.md),
@@ -155,8 +155,8 @@ whatever the connection was opened for:
    it a ticket it holds for creating spaces, or register a recovery entry
    for it ([identity.md](identity.md), "Fetch keys and recovery entries");
 3. MUST NOT deposit in a peer's mailbox an item of the space: a welcome to
-   it (section 3.3), a leave request ([ext-guests.md](ext-guests.md)), a
-   welcome request or an access request ([admission.md](admission.md)),
+   it (section 3.3), a leave request, a welcome request or an access
+   request ([admission.md](admission.md)),
    or an invite link's drop ([ext-invite-links.md](ext-invite-links.md));
 4. MUST NOT relay an ephemeral frame of the space through a peer
    ([ext-ephemeral.md](ext-ephemeral.md)), or draw a deposit token as one
@@ -335,7 +335,7 @@ person ([roster.md](roster.md), "The event alone").
   has acknowledged the removal.
 
 **A member that does not administer** leaves by a leave request
-([ext-guests.md](ext-guests.md), "A leave request"), which reaches an
+([admission.md](admission.md), "Leave requests"), which reaches an
 administering device only as an ephemeral message on a member connection
 ([ext-ephemeral.md](ext-ephemeral.md)): nothing is deposited. If no
 administering device of the space is connected, or the implementation
@@ -345,9 +345,11 @@ records no request, so the member writes on, or forgets the space
 wishes. An ephemeral message may travel as a datagram, which may be lost,
 and no one carries the request later: it reaches an administering device
 only if it is delivered to one connected at that moment. The client knows
-only that it sent it. From then on the member seals nothing in the space
-(ext-guests.md, `Left`); if no administrator removes it, it forgets the
-space.
+only that it sent it. An administering device that keeps no waiting
+request at rest and restarts before its rank delay has passed loses the
+request (admission.md, 3.17 Leave requests), since no mailbox holds it.
+From then on the member seals nothing in the space (admission.md,
+`Left`); if no administrator removes it, it forgets the space.
 
 ### 3.7 Erasure
 

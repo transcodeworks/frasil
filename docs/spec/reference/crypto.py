@@ -140,7 +140,7 @@ REGISTRY = [
     ("frasil/invite/mldsa/v1", "HKDF info of an invite key's ML-DSA-65 seed", "ext-invite-links"),
     ("frasil/invite/locator/v1", "HKDF info of an invite drop's locator", "ext-invite-links"),
     ("frasil/invite/drop/v1", "HKDF info of an invite drop's key, and its associated-data prefix", "ext-invite-links"),
-    ("frasil/leave-request/v1", "prefix of what a leave request's signature signs", "ext-guests"),
+    ("frasil/leave-request/v1", "prefix of what a leave request's signature signs", "admission"),
     ("frasil/restricted-key/v1", "HKDF info prefix of a restricted space's content key", "ext-restricted-spaces"),
     ("frasil/parent-reference/v1", "HKDF info of the key that seals a restricted unit's parent state, and that seal's associated-data prefix", "ext-restricted-spaces"),
     ("frasil/ephemeral-key/v1", "HKDF info of the ephemeral key", "ext-ephemeral"),

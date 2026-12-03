@@ -886,13 +886,18 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   that propagates; for a cascade, section 3.10's.
 - The delay counts from the device's first sight of the trigger, on the
   lower estimate ([overview.md](overview.md), section 6). First sight never
-  moves, so a device that returns after its delay has passed rotates at
-  once if no rotation has arrived.
+  moves, except across a restart as the next two items say, so a device
+  that returns after its delay has passed rotates at once if no rotation
+  has arrived.
 - A trigger that is a state, a heal's or a collapse's, is first seen when
   the device's view first calls for that rotation. No record keeps that
   sight at rest ([at-rest.md](at-rest.md)): after a restart, the device
   counts from the newest first sight among the space's events it holds,
   which is never earlier, so its wait only lengthens.
+- A leave request ([admission.md](admission.md), 3.17 Leave requests) is
+  first seen when an administering device takes it. A device need not
+  keep that sight at rest: after a restart, it counts from its next taking
+  of the request, which is never earlier, so its wait only lengthens.
 - No device waits for another: if the first candidates are offline, the
   next rotates after its own delay.
 - The delay decides only when this device acts. A rotation made early, late
