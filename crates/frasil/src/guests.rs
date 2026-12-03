@@ -170,6 +170,26 @@ impl Engine {
     /// `Left`, `SessionEnded`, `WindowElapsed` or `NotOnline`, as
     /// [`Error::Class`].
     pub(crate) async fn writer_check(&self, state: &mut State, space: &EventId) -> Result<()> {
+        // Left: a grant of it in force is among those a sent request named
+        // (admission.md, 3.17 Leave requests).
+        let left = Self::has_left(state, space, &self.device_id());
+        self.writer_decision(state, space, left).await
+    }
+
+    /// The writer's decision with `left` as its first input: false for a
+    /// leaver that asks again, which the rest of the decision still
+    /// refuses as it refuses a first request (admission.md, 3.17 Leave
+    /// requests, "How the leaver sends").
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::writer_check`].
+    pub(crate) async fn writer_decision(
+        &self,
+        state: &mut State,
+        space: &EventId,
+        left: bool,
+    ) -> Result<()> {
         let now = self.read_timeline(state).await?;
         let Some(replica) = state.replicas.get(space) else {
             return Ok(());
@@ -180,9 +200,7 @@ impl Engine {
             .and_then(|grant| replica.first_sight(&grant).copied())
             .unwrap_or(now);
         let mut writer = WriterState::new(replica.policy(), admitted);
-        // Left: a grant of it in force is among those a sent request named
-        // (admission.md, 3.17 Leave requests).
-        writer.left = Self::has_left(state, space, &self.device_id());
+        writer.left = left;
         writer.session_expires_at = facts.my_expiry;
         writer.followed = facts.followed;
         writer.last_sync = state.guests.last_sync.get(space).copied();

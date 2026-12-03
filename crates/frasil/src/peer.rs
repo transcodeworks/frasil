@@ -183,6 +183,14 @@ fn present_retry() -> Duration {
 pub struct PeerStatus {
     /// The rights granted, by space.
     pub granted: BTreeMap<EventId, BTreeSet<Right>>,
+    /// The spaces the peer granted on this connection at any time: kept
+    /// while it connects again, and dropped for one it answered `moved`
+    /// for and for one the device stops following there.
+    pub served: BTreeSet<EventId>,
+    /// The spaces of which the peer has refused, since the connection
+    /// last opened, every state the device holds a read credential of:
+    /// the device presents them again later.
+    pub answered: BTreeSet<EventId>,
     /// Requests refused: the space and the reason code.
     pub refused: Vec<(EventId, String)>,
     /// Events refused: the space, the event and the reason code. The event
@@ -2391,7 +2399,10 @@ impl Driver {
         }
         for space in gone {
             self.spaces.remove(&space);
-            self.status().granted.remove(&space);
+            let mut status = self.status();
+            status.granted.remove(&space);
+            status.served.remove(&space);
+            status.answered.remove(&space);
         }
     }
 
@@ -2416,7 +2427,10 @@ impl Driver {
             Command::Attach(space) => self.attach(space).await,
             Command::Forget(space) => {
                 self.spaces.remove(&space);
-                self.status().granted.remove(&space);
+                let mut status = self.status();
+                status.granted.remove(&space);
+                status.served.remove(&space);
+                status.answered.remove(&space);
                 Ok(())
             }
             Command::Reoffer(space) => self.reoffer(space).await,
@@ -2485,6 +2499,7 @@ impl Driver {
             let mut status = self.status();
             status.reconnecting = true;
             status.granted.clear();
+            status.answered.clear();
             status.fetching.clear();
         }
         let (dialed, bound) = dial_again(
@@ -2604,6 +2619,7 @@ impl Driver {
         {
             let mut status = self.status();
             status.granted.remove(&space);
+            status.served.remove(&space);
             if !status.refused.contains(&(space, code.clone())) {
                 status.refused.push((space, code.clone()));
             }
@@ -3400,7 +3416,11 @@ impl Driver {
         } else if !presenting {
             attached.session.unexpect();
         }
-        self.status().granted.insert(space, all.clone());
+        {
+            let mut status = self.status();
+            status.granted.insert(space, all.clone());
+            status.served.insert(space);
+        }
         let mut messages = Vec::new();
         // A newcomer admitted "from now on" places no event before its
         // snapshot (admission.md, "The newcomer's snapshot"): it fetches
@@ -3671,6 +3691,14 @@ impl Driver {
                         self.merged_refused(space, credential, state).await?;
                     }
                     self.present_older(space).await?;
+                    // With no state left that it has not tried, the peer
+                    // has answered the space for now: only the same
+                    // states, presented again later, remain.
+                    if self.spaces.get(&space).is_some_and(|attached| {
+                        attached.pending.is_empty() && attached.granted_state.is_none()
+                    }) {
+                        self.status().answered.insert(space);
+                    }
                     return self.present_later(space).await;
                 }
                 self.status().refused.push((space, code));

@@ -395,7 +395,13 @@ holds the removals. A self-removal does not rotate, since the leaver would
 hold the new key; another writer heals. A device that does not administer
 sends leave requests to the administering devices instead, one for its own
 device member and one for its person, each that the roster holds, and
-writes nothing more there. An administering device acts on a request only
+writes nothing more there. In a hosted space it keeps each request, at
+rest with the record that it left, as a deposit at every peer it knows
+for the space, connected or not, and deposits it again until a peer takes
+it, for up to 30 days; with no peer to keep it for and no administering
+device connected to take it, `Space::leave` fails and nothing changes. A
+device that left may call `Space::leave` again, which sends its requests
+again. An administering device acts on a request only
 if the roster lets it remove the member: any administrator removes a
 member below `administer`, and only one of a rank at least its own removes
 an administrator. The first of those whose rank delay passes checks the

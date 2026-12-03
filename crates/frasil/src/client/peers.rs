@@ -384,6 +384,35 @@ impl Peer {
         &self.link.url
     }
 
+    /// Whether the connection runs, presents `space`, and the peer has
+    /// neither granted it, nor refused it or an event of it, nor refused
+    /// every state the device holds a credential of yet: an answer is
+    /// still to come. A refused state is no answer while the device has
+    /// another to present.
+    pub(crate) fn answering(&self, space: &EventId) -> bool {
+        let presented = self
+            .link
+            .presented
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(space);
+        let raw = self.link.handle.status();
+        presented
+            && raw.closed.is_none()
+            && !raw.reconnecting
+            && !raw.served.contains(space)
+            && !raw.answered.contains(space)
+            && !raw.refused.iter().any(|(of, _)| of == space)
+            && !raw.refused_events.iter().any(|(of, ..)| of == space)
+    }
+
+    /// Whether the peer granted `space` on this connection at any time,
+    /// and neither answered `moved` for it nor saw the device stop
+    /// following it there since: open, connecting again or closed.
+    pub(crate) fn served(&self, space: &EventId) -> bool {
+        self.link.handle.status().served.contains(space)
+    }
+
     /// What the connection has done so far.
     pub fn status(&self) -> PeerStatus {
         let raw = self.link.handle.status();

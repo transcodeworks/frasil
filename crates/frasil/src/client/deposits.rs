@@ -7,7 +7,8 @@
 //! peer accepts it. One answered `busy` or `rate_limited`, or not
 //! answered, or whose peer cannot be reached, is attempted again after a
 //! random wait of up to a minute, doubled after each further failure to at
-//! most an hour, until 30 days have passed since the first attempt on the
+//! most an hour, until 30 days have passed since it was kept (at its first
+//! attempt, or earlier for one kept for a peer not connected then), on the
 //! upper estimate of the device's timeline: the most a peer's
 //! `mailbox_retention` can be, which the device does not know. Any other
 //! refusal is final. The device's upkeep attempts what is due, so a
@@ -201,7 +202,7 @@ impl Device {
     }
 
     /// The first attempt of a deposit just kept.
-    async fn first_attempt(
+    pub(super) async fn first_attempt(
         &self,
         id: [u8; 16],
         record: DepositRecord,
@@ -294,6 +295,22 @@ impl Device {
                 Ok(true)
             }
             None => Ok(false),
+        }
+    }
+
+    /// Drops the deposits kept in memory under `ids`; those not kept in
+    /// memory are left to their records at rest.
+    pub(super) fn drop_unkept(&self, ids: &[[u8; 16]]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut unkept = self
+            .inner
+            .unkept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for id in ids {
+            unkept.remove(id);
         }
     }
 
