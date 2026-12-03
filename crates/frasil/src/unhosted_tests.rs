@@ -297,14 +297,24 @@ async fn a_new_device_on_a_direct_connection_takes_unhosted_spaces_last() {
         .await
         .unwrap();
     let person = desktop.make_person(&[70; 32]).await.unwrap();
-    let hosted = desktop.create_space().await.unwrap();
-    // An unhosted space whose ID sorts before the hosted one's, which the
-    // device's own order of spaces would hand over first.
-    let unhosted = loop {
-        let space = desktop.create_unhosted_space().await.unwrap();
-        if space.id().as_bytes() < hosted.id().as_bytes() {
-            break space;
+    // An unhosted space whose ID sorts before a hosted space's, which the
+    // device's own order of spaces would hand over first. Each round makes
+    // one of each, and their IDs sort that way with a probability of one
+    // half. A pair that does not is forgotten, so that the device holds the
+    // same spaces whatever the number of rounds, and each round costs the
+    // same: every space the person writes in is handed over in the join,
+    // at a cost that grows with their number.
+    let (hosted, unhosted) = 'rounds: {
+        for _ in 0..64 {
+            let unhosted = desktop.create_unhosted_space().await.unwrap();
+            let hosted = desktop.create_space().await.unwrap();
+            if unhosted.id().as_bytes() < hosted.id().as_bytes() {
+                break 'rounds (hosted, unhosted);
+            }
+            unhosted.forget().await.unwrap();
+            hosted.forget().await.unwrap();
         }
+        panic!("no round in 64 sorted the unhosted space first");
     };
     let laptop = Device::open_with(Storage::Memory, &[71; 32], options())
         .await
@@ -341,6 +351,14 @@ async fn a_new_device_on_a_direct_connection_takes_unhosted_spaces_last() {
             .expect("welcomed")
     };
     assert!(at(&hosted) < at(&unhosted), "{order:?}");
+    // Every welcome with key 10 after every welcome without it.
+    assert!(
+        order
+            .iter()
+            .skip_while(|(_, key_10, _)| !key_10)
+            .all(|(_, key_10, _)| *key_10),
+        "{order:?}"
+    );
     // Key 10 on the unhosted space's welcome alone, which names no peer.
     assert!(order[at(&unhosted)].1);
     assert!(!order[at(&unhosted)].2);
