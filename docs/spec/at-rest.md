@@ -164,6 +164,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x22` | `retention` | log | object ID (32) | `{1: state, 2: read, 3: keep}`, key 1 present, key 2 present exactly with state 2, key 3 only with state 3 and then the unsigned integer 1: how long this device keeps an object it stores as sealed chunks (section 2.9): state 1, kept until the application drops it; state 2, cached within the device's budget, with the timeline's `T` ([overview.md](overview.md), section 6.3) at which the device last read the object, rounded down to a multiple of 3,600; state 3, put by this device, and kept until an always-on peer holds it, with key 3 when the application asked to keep it after that too |
 | `0x23` | `welcome` | log | the newcomer's device ID (32) | `{1: event, 2: welcome, 3: since, 4: deposited}`, keys 1 to 3 present: a welcome this device signed that waits to be handed over a member connection or deposited at a peer ([admission.md](admission.md), "Welcomes", "A welcome that waits"): the ID (32) of the event the entry waits on, the event the welcome names or the unit that publishes the snapshot of a welcome that answers a welcome request; the sealed welcome, 1 to 262,144 bytes, as a device mailbox item carries it ([admission.md](admission.md), "The welcome"); the timeline's `T` at which the device kept it; the peers it was deposited at in the newcomer's device mailbox, 1 to 64 entries `[origin, deposited, count]`, each an array of the peer's origin, 1 to 512 bytes of text as a `deposit` record names its peer, the timeline's `T` of the latest deposit there, and the number of deposits made there, 1 to 4, a deposit the peer refused for good included, strictly ascending by the origins' bytes, absent when there are none |
 | `0x24` | `hold` | log | empty | `{1: since, 2: 1, 3: space}`, key 1 present, keys 2 and 3 never together: what this device keeps of a log of kind 4 ([admission.md](admission.md), "A welcome held for the application"): the timeline's `T` at which it held the space; `1` when the space was on the forgotten list as it was held; for a log along the grant path that a held space's snapshot carried, held with that space, the space's ID (32), not this log's |
+| `0x25` | `leave` | log | a request ID (16) | `{1: items, 2: since, 3: 1, 4: member}`, keys 2 and 4 present and exactly one of keys 1 and 3: a leave request this device sent in the space ([admission.md](admission.md), 3.17 Leave requests, "How the leaver sends"): the items it keeps to hand over member connections, 1 to 64 entries `[device ID (32), item]`, strictly ascending by device ID, each an administering device and the request sealed to its device mailbox ([transport.md](transport.md), "The item seal"), 1,139 to 8,192 bytes; the timeline's `T` at which it kept them; `1` once the request is acted on ("When the items end"), when it keeps no item; the member the request names, `[type, ID]`, type 0 for this device's own device member or 1 for its person, with a 32-byte ID ([roster.md](roster.md)) |
 
 - Every other code is `Malformed`. Device-wide tables appear only under 16
   zero bytes, and log tables only under a log's scope tag. An
@@ -215,6 +216,26 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   deletes those past either bound, the oldest by key 3 first. A client
   that does not know the table leaves its records where they are, and they
   go with their log when it is forgotten.
+- A `leave` record holds its items sealed to their administering devices,
+  as a peer holds them: the device that kept them cannot open them again.
+  The device puts the records of its requests in the space in the commit
+  that puts the `state` record whose key 4 names their grants, and deletes
+  the records of its earlier requests in the space in that commit. It puts
+  a record again with key 3 and no key 1, and deletes the `deposit`
+  records whose item is one of the record's, in one commit, when the
+  request is acted on; it deletes a record that is not acted on once
+  `mailbox_retention`, 30 days, has passed on its timeline since key 2,
+  with those `deposit` records: when it opens, and before it hands an item
+  over. It deletes every record of the space, in one commit with the
+  `deposit` records whose item is one of theirs, once its merged roster
+  holds its device member or its person under a grant their requests did
+  not name ([admission.md](admission.md), 3.17 Leave requests, "When the
+  items end"). It keeps items for at most 64 administering devices of a request,
+  the first by device ID: a leaver of a space with more seals to the
+  others too, but deposits their items only. A leave request's item is at
+  most 8,192 bytes, which a request of 64 grants fits. A client that does
+  not know the table leaves its records where they are, and they go with
+  their log when it is forgotten.
 - A `forgotten` record names the space by its ID, under the store
   secret, as a `log` record does. The device puts it in a commit before
   the one that deletes the space's `log` record (section 3.4), and when
@@ -1145,6 +1166,7 @@ finds it held or not held; neither fails.
   | `epoch` | The device starts its next run at an epoch it already used (section 3.3). Receivers that remember a higher counter in that epoch, or the forgetting of a higher epoch, refuse as `Replayed` its ephemeral slot values, and its ephemeral messages but those within the 64-counter window that they never accepted, until its counter passes theirs, as after the second restore of one backup ([ext-ephemeral.md](ext-ephemeral.md), section 3.2). Nonces stay random, so nothing is sealed twice under one nonce. | `Replayed` at receivers; nothing at the device |
   | `timeline` | The device starts from the older reading. With a wall clock known at that reading and now, the time since counts as time off and the timeline is about where it was. Without one, the timeline goes back by the time between the two readings: a rule that waits on the lower estimate waits longer by that much. The run number repeats one already used, so the upper estimate between a reading of that earlier run and now, with no wall clock on either side, is taken as within one run ([overview.md](overview.md), section 6.4) and can come out short: a rule that stops after a time stops later, by at most the time rolled back. | Nothing |
   | `state` | The log's older base: events that rest on the newer base lack their parents until sync or a snapshot brings them again. An older last completed sync: under [ext-guests.md](ext-guests.md)'s online-only policy the device stops writing sooner, until it syncs. A leave request no longer recorded: the member that sent it writes again under its own write rule, until an administrator removes it. The personal space no longer marked: the device finds it again from the space's recovery entries. A claim marked again with its `claim` record present changes nothing; with it gone, the device forgets the log as a claim that never finished. A route from peers no longer recorded: the device presents the space to no peer until it has read its mark, which then reaches it only from a member. | Nothing |
+  | `leave` | A request's items again after it was acted on, or an earlier request's after the device asked again: the device hands them over again, and an administering device answers them, or refuses one whose grants are no longer the member's (`Stale`), until the items end again by an acknowledgement, the roster or their 30 days. A record deleted alone: the device says that its leave was acted on only from the records it keeps, and while the member a deleted record named holds in force a grant the requests named, it does not say so. | Nothing |
   | `ack` | The device remembers less of what that peer or member acknowledged: a party that then serves less than it last acknowledged, but no less than the record put back says, is not reported `RolledBack` ([units.md](units.md), section 3.13). Which events are durable comes from the `outbox` records, not from `ack`. | Nothing |
   | `retention` | The object's older state. A record of state 2 put back over one of state 1 lets the device drop an object the application asked to keep; the object was cached before, so another party served it or took it. A record of state 3 put back over one of state 1 or 2 keeps an object that a peer holds until that peer answers for it again, and then makes it kept or cached as its key 3 says. A record of state 3 without key 3 put back over one with it forgets that the application asked to keep the object, which is cached once a peer holds it. No record of state 2 is older than one of state 3 for the same put, so none is put back over it. A record put back for an object dropped since has no part: state 1 or 3 fetches the object again, state 2 is deleted. A record deleted alone leaves its object kept. | Nothing |
 
@@ -1225,10 +1247,12 @@ finds it held or not held; neither fails.
   with and without a height, and of origin 2; a `retention` record of each
   state, one of state 2 whose last read is no multiple of 3,600, and one
   of state 3 with key 3; a `welcome` record deposited nowhere and one
-  deposited at two peers, at one of them four times; and a `forgotten`
+  deposited at two peers, at one of them four times; `leave` records
+  keeping items for one and for two administering devices, for the
+  device member and for the person, and one acted on; and a `forgotten`
   record naming the grants of a device and of its person, and one that
   remembers the events of two welcomes.
-  `record_refusals`: sixty-two
+  `record_refusals`: seventy-six
   records refused by section 3.2, each with the log key it is opened
   under, among them a moved record, another log's key or scope, an item
   that is not the address's, a claim naming another space, `dropped`
@@ -1250,7 +1274,11 @@ finds it held or not held; neither fails.
   `forgotten` records with no grant, three grants, grants out of order, a
   grant that is not 32 bytes, no key 2, an empty key 3, seventeen events
   remembered, one event remembered twice, a grant remembered, an unknown
-  key, and an item that is not a space ID.
+  key, and an item that is not a space ID, and `leave` records with
+  neither key 1 nor key 3, with both, with no key 2, with an empty key 1,
+  with 65 items, items out of order or for one device twice, an item of 1,138 bytes and
+  one past 8,192, a key 3 of 2, no key 4, a member of type 2, a member ID
+  of 31 bytes, and an item that is not a request ID.
 - `mark`: a mark, and four refusals, each with the mark and the device ID
   it is opened with.
 - `continuity`: section 3.5's nine outcomes, from agreeing head and mark to

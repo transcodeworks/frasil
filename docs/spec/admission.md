@@ -361,6 +361,21 @@ device mailbox item ([transport.md](transport.md)) and as an ephemeral
 message ([ext-ephemeral.md](ext-ephemeral.md)). Its label, from
 [crypto.md](crypto.md)'s registry, is `frasil/leave-request/v1`.
 
+A **leave acknowledgement** (section 3.17, "The answer"):
+
+```text
+done   = CBOR {1: 1, 2: space ID (32), 3: request ID (16),
+               4: the signing device's device ID (32)}
+signed = CBOR {1: done (bytes),
+               2: the device's scheme-2 signature over
+                  "frasil/leave-done/v1" || field(done) (3,373)}
+```
+
+The signing device is the administering device that answers, and the
+request ID is the one the leave request named. The content name
+`frasil/leave-done` names a signed leave acknowledgement, as a device
+mailbox item only. Its label is `frasil/leave-done/v1`.
+
 ### 2.14 Error classes
 
 The classes of [overview.md](overview.md), "Error classes", and these, all
@@ -382,11 +397,16 @@ of sort decision but `Left`, which is a report:
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
 | `WrongSpace`, `NotTheMember`, `Stale` | a leave request for another space, signed by a device that is not the member's, or whose grants are not the member's grants in force (section 3.17) |
 | `Left` | why this device seals nothing in a space: it has sent a leave request for its device member or its person (section 3.17) |
+| `UnknownRequest` | a leave acknowledgement for no request the device keeps unanswered in the space, or from a device the request was not sealed to (section 3.17) |
 
 A leave request also takes two of [roster.md](roster.md)'s classes as a
 decision on the request: `NoSuchMember`, for a member not in the merged
 roster, and `HigherRank`, for an administrator whose rank is above the
-deciding device's (section 3.17, steps 5 and 8).
+deciding device's (section 3.17, steps 5 and 8). A leave acknowledgement
+takes roster.md's `NotAnAdministrator`, for a signing device that the
+leaver's merged roster neither holds at `administer` nor names as the author
+of a removal of the request's member (section 3.17, "An acknowledgement at
+the leaver", step 5).
 
 A peer's refusals of exchange messages travel as [transport.md](transport.md)
 says, with these reason codes: `malformed` 400, `mailbox_in_use` 409,
@@ -1633,11 +1653,13 @@ leaving through one alone would leave it in the space through the other.
 A request for its person asks for the person's removal, which ends every
 device's path through the person ("The person's other devices", below).
 
-The leaver signs each request (section 2.13) and sends it, as an item
+The leaver signs each request (section 2.13) and sends it as an item
 sealed to each administering device's mailbox ([transport.md](transport.md),
-"The item seal"), or, with [ext-ephemeral.md](ext-ephemeral.md), as an
-ephemeral message targeted at them. A member at `read` may send either. An
-administering device checks, in order:
+"The item seal"), which it deposits at the space's peers and hands over
+member connections with that device, and, with
+[ext-ephemeral.md](ext-ephemeral.md), also as an ephemeral message targeted
+at them ("How the leaver sends", below). A member at `read` may send it
+every way. An administering device checks, in order:
 
 ```text
 1. Both maps read, with the types, lengths and order of
@@ -1663,8 +1685,9 @@ administering device checks, in order:
    event that rotates.
 ```
 
-A refusal at any step, `NoSuchMember` included, is a decision on this
-request alone, and sends nothing. In step 6 a revoked, forked or waiting
+A refusal at any step is a decision on this request alone, and sends
+nothing, but for the answer to a request whose member is out already ("The
+answer", below). In step 6 a revoked, forked or waiting
 list member signs for no one, and nor do a recovery key and an agent,
 which never write. A device that does not administer checks steps 1 to 3
 of a request it receives and keeps nothing.
@@ -1726,16 +1749,28 @@ its rank delay, nor how far it has collected its device mailbox at a peer
 restarts collects its device mailbox from the start, takes each request
 still there again, and counts the rank delay from that new first sight
 ([keys.md](keys.md), 3.11 The rank and the delay), so its wait only
-lengthens. A request it then holds nowhere is lost to it: one that reached
-it only as an ephemeral message, as every request does in an unhosted
-space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6 Leaving) and
-one whose deposits were all given up does in any space, and one whose
-mailbox item the peer has evicted or no longer keeps. The leaver is not
-told of such a loss: it stays a member until an administrator removes it
-(section 4, "Leaving depends on administering devices"), and may ask
-again ("How the leaver sends", below).
+lengthens. A request it then holds nowhere, one that reached it only as an
+ephemeral message or over a member connection, as every request does in an
+unhosted space ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6
+Leaving), and one whose mailbox item the peer has evicted or no longer
+keeps, reaches it again when the leaver hands it over on their next member
+connection ("How the leaver sends"), and its wait counts from that sight.
+The leaver learns that its request was acted on from an acknowledgement
+("The answer") or from its removal; until then it stays a member (section
+4, "Leaving depends on administering devices"), and may ask again.
 
-**How the leaver sends.** In a space it shows to peers, the leaver keeps
+**How the leaver sends.** The leaver seals each request to each
+administering device of its view whose keys it holds, from its grant or any
+other source ([crypto.md](crypto.md), "Which key"), one item for each, and
+keeps those items for each request, in every space, until they end (below).
+It hands an administering device's items over each member connection with
+that device ([transport.md](transport.md), "Over a member connection"),
+once that device's `Identify` has verified, each once on each connection:
+on a connection open when it leaves, and on each that opens later. It hands
+an item to the device it is sealed to and to no other: no third device
+carries it.
+
+In a space it shows to peers, the leaver also keeps
 a deposit of each sealed item at every always-on peer of the space it
 knows, whether or not it is connected to that peer now: the peers that
 granted it the space on a connection, and those the space's `peers`
@@ -1744,32 +1779,77 @@ not granted it the space is not one; the client may wait a moment for the
 answer of a connection that has not answered the space yet. Each is kept
 under the sender's rule
 ([transport.md](transport.md), "A sender keeps what was refused"), and so
-is deposited again until a peer accepts it or 30 days have passed.
+is deposited again until a peer accepts it or 30 days have passed. With
+[ext-ephemeral.md](ext-ephemeral.md), it also sends each request as an
+ephemeral message targeted at the administering devices of its view.
+
 Before it sends anything, the leaver's client keeps, in one commit
 ([at-rest.md](at-rest.md), 3.3 Committing), the grants its requests name
-as `state` key 4 and those deposits, so that a restart neither loses what
-follows nor leaves it `Left` with nothing kept to send. A client whose
-requests would name, with those it named before in the space, more grants
-than the 64 key 4 holds signs none and reports the failure. A leaver that
-knows no peer of the space to keep a deposit for, and cannot send the
-request as an ephemeral message to an administering device connected to
-it then, signs nothing, does not record `Left`, and reports the failure.
-One that knows no peer of the space but has such a device connected
-sends the request as an ephemeral message alone, after it has recorded
-`Left`; if the message cannot be sent, it reports the failure, stays
-`Left`, and may ask again.
+as `state` key 4, the items of each request as a `leave` record
+([at-rest.md](at-rest.md), "Tables"), and those deposits, so that a
+restart neither loses what follows nor leaves it `Left` with nothing kept
+to send. Each `leave` record names the member its request names. A client
+whose requests would name, with those it named before in the space, more
+grants than the 64 key 4 holds signs none and reports the failure. A leaver
+that can seal its requests to no administering device, holding no such
+device's keys, has nothing to keep: it signs nothing, does not record
+`Left`, and reports the failure. One that can seal them, and can open
+member connections, keeps them, whether or not a peer or an administering
+device is in reach then, since a member connection that opens later carries
+them. A leaver that has no later way to send has a way only when it knows a
+peer of the space to keep a deposit for or can send the request as an
+ephemeral message to an administering device connected to it then: one
+that can open no member connection, and a guest whose grant carries
+`frasil.nothing-at-rest`, which forgets the space as it sends its requests
+([ext-guests.md](ext-guests.md), 3.5), and its `leave` records with it.
+Without such a way it signs nothing, does not record `Left`, and reports
+the failure; and when the ephemeral message is its only way and cannot be
+sent, it reports the failure, stays `Left`, and may ask again.
+
+**When the items end.** A request's items end, and the leaver hands them
+over no more, when:
+
+- an acknowledgement of the request arrives ("The answer");
+- its merged roster holds none of the grants that `state` key 4 names in
+  force for its device member or its person, as once it holds its
+  removal;
+- `mailbox_retention`, 30 days, has passed on its timeline since it kept
+  them, as for a deposit;
+- it asks again in the space, in the commit that keeps the new ones;
+- it forgets the space, whose log takes its `leave` records.
+
+In the commit that ends a request's items, the leaver deletes the
+`deposit` records it keeps whose item is one of them, so that a peer is
+sent none of them again. A request answered, by its acknowledgement or by
+the roster as in the second case, is **acted on**: its record stays, with
+no item, until the device asks again in the space or forgets it, or is
+granted again (below). The roster answers the requests only when it holds
+neither the device member nor the person under a grant in force: when it
+holds one of them under a grant the requests did not name, the member was
+granted again, not removed, and the requests' items end with their records,
+as when their 30 days pass. A request past its 30 days that is not acted on
+goes with its record.
+
+The leaver's leave in a space is **acted on** while it keeps records of its
+requests there, each acted on; its merged roster holds in force no grant of
+its device member or of its person that the requests did not name; and
+each of the two that holds in force a grant they named has a record of a
+request for it. So the removal it asked for happened, by an administering
+device's word or in its roster, and it has not been granted again since. A
+leaver acknowledged for one member and still in through the other, whose
+request for that one was never answered or went with its 30 days, is not
+told it left. Once the roster holds a grant the requests did not name, the
+leave is no longer acted on, and the leaver deletes its `leave` records in
+the space.
 
 A leaver that is `Left` may ask again: it signs its requests again, for
 the grants in force then, and keeps and sends them as the first time.
 `Left` does not refuse this; with [ext-guests.md](ext-guests.md), the
 rest of the writer's decision refuses it as it refuses a first request.
-In the commit that keeps the new deposits, the client drops those of its
-earlier request in the space that it still keeps. A `deposit` record
-does not say what it carries, so a client knows them only for a request
-it made since it last opened: those of an earlier one stay until a peer
-accepts them or 30 days pass. A leaver thus keeps, for a space, at most
-one set of leave deposits for each time it opened and asked, each for at
-most 30 days. Since an administering device keeps one waiting request
+In the commit that keeps the new items, the client deletes the `leave`
+records of its earlier requests in the space, and the `deposit` records
+whose item is one of theirs. A leaver thus keeps, for a space, the items
+and deposits of its latest requests only, each for at most 30 days. Since an administering device keeps one waiting request
 for a member, asking again removes the member once for the grants its
 requests name; and since a request whose grants are no longer the
 member's is `Stale` (step 7), one signed before a re-grant removes no
@@ -1788,6 +1868,106 @@ for it afterwards. `Left` binds a device only while its own device member
 is below `administer`: a device raised to `administer` while its request
 waits leaves as an administrator does, and a candidate may still act on
 its request.
+
+**The answer.** An administering device answers a request with a leave
+acknowledgement (section 2.13) in two cases only:
+
+- when it signs the removal of the request's member that step 9 asks for,
+  for each request that removal acts on;
+- when it takes a request that passes steps 1 to 4 and fails step 5, whose
+  member its merged roster holds out by a removal, each grant of which is a
+  valid roster event of that roster that granted the member it names, and
+  that would pass step 6 for that member: the member was in the roster
+  under those grants and is out of it now, by whichever removal, and the
+  signing device is the member, or for a person a device that signs for it
+  in the person's merged list the device holds (step 6). An event that
+  granted the member is one whose changes grant it, or the successor that
+  admits it as its claimant ([ext-invite-links.md](ext-invite-links.md)),
+  or the root of a checkpoint's world whose record holds it
+  ([roster.md](roster.md), 3.15.5 The world after a checkpoint).
+
+It answers nothing else: not a request it refuses at any other step, one
+for a member its merged roster never named or holds in, one naming an
+event that is not a valid roster event of its merged roster or did not
+grant that member, as before the grant reaches it, one whose signing
+device could not have asked for the member, or one it still waits on; nor
+one it drops in its wait because a removal of the member arrived. Among the candidates the first in rank order signs
+the removal and answers; the others drop the request when the removal
+reaches them, so one removal brings one answer unless two candidates
+signed concurrently. A request that reaches an administering device again
+after the removal, as the leaver hands it over again, is answered by that
+device as in the second case.
+
+In the second case a device answers, for one member in one run, at most 4
+request IDs. The answer it last made for the member, in either case, it
+sends again for a request with that request ID, with no new signature and
+no new deposit; a request with another ID gets a new answer only while the
+device has made fewer than 4 for that member in the run, and otherwise
+none. It keeps the latest answer and the count of at most 256 members in a
+run, the first it answers, and none of them goes before the run ends: once
+it keeps 256, it still answers a removal it signs of another member,
+keeping nothing of that answer, and answers no request of a member it does
+not keep in the second case. A leaver keeps only its latest requests and asks
+again only when its application asks, so one whose answer was lost hands
+the same request over again and is answered again, and one that asks again
+is answered for 3 more askings in the device's run; past those it learns
+of its removal from its roster. A device whose keys the administering
+device holds can thus have it sign no answer for a member it could not ask
+for, and only 4 for each member it could.
+
+The device seals the acknowledgement to the request's signing device, as a
+device mailbox item, to the X-Wing key of the keys it verified the request
+with (step 2), and sends it:
+
+- over the member connection the request came over, at once, when it came
+  over one, and otherwise over a member connection with the signing device
+  while the device runs: on one open then, when the device next hands items
+  over on it, or on the next that opens; it keeps at most 256 such answers
+  in memory, each until it is handed over once, the oldest out first;
+- in a space it shows to peers, as a deposit in the signing device's
+  device mailbox at each peer of the space it knows, as a leaver does
+  ("How the leaver sends"), kept under the sender's rule, once for each
+  answer it signs; it keeps at most 256 answers waiting to be deposited,
+  the oldest out first, and an answer stays waiting until the device has
+  kept its deposits.
+
+It keeps no answer to hand over at rest: one it could not hand over before
+it stops is made again when the request reaches it again. A device thus
+sends at most one acknowledgement for each time a request reaches it and
+none for a request it refused, and the leaver, which hands each request
+over at most once on each connection, causes at most one on each.
+
+**An acknowledgement at the leaver.** The leaver checks an acknowledgement,
+from its device mailbox or handed over a member connection, in order:
+
+```text
+1. Both maps read, with the types, lengths and order of
+   section 2.13; key 1 is 1.                                  else Malformed / UnsupportedVersion
+2. It keeps a `leave` record of the request ID in the named
+   space that is not acted on, and its items name the
+   signing device.                                            else UnknownRequest
+3. It holds the signing device's keys, which hash to its
+   device ID, from any source (crypto.md, "A device's keys"). else NoHybridKey
+4. The signature verifies.                                    else BadSignature
+5. Its merged roster of the space holds the signing device
+   at administer, or holds the request's member out by a
+   removal the signing device signed (roster.md, "The
+   roster at a place").                                       else NotAnAdministrator
+```
+
+A refusal changes nothing. One that passes ends the request's items as
+"When the items end" says, and the request is acted on. Step 5 reads the
+roster the leaver holds when it takes the acknowledgement: a signer that
+was lowered from `administer` after it removed the member is still
+entitled, by its removal, once the leaver holds that removal; one the
+leaver does not hold that for is refused, and its request stays open until
+the roster settles it or another administering device answers. When an
+acknowledgement makes the leaver's leave in the space acted on ("When the
+items end"), the client tells its application that the space's
+administering devices acted on its leave. When its items end because the
+roster no longer holds the grants, the client tells nothing more than its
+removal, which its roster shows; an acknowledgement that arrives after
+that is `UnknownRequest`, so the leaver is told once.
 
 **The person's other devices.** A request for a person removes the person,
 which ends every device's path through the person, those of devices that
@@ -1929,6 +2109,43 @@ rule), and nothing sealed after it is wrapped for them.
 - **Leaving depends on administering devices.** Until one removes the
   leaver, members keep wrapping new keys for it, and only its own honest
   client stops after its request.
+- **A leave acknowledgement is signed.** Its request ID is no secret of
+  the leaver and the administering devices: a request sent as an ephemeral
+  message is sealed under the space's content state, so every member that
+  receives or relays it reads the ID. An unsigned acknowledgement would let
+  such a member stop the leaver's hand-overs and deposits and have it told
+  that its request was acted on while it stays a member. The leaver takes
+  one only from a device it sealed the request to, verified by that
+  device's signature, so [crypto.md](crypto.md)'s rule that a mailbox
+  item's body is signed on its own holds for it too. An administering
+  device can still answer falsely, as it can decline to act: a leaver told
+  that its request was acted on that is not removed sees it only in its
+  roster, and may ask again. The leaver takes an acknowledgement only from
+  a device its merged roster holds at `administer`, or as the author of
+  the removal of the request's member (section 3.17, "An acknowledgement
+  at the leaver", step 5), so a device lowered from `administer` before it
+  removed anyone cannot stop a leaver's hand-overs. A leaver that no longer
+  follows the space, or has not yet received the event that lowered the
+  signer, cannot tell, and takes the acknowledgement of a device lowered
+  in a roster it does not hold.
+- **Member connections carry requests, not authority.** A leave request
+  handed over a member connection is the item a peer would hold, sealed to
+  its addressee and signed by its leaver, and is checked as one collected
+  from a mailbox; the connection adds nothing to it. A device takes a
+  leave request put only from its signing device and an acknowledgement
+  only from its signing device, and at most 64 such puts in any minute of
+  one connection ([transport.md](transport.md), "Over a member
+  connection"): each costs at most two opens, as a welcome and then as an
+  item, and at most one signature check, and past 64 in a minute one open.
+  An answer to a request whose member is out already costs an
+  administering device a signature, a seal and a deposit at each peer, so
+  it makes one only for a device that could have asked for that member,
+  and at most 4 for one member in a run (section 3.17, "The answer"). A
+  request whose signer's keys it lacks counts against the bound of section
+  3.17, 64 kept, 16 for one space, each for 10 minutes, as any does, so
+  junk from one member pushes out none of another space's requests and a
+  genuine request taken later is kept. A replayed request is taken as
+  nothing new, and one signed before a re-grant is `Stale`.
 - **Leaving reaches the peers a welcome named.** A leaver deposits its
   request at every peer of the space it knows (section 3.17, "How the
   leaver sends"), the peer hints of the welcome it was admitted by among
@@ -2026,3 +2243,17 @@ rule), and nothing sealed after it is wrapped for them.
   lower rank refuses with `HigherRank`; and `person`, a request for a
   person signed by a device on its list, which every administering device
   acts on, and one signed by a device off the list, `NotTheMember`.
+- `leave_done` (sections 2.13 and 3.17, "The answer" and "An
+  acknowledgement at the leaver"): an acknowledgement, signed and sealed
+  to the leaver's device as a mailbox item, with the seeds that open and
+  verify it; the administering devices' answers: to the request whose
+  removal it signs, to a request for a member already removed, and none
+  to requests refused as `Stale`, `HigherRank` and `NotTheMember`, nor to
+  one whose grants its log does not hold, nor to one for the removed
+  member signed by another device; two administrators lowered to `write`
+  after the removal; and the leaver's checks: acted on, from an
+  administering device and from the lowered device that removed the
+  member, `UnknownRequest` for an unknown request ID, for one acted on
+  already and for a device the request was not sealed to,
+  `BadSignature`, `NoHybridKey`, `UnsupportedVersion`, `Malformed`, and
+  `NotAnAdministrator` from the lowered device that removed no one.

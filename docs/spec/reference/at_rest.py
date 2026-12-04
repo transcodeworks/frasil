@@ -195,6 +195,7 @@ T_DROPPED = 0x21
 T_RETENTION = 0x22
 T_WELCOME = 0x23
 T_HOLD = 0x24
+T_LEAVE = 0x25
 TABLES = {
     T_HEAD: ("head", DEVICE), T_LOG: ("log", DEVICE), T_TIMELINE: ("timeline", DEVICE),
     T_EPOCH: ("epoch", DEVICE), T_NEXT_ENDPOINT: ("next_endpoint", DEVICE),
@@ -209,6 +210,7 @@ TABLES = {
     T_ANNOUNCED: ("announced", LOG),
     T_HOST: ("host", LOG), T_DROPPED: ("dropped", LOG),
     T_RETENTION: ("retention", LOG), T_WELCOME: ("welcome", LOG), T_HOLD: ("hold", LOG),
+    T_LEAVE: ("leave", LOG),
 }
 # Log kinds: a space, a person's device list, a space the device follows
 # only to check a welcome (admission.md, "Taking a welcome"), and a space
@@ -258,6 +260,13 @@ MAX_PEER_HINTS = 8
 MAX_PEER_URL = 512
 # The most peers a `welcome` record names as holding its welcome.
 MAX_WELCOME_PEERS = 64
+# A `leave` record's items: at most 64 administering devices, each item a
+# leave request sealed by transport.md's item seal, 1,139 bytes at least
+# and 8,192 at most, which a request of 64 grants fits (admission.md, 3.17
+# Leave requests).
+MAX_LEAVE_ITEMS = 64
+MIN_MAILBOX_ITEM = 1_139
+MAX_LEAVE_ITEM = 8_192
 # The most deposits of a waiting welcome at one peer: the first and three
 # repeats (admission.md, "A welcome that waits").
 WELCOME_DEPOSITS = 4
@@ -355,7 +364,7 @@ def item_ok(table: int, item: bytes) -> bool:
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
-    if table == T_DEPOSIT:
+    if table in (T_DEPOSIT, T_LEAVE):
         return len(item) == 16
     if table == T_OBJECT:
         return len(item) == 36
@@ -623,6 +632,27 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
                         and is_uint(p[2]) and 1 <= p[2] <= WELCOME_DEPOSITS
                         for p in peers)
                 and all(a[0].encode() < b[0].encode() for a, b in zip(peers, peers[1:]))):
+            raise SpecError("Malformed")
+        return m
+    if table == T_LEAVE:
+        # admission.md, 3.17 Leave requests: key 1, the items kept to hand
+        # over, [device ID, item] by device ID strictly ascending; key 2,
+        # the T at which they were kept; key 3, 1 once the request is acted
+        # on; key 4, the member the request names, [0 or 1, ID]. Exactly
+        # one of keys 1 and 3.
+        m = _map(value, {1, 2, 3, 4}, {2, 4})
+        items = m.get(1, [])
+        member = m[4]
+        if not (is_uint(m[2]) and ((1 in m) != (3 in m))
+                and isinstance(member, list) and len(member) == 2
+                and is_uint(member[0]) and member[0] in (0, 1) and is_bytes(member[1], 32)
+                and (3 not in m or (is_uint(m[3]) and m[3] == 1))
+                and (1 not in m or (isinstance(items, list)
+                                    and 1 <= len(items) <= MAX_LEAVE_ITEMS))
+                and all(isinstance(e, list) and len(e) == 2 and is_bytes(e[0], 32)
+                        and is_bytes(e[1]) and MIN_MAILBOX_ITEM <= len(e[1]) <= MAX_LEAVE_ITEM
+                        for e in items)
+                and all(a[0] < b[0] for a, b in zip(items, items[1:]))):
             raise SpecError("Malformed")
         return m
     if table == T_PEERS:
@@ -1569,6 +1599,28 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         note="key 4: each peer's origin, the T of its latest deposit and the count of deposits "
              "there, strictly ascending by origin, each put in the commit that keeps its "
              "deposit; four deposits at the first peer, so none more there")
+    leave_item = (bytes([1]) + (0x647A).to_bytes(2, "big")
+                  + example("at-rest/leave/item")[:16] * 70 + bytes(48))
+    assert len(leave_item) == MIN_MAILBOX_ITEM + 32
+    leave_admins = sorted([example("at-rest/leave/administrator/1"),
+                           example("at-rest/leave/administrator/2")])
+    own = [0, device_id]
+    add("a leave request kept for one administering device", T_LEAVE,
+        example("at-rest/leave/request")[:16],
+        cbor({1: [[leave_admins[0], leave_item]], 2: 86400, 4: own}), space, label="leave/one",
+        note="admission.md, 3.17 Leave requests, \"How the leaver sends\": the item is the "
+             "request ID; key 1 the request sealed to each administering device, as a device "
+             "mailbox item, which this device hands over member connections; key 4 its own "
+             "device member, which the request names")
+    add("a leave request kept for two administering devices", T_LEAVE,
+        example("at-rest/leave/request/two")[:16],
+        cbor({1: [[leave_admins[0], leave_item], [leave_admins[1], leave_item]], 2: 86400,
+              4: [1, example("at-rest/leave/person")]}), space,
+        label="leave/two", note="key 1 is strictly ascending by device ID; key 4 its person")
+    add("a leave request acted on", T_LEAVE, example("at-rest/leave/request/done")[:16],
+        cbor({2: 86400, 3: 1, 4: own}), space, label="leave/done",
+        note="\"When the items end\": an acknowledgement came, or the roster no longer holds "
+             "the grants; the record keeps no item, and still names its member")
     add("a space held for the application", T_HOLD, b"", cbor({1: 172800}), held_space,
         label="hold/space",
         note="admission.md, \"A welcome held for the application\": key 1 the T at which "
@@ -1786,6 +1838,59 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              "hold-item", "the item is empty")):
         bad = store.seal(T_HOLD, item, value, held_space, f"refused/{label}")
         refuse(name, bad["address"], bad["record"], held_space, reason)
+    leave_item = (bytes([1]) + (0x647A).to_bytes(2, "big")
+                  + example("at-rest/leave/item")[:16] * 70 + bytes(48))
+    leave_admins = sorted([example("at-rest/leave/administrator/1"),
+                           example("at-rest/leave/administrator/2")])
+    request = example("at-rest/leave/request")[:16]
+    own = [0, device_id]
+    for name, item, value, label, reason in (
+            ("a leave record with neither items nor key 3", None, cbor({2: 86400, 4: own}),
+             "leave-nothing", "exactly one of keys 1 and 3"),
+            ("a leave record with items and key 3", None,
+             cbor({1: [[leave_admins[0], leave_item]], 2: 86400, 3: 1, 4: own}),
+             "leave-both", "exactly one of keys 1 and 3"),
+            ("a leave record with no time it was kept", None,
+             cbor({1: [[leave_admins[0], leave_item]], 4: own}), "leave-since",
+             "key 2 is present"),
+            ("a leave record with no item in key 1", None, cbor({1: [], 2: 86400, 4: own}),
+             "leave-no-item", "key 1 holds 1 to 64 entries"),
+            ("a leave record with 65 items", None,
+             cbor({1: [[d, leave_item] for d in sorted(
+                 example(f"at-rest/leave/administrator/{i}") for i in range(1, 66))],
+                   2: 86400, 4: own}),
+             "leave-65-items", "key 1 holds 1 to 64 entries"),
+            ("a leave record whose devices are out of order", None,
+             cbor({1: [[leave_admins[1], leave_item], [leave_admins[0], leave_item]], 2: 86400,
+                   4: own}),
+             "leave-unordered", "key 1 is strictly ascending by device ID"),
+            ("a leave record that names a device twice", None,
+             cbor({1: [[leave_admins[0], leave_item], [leave_admins[0], leave_item]], 2: 86400,
+                   4: own}),
+             "leave-twice", "key 1 is strictly ascending by device ID"),
+            ("a leave record whose item is too short to be sealed", None,
+             cbor({1: [[leave_admins[0], leave_item[:MIN_MAILBOX_ITEM - 1]]], 2: 86400,
+                   4: own}),
+             "leave-short-item", "an item is 1,139 to 8,192 bytes"),
+            ("a leave record whose item is past 8,192 bytes", None,
+             cbor({1: [[leave_admins[0], leave_item + bytes(MAX_LEAVE_ITEM)]], 2: 86400,
+                   4: own}),
+             "leave-long-item", "an item is 1,139 to 8,192 bytes"),
+            ("a leave record with a key 3 of 2", None, cbor({2: 86400, 3: 2, 4: own}),
+             "leave-done-2", "key 3, when present, is the unsigned integer 1"),
+            ("a leave record with no member", None, cbor({2: 86400, 3: 1}),
+             "leave-no-member", "key 4 is present"),
+            ("a leave record whose member is a space", None,
+             cbor({2: 86400, 3: 1, 4: [2, device_id]}),
+             "leave-member-type", "key 4's type is 0, a device, or 1, a person"),
+            ("a leave record whose member's ID is 31 bytes", None,
+             cbor({2: 86400, 3: 1, 4: [0, device_id[:31]]}),
+             "leave-member-id", "key 4's ID is 32 bytes"),
+            ("a leave record whose item is not a request ID", request + b"\x00",
+             cbor({2: 86400, 3: 1, 4: own}), "leave-item", "the item is a request ID, 16 bytes")):
+        bad = store.seal(T_LEAVE, item if item is not None else request, value, space,
+                         f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], space, reason)
     for name, item, value, label, reason in (
             ("an expected record with no time it was named", None, cbor({}),
              "expected-since", "key 1 is present"),
@@ -2192,6 +2297,8 @@ def self_test() -> None:
         LOG_SPACE, LOG_LIST, LOG_CHECKING, LOG_HELD]
     welcomes = [r["opened"] for r in a["records"] if r["table"] == T_WELCOME]
     assert [sorted(w) for w in welcomes] == [["1", "2", "3"], ["1", "2", "3", "4"]], welcomes
+    leaves = [r["opened"] for r in a["records"] if r["table"] == T_LEAVE]
+    assert [sorted(o) for o in leaves] == [["1", "2", "4"], ["1", "2", "4"], ["2", "3", "4"]], leaves
     errors = {c["name"]: c["error"] for c in a["record_refusals"]}
     assert errors == {
         "moved to another event's address": "Decrypt",
@@ -2244,6 +2351,20 @@ def self_test() -> None:
         "a forgotten record that remembers one of its grants": "Malformed",
         "a forgotten record with an unknown key": "Malformed",
         "a forgotten record whose item is not a space ID": "Malformed",
+        "a leave record with neither items nor key 3": "Malformed",
+        "a leave record with items and key 3": "Malformed",
+        "a leave record with no time it was kept": "Malformed",
+        "a leave record with no item in key 1": "Malformed",
+        "a leave record with 65 items": "Malformed",
+        "a leave record whose devices are out of order": "Malformed",
+        "a leave record that names a device twice": "Malformed",
+        "a leave record whose item is too short to be sealed": "Malformed",
+        "a leave record whose item is past 8,192 bytes": "Malformed",
+        "a leave record with a key 3 of 2": "Malformed",
+        "a leave record with no member": "Malformed",
+        "a leave record whose member is a space": "Malformed",
+        "a leave record whose member's ID is 31 bytes": "Malformed",
+        "a leave record whose item is not a request ID": "Malformed",
         "a hold record with keys 2 and 3": "Malformed",
         "a hold record with a key 2 of 2": "Malformed",
         "a hold record whose space is not a space ID": "Malformed",

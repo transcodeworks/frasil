@@ -155,8 +155,8 @@ whatever the connection was opened for:
    it a ticket it holds for creating spaces, or register a recovery entry
    for it ([identity.md](identity.md), "Fetch keys and recovery entries");
 3. MUST NOT deposit in a peer's mailbox an item of the space: a welcome to
-   it (section 3.3), a leave request, a welcome request or an access
-   request ([admission.md](admission.md)),
+   it (section 3.3), a leave request or its acknowledgement, a welcome
+   request or an access request ([admission.md](admission.md)),
    or an invite link's drop ([ext-invite-links.md](ext-invite-links.md));
 4. MUST NOT relay an ephemeral frame of the space through a peer
    ([ext-ephemeral.md](ext-ephemeral.md)), or draw a deposit token as one
@@ -336,19 +336,26 @@ person ([roster.md](roster.md), "The event alone").
 
 **A member that does not administer** leaves by a leave request
 ([admission.md](admission.md), "Leave requests"), which reaches an
-administering device only as an ephemeral message on a member connection
-([ext-ephemeral.md](ext-ephemeral.md)): nothing is deposited. If no
-administering device of the space is connected, or the implementation
-lacks ext-ephemeral.md, the client reports `Unhosted`, sends nothing and
-records no request, so the member writes on, or forgets the space
-([at-rest.md](at-rest.md), "Forgetting a log, and re-keying") as it
-wishes. An ephemeral message may travel as a datagram, which may be lost,
-and no one carries the request later: it reaches an administering device
-only if it is delivered to one connected at that moment. The client knows
-only that it sent it. An administering device that keeps no waiting
-request at rest and restarts before its rank delay has passed loses the
-request (admission.md, 3.17 Leave requests), since no mailbox holds it.
-From then on the member seals nothing in the space (admission.md,
+administering device over a member connection: the leaver hands each
+sealed item over each member connection with the administering device it
+is sealed to, and with [ext-ephemeral.md](ext-ephemeral.md) also sends the
+request as an ephemeral message to those connected then. Nothing is
+deposited, and the administering device's acknowledgement comes back over
+a member connection too (admission.md, "The answer"). The leaver keeps
+its items at rest in the commit that records `Left`, so it needs no
+administering device connected when it leaves: it hands them over on each
+member connection with one that opens later, until the request is
+answered, the leaver holds its removal, or 30 days have passed. Neither
+its own restart nor an administering device's loses the request: an
+administering device that keeps no waiting request at rest and restarts
+before its rank delay has passed takes it again on their next member
+connection, its delay counted from then. The client reports a failure,
+and signs and records nothing, only when it can seal the request to no
+administering device, or has no later way to send it: a device that can
+open no member connection, and a guest with nothing at rest
+([ext-guests.md](ext-guests.md)), which keeps no item, leave only while an
+administering device is connected to take the request as an ephemeral
+message. From then on the member seals nothing in the space (admission.md,
 `Left`); if no administrator removes it, it forgets the space.
 
 ### 3.7 Erasure
@@ -383,7 +390,7 @@ space:
 | Putting an object whose unit is to reach the stream only once a peer holds the object, where a client offers such a put | [units.md](units.md), 3.4 What a writer does, item 7 |
 | A reference to an object of another space, where either space is unhosted | [adapter-blobs.md](adapter-blobs.md), "References" |
 | A restricted space or carve-out | section 3.1 |
-| An administrator's leave with no holder connected; a leave request with no administering device connected | section 3.6 |
+| An administrator's leave with no holder connected | section 3.6 |
 
 A newcomer that joins through a peer is never refused by this document:
 it cannot know the space before it is welcomed, and its approver refused

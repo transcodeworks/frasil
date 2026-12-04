@@ -212,10 +212,11 @@ DEVICE_MAILBOX_BYTES = 4 * 1024 * 1024
 CONTENT_NAME_BYTES = 64
 CONTENT_ACCESS_REQUEST = "frasil/access-request"
 CONTENT_LEAVE_REQUEST = "frasil/leave-request"  # admission.md
+CONTENT_LEAVE_DONE = "frasil/leave-done"  # admission.md
 CONTENT_LIST_EVENTS = "frasil/list-events"
 CONTENT_WELCOME_REQUEST = "frasil/welcome-request"
-CORE_CONTENT = frozenset({CONTENT_ACCESS_REQUEST, CONTENT_LEAVE_REQUEST, CONTENT_LIST_EVENTS,
-                          CONTENT_WELCOME_REQUEST})
+CORE_CONTENT = frozenset({CONTENT_ACCESS_REQUEST, CONTENT_LEAVE_REQUEST, CONTENT_LEAVE_DONE,
+                          CONTENT_LIST_EVENTS, CONTENT_WELCOME_REQUEST})
 
 
 def h(value: bytes) -> str:

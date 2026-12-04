@@ -317,6 +317,7 @@ plaintext = {1: content name (text, 1 to 64 bytes), 2: body (bytes)}
 | `frasil/access-request` | a signed access request. A requester deposits one item in the device mailbox of each administering device it names; an access request is never broadcast | [admission.md](admission.md), "Access requests" |
 | `frasil/welcome-request` | a signed welcome request from a member that holds no key of the space, for each administering device it names | [admission.md](admission.md), "Welcome requests" |
 | `frasil/leave-request` | a signed leave request, for each administering device that will act on it | [admission.md](admission.md), "Leave requests" |
+| `frasil/leave-done` | a signed leave acknowledgement, from an administering device that answers a leave request, for the device that signed the request | [admission.md](admission.md), "Leave requests", "The answer" |
 | `frasil/list-events` | signed device-list events from a device that cannot publish them itself (a read-only person's, or a device a recovery agent added, [ext-recovery-agent.md](ext-recovery-agent.md)), with the space to forward them into, for a writer's device (section 3.9) | [units.md](units.md), "Frasil's own units" |
 
 Any other name is the application's. [ext-ephemeral.md](ext-ephemeral.md)
@@ -983,6 +984,27 @@ number left for it, as for one collected from its mailbox, and
 keeps the welcomes it means to hand over at rest, as
 [admission.md](admission.md)'s "Welcomes" says, which also says when one
 ends.
+
+A leaver hands its leave requests over so to the administering devices
+they are sealed to, and an administering device its acknowledgements to
+the device that signed the request ([admission.md](admission.md), 3.17
+Leave requests, "How the leaver sends" and "The answer"). A device takes a
+`frasil/leave-request` put only from the request's signing device and a
+`frasil/leave-done` put only from the acknowledgement's signing device,
+each checked as for one collected from its mailbox, and drops a put of any
+other content name. It tries each put as a welcome first. Of the puts that
+do not open as welcomes, it opens at most 64 as items in any minute of one
+connection, counted from the first, and drops the others of that minute
+without opening them as items. So that none it hands over is dropped, a
+device hands over an item other than a welcome on one connection only
+while fewer than 64 such items went on that connection in the 70 seconds
+before it. The others wait until the oldest of the last 64 that went is 70
+seconds old, or for the next connection, and an acknowledgement that waits
+is kept as the administering device keeps any answer it hands over later.
+So no 70 seconds of a connection hold more than 64 items, the 10 seconds
+over the minute for the time they take to arrive: the items the other side
+counts in any minute, wherever that minute starts, went in the 70 seconds
+that end with it.
 
 A device mailbox also carries [admission.md](admission.md)'s welcomes and
 Joins. Welcomes, Joins and device-mailbox items share one wrap layout and
