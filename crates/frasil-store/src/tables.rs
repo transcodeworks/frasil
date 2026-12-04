@@ -77,6 +77,16 @@ pub const MAX_FORGOTTEN_GRANTS: usize = 2;
 /// The most events of welcomes a `forgotten` record remembers, the oldest
 /// out first.
 pub const MAX_FORGOTTEN_WELCOMED: usize = 16;
+/// The most leave requests a `declined` record keeps: one for the device
+/// member and one for the person (admission.md, 3.10 Welcomes, "A declined
+/// welcome").
+pub const MAX_DECLINED_REQUESTS: usize = 2;
+/// An Ed25519 key's length in a `declined` record.
+pub const ED25519_KEY: usize = 32;
+/// An ML-DSA-65 key's length in a `declined` record.
+pub const MLDSA65_KEY: usize = 1_952;
+/// An X-Wing key's length in a `declined` record.
+pub const XWING_KEY: usize = 1_216;
 /// The number of administrator slots; a slot reference's index is below it
 /// (peers.md).
 pub const MAX_SLOT_INDEX: u64 = 64;
@@ -167,6 +177,11 @@ tables! {
     /// keeps rather than holds, by the space ID (admission.md, 3.10
     /// Welcomes, "A welcome held for the application").
     Expected = 0x09, "expected", Device;
+    /// `0x0a`, a held space this device declined, by the space ID: the
+    /// leave requests it signed, their items and the devices they are
+    /// sealed to, and how the decline settled (admission.md, 3.10
+    /// Welcomes, "A declined welcome").
+    Declined = 0x0a, "declined", Device;
     /// `0x10`, an event, its state, flags, verdict class and first sight.
     Event = 0x10, "event", Log;
     /// `0x11`, an object's header or one of its chunks (units.md).
@@ -384,7 +399,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Retention
         | Table::Welcome
         | Table::Forgotten
-        | Table::Expected => item.len() == 32,
+        | Table::Expected
+        | Table::Declined => item.len() == 32,
         Table::Token => item.len() == 64,
         Table::Deposit | Table::Leave => item.len() == 16,
         Table::Object => item.len() == 36,
@@ -1323,6 +1339,88 @@ impl LeaveRecord {
     }
 }
 
+/// One leave request a `declined` record keeps (at-rest.md, "Tables",
+/// key 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedRequest {
+    /// The request ID.
+    pub request: [u8; 16],
+    /// The member the request names, its type (0, this device's own device
+    /// member, or 1, its person) and its ID, as a `leave` record's key 4.
+    pub member: (u64, [u8; 32]),
+    /// The items kept to hand over, as a `leave` record's key 1: 0 to 64,
+    /// strictly ascending by device ID; none once the request's
+    /// acknowledgement was taken, or the decline settled.
+    pub items: Vec<([u8; 32], Vec<u8>)>,
+}
+
+/// An administering device a decline's items are sealed to, with its keys
+/// (at-rest.md, "Tables", `declined`, key 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedDevice {
+    /// Its device ID.
+    pub device: [u8; 32],
+    /// Its Ed25519 key.
+    pub ed: [u8; ED25519_KEY],
+    /// Its ML-DSA-65 key.
+    pub mldsa: Vec<u8>,
+    /// Its X-Wing key.
+    pub xwing: Vec<u8>,
+}
+
+/// How a decline settled (at-rest.md, "Tables", `declined`, key 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeclineOutcome {
+    /// 1: an acknowledgement of each request was taken.
+    Confirmed,
+    /// 2: 30 days passed with a request not acknowledged.
+    Unconfirmed,
+}
+
+impl DeclineOutcome {
+    /// The outcome's code.
+    pub fn code(self) -> u64 {
+        match self {
+            Self::Confirmed => 1,
+            Self::Unconfirmed => 2,
+        }
+    }
+
+    /// The outcome of a code, if it is one.
+    pub fn from_code(code: u64) -> Option<Self> {
+        match code {
+            1 => Some(Self::Confirmed),
+            2 => Some(Self::Unconfirmed),
+            _ => None,
+        }
+    }
+}
+
+/// A `declined` record: a held space this device declined, the item
+/// (admission.md, 3.10 Welcomes, "A declined welcome").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedRecord {
+    /// Key 1: the leave requests, 1 or 2, strictly ascending by request
+    /// ID, no member twice.
+    pub requests: Vec<DeclinedRequest>,
+    /// Key 2: the grants the requests named, 1 to 64, strictly ascending.
+    pub grants: Vec<[u8; 32]>,
+    /// Key 3: the devices the items are sealed to, with their keys, 1 to
+    /// 64, strictly ascending by device ID, while the decline is pending;
+    /// none once it settled.
+    pub devices: Vec<DeclinedDevice>,
+    /// Key 4: the timeline's `T` at which the device declined.
+    pub since: u64,
+    /// Key 5: how the decline settled, and the timeline's `T` at which it
+    /// did; none while it is pending.
+    pub settled: Option<(DeclineOutcome, u64)>,
+    /// Key 6: the peers the device keeps the decline's deposits at and
+    /// collects its device mailbox at, 0 to 8 texts of 1 to 512 bytes, as
+    /// a `peers` record's key 1 holds them, while the decline is pending;
+    /// none once it settled.
+    pub peers: Vec<String>,
+}
+
 /// A record's value, by table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableValue {
@@ -1349,6 +1447,8 @@ pub enum TableValue {
     /// `expected`: the timeline's `T` at which the application last named
     /// the space the item names.
     Expected(u64),
+    /// `declined`: a held space the device declined.
+    Declined(DeclinedRecord),
     /// `event`.
     Event(EventRecord),
     /// `object`: part 0, the object's header; part `i` ≥ 1, chunk `i − 1` as
@@ -1618,32 +1718,241 @@ fn read_leave(value: &[u8]) -> Result<LeaveRecord, ErrorClass> {
             member,
         }),
         (Some(items), None) => {
-            let items = items.as_array()?;
-            if !(1..=MAX_LEAVE_ITEMS).contains(&items.len()) {
+            let items = read_leave_items(items)?;
+            if items.is_empty() {
                 return Err(malformed);
             }
-            let mut out: Vec<([u8; 32], Vec<u8>)> = Vec::with_capacity(items.len());
-            for entry in items {
-                let [device, item] = entry.as_array()? else {
-                    return Err(malformed);
-                };
-                let device = device.as_byte_array::<32>()?;
-                let item = item.as_bytes()?;
-                if !(MIN_LEAVE_ITEM..=MAX_LEAVE_ITEM).contains(&item.len())
-                    || out.last().is_some_and(|(prior, _)| *prior >= device)
-                {
-                    return Err(malformed);
-                }
-                out.push((device, item.to_vec()));
-            }
             Ok(LeaveRecord {
-                items: out,
+                items,
                 since,
                 member,
             })
         }
         _ => Err(malformed),
     }
+}
+
+/// Sealed items, each with the device ID it is sealed to.
+type SealedItems = Vec<([u8; 32], Vec<u8>)>;
+
+/// The items of a `leave` record's key 1, or of a `declined` request:
+/// `[device ID, item]` entries, strictly ascending by device ID, each item
+/// 1,139 to 8,192 bytes; at most 64.
+fn read_leave_items(items: &Value) -> Result<SealedItems, ErrorClass> {
+    let malformed = ErrorClass::Malformed;
+    let items = items.as_array()?;
+    if items.len() > MAX_LEAVE_ITEMS {
+        return Err(malformed);
+    }
+    let mut out: SealedItems = Vec::with_capacity(items.len());
+    for entry in items {
+        let [device, item] = entry.as_array()? else {
+            return Err(malformed);
+        };
+        let device = device.as_byte_array::<32>()?;
+        let item = item.as_bytes()?;
+        if !(MIN_LEAVE_ITEM..=MAX_LEAVE_ITEM).contains(&item.len())
+            || out.last().is_some_and(|(prior, _)| *prior >= device)
+        {
+            return Err(malformed);
+        }
+        out.push((device, item.to_vec()));
+    }
+    Ok(out)
+}
+
+/// The items of a `leave` record or a `declined` request, as CBOR.
+fn leave_items_value(items: &[([u8; 32], Vec<u8>)]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|(device, item)| Value::Array(vec![(*device).into(), item.as_slice().into()]))
+            .collect(),
+    )
+}
+
+/// A `declined` value (at-rest.md, "Tables"): keys 1, 2 and 4, key 3
+/// exactly while key 5 is absent; while pending some request keeps items,
+/// once settled none does; every item's device among key 3's.
+fn read_declined(value: &[u8]) -> Result<DeclinedRecord, ErrorClass> {
+    let malformed = ErrorClass::Malformed;
+    let map = map_with(value, &[1, 2, 4], &[3, 5, 6])?;
+    let grants = ascending_ids(&map[&2])?;
+    if !(1..=MAX_LEFT_GRANTS).contains(&grants.len()) {
+        return Err(malformed);
+    }
+    let since = map[&4].as_unsigned()?;
+    let settled = match map.get(&5) {
+        None => None,
+        Some(settled) => {
+            let [outcome, at] = settled.as_array()? else {
+                return Err(malformed);
+            };
+            let outcome = DeclineOutcome::from_code(outcome.as_unsigned()?).ok_or(malformed)?;
+            Some((outcome, at.as_unsigned()?))
+        }
+    };
+    let devices = match map.get(&3) {
+        None if settled.is_some() => Vec::new(),
+        Some(devices) if settled.is_none() => {
+            let devices = devices.as_array()?;
+            if !(1..=MAX_LEAVE_ITEMS).contains(&devices.len()) {
+                return Err(malformed);
+            }
+            let mut out: Vec<DeclinedDevice> = Vec::with_capacity(devices.len());
+            for entry in devices {
+                let [device, ed, mldsa, xwing] = entry.as_array()? else {
+                    return Err(malformed);
+                };
+                let device = device.as_byte_array::<32>()?;
+                let ed = ed.as_byte_array::<ED25519_KEY>()?;
+                let mldsa = mldsa.as_bytes()?;
+                let xwing = xwing.as_bytes()?;
+                if mldsa.len() != MLDSA65_KEY
+                    || xwing.len() != XWING_KEY
+                    || out.last().is_some_and(|prior| prior.device >= device)
+                {
+                    return Err(malformed);
+                }
+                out.push(DeclinedDevice {
+                    device,
+                    ed,
+                    mldsa: mldsa.to_vec(),
+                    xwing: xwing.to_vec(),
+                });
+            }
+            out
+        }
+        _ => return Err(malformed),
+    };
+    let entries = map[&1].as_array()?;
+    if !(1..=MAX_DECLINED_REQUESTS).contains(&entries.len()) {
+        return Err(malformed);
+    }
+    let mut requests: Vec<DeclinedRequest> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let [request, member, items] = entry.as_array()? else {
+            return Err(malformed);
+        };
+        let request = request.as_byte_array::<16>()?;
+        let [kind, id] = member.as_array()? else {
+            return Err(malformed);
+        };
+        let kind = kind.as_unsigned()?;
+        if kind > 1 {
+            return Err(malformed);
+        }
+        let member = (kind, id.as_byte_array::<32>()?);
+        let items = read_leave_items(items)?;
+        if items
+            .iter()
+            .any(|(device, _)| !devices.iter().any(|d| d.device == *device))
+            || requests
+                .last()
+                .is_some_and(|prior| prior.request >= request)
+            || requests.iter().any(|prior| prior.member == member)
+        {
+            return Err(malformed);
+        }
+        requests.push(DeclinedRequest {
+            request,
+            member,
+            items,
+        });
+    }
+    if requests.iter().any(|r| !r.items.is_empty()) == settled.is_some() {
+        return Err(malformed);
+    }
+    let peers = match map.get(&6) {
+        None => Vec::new(),
+        Some(peers) if settled.is_none() => {
+            let peers = peers.as_array()?;
+            if !(1..=MAX_PEER_HINTS).contains(&peers.len()) {
+                return Err(malformed);
+            }
+            peers
+                .iter()
+                .map(|peer| {
+                    let text = peer.as_text().map_err(|_| malformed)?;
+                    if (1..=MAX_PEER_URL).contains(&text.len()) {
+                        Ok(text.to_owned())
+                    } else {
+                        Err(malformed)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        Some(_) => return Err(malformed),
+    };
+    Ok(DeclinedRecord {
+        requests,
+        grants,
+        devices,
+        since,
+        settled,
+        peers,
+    })
+}
+
+/// A `declined` value's bytes.
+fn encode_declined(declined: &DeclinedRecord) -> Vec<u8> {
+    let mut map = Map::new();
+    map.insert(
+        1,
+        Value::Array(
+            declined
+                .requests
+                .iter()
+                .map(|r| {
+                    Value::Array(vec![
+                        r.request.into(),
+                        Value::Array(vec![r.member.0.into(), r.member.1.into()]),
+                        leave_items_value(&r.items),
+                    ])
+                })
+                .collect(),
+        ),
+    );
+    map.insert(
+        2,
+        Value::Array(declined.grants.iter().map(|g| Value::from(*g)).collect()),
+    );
+    if declined.settled.is_none() {
+        map.insert(
+            3,
+            Value::Array(
+                declined
+                    .devices
+                    .iter()
+                    .map(|d| {
+                        Value::Array(vec![
+                            d.device.into(),
+                            d.ed.into(),
+                            d.mldsa.as_slice().into(),
+                            d.xwing.as_slice().into(),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    map.insert(4, declined.since.into());
+    if let Some((outcome, at)) = declined.settled {
+        map.insert(5, Value::Array(vec![outcome.code().into(), at.into()]));
+    }
+    if declined.settled.is_none() && !declined.peers.is_empty() {
+        map.insert(
+            6,
+            Value::Array(
+                declined
+                    .peers
+                    .iter()
+                    .map(|peer| Value::from(peer.as_str()))
+                    .collect(),
+            ),
+        );
+    }
+    Value::Map(map).encode()
 }
 
 /// A `welcome` value (at-rest.md, "Tables").
@@ -1711,6 +2020,7 @@ impl TableValue {
             Self::Deposit(_) => Table::Deposit,
             Self::Forgotten(_) => Table::Forgotten,
             Self::Expected(_) => Table::Expected,
+            Self::Declined(_) => Table::Declined,
             Self::Event(_) => Table::Event,
             Self::Object(_) => Table::Object,
             Self::Key(_) => Table::Key,
@@ -1784,6 +2094,7 @@ impl TableValue {
             Table::Deposit => Self::Deposit(read_deposit(value)?),
             Table::Forgotten => Self::Forgotten(read_forgotten(value)?),
             Table::Expected => Self::Expected(map_with(value, &[1], &[])?[&1].as_unsigned()?),
+            Table::Declined => Self::Declined(read_declined(value)?),
             Table::Event => Self::Event(read_event(item, value, log)?),
             Table::Object => {
                 check_object_value(item, value)?;
@@ -2106,6 +2417,7 @@ impl TableValue {
                 map.insert(1, (*since).into());
                 Value::Map(map).encode()
             }
+            Self::Declined(declined) => encode_declined(declined),
             Self::Hold(hold) => {
                 let mut map = Map::new();
                 map.insert(1, hold.since.into());
@@ -2122,18 +2434,7 @@ impl TableValue {
                 if leave.items.is_empty() {
                     map.insert(3, 1_u64.into());
                 } else {
-                    map.insert(
-                        1,
-                        Value::Array(
-                            leave
-                                .items
-                                .iter()
-                                .map(|(device, item)| {
-                                    Value::Array(vec![(*device).into(), item.as_slice().into()])
-                                })
-                                .collect(),
-                        ),
-                    );
+                    map.insert(1, leave_items_value(&leave.items));
                 }
                 map.insert(2, leave.since.into());
                 map.insert(

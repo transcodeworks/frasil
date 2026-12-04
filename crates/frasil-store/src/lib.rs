@@ -66,8 +66,9 @@ pub use store::{
     forget_log,
 };
 pub use tables::{
-    DepositKeysRecord, DepositRecord, ForgottenRecord, Head, HoldRecord, LeaveRecord, Restore,
-    Table, TableValue, Tip, TokenBytes,
+    DeclineOutcome, DeclinedDevice, DeclinedRecord, DeclinedRequest, DepositKeysRecord,
+    DepositRecord, ForgottenRecord, Head, HoldRecord, LeaveRecord, Restore, Table, TableValue, Tip,
+    TokenBytes,
 };
 
 frasil_base::error_classes! {
