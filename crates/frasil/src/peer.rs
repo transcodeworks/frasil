@@ -28,7 +28,10 @@
 //!    not acknowledge: it stays in the outbox, not durable at this peer.
 //!    `busy` and `rate_limited` are sent again on the connection after a
 //!    random wait whose bound doubles at each further refusal of the event
-//!    (peers.md, "An event refused for now"); `conflict` is a fork,
+//!    (peers.md, "An event refused for now"). The first `Ack` that names
+//!    such an event sends again, once, the outbox's events that name it as
+//!    a parent, since the peer answered nothing for one it held pending on
+//!    it; and so on down from each of those. `conflict` is a fork,
 //!    reported.
 
 use crate::device::Engine;
@@ -90,6 +93,12 @@ fn refused_wait_cap() -> Duration {
 #[derive(Debug, Default)]
 struct RefusedForNow {
     events: BTreeMap<EventId, RefusedEvent>,
+    /// Events sent again because an `Ack` named a parent of theirs that
+    /// the peer had refused for now, or that was sent again so: the peer
+    /// may have held each pending on that parent, so their own children go
+    /// again at the first `Ack` that names it. An event leaves the set at
+    /// that `Ack`, or once it leaves the outbox by any other route.
+    released: BTreeSet<EventId>,
 }
 
 /// One event refused for now.
@@ -141,19 +150,59 @@ impl RefusedForNow {
     /// keeps its bound until the peer acknowledges that event, so that the
     /// events a peer still takes from a device over a rate do not bring
     /// the others back to the first bound.
-    fn acknowledged(&mut self, heads: &[EventId]) {
+    ///
+    /// Returns those of `heads` the peer had refused for now, or that went
+    /// again as the child of one: a peer answers nothing for an event it
+    /// holds pending on a parent it has not stored (peers.md, 3.2 Storing
+    /// an event, "Pending"), so the children of each go again.
+    fn acknowledged(&mut self, heads: &[EventId]) -> Vec<EventId> {
+        let stored: Vec<EventId> = heads
+            .iter()
+            .filter(|head| {
+                let released = self.released.remove(head);
+                self.events.contains_key(head) || released
+            })
+            .copied()
+            .collect();
         self.events.retain(|event, _| !heads.contains(event));
         for entry in self.events.values_mut() {
             if entry.busy {
                 entry.bound = refused_wait();
             }
         }
+        stored
+    }
+
+    /// Of `children`, those that go again now that an `Ack` named a parent
+    /// of theirs: all but those whose own sending again is scheduled, which
+    /// go on their own wait. Each is noted, so that its children follow it.
+    fn release(&mut self, children: Vec<EventId>) -> Vec<EventId> {
+        let children: Vec<EventId> = children
+            .into_iter()
+            .filter(|child| !self.events.get(child).is_some_and(|entry| entry.scheduled))
+            .collect();
+        self.released.extend(children.iter().copied());
+        children
+    }
+
+    /// Whether an event sent again as a child is still noted.
+    fn releases(&self) -> bool {
+        !self.released.is_empty()
+    }
+
+    /// Keeps noted only the events sent again as a child that are still in
+    /// `outbox`: one that left it is durable, through its own `Ack`, a
+    /// descendant's or another peer's, and no `Ack` sends its children
+    /// again.
+    fn still_held(&mut self, outbox: &[EventId]) {
+        self.released.retain(|event| outbox.contains(event));
     }
 
     /// The peer refused `event` with a code that is final for it: it is
     /// not sent again on this connection.
     fn ended(&mut self, event: EventId) {
         self.events.remove(&event);
+        self.released.remove(&event);
     }
 }
 
@@ -2672,6 +2721,33 @@ impl Driver {
         number
     }
 
+    /// Offers again, under the store right, the outbox's events that name
+    /// one of `stored` as a parent: events an `Ack` just named that the
+    /// peer had refused for now, or that went again as the child of one.
+    /// It answered nothing for a child it held pending on such an event
+    /// (peers.md, "An event refused for now"), and acknowledges it once
+    /// offered again. A child goes once per call that names one of its
+    /// parents, so once for each `Ack` that names one.
+    async fn offer_children(&mut self, space: EventId, stored: &[EventId]) -> Result<()> {
+        let children = self.device.outbox_children(&space, stored).await;
+        let Some(attached) = self.spaces.get_mut(&space) else {
+            return Ok(());
+        };
+        if children.is_empty() || !attached.rights.contains(&Right::Store) {
+            return Ok(());
+        }
+        let children = attached.refused_for_now.release(children);
+        if children.is_empty() {
+            return Ok(());
+        }
+        attached.session.forget(&children);
+        let messages = self
+            .device
+            .sync_offer(&mut attached.session, &children)
+            .await?;
+        self.send_sync(space, messages).await
+    }
+
     /// Offers every event of the space not yet durable again, under the
     /// store right: an event whose parent the peer lacked, such as a
     /// roster event whose twin an administration connection has stored
@@ -4067,12 +4143,17 @@ impl Driver {
                 .caught_up
                 .insert(space);
         }
+        let mut stored = Vec::new();
         if let Some(heads) = &acknowledged {
             // The peer may hold entries it lacked: try again.
             attached.tried.clear();
             // The peer stores in the space again (peers.md, "An event
             // refused for now").
-            attached.refused_for_now.acknowledged(heads);
+            stored = attached.refused_for_now.acknowledged(heads);
+            if attached.refused_for_now.releases() {
+                let outbox = self.device.outbox(&space).await;
+                attached.refused_for_now.still_held(&outbox);
+            }
         }
         #[cfg(feature = "ext-libraries")]
         if created {
@@ -4083,6 +4164,9 @@ impl Driver {
             self.status().created.push(space);
         }
         self.send_sync(space, messages).await?;
+        if !stored.is_empty() {
+            self.offer_children(space, &stored).await?;
+        }
         // An object this device put that the peer now holds a unit of is
         // asked for again: the answer releases it (at-rest.md,
         // "Retention", an object the device put).
@@ -6749,6 +6833,56 @@ mod tests {
         );
     }
 
+    /// peers.md, "An event refused for now": once the peer stores an event
+    /// it refused for now, its children go again, but not one whose own
+    /// sending again is scheduled; a child that went is followed in turn
+    /// by its own children once stored, and an event the peer never
+    /// refused, nor sent as such a child, brings none.
+    #[test]
+    fn the_children_of_a_stored_refused_event_go_again_once() {
+        use super::RefusedForNow;
+        use frasil_events::EventId;
+        let parent = EventId([1; 32]);
+        let waiting = EventId([2; 32]);
+        let held = EventId([3; 32]);
+        let grandchild = EventId([4; 32]);
+        let other = EventId([5; 32]);
+        let mut refused = RefusedForNow::default();
+        assert!(refused.refused_with(parent, false, whole(1)).is_some());
+        assert!(refused.due(parent));
+        assert!(refused.refused_with(waiting, false, whole(1)).is_some());
+        assert_eq!(refused.acknowledged(&[parent]), vec![parent]);
+        assert_eq!(
+            refused.release(vec![waiting, held]),
+            vec![held],
+            "a child with its own wait goes on it"
+        );
+        // A refused event that also went as a child, acknowledged for both.
+        assert!(refused.due(waiting));
+        assert_eq!(refused.release(vec![waiting]), vec![waiting]);
+        assert_eq!(refused.acknowledged(&[waiting]), vec![waiting]);
+        assert!(refused.acknowledged(&[waiting]).is_empty());
+        assert_eq!(refused.acknowledged(&[held]), vec![held]);
+        assert_eq!(refused.release(vec![grandchild]), vec![grandchild]);
+        assert_eq!(refused.acknowledged(&[grandchild]), vec![grandchild]);
+        assert!(refused.acknowledged(&[other]).is_empty());
+        assert!(
+            refused.acknowledged(&[held]).is_empty(),
+            "each stored event brings its children once"
+        );
+        // A child that went is durable through a descendant's `Ack`: it
+        // leaves the outbox, is no longer noted, and brings none.
+        let durable = EventId([6; 32]);
+        let kept = EventId([7; 32]);
+        assert_eq!(refused.release(vec![durable, kept]), vec![durable, kept]);
+        refused.still_held(&[kept]);
+        assert!(refused.releases(), "the one still in the outbox stays");
+        assert!(refused.acknowledged(&[durable]).is_empty());
+        refused.still_held(&[]);
+        assert!(!refused.releases(), "nothing outlives the outbox");
+        assert!(refused.acknowledged(&[kept]).is_empty());
+    }
+
     /// peers.md, "An event refused for now": an acknowledgement in the
     /// space brings back to one second the bound of every event refused
     /// `busy`, and of an event refused `rate_limited` only once that
@@ -6773,7 +6907,11 @@ mod tests {
         }
         // A sending again of `acked` is scheduled when it is acknowledged.
         assert!(refused.refused_with(acked, false, whole(8)).is_some());
-        refused.acknowledged(&[acked]);
+        assert_eq!(
+            refused.acknowledged(&[acked]),
+            vec![acked],
+            "a stored event the peer had refused: its children go again"
+        );
         assert!(
             !refused.due(acked),
             "an acknowledged event is not sent again"

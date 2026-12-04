@@ -100,3 +100,31 @@ async fn an_event_refused_for_now_each_time_is_kept_and_sent_again() {
         peer.shutdown().await;
     }
 }
+
+/// A change of five events in a chain, the first of which the peer refuses
+/// `rate_limited` once: the peer holds the others pending on it and answers
+/// nothing for them, so the device sends them again once it acknowledges
+/// the first, each in turn, and the whole change becomes durable on the
+/// same connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_whose_first_event_is_refused_for_now_becomes_durable_whole() {
+    let (peer, alice, space) = connected(24).await;
+    let refusals = refuse_events(*space.id().as_bytes(), "rate_limited", 1);
+    let note = space.create_document().unwrap();
+    for word in ["e", "d", "c", "b", "a"] {
+        note.edit(|doc| doc.get_text("body").insert(0, word))
+            .await
+            .unwrap();
+    }
+    assert!(
+        durable_within(&space, DEADLINE).await,
+        "the events held pending on the refused one are sent again"
+    );
+    assert_eq!(refusals.refused().len(), 1, "one event was refused once");
+    assert!(
+        alice.peers().iter().all(|link| link.status().connected),
+        "the connection stays up"
+    );
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}
