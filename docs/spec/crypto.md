@@ -383,6 +383,7 @@ or reserved string equals another or is a prefix of another.
 | `frasil/invite/drop/v1` | HKDF info of an invite drop's key, and its associated-data prefix | [ext-invite-links](ext-invite-links.md) |
 | `frasil/leave-request/v1` | prefix of what a leave request's signature signs | [admission](admission.md) |
 | `frasil/leave-done/v1` | prefix of what a leave acknowledgement's signature signs | [admission](admission.md) |
+| `frasil/welcome-declined/v1` | prefix of what a decline notice's signature signs | [admission](admission.md) |
 | `frasil/restricted-key/v1` | HKDF info prefix of a restricted space's content key | [ext-restricted-spaces](ext-restricted-spaces.md) |
 | `frasil/parent-reference/v1` | HKDF info of the key that seals a restricted unit's parent state, and that seal's associated-data prefix | [ext-restricted-spaces](ext-restricted-spaces.md) |
 | `frasil/ephemeral-key/v1` | HKDF info of the ephemeral key | [ext-ephemeral](ext-ephemeral.md) |

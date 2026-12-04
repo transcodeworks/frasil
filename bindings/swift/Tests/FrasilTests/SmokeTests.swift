@@ -190,6 +190,7 @@ private final class Welcomes: WelcomeListener, @unchecked Sendable {
     func welcomed(space: String) { welcomed.add(space) }
     func declineConfirmed(space: String) {}
     func declineUnconfirmed(space: String) {}
+    func declinedElsewhere(space: String) {}
 }
 
 @Test func aDeviceThatHoldsWelcomesAnswersForWhatItHolds() async throws {

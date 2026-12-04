@@ -792,13 +792,16 @@ impl Engine {
             // stays as the forget left it.
             Ok(()) if replica.is_none() => Outcome::Stays(Error::UnknownSpace),
             // Every grant that reaches the device now is one the entry
-            // names: the admission the device forgot the space under.
+            // names: the admission the device forgot the space under. An
+            // entry a notice made counts only when the roster grants the
+            // device member nothing and the person's grant is the entry's
+            // (admission.md, 3.10 Welcomes, "The forgotten list").
             Ok(())
                 if listed.is_some_and(|entry| {
                     replica.is_some_and(|replica| {
-                        crate::forgotten::grants_reaching(replica, &me, person)
-                            .iter()
-                            .all(|grant| entry.grants.contains(grant))
+                        let (device, person) =
+                            crate::forgotten::senior_grants(replica, &me, person);
+                        entry.listed().rests(device, person)
                     })
                 }) =>
             {

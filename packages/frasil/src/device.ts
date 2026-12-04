@@ -1248,6 +1248,7 @@ export type Event =
   | SpaceWelcomedEvent
   | WelcomeDeclineConfirmedEvent
   | WelcomeDeclineUnconfirmedEvent
+  | WelcomeDeclinedElsewhereEvent
   | WriteReadyEvent
   | MovedEvent
   | PendingChangesEvent
@@ -1689,6 +1690,19 @@ export interface WelcomeDeclineConfirmedEvent {
 export interface WelcomeDeclineUnconfirmedEvent {
   readonly kind: "welcomeDeclineUnconfirmed";
   /** The declined space. */
+  readonly space: SpaceId;
+}
+
+/**
+ * Another device of the person declined a space this device held for the application, and this
+ * device forgot it as {@link Device.ignoreWelcome} does, freeing its slot: the person answered
+ * once. The decline is the other device's, and {@link Device.declines} does not list it here.
+ * Reported at most once per space, and missed when nothing listens then or the device stops just
+ * after: {@link Device.heldWelcomes} is what is held.
+ */
+export interface WelcomeDeclinedElsewhereEvent {
+  readonly kind: "welcomeDeclinedElsewhere";
+  /** The space forgotten. */
   readonly space: SpaceId;
 }
 

@@ -485,8 +485,10 @@ given there.
   must-understand kind, or a type that peers enforce is a new protocol, with
   new connection names. A new protocol takes the next protocol number;
   protocol 1 itself does not change incompatibly. A new binding, an
-  ignorable kind or message type, a capability name or an application's
-  ephemeral name is not a new protocol. Nor is an extension that gives
+  ignorable kind or message type, a system unit type whose content a
+  replica that lacks it refuses while the unit stays valid
+  ([units.md](units.md), 2.7 Adapter types), a capability name or an
+  application's ephemeral name is not a new protocol. Nor is an extension that gives
   meaning to a hook this specification reserves, where every
   implementation that lacks it holds, ignores or refuses what uses the
   hook as the hook says: [ext-invite-links.md](ext-invite-links.md) and
@@ -590,7 +592,7 @@ merged state does not diverge.
 
 ### 6.6 Instants exchanged between parties
 
-Five values carry a wall-clock instant, in whole seconds, between parties.
+Six values carry a wall-clock instant, in whole seconds, between parties.
 Each is compared with the receiver's wall clock, never its timeline.
 
 | Value | Checked by | Document |
@@ -600,6 +602,7 @@ Each is compared with the receiver's wall clock, never its timeline.
 | `expires_at` of a guest's grant | administering devices, the guest | [ext-guests.md](ext-guests.md) |
 | `not_after` of a library ticket | the peer | [ext-libraries.md](ext-libraries.md) |
 | `expires_at` of a device-signed request | the application's server | [ext-app-requests.md](ext-app-requests.md) |
+| `expires_at` of a decline notice | the person's other devices | [admission.md](admission.md) |
 
 ```text
 check_expiry(expires_at, now_wall, lifetime, skew), in order:
@@ -702,7 +705,7 @@ value is a policy field that every replica checks (section 6.7).
 | `pairing_deadline` | nearby pairing | 90 | fixed | protocol | monotonic | [transport.md](transport.md) |
 | `mailbox_retention` | a person's or a device's mailbox | the operator's | at most 30 days | the operator | the peer's timeline | [transport.md](transport.md) |
 | `uncollected_retention` | an item of a device mailbox that is not claimed | 72 hours | 1 hour to `mailbox_retention`, so at most 30 days | the operator | the peer's timeline, from the deposit | [transport.md](transport.md) |
-| `welcome_retention` | a welcome its signer keeps waiting to hand over or deposit | 30 days | fixed | protocol | the signer's timeline, from keeping it | [admission.md](admission.md), [at-rest.md](at-rest.md) |
+| `welcome_retention` | a welcome its signer keeps waiting to hand over or deposit; the lifetime of a decline notice, from its `expires_at` back | 30 days | fixed | protocol | the signer's timeline, from keeping it; for a notice, the wall clock, and for the receiver's record of it the wall clock and the receiver's timeline both | [admission.md](admission.md), [at-rest.md](at-rest.md) |
 | `welcome_check_deadline` | checking a welcome received with no exchange, from following its space until its event arrives and resolves | 60, started again whenever more of the space arrives: an event placed, or a part of the snapshot the welcome names | fixed | protocol | the device's timeline | [admission.md](admission.md) |
 | `welcome_check_limit` | the same check, whatever arrives meanwhile; keeping a leave request whose signing device's keys the device lacks | 600, ten times `welcome_check_deadline` | fixed | protocol | the device's timeline, from following the space, or from first sight of the request | [admission.md](admission.md) |
 | `welcome_redeposit` | a waiting welcome's deposit at a peer, made again, at most 3 times there | 48 hours, and 3 times | fixed | protocol | the signer's timeline, from its last deposit at that peer | [admission.md](admission.md), [at-rest.md](at-rest.md) |

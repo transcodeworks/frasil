@@ -410,6 +410,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "admission_decline_notice"
+path = "fuzz_targets/admission_decline_notice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "client_sync"
 path = "fuzz_targets/client_sync.rs"
 test = false

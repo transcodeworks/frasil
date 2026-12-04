@@ -645,6 +645,12 @@
         "in": "admission.md"
       },
       {
+        "label": "frasil/welcome-declined/v1",
+        "hex": "66726173696c2f77656c636f6d652d6465636c696e65642f7631",
+        "used_as": "prefix of what a decline notice's signature signs",
+        "in": "admission.md"
+      },
+      {
         "label": "frasil/restricted-key/v1",
         "hex": "66726173696c2f726573747269637465642d6b65792f7631",
         "used_as": "HKDF info prefix of a restricted space's content key",

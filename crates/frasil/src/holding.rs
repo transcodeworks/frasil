@@ -364,6 +364,7 @@ impl Engine {
         if let Some(declined) = crate::declines::pending_since(state, &space) {
             since = since.max(declined.saturating_add(1));
         }
+        since = crate::declined_elsewhere::hold_since(state, &space, since);
         let was_forgotten = state.forgotten.get(&space).is_some();
         let mut batch = Batch::default();
         let mut holds = Vec::new();
@@ -471,6 +472,10 @@ impl Engine {
             let _ = self.take_held(&mut state, &space);
             self.forget_in(&mut state, &space).await?;
         }
+        // And so is one another device of the person declined, when a
+        // restart cut short the forget its notice made (admission.md, 3.10
+        // Welcomes, "The person's other devices").
+        self.finish_notice_forgets(&mut state).await?;
         self.sweep_held(&mut state, now).await?;
         let mut stale = Batch::default();
         for (item, value) in state.vault.scan_device(Table::Expected).await? {

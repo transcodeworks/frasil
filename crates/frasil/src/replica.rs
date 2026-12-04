@@ -5895,8 +5895,41 @@ impl Replica {
     /// as a personal space's recovery entries (identity.md, "Fetch keys and
     /// recovery entries").
     pub(crate) fn system_contents(&self, type_: &str) -> Vec<Vec<u8>> {
-        let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
+        self.system_units(type_)
+            .into_iter()
+            .map(|(_, content)| content)
+            .collect()
+    }
+
+    /// [`Self::system_contents`], each with its unit's event ID.
+    pub(crate) fn system_units(&self, type_: &str) -> Vec<(EventId, Vec<u8>)> {
+        let Some(log) = self.log.as_ref() else {
             return Vec::new();
+        };
+        self.system_units_of(log.canonical(), type_)
+    }
+
+    /// Of `ids`, those that are valid units of the system stream of
+    /// `type_` that this device opens, each with its content, in the order
+    /// given.
+    pub(crate) fn system_units_of(
+        &self,
+        ids: impl IntoIterator<Item = EventId>,
+        type_: &str,
+    ) -> Vec<(EventId, Vec<u8>)> {
+        self.system_units_split(ids, type_).0
+    }
+
+    /// [`Self::system_units_of`], and apart, in the order given, the valid
+    /// units of the system stream among `ids` that this device does not
+    /// open, whose type it cannot tell yet.
+    pub(crate) fn system_units_split(
+        &self,
+        ids: impl IntoIterator<Item = EventId>,
+        type_: &str,
+    ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
+        let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
+            return (Vec::new(), Vec::new());
         };
         let keyring = self.keyring();
         let rotations = Rotations {
@@ -5909,7 +5942,8 @@ impl Replica {
             log: &rotations,
         };
         let mut out = Vec::new();
-        for id in log.canonical() {
+        let mut unopened = Vec::new();
+        for id in ids {
             if !self.status(&id).is_some_and(Status::is_valid) {
                 continue;
             }
@@ -5926,13 +5960,14 @@ impl Replica {
                 continue;
             }
             let Ok(inner) = self.unit_reads.open(&unit, &keys, Some(&system)) else {
+                unopened.push(id);
                 continue;
             };
             if inner.type_ == type_ {
-                out.push(inner.content.to_vec());
+                out.push((id, inner.content.to_vec()));
             }
         }
-        out
+        (out, unopened)
     }
 
     /// This device's own units the checkpoint in effect makes late, in

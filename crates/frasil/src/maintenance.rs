@@ -585,6 +585,10 @@ impl Engine {
         // settled 30 days ago go (admission.md, 3.10 Welcomes, "A declined
         // welcome").
         self.settle_declines().await?;
+        // The decline notices the personal space carries that this device
+        // has yet to take, and those kept to read again (admission.md, 3.10
+        // Welcomes, "The person's other devices").
+        self.take_notices_again().await?;
         for space in self.presentable_spaces().await {
             // Invites' closes and revocations (ext-invite-links.md,
             // "Administering devices").

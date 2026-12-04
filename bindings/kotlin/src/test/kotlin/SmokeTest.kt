@@ -190,6 +190,7 @@ class SmokeTest {
             override fun welcomed(space: String) {}
             override fun declineConfirmed(space: String) {}
             override fun declineUnconfirmed(space: String) {}
+            override fun declinedElsewhere(space: String) {}
         })
         assertTrue(device.heldWelcomes().isEmpty())
         // A space of its own is never held.

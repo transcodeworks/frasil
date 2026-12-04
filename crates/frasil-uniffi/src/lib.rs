@@ -1193,6 +1193,13 @@ pub trait WelcomeListener: Send + Sync {
     /// request unacknowledged. At most once for each decline, and missed
     /// as `decline_confirmed` can be: `declines` keeps the outcome.
     fn decline_unconfirmed(&self, space: String);
+    /// Another device of the person declined a space this device held, and
+    /// this device forgot it as `ignore_welcome` does, freeing its slot.
+    /// The decline is the other device's: `declines` does not list it. At
+    /// most once for each space, and missed when nothing listens then or
+    /// the device stops just after the commit: `held_welcomes` is what is
+    /// held.
+    fn declined_elsewhere(&self, space: String);
 }
 
 impl DeviceOptions {
@@ -1475,6 +1482,9 @@ impl Device {
                     }
                     frasil::Event::WelcomeDeclineUnconfirmed { space } => {
                         listener.decline_unconfirmed(space.to_string());
+                    }
+                    frasil::Event::WelcomeDeclinedElsewhere { space } => {
+                        listener.declined_elsewhere(space.to_string());
                     }
                     _ => {}
                 }

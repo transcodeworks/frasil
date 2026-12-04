@@ -103,7 +103,9 @@
 //!   for until the application accepts, ignores or declines it
 //!   ([`Device::held_welcomes`]); declining asks, by ordinary leave
 //!   requests that need no connection to sign, to be removed
-//!   ([`Device::decline_welcome`], [`Device::declines`]).
+//!   ([`Device::decline_welcome`], [`Device::declines`]), and tells the
+//!   person's other devices through the personal space, which forget the
+//!   space they held ([`Event::WelcomeDeclinedElsewhere`]).
 //! - **Delayed deliveries.** A welcome, a leave request or a person's list
 //!   that a peer answers `busy` or `rate_limited`, or that cannot reach the
 //!   peer, is kept at rest and sent again by the device, with a growing
@@ -287,6 +289,9 @@ pub mod browser;
 mod checkpoints;
 mod client;
 mod compaction;
+mod declined_elsewhere;
+#[cfg(test)]
+mod declined_elsewhere_tests;
 mod declines;
 #[cfg(test)]
 mod declines_tests;

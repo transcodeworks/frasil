@@ -214,6 +214,7 @@ peer never learns which application a space belongs to.
 | `frasil:list` | device-list events | system | section 2.12 |
 | `frasil:body-keys` | space events' body keys | system | section 2.12 |
 | `frasil:recovery-entry` | a recovery entry | system | section 2.12; [identity.md](identity.md) |
+| `frasil:welcome-declined` | a decline notice | system | section 2.12; [admission.md](admission.md) |
 | `frasil:system` | the system stream's snapshot units | system | section 2.12 |
 | `frasil:move` | a move record | a document stream | [ext-restricted-spaces.md](ext-restricted-spaces.md) |
 | `frasil:loro`, `frasil:records`, `frasil:blobs` | the built-in adapters' content | a document stream | the adapter documents |
@@ -221,8 +222,14 @@ peer never learns which application a space belongs to.
 - Types that begin `frasil:` are Frasil's. A third-party adapter chooses a
   type that does not, such as a reversed domain name
   (`com.example.timesheet`).
-- A unit of one of the four system types outside the system stream, or of
+- A unit of one of the five system types outside the system stream, or of
   any other type inside it, is refused as content (`WrongStream`).
+- A replica that does not implement a system type reads it as any other
+  type: its unit in the system stream stays valid, as every unit whose
+  content is refused does (section 3.2, step 17), and its content is
+  refused (`WrongStream`). A system type therefore only adds information,
+  read by the replicas that implement it, and changes no other replica's
+  validity, merge or sync.
 - A unit of a type this replica has no adapter for, a `frasil:` type
   included, is kept and its content ignored (`UnknownAdapter`). A core
   implementation that lacks
@@ -398,6 +405,7 @@ Each is a unit of the system stream whose content is deterministic CBOR:
 | `frasil:list` | an array of 1 to 16 signed device-list events, each a byte string, of one or more persons |
 | `frasil:body-keys` | an array of 1 to 1,024 pairs `[event ID, body key]`, bytes(32) each, strictly ascending by event ID; an event ID may name a space event or a unit, of any log |
 | `frasil:recovery-entry` | one recovery entry, the map of [identity.md](identity.md)'s "Fetch keys and recovery entries" |
+| `frasil:welcome-declined` | one signed decline notice, the map of [admission.md](admission.md)'s 2.13 |
 
 A `frasil:system` unit is a snapshot unit of the system stream. Its
 snapshot state is a deterministic CBOR map: key 1, every device-list event
@@ -416,7 +424,11 @@ parent from one it has not received. No list event and no recovery entry
 is ever left out, but those a list checkpoint in effect lets the writer
 forget, whose IDs key 5 then carries: a space keeps the lists of its
 former members, and a device of the person registers every entry whose
-list member is active ([identity.md](identity.md)).
+list member is active ([identity.md](identity.md)). A state carries no
+decline notice: a notice is news for the person's devices of the time,
+taken once and good for 30 days ([admission.md](admission.md), 3.10
+Welcomes, "The person's other devices"), so a device that takes the
+stream from a snapshot that covers a notice does not take that notice.
 
 ### 2.13 Head statements
 
@@ -1020,6 +1032,14 @@ ephemeral message.
 the personal space, as [identity.md](identity.md) says when. A replica
 reads the entry by identity.md's checks; an entry that fails, or whose list
 member is not active, is ignored, and the unit stays valid.
+
+**Decline notices.** A device of the person writes one
+`frasil:welcome-declined` unit per decline notice, in the system stream
+of the personal space, as [admission.md](admission.md) says when (3.10
+Welcomes, "The person's other devices"). A replica keeps the unit as any
+valid unit; a device of the person reads and checks the notice by that
+section, and ignores the content of such a unit in any other space. A
+notice that fails its checks is ignored, and the unit stays valid.
 
 **Body keys.** A member that opens a space event or a unit that a
 newcomer could not open sends the newcomer its body key in a

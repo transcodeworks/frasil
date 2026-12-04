@@ -217,6 +217,7 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "leave_requests",
             "leave_done",
             "declined_done",
+            "decline_notice",
         ],
     ),
     (

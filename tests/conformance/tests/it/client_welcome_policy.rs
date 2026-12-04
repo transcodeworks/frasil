@@ -8,8 +8,11 @@
 //! removes the member as on any leave request, and its acknowledgement,
 //! through the peer, confirms the decline ("A declined welcome"), and the
 //! device collects that answer at the peer the welcome named though it is
-//! connected only to another. Every wait has a deadline, and nothing leaves
-//! the host.
+//! connected only to another. A space held through the person and declined
+//! on one of the person's devices while another is closed is forgotten on
+//! that other once it opens and syncs its personal space through the peer,
+//! with nothing asked of the declined space ("The person's other
+//! devices"). Every wait has a deadline, and nothing leaves the host.
 
 use frasil::{DeclineState, Device, Event, Level, Options, Space, SpaceId, Storage, WelcomePolicy};
 use frasil_conformance::spawn_loopback;
@@ -166,10 +169,17 @@ impl Directory {
     }
 
     async fn open(&self, key: u8) -> Device {
+        self.open_holding(key, WelcomePolicy::FollowAll).await
+    }
+
+    async fn open_holding(&self, key: u8, policy: WelcomePolicy) -> Device {
         Device::open_with(
             Storage::directory(&self.0),
             &[key; 32],
-            Options::new().loopback().never_restored(),
+            Options::new()
+                .loopback()
+                .never_restored()
+                .welcome_policy(policy),
         )
         .await
         .expect("a device")
@@ -381,4 +391,120 @@ async fn a_decline_collects_its_answer_at_the_peer_the_welcome_named() {
     }
     home.shutdown().await;
     theirs.shutdown().await;
+}
+
+/// Bob's laptop and phone both hold a space Alice granted Bob's person.
+/// The laptop declines it while the phone is closed; the phone opens
+/// again, syncs the personal space through the peer, and its held welcome
+/// is gone, told once, with nothing asked of the declined space and no
+/// decline of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_space_declined_on_another_device_of_the_person_is_gone_once_it_syncs() {
+    let peer = spawn_loopback().await.unwrap();
+    let origin = peer.origin.clone();
+    let alice = device(101, WelcomePolicy::FollowAll).await;
+    let laptop = device(102, WelcomePolicy::HoldUnrequested).await;
+    let phones = Directory::new("elsewhere-phone");
+    let phone = phones
+        .open_holding(103, WelcomePolicy::HoldUnrequested)
+        .await;
+    let person = laptop.make_person(&[102; 32]).await.unwrap();
+    for device in [&alice, &laptop, &phone] {
+        device.connect(&origin).await.unwrap();
+    }
+    let joining = within(phone.join_person_via_peer(
+        &origin,
+        person,
+        "Bob's phone",
+        &[103; 32],
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    within(laptop.admit_device(joining.text(), "Bob's laptop", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(joining.joined()).await.unwrap();
+    let personal = laptop.personal_space().await.expect("the personal space");
+    until("the phone knows the personal space", async || {
+        phone.personal_space().await == Some(personal)
+    })
+    .await;
+
+    // Alice holds Bob's list and grants his person; the welcome names the
+    // peer, and each of Bob's devices holds the space.
+    alice
+        .engine()
+        .receive_list(laptop.engine().list_events(person.as_bytes()).await)
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    let sid = space.id();
+    within(space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    until("the space synced with the peer", async || {
+        space
+            .known_peers()
+            .await
+            .is_ok_and(|peers| !peers.is_empty())
+    })
+    .await;
+    space.grant_person(person, Level::Write).await.unwrap();
+    for device in [&laptop, &phone] {
+        until("the welcome held", async || {
+            let _ = device.receive_welcomes_via_peer(&origin, |_| {}).await;
+            device.held_welcomes().await.iter().any(|w| w.space == sid)
+        })
+        .await;
+    }
+    phone.close().await.unwrap();
+    drop(phone);
+
+    // The laptop declines while the phone is away; its notice is durable
+    // at the peer.
+    laptop.decline_welcome(sid).await.unwrap();
+    let personal_space = laptop.space(personal).await.unwrap();
+    within(personal_space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+
+    // The phone, back, syncs its personal space and forgets the held one.
+    let phone = phones
+        .open_holding(103, WelcomePolicy::HoldUnrequested)
+        .await;
+    let mut events = phone.events();
+    assert_eq!(phone.held_welcomes().await.len(), 1);
+    phone.connect(&origin).await.unwrap();
+    until("the held welcome gone", async || {
+        phone.held_welcomes().await.is_empty()
+    })
+    .await;
+    within(async {
+        loop {
+            if let Event::WelcomeDeclinedElsewhere { space } = events.next().await.unwrap()
+                && space == sid
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    let again = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if let Some(Event::WelcomeDeclinedElsewhere { .. }) = events.next().await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(again.is_err(), "told once");
+    assert!(phone.declines().await.is_empty(), "the laptop's decline");
+    assert!(phone.space(sid).await.is_err());
+    assert!(phone.forgotten_spaces().await.contains(&sid));
+    drop((space, personal_space));
+    for device in [alice, laptop, phone] {
+        device.close().await.unwrap();
+    }
+    peer.shutdown().await;
 }

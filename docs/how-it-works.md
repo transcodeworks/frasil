@@ -481,7 +481,10 @@ back. A grant signed while an older grant of the same device or person
 stays in force does not bring a forgotten space back, since the older
 grant still decides: the administrator removes the device and grants it
 again. The list holds at
-most 4,096 spaces and drops the one forgotten longest ago first. A space
+most 4,096 spaces and drops the one forgotten longest ago first; entries
+that another device of the person's decline notices made, for spaces this
+device had not held, are bounded apart at 256 and never push those out
+(see [Welcome policy](welcome-policy.md)). A space
 kept in memory only is on the list in memory only, until the device
 closes. A space the device left with `Space::leave`, or was removed from,
 goes on no list: the roster no longer grants it, so only a new grant

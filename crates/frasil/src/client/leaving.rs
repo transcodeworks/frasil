@@ -524,7 +524,11 @@ impl super::Device {
     /// rests on the grants the device forgot one of these under does not
     /// bring it back; an administrator's new grant of this device or its
     /// person does, and takes it off the list. The list holds at most
-    /// 4,096 spaces, the one forgotten longest ago out first.
+    /// 4,096 spaces, the one forgotten longest ago out first, and apart
+    /// from them at most 256 that a decline notice from another device of
+    /// the person listed before this device held them, the oldest of those
+    /// out first; the first welcome of such a space is checked before its
+    /// entry counts.
     pub async fn forgotten_spaces(&self) -> Vec<SpaceId> {
         self.engine()
             .forgotten_spaces()

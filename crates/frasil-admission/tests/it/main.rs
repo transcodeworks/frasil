@@ -9,6 +9,7 @@ mod ext_guests;
 mod ext_invite_links;
 mod leave_requests;
 mod new_device;
+mod notices;
 mod procedures;
 mod readmission;
 mod records;

@@ -82,6 +82,7 @@ export {
   type UndeliveredEvent,
   type WelcomeDecline,
   type WelcomeDeclineConfirmedEvent,
+  type WelcomeDeclinedElsewhereEvent,
   type WelcomeDeclineUnconfirmedEvent,
   type WelcomeHeldEvent,
   type WelcomePolicy,

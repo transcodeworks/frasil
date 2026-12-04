@@ -55,7 +55,9 @@ or the grant was signed by a device of its own person. `device.heldWelcomes()`
 lists each held space with what the device verified of it (its granter,
 level, history mode, kind and unhosted mark), and a `WelcomeListener` given
 to `device.welcomeReports(listener)` hears `held(welcome)`,
-`welcomed(space)`, `declineConfirmed(space)` and `declineUnconfirmed(space)`.
+`welcomed(space)`, `declineConfirmed(space)`, `declineUnconfirmed(space)` and
+`declinedElsewhere(space)`, which another device of the person's decline
+brings: the device forgot the space it held, as ignoring does.
 `device.acceptWelcome(id)` makes the space the device's, with no connection
 needed; `device.ignoreWelcome(id)` forgets it onto the forgotten list and
 sends nothing; `device.declineWelcome(id)` forgets it too, and asks the

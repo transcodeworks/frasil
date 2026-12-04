@@ -335,6 +335,13 @@ typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod3)(uint64_t, RustBuff
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD4
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD4
+typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod4)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_READY_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_READY_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceWriteReadyListenerMethod0)(uint64_t, int8_t, void* _Nonnull,
@@ -430,6 +437,7 @@ typedef struct UniffiVTableCallbackInterfaceWelcomeListener {
     UniffiCallbackInterfaceWelcomeListenerMethod1 _Nonnull welcomed;
     UniffiCallbackInterfaceWelcomeListenerMethod2 _Nonnull declineConfirmed;
     UniffiCallbackInterfaceWelcomeListenerMethod3 _Nonnull declineUnconfirmed;
+    UniffiCallbackInterfaceWelcomeListenerMethod4 _Nonnull declinedElsewhere;
 } UniffiVTableCallbackInterfaceWelcomeListener;
 
 #endif
@@ -1085,6 +1093,11 @@ void uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(uint64_t p
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
 void uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(uint64_t ptr, RustBuffer space, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINED_ELSEWHERE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINED_ELSEWHERE
+void uniffi_frasil_uniffi_fn_method_welcomelistener_declined_elsewhere(uint64_t ptr, RustBuffer space, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_WRITEREADYLISTENER
@@ -2048,6 +2061,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
 uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINED_ELSEWHERE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINED_ELSEWHERE
+uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere(void
 
 );
 #endif

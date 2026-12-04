@@ -27,6 +27,10 @@
 //!   [`MAX_DECLINES`] are kept.
 //! - **Ending**: taking the space up, by any route, ends a pending decline
 //!   ([`end_pending`]).
+//! - **Telling the person's other devices**: a decline that includes a
+//!   request for the person writes a decline notice in the personal space
+//!   once it is committed, which the person's other devices take
+//!   ([`crate::declined_elsewhere`]).
 
 use crate::at_rest::Batch;
 use crate::device::{Engine, State};
@@ -414,6 +418,10 @@ impl Engine {
                     .map(|(_, s)| s)
             })
             .flatten();
+        // The notice the person's other devices take, written once the
+        // decline is committed (admission.md, 3.10 Welcomes, "The person's
+        // other devices").
+        let notice = self.notice_for(&state, &space, &grants, first);
         let Sealed {
             ids,
             items,
@@ -540,6 +548,12 @@ impl Engine {
             if !left.is_empty() {
                 state.declines.unforgotten.insert(space, left);
             }
+        }
+        drop(state);
+        // The decline stands whether the notice is written or not; one not
+        // written is not written later.
+        if let Some(notice) = notice {
+            let _ = self.send_notice(&notice).await;
         }
         Ok(KeptDeposits {
             kept,

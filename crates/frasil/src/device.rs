@@ -84,6 +84,10 @@ pub(crate) enum WelcomeNews {
     DeclineConfirmed(EventId),
     /// A decline of the space ended unconfirmed.
     DeclineUnconfirmed(EventId),
+    /// Another device of the person declined the held space, and this
+    /// device forgot it (admission.md, 3.10 Welcomes, "The person's other
+    /// devices").
+    DeclinedElsewhere(EventId),
 }
 
 /// What a unit carries beside its content.
@@ -215,6 +219,10 @@ pub(crate) struct State {
     pub(crate) ring: KeyRing,
     /// The person's personal space, once this device knows it.
     pub(crate) personal_space: Option<EventId>,
+    /// The decline notices this device took, and those the personal space
+    /// carries that it has yet to read (admission.md, 3.10 Welcomes, "The
+    /// person's other devices").
+    pub(crate) notices: crate::declined_elsewhere::Notices,
     /// The list member this device recovers with, while it recovers
     /// (identity.md, "Recovery").
     pub(crate) recovering: Option<crate::recovery::Recovering>,
@@ -571,11 +579,13 @@ impl Engine {
         device.load().await?;
         device.load_forgotten().await?;
         device.load_declines().await?;
+        device.load_notices().await?;
         device.load_holding().await?;
         device.load_leaves().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         device.load_welcomes().await?;
         device.find_personal_space().await;
+        device.take_notices().await?;
         Ok(device)
     }
 
@@ -667,6 +677,7 @@ impl Engine {
                     person: None,
                     ring,
                     personal_space: None,
+                    notices: crate::declined_elsewhere::Notices::default(),
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
@@ -1540,9 +1551,14 @@ impl Engine {
     /// `T` on the device's timeline now (overview.md, "The local
     /// timeline").
     pub(crate) fn timeline_now(&self, state: &mut State) -> u64 {
+        self.reading_now(state).timeline
+    }
+
+    /// The timeline and the wall clock now, as read, nothing kept.
+    pub(crate) fn reading_now(&self, state: &mut State) -> Reading {
         let mono = self.shared.platform.clock.monotonic();
         let wall = self.shared.platform.clock.wall();
-        state.timeline.read(mono, wall).timeline
+        state.timeline.read(mono, wall)
     }
 
     /// Notes that an object was read whole, every step passing; with
@@ -3245,9 +3261,11 @@ impl Engine {
         }
         let mut touched: BTreeSet<EventId> = refreshed.changed.into_iter().collect();
         touched.extend(new);
+        let mut accepted = Vec::new();
         for id in touched {
             if replica.accepted(&id) {
                 replica.set_first_sight(id, reading);
+                accepted.push(id);
             }
             // A stranger's event is not kept (roster.md, "Strangers'
             // events").
@@ -3298,6 +3316,12 @@ impl Engine {
         vault.commit(batch).await?;
         if record_fetch && let Some(replica) = state.replicas.get_mut(&space) {
             replica.note_fetch_recorded();
+        }
+        // Decline notices the personal space accepted, to take once the
+        // device is free to (admission.md, 3.10 Welcomes, "The person's
+        // other devices").
+        if state.personal_space == Some(space) && !accepted.is_empty() {
+            crate::declined_elsewhere::queue(state, space, accepted);
         }
         // What was found out about bytes that were not the object's goes
         // with them; how the device retains the object stays.
@@ -3547,6 +3571,10 @@ impl Engine {
         // grant (peers.md, "Enrolment"). A failure here is no failure of
         // the ingest: the device tries again at the next.
         let _ = self.enrol(&space).await;
+        // Decline notices the personal space accepted (admission.md, 3.10
+        // Welcomes, "The person's other devices"). A failure here is no
+        // failure of the ingest: those not taken stay queued.
+        let _ = self.take_notices().await;
         Ok(ingested)
     }
 

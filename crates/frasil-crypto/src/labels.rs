@@ -329,6 +329,10 @@ pub const LEAVE_REQUEST: &[u8] = b"frasil/leave-request/v1";
 /// signature signs.
 pub const LEAVE_DONE: &[u8] = b"frasil/leave-done/v1";
 
+/// `frasil/welcome-declined/v1`: prefix of what a decline notice's
+/// signature signs.
+pub const WELCOME_DECLINED: &[u8] = b"frasil/welcome-declined/v1";
+
 // at-rest.md
 
 /// `frasil/sealed-device-keys/v1`: associated-data prefix of sealed device
@@ -985,6 +989,11 @@ pub const REGISTRY: &[Label] = &[
     Label {
         bytes: LEAVE_DONE,
         used_as: "prefix of what a leave acknowledgement's signature signs",
+        document: "admission.md",
+    },
+    Label {
+        bytes: WELCOME_DECLINED,
+        used_as: "prefix of what a decline notice's signature signs",
         document: "admission.md",
     },
     Label {
