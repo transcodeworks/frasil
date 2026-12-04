@@ -1592,6 +1592,11 @@ dependencies = [
  "frasil-crypto",
  "frasil-testkit",
  "loro",
+ "loro-common",
+ "loro-delta",
+ "loro-internal",
+ "loro-kv-store",
+ "loro_fractional_index",
  "proptest",
  "serde",
  "serde_json",
@@ -1729,6 +1734,11 @@ version = "0.2.0"
 dependencies = [
  "frasil-testkit",
  "loro",
+ "loro-common",
+ "loro-delta",
+ "loro-internal",
+ "loro-kv-store",
+ "loro_fractional_index",
  "serde",
  "serde_json",
 ]
