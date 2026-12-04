@@ -27,7 +27,7 @@ devices = ["dep:frasil", "dep:tokio"]
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-frasil = { path = "../frasil", version = "0.1.0", optional = true }
+frasil = { path = "../frasil", version = "0.2.0", optional = true }
 tokio = { workspace = true, optional = true, features = ["time"] }
 
 [dev-dependencies]

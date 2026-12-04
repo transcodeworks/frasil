@@ -19,7 +19,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 # Deposit tokens (ext-deposit-tokens.md): grants, drawing ahead of need,
 # paid deposits.
-frasil = { path = "../frasil", version = "0.1.0", features = ["ext-deposit-tokens", "ext-unhosted-spaces"] }
+frasil = { path = "../frasil", version = "0.2.0", features = ["ext-deposit-tokens", "ext-unhosted-spaces"] }
 # `fs` and `io-util` write a blob to a file (`Blobs::get_to_file`);
 # `macros` ends a call when it is cancelled (`select!`), and `time` bounds
 # how long an admission waits for a person's answer.
