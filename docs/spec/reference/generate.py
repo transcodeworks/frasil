@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import mldsa
+import slhdsa
 import xwing
 from primitives import self_test
 
@@ -157,6 +158,7 @@ def main() -> int:
     self_test()
     xwing.self_test()
     mldsa.self_test()
+    slhdsa.self_test()
     modules = {name: importlib.import_module(name) for name in MODULES}
     for module in modules.values():
         module.self_test()
