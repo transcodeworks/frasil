@@ -46,6 +46,10 @@ use std::sync::PoisonError;
 /// `mailbox_retention` can be, 30 days.
 pub(crate) const KEEP_FOR: u64 = 30 * 24 * 3_600;
 
+/// The deadline of opening a connection of the device's own, from the
+/// start of the transport to the end of the handshake.
+pub(crate) const OPEN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The first bound of the random wait before a deposit goes again, in
 /// seconds.
 const FIRST_WAIT: u64 = 60;
@@ -545,9 +549,15 @@ impl Device {
     }
 
     /// A connection of the device's own to the peer at `url` that presents
-    /// nothing.
+    /// nothing, opened within [`OPEN_DEADLINE`]: one that has not opened
+    /// by then fails with [`Error::Timeout`].
     pub(crate) async fn bare(&self, url: &str) -> Result<crate::peer::Bare> {
-        super::peers::bare(self.engine(), self.inner.connect.as_ref(), url).await
+        let opening = super::peers::bare(self.engine(), self.inner.connect.as_ref(), url);
+        let deadline = self.sleep(OPEN_DEADLINE);
+        tokio::select! {
+            opened = opening => opened,
+            () = deadline => Err(Error::Timeout),
+        }
     }
 }
 
@@ -615,6 +625,8 @@ pub(super) async fn retry(device: &Device) {
         return;
     };
     device.forget_unkept_of(&[]);
+    // The deposits kept in memory of declines that ended or settled.
+    device.drop_unkept(&device.engine().take_ended_unkept().await);
     let due: Vec<_> = device
         .kept_deposits()
         .await

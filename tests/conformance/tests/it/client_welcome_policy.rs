@@ -3,14 +3,20 @@
 //! "A welcome held for the application"): the device checks it as any
 //! other, reports it held, then keeps the space hidden and
 //! shows it to the peer no more, until the application accepts it; from
-//! then on the peer serves it as any space. Every wait has a deadline, and
-//! nothing leaves the host.
+//! then on the peer serves it as any space. A held space declined while its
+//! administrator is away is carried by the peer: the administrator, back,
+//! removes the member as on any leave request, and its acknowledgement,
+//! through the peer, confirms the decline ("A declined welcome"), and the
+//! device collects that answer at the peer the welcome named though it is
+//! connected only to another. Every wait has a deadline, and nothing leaves
+//! the host.
 
-use frasil::{Device, Level, Options, Space, SpaceId, Storage, WelcomePolicy};
+use frasil::{DeclineState, Device, Event, Level, Options, Space, SpaceId, Storage, WelcomePolicy};
 use frasil_conformance::spawn_loopback;
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Via};
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -142,4 +148,237 @@ async fn a_welcome_from_the_mailbox_is_held_and_served_once_accepted() {
         device.close().await.unwrap();
     }
     peer.shutdown().await;
+}
+
+/// A directory of its own for a device's store, removed when dropped.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!(
+            "frasil-welcome-policy-{name}-{}-{unique}",
+            std::process::id()
+        )))
+    }
+
+    async fn open(&self, key: u8) -> Device {
+        Device::open_with(
+            Storage::directory(&self.0),
+            &[key; 32],
+            Options::new().loopback().never_restored(),
+        )
+        .await
+        .expect("a device")
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A welcome held from the mailbox is declined while its administrator is
+/// away: the member's request goes to the peer the welcome named, and the
+/// space is forgotten. The administrator, back, collects the request,
+/// removes the member by an ordinary removal and deposits its
+/// acknowledgement at the peer, where the member collects it: the decline
+/// is confirmed, told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_space_declined_through_the_peer_is_confirmed_once_its_administrator_is_back() {
+    let peer = spawn_loopback().await.unwrap();
+    let origin = peer.origin.clone();
+    let granters = Directory::new("decline-granter");
+    let granter = granters.open(93).await;
+    let member = device(94, WelcomePolicy::HoldUnrequested).await;
+    let known = known(&granter, &member).await;
+    let space = granter.create_space().await.unwrap();
+    let sid = space.id();
+    // Synced with the peer first, so that the welcome names it.
+    let link = granter.connect(&origin).await.unwrap();
+    within(space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    // The device's upkeep notes the peer it syncs the space with, and
+    // keeps it as the space's peer, before the welcome is signed.
+    until("the space synced with the peer", async || {
+        link.status().spaces.contains(&sid)
+            && space
+                .known_peers()
+                .await
+                .is_ok_and(|peers| !peers.is_empty())
+    })
+    .await;
+    space
+        .admit_member(known.id(), member.id(), Level::Write)
+        .await
+        .unwrap();
+    until("the welcome deposited", async || {
+        granter.welcome_deposits() >= 1
+    })
+    .await;
+    within(member.receive_welcomes_via_peer(&origin, |_| {}))
+        .await
+        .unwrap();
+    assert_eq!(member.held_welcomes().await.len(), 1);
+    granter.close().await.unwrap();
+    drop((space, known, link, granter));
+
+    // Declined with the administrator away: kept for the peer, and the
+    // first attempt, at the peer connected now, leaves it there.
+    let mut events = member.events();
+    member.connect(&origin).await.unwrap();
+    member.decline_welcome(sid).await.unwrap();
+    assert!(member.held_welcomes().await.is_empty());
+    assert!(member.space(sid).await.is_err());
+    until("the request at the peer", async || {
+        member.deposit_upkeep().await;
+        member.waiting_deposits().await == 0
+    })
+    .await;
+    assert_eq!(member.declines().await[0].state, DeclineState::Pending);
+
+    // The administrator, back, removes the member as on any request.
+    let granter = granters.open(93).await;
+    let space = granter.space(sid).await.unwrap();
+    granter.connect(&origin).await.unwrap();
+    until("the member removed", async || {
+        granter.mailbox_upkeep().await;
+        space
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.id != member.id())
+    })
+    .await;
+    assert_eq!(space.members().await.unwrap().len(), 1);
+    assert_eq!(space.level().await, Some(Level::Administer));
+    // Its acknowledgement goes through the peer.
+    until("the decline confirmed", async || {
+        granter.deposit_upkeep().await;
+        member.mailbox_upkeep().await;
+        member.declines().await[0].state == DeclineState::Confirmed
+    })
+    .await;
+    within(async {
+        loop {
+            if let Event::WelcomeDeclineConfirmed { space } = events.next().await.unwrap()
+                && space == sid
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    let again = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if let Some(Event::WelcomeDeclineConfirmed { .. }) = events.next().await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(again.is_err(), "told once");
+    for device in [granter, member] {
+        device.close().await.unwrap();
+    }
+    peer.shutdown().await;
+}
+
+/// A device that lives at peer A collects a welcome once at peer B, the
+/// only peer of the space, closes that connection, as a restart would
+/// leave it, and declines. Its request goes to B on a connection of its
+/// own; the administrator, at B, removes it and leaves its acknowledgement
+/// there. The device, connected to A alone, collects its device mailbox
+/// at B too while the decline is pending, so the decline is confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decline_collects_its_answer_at_the_peer_the_welcome_named() {
+    let home = spawn_loopback().await.unwrap();
+    let theirs = spawn_loopback().await.unwrap();
+    let (a, b) = (home.origin.clone(), theirs.origin.clone());
+    let granter = device(95, WelcomePolicy::FollowAll).await;
+    let member = device(96, WelcomePolicy::HoldUnrequested).await;
+    let known = known(&granter, &member).await;
+    let space = granter.create_space().await.unwrap();
+    let sid = space.id();
+    let link = granter.connect(&b).await.unwrap();
+    within(space.wait_durable(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    until("the space synced with peer B", async || {
+        link.status().spaces.contains(&sid)
+            && space
+                .known_peers()
+                .await
+                .is_ok_and(|peers| !peers.is_empty())
+    })
+    .await;
+    space
+        .admit_member(known.id(), member.id(), Level::Write)
+        .await
+        .unwrap();
+    until("the welcome deposited", async || {
+        granter.welcome_deposits() >= 1
+    })
+    .await;
+
+    // The member lives at A, and collects the welcome once at B.
+    member.connect(&a).await.unwrap();
+    within(member.receive_welcomes_via_peer(&b, |_| {}))
+        .await
+        .unwrap();
+    assert_eq!(member.held_welcomes().await.len(), 1);
+    let at_b = |member: &Device| {
+        member
+            .peers()
+            .into_iter()
+            .filter(|peer| peer.url().starts_with(b.as_str()))
+            .collect::<Vec<_>>()
+    };
+    for peer in at_b(&member) {
+        peer.close();
+    }
+    until("the member no longer connected to B", async || {
+        at_b(&member).iter().all(|peer| !peer.status().connected)
+    })
+    .await;
+    member.decline_welcome(sid).await.unwrap();
+    until("the request at peer B", async || {
+        member.deposit_upkeep().await;
+        member.waiting_deposits().await == 0
+    })
+    .await;
+    assert!(
+        at_b(&member).iter().all(|peer| !peer.status().connected),
+        "the member is not connected to B"
+    );
+
+    until("the member removed", async || {
+        granter.mailbox_upkeep().await;
+        space
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.id != member.id())
+    })
+    .await;
+    until("the decline confirmed", async || {
+        granter.deposit_upkeep().await;
+        member.mailbox_upkeep().await;
+        member.declines().await[0].state == DeclineState::Confirmed
+    })
+    .await;
+    assert!(at_b(&member).iter().all(|peer| !peer.status().connected));
+    drop((space, known, link));
+    for device in [granter, member] {
+        device.close().await.unwrap();
+    }
+    home.shutdown().await;
+    theirs.shutdown().await;
 }

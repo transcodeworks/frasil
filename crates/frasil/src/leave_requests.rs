@@ -327,7 +327,11 @@ fn candidate_delay(
 
 /// The members this device leaves as in a replica's merged roster: its own
 /// device member, then its person, each that the roster holds.
-fn own_members(replica: &Replica, me: &DeviceId, person: Option<[u8; 32]>) -> Vec<MemberRef> {
+pub(crate) fn own_members(
+    replica: &Replica,
+    me: &DeviceId,
+    person: Option<[u8; 32]>,
+) -> Vec<MemberRef> {
     let roster = replica.roster();
     [Some(MemberRef::device(*me)), person.map(MemberRef::person)]
         .into_iter()
@@ -337,11 +341,185 @@ fn own_members(replica: &Replica, me: &DeviceId, person: Option<[u8; 32]>) -> Ve
 }
 
 /// A member's grants in force in a replica's merged roster.
-fn grants_in_force(replica: &Replica, member: &MemberRef) -> Option<BTreeSet<EventId>> {
+pub(crate) fn grants_in_force(replica: &Replica, member: &MemberRef) -> Option<BTreeSet<EventId>> {
     replica
         .roster()
         .state(member)
         .map(|state| state.grants.clone())
+}
+
+/// The keys of each of `admins` a leave request is sealed to, by device ID,
+/// ascending: from its grant in the replica's roster, or any source
+/// (crypto.md, "Which key"); a device whose keys are held nowhere, or do
+/// not hash to its ID, is left out.
+pub(crate) fn sealing_keys(
+    state: &State,
+    replica: &Replica,
+    admins: &[DeviceId],
+) -> Vec<(DeviceId, frasil_crypto::device::DeviceKeys)> {
+    let mut sealing: Vec<(DeviceId, frasil_crypto::device::DeviceKeys)> = admins
+        .iter()
+        .filter_map(|admin| {
+            replica
+                .roster()
+                .state(&MemberRef::device(*admin))
+                .and_then(|s| s.keys.as_deref().cloned())
+                .or_else(|| state.keys().device_keys(admin))
+                .filter(|keys| keys.device_id() == *admin)
+                .map(|keys| (*admin, keys))
+        })
+        .collect();
+    sealing.sort_by_key(|(admin, _)| admin.0);
+    sealing
+}
+
+/// Each member's grants in force in a replica's merged roster, ascending,
+/// with the member: what its leave request names.
+pub(crate) fn named_grants(
+    replica: &Replica,
+    members: Vec<MemberRef>,
+) -> Vec<(MemberRef, Vec<EventId>)> {
+    members
+        .into_iter()
+        .map(|member| {
+            let grants = grants_in_force(replica, &member)
+                .map(|g| g.into_iter().collect())
+                .unwrap_or_default();
+            (member, grants)
+        })
+        .collect()
+}
+
+/// Leave requests a device signed and sealed: each request with its ID and
+/// member, the items of each kept to hand over, and every item with the
+/// mailbox address it is deposited at.
+pub(crate) struct Sealed {
+    /// The signed requests, in the order of their members.
+    pub signed: Vec<Vec<u8>>,
+    /// Each request's ID and member, in the same order.
+    pub ids: Vec<([u8; 16], MemberRef)>,
+    /// Each request's items for the first 64 devices by device ID, in the
+    /// same order.
+    pub items: Vec<Vec<([u8; 32], Vec<u8>)>>,
+    /// One item for each request and device, with its device mailbox's
+    /// address.
+    pub deposits: Vec<([u8; 32], Vec<u8>)>,
+}
+
+impl Engine {
+    /// Signs a leave request for each of `grants`' members in `space`,
+    /// naming its grants, and seals each to each of `sealing` (admission.md,
+    /// 3.17 Leave requests, "How the leaver sends").
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoRandomness`]; a sealing class.
+    pub(crate) fn sign_and_seal(
+        &self,
+        space: &EventId,
+        grants: Vec<(MemberRef, Vec<EventId>)>,
+        sealing: &[(DeviceId, frasil_crypto::device::DeviceKeys)],
+    ) -> Result<Sealed> {
+        let me = self.device_id();
+        let mut signed = Vec::new();
+        let mut ids = Vec::new();
+        for (member, grants) in grants {
+            let request = LeaveRequest {
+                space: space.0,
+                member,
+                grants,
+                request: self.platform().nonce::<16>()?,
+                device: me,
+            };
+            ids.push((request.request, member));
+            signed.push(request.sign(self.signer()));
+        }
+        // One item for each request and administering device, sealed to
+        // the X-Wing key its device ID commits to; each request's items
+        // for the first 64 by device ID are kept to hand over member
+        // connections (at-rest.md, "Tables", `leave`).
+        let mut items = Vec::new();
+        let mut deposits = Vec::new();
+        for request in &signed {
+            let mut kept = Vec::new();
+            for (admin, keys) in sealing {
+                let randomness = self
+                    .platform()
+                    .draw::<{ frasil_crypto::wrap::ENCAPSULATION_RANDOMNESS }>()?;
+                let item = mailbox::seal_leave_item_with(request, keys, &randomness)
+                    .map_err(Error::class)?;
+                if kept.len() < frasil_store::tables::MAX_LEAVE_ITEMS
+                    && item.len() <= frasil_store::tables::MAX_LEAVE_ITEM
+                {
+                    kept.push((admin.0, item.clone()));
+                }
+                deposits.push((mailbox::address(mailbox::Kind::Device, &admin.0), item));
+            }
+            items.push(kept);
+        }
+        Ok(Sealed {
+            signed,
+            ids,
+            items,
+            deposits,
+        })
+    }
+
+    /// A deposit of each of `deposits` at each peer of `peers`, by origin,
+    /// kept from before its first attempt at `first` (transport.md, "A
+    /// sender keeps what was refused"), each under a new ID.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoRandomness`].
+    pub(crate) fn deposits_at(
+        &self,
+        peers: &[String],
+        deposits: &[([u8; 32], Vec<u8>)],
+        first: Reading,
+    ) -> Result<Vec<([u8; 16], DepositRecord)>> {
+        let mut kept = Vec::new();
+        for peer in peers {
+            for (address, item) in deposits {
+                kept.push((
+                    self.platform().nonce::<16>()?,
+                    DepositRecord {
+                        peer: crate::links::origin(peer).to_owned(),
+                        address: *address,
+                        item: item.clone(),
+                        first,
+                        attempts: 0,
+                        next: first.timeline,
+                        token: None,
+                    },
+                ));
+            }
+        }
+        Ok(kept)
+    }
+}
+
+/// The IDs of the `deposit` records at rest whose item is one of `items`.
+///
+/// # Errors
+///
+/// The store's.
+pub(crate) async fn deposits_of(
+    vault: &crate::at_rest::Vault,
+    items: &BTreeSet<&[u8]>,
+) -> Result<Vec<[u8; 16]>> {
+    let mut out = Vec::new();
+    if items.is_empty() {
+        return Ok(out);
+    }
+    for (id, value) in vault.scan_device(Table::Deposit).await? {
+        if let (TableValue::Deposit(deposit), Ok(id)) = (value, <[u8; 16]>::try_from(&id[..]))
+            && items.contains(deposit.item.as_slice())
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 impl Engine {
@@ -490,22 +668,7 @@ impl Engine {
                 ));
             }
             let admins = administering(replica);
-            // The keys of each administering device the requests are sealed
-            // to, by device ID, from its grant or any source (crypto.md,
-            // "Which key").
-            let mut sealing: Vec<(DeviceId, frasil_crypto::device::DeviceKeys)> = admins
-                .iter()
-                .filter_map(|admin| {
-                    replica
-                        .roster()
-                        .state(&MemberRef::device(*admin))
-                        .and_then(|s| s.keys.as_deref().cloned())
-                        .or_else(|| state.keys().device_keys(admin))
-                        .filter(|keys| keys.device_id() == *admin)
-                        .map(|keys| (*admin, keys))
-                })
-                .collect();
-            sealing.sort_by_key(|(admin, _)| admin.0);
+            let sealing = sealing_keys(&state, replica, &admins);
             // ext-guests.md, "Nothing at rest": a space kept in memory only
             // goes when its leave request does.
             let forget = forgets_on_leave(&state, &space);
@@ -517,15 +680,7 @@ impl Engine {
                     "this device holds no administering device's keys to seal a leave request to: it signs none, and stays in the space until it holds them",
                 ));
             }
-            let grants: Vec<(MemberRef, Vec<EventId>)> = members
-                .into_iter()
-                .map(|member| {
-                    let grants = grants_in_force(replica, &member)
-                        .map(|g| g.into_iter().collect())
-                        .unwrap_or_default();
-                    (member, grants)
-                })
-                .collect();
+            let grants = named_grants(replica, members);
             // `state` key 4 holds at most 64 grants: a device that would
             // name more signs nothing (admission.md, 3.17 Leave requests).
             let mut kept: BTreeSet<EventId> =
@@ -536,42 +691,15 @@ impl Engine {
                     "these leave requests would name more grants than the 64 a device keeps for a space: ask an administrator to remove this device",
                 ));
             }
-            let mut signed = Vec::new();
-            let mut ids = Vec::new();
-            let mut named = Vec::new();
-            for (member, grants) in grants {
-                named.extend(grants.iter().copied());
-                let request = LeaveRequest {
-                    space: space.0,
-                    member,
-                    grants,
-                    request: self.platform().nonce::<16>()?,
-                    device: me,
-                };
-                ids.push((request.request, member));
-                signed.push(request.sign(self.signer()));
-            }
-            // One item for each request and administering device, sealed to
-            // the X-Wing key its device ID commits to; each request's items
-            // for the first 64 by device ID are kept to hand over member
-            // connections (at-rest.md, "Tables", `leave`).
-            let mut deposits = Vec::new();
+            let named: Vec<EventId> = grants.iter().flat_map(|(_, g)| g.iter().copied()).collect();
+            let Sealed {
+                signed,
+                ids,
+                items,
+                deposits,
+            } = self.sign_and_seal(&space, grants, &sealing)?;
             let mut sent = Vec::new();
-            for ((id, member), request) in ids.iter().zip(&signed) {
-                let mut items = Vec::new();
-                for (admin, keys) in &sealing {
-                    let randomness = self
-                        .platform()
-                        .draw::<{ frasil_crypto::wrap::ENCAPSULATION_RANDOMNESS }>()?;
-                    let item = mailbox::seal_leave_item_with(request, keys, &randomness)
-                        .map_err(Error::class)?;
-                    if items.len() < frasil_store::tables::MAX_LEAVE_ITEMS
-                        && item.len() <= frasil_store::tables::MAX_LEAVE_ITEM
-                    {
-                        items.push((admin.0, item.clone()));
-                    }
-                    deposits.push((mailbox::address(mailbox::Kind::Device, &admin.0), item));
-                }
+            for ((id, member), items) in ids.iter().zip(items) {
                 if !items.is_empty() && !forget {
                     sent.push(crate::leave_done::Sent {
                         request: *id,
@@ -586,23 +714,7 @@ impl Engine {
             // A deposit of each item at each peer, kept from before its
             // first attempt (transport.md, "A sender keeps what was
             // refused").
-            let mut kept = Vec::new();
-            for peer in peers {
-                for (address, item) in &deposits {
-                    kept.push((
-                        self.platform().nonce::<16>()?,
-                        DepositRecord {
-                            peer: crate::links::origin(peer).to_owned(),
-                            address: *address,
-                            item: item.clone(),
-                            first,
-                            attempts: 0,
-                            next: first.timeline,
-                            token: None,
-                        },
-                    ));
-                }
-            }
+            let kept = self.deposits_at(peers, &deposits, first)?;
             // Kept before the requests leave (`state` key 4), with the
             // items and the deposits in the same commit, so that `Left`
             // outlasts a restart and never stands without them.
@@ -1027,15 +1139,9 @@ impl Engine {
             .iter()
             .flat_map(|s| s.record.items.iter().map(|(_, item)| item.as_slice()))
             .collect();
-        if !items.is_empty() {
-            for (id, value) in state.vault.scan_device(Table::Deposit).await? {
-                if let (TableValue::Deposit(deposit), Ok(id)) =
-                    (value, <[u8; 16]>::try_from(&id[..]))
-                    && items.contains(deposit.item.as_slice())
-                    && !dropped.contains(&id)
-                {
-                    dropped.push(id);
-                }
+        for id in deposits_of(&state.vault, &items).await? {
+            if !dropped.contains(&id) {
+                dropped.push(id);
             }
         }
         let mut batch = crate::at_rest::Batch::default();

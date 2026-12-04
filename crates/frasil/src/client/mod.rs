@@ -189,7 +189,7 @@ pub use undo::RecordsUndo;
 pub use undo::Undo;
 #[cfg(feature = "adapter-records")]
 pub use versions::{Marked, Version};
-pub use welcomes::HeldWelcome;
+pub use welcomes::{DeclineState, HeldWelcome, WelcomeDecline};
 
 use crate::adapters::AdapterRegistry;
 use crate::device::Engine;
@@ -1726,8 +1726,13 @@ fn start_administration(inner: &Arc<Inner>) {
 /// the peer's collecting connection, never on the connection that
 /// presents its spaces ([`collecting`]). It collects at every connected
 /// peer, an empty mailbox's included, since a collection claims the
-/// mailbox there (transport.md, "Claimed device mailboxes"). The
-/// collecting connections of peers it is no longer connected to close.
+/// mailbox there (transport.md, "Claimed device mailboxes"). Then it
+/// starts, without waiting for them, the collections that are due at each
+/// other peer a pending decline names, where an administering device
+/// leaves its answer to the decline's requests (admission.md, 3.10
+/// Welcomes, "A declined welcome"; [`Device::collect_at_declines`]). The
+/// collecting connections of the other peers close. An item whose taking
+/// failed in the store is not passed: it is collected again.
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 async fn collect_mailboxes(device: &Device) {
     let connected: Vec<Peer> = device
@@ -1735,7 +1740,19 @@ async fn collect_mailboxes(device: &Device) {
         .into_iter()
         .filter(|peer| peer.status().connected)
         .collect();
-    let urls: Vec<String> = connected.iter().map(|peer| peer.url().to_owned()).collect();
+    let mut urls: Vec<String> = connected.iter().map(|peer| peer.url().to_owned()).collect();
+    let declined: Vec<String> = device
+        .engine()
+        .decline_peers()
+        .await
+        .into_iter()
+        .filter(|url| {
+            !connected
+                .iter()
+                .any(|peer| crate::links::origin(peer.url()) == crate::links::origin(url))
+        })
+        .collect();
+    urls.extend(declined.iter().cloned());
     device.inner.collecting.keep_only(&urls);
     for peer in connected {
         let after = peer.collected();
@@ -1752,13 +1769,17 @@ async fn collect_mailboxes(device: &Device) {
                 peer.set_collected(id);
                 continue;
             }
-            if device.engine().take_device_item(&item).await.is_err() {
-                welcomed |= frasil_admission::welcome::Welcome::open(
-                    &item,
-                    &device.engine().device_id(),
-                    device.engine().xwing_seed(),
-                )
-                .is_ok();
+            match device.engine().take_device_item(&item).await {
+                Err(Error::Store(_)) => break,
+                Err(_) => {
+                    welcomed |= frasil_admission::welcome::Welcome::open(
+                        &item,
+                        &device.engine().device_id(),
+                        device.engine().xwing_seed(),
+                    )
+                    .is_ok();
+                }
+                Ok(()) => {}
             }
             peer.set_collected(id);
         }
@@ -1770,4 +1791,5 @@ async fn collect_mailboxes(device: &Device) {
             }));
         }
     }
+    device.collect_at_declines(&declined).await;
 }

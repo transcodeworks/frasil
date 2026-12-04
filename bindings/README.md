@@ -54,10 +54,16 @@ checks pass, unless the application named it with `device.expectSpace(id)`
 or the grant was signed by a device of its own person. `device.heldWelcomes()`
 lists each held space with what the device verified of it (its granter,
 level, history mode, kind and unhosted mark), and a `WelcomeListener` given
-to `device.welcomeReports(listener)` hears `held(welcome)` and
-`welcomed(space)`. `device.acceptWelcome(id)` makes the space the device's,
-with no connection needed; `device.ignoreWelcome(id)` forgets it onto the
-forgotten list and sends nothing. See `docs/welcome-policy.md`.
+to `device.welcomeReports(listener)` hears `held(welcome)`,
+`welcomed(space)`, `declineConfirmed(space)` and `declineUnconfirmed(space)`.
+`device.acceptWelcome(id)` makes the space the device's, with no connection
+needed; `device.ignoreWelcome(id)` forgets it onto the forgotten list and
+sends nothing; `device.declineWelcome(id)` forgets it too, and asks the
+space, by leave requests, to remove the device, and its person when the
+space reaches it through the person, which takes the space from the
+person's other devices too. Declining dials the peers the welcome named for
+up to 30 days. `device.declines()` lists each decline as `pending`,
+`confirmed` or `unconfirmed`. See `docs/welcome-policy.md`, "Declining".
 
 ## Joining a space
 

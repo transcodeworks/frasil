@@ -100,8 +100,10 @@
 //!   a space once the space's roster admits it
 //!   ([`Device::receive_welcomes_via_peer`] does so on request). Opened
 //!   with [`WelcomePolicy::HoldUnrequested`], it holds a space nobody asked
-//!   for until the application accepts or ignores it
-//!   ([`Device::held_welcomes`]).
+//!   for until the application accepts, ignores or declines it
+//!   ([`Device::held_welcomes`]); declining asks, by ordinary leave
+//!   requests that need no connection to sign, to be removed
+//!   ([`Device::decline_welcome`], [`Device::declines`]).
 //! - **Delayed deliveries.** A welcome, a leave request or a person's list
 //!   that a peer answers `busy` or `rate_limited`, or that cannot reach the
 //!   peer, is kept at rest and sent again by the device, with a growing
@@ -285,6 +287,9 @@ pub mod browser;
 mod checkpoints;
 mod client;
 mod compaction;
+mod declines;
+#[cfg(test)]
+mod declines_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod deposits;
 mod device;
@@ -437,9 +442,9 @@ pub use client::Undo;
 #[cfg(feature = "ext-recovery-agent")]
 pub use client::{AgentKeys, AgentPolicy, NamedAgent};
 pub use client::{
-    Arrival, Arrivals, BlobId, Device, Event, Events, HeldWelcome, Member, MemberId, MemberKind,
-    Observation, Observed, Options, Origin, Receipt, Space, SpaceChange, SpaceChanges, SpaceId,
-    Status, Storage, StreamId, StreamInfo, StreamKind, UnitId, VersionId,
+    Arrival, Arrivals, BlobId, DeclineState, Device, Event, Events, HeldWelcome, Member, MemberId,
+    MemberKind, Observation, Observed, Options, Origin, Receipt, Space, SpaceChange, SpaceChanges,
+    SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind, UnitId, VersionId, WelcomeDecline,
 };
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,
@@ -487,6 +492,7 @@ pub use client::{Review, ReviewChange, TextStep};
 pub use client::{SpaceFile, SpaceFileFormat};
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]
 pub use client::{Suggestion, SuggestionId};
+pub use declines::MAX_DECLINES;
 #[cfg(feature = "adapter-loro")]
 pub use documents::{TextOutcome, TextWritten};
 pub use error::{Error, Result};

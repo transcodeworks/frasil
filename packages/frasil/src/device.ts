@@ -136,6 +136,24 @@ export interface HeldWelcome {
   readonly forgottenBefore: boolean;
 }
 
+/**
+ * A decline of a held space, from {@link Device.declines}: the members its leave requests ask the
+ * space to remove, and whether every request was acknowledged by a device it was sealed to
+ * (`"confirmed"`), 30 days passed without (`"unconfirmed"`), or neither yet (`"pending"`).
+ */
+export interface WelcomeDecline {
+  /** The declined space. */
+  readonly space: SpaceId;
+  /** The members the requests ask the space to remove: this device, its person, or both. */
+  readonly members: MemberId[];
+  /** Where the decline stands. */
+  readonly state: "pending" | "confirmed" | "unconfirmed";
+  /** How long ago the device declined the space, in seconds of its timeline. */
+  readonly declinedForSeconds: number;
+  /** How long ago the decline was confirmed or unconfirmed, in seconds; `null` while pending. */
+  readonly settledForSeconds: number | null;
+}
+
 /** The budget of the blob cache and what the device's blobs take, from {@link Device.blobCacheUsage}. */
 export interface BlobCacheUsage {
   /** The budget of the cache in force, in stored bytes. */
@@ -610,6 +628,49 @@ export class Device extends Handle<raw.Device> {
    */
   async ignoreWelcome(id: SpaceId): Promise<void> {
     await callAsync(() => this.raw().ignoreWelcome(id) as Promise<void>);
+  }
+
+  /**
+   * Declines a space held for the application: the device asks the space to remove it, and forgets
+   * the space as {@link Device.ignoreWelcome} does. From the held space's roster it signs an
+   * ordinary leave request for each member by which the space reaches it, this device and its
+   * person, as {@link Space.leave} does; nothing tells the space that they decline a welcome, but
+   * for a device granted `administer`, which {@link Space.leave} refuses: an administering device
+   * that opens its request can tell it comes from a decline, and only one of at least its rank can
+   * act on it. It needs no connection: in one commit the device keeps the requests, sealed to up to
+   * 64 of the space's administering devices (those that may remove the members first), and
+   * deposits them at the peers the welcome named for up to 30 days, collecting its device mailbox
+   * there for the answers.
+   *
+   * Beside what ignoring costs: a request for the device's person asks for the person's removal,
+   * which takes the space from the person's other devices, those that accepted it included; taking
+   * the space up again ends a pending decline, but a request an administering device already took
+   * still removes the member; and the device dials the peers the welcome's signer named for up to
+   * 30 days, which shows them its network address and device ID, where ignoring sends nothing.
+   *
+   * A `"welcomeDeclineConfirmed"` event tells at most once that, for each request, a device it was
+   * sealed to acknowledged it, and a `"welcomeDeclineUnconfirmed"` one that 30 days passed without;
+   * either is missed when nothing listens then, and {@link Device.declines} keeps the outcome. The
+   * device trusts an acknowledgement from any device it sealed the requests to, holding no roster of
+   * the space once it forgot it. A new grant's welcome is held again; declining it again replaces
+   * the decline, and taking the space up by any route ends a pending one. Once the decline is kept
+   * it resolves: a deposit that fails goes again later. Rejects with `unknown_space` when the space
+   * is not held; with `not_allowed`, the space staying held, when the device holds no administering
+   * device's keys to seal to, the requests would name no grant or more than 64, or 64 declines are
+   * pending; and with `connection`, since a browser opens no member connection, when the welcome
+   * named no peer, as for an unhosted space.
+   */
+  async declineWelcome(id: SpaceId): Promise<void> {
+    await callAsync(() => this.raw().declineWelcome(id) as Promise<void>);
+  }
+
+  /**
+   * The declines this device keeps, the one declined longest ago first: each pending one, and each
+   * confirmed or unconfirmed in the last 30 days. At most 64 are kept; with 64 pending,
+   * {@link Device.declineWelcome} rejects.
+   */
+  async declines(): Promise<WelcomeDecline[]> {
+    return await callAsync(() => this.raw().declines() as Promise<WelcomeDecline[]>);
   }
 
   /**
@@ -1185,6 +1246,8 @@ export type Event =
   | LeaveActedOnEvent
   | WelcomeHeldEvent
   | SpaceWelcomedEvent
+  | WelcomeDeclineConfirmedEvent
+  | WelcomeDeclineUnconfirmedEvent
   | WriteReadyEvent
   | MovedEvent
   | PendingChangesEvent
@@ -1604,6 +1667,28 @@ export interface WelcomeHeldEvent {
 export interface SpaceWelcomedEvent {
   readonly kind: "spaceWelcomed";
   /** The space. */
+  readonly space: SpaceId;
+}
+
+/**
+ * Every leave request of a decline ({@link Device.declineWelcome}) was acknowledged by a device
+ * it was sealed to. Reported at most once per decline, and missed when nothing listens then or the
+ * device stops just after: {@link Device.declines} keeps the outcome.
+ */
+export interface WelcomeDeclineConfirmedEvent {
+  readonly kind: "welcomeDeclineConfirmed";
+  /** The declined space. */
+  readonly space: SpaceId;
+}
+
+/**
+ * 30 days passed since a decline ({@link Device.declineWelcome}) without an acknowledgement of
+ * each of its leave requests; the device stops carrying them. Reported at most once per decline,
+ * and missed as the confirmed event can be: {@link Device.declines} keeps the outcome.
+ */
+export interface WelcomeDeclineUnconfirmedEvent {
+  readonly kind: "welcomeDeclineUnconfirmed";
+  /** The declined space. */
   readonly space: SpaceId;
 }
 

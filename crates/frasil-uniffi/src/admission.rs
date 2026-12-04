@@ -718,6 +718,8 @@ mod tests {
     struct Welcomes {
         held: Mutex<Vec<crate::HeldWelcome>>,
         welcomed: Mutex<Vec<String>>,
+        /// Each decline settled: its space, and whether it was confirmed.
+        settled: Mutex<Vec<(String, bool)>>,
     }
 
     impl crate::WelcomeListener for Welcomes {
@@ -727,6 +729,14 @@ mod tests {
 
         fn welcomed(&self, space: String) {
             self.welcomed.lock().unwrap().push(space);
+        }
+
+        fn decline_confirmed(&self, space: String) {
+            self.settled.lock().unwrap().push((space, true));
+        }
+
+        fn decline_unconfirmed(&self, space: String) {
+            self.settled.lock().unwrap().push((space, false));
         }
     }
 

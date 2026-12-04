@@ -188,6 +188,8 @@ class SmokeTest {
         val reports = device.welcomeReports(object : WelcomeListener {
             override fun held(welcome: HeldWelcome) { held.add(welcome) }
             override fun welcomed(space: String) {}
+            override fun declineConfirmed(space: String) {}
+            override fun declineUnconfirmed(space: String) {}
         })
         assertTrue(device.heldWelcomes().isEmpty())
         // A space of its own is never held.
@@ -197,6 +199,8 @@ class SmokeTest {
         val other = "ab".repeat(32)
         assertFailsWith<FrasilException> { device.acceptWelcome(other) }
         assertFailsWith<FrasilException> { device.ignoreWelcome(other) }
+        assertFailsWith<FrasilException> { device.declineWelcome(other) }
+        assertTrue(device.declines().isEmpty())
         assertFalse(device.expectSpace(other))
         assertTrue(held.isEmpty())
         reports.cancel()

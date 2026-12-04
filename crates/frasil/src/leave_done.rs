@@ -64,7 +64,11 @@ pub(crate) const MEMBER_ANSWERS: u8 = 4;
 
 /// The member a `leave` record names (at-rest.md, "Tables", key 4).
 pub(crate) fn record_member(record: &LeaveRecord) -> MemberRef {
-    let (kind, id) = record.member;
+    record_member_of(record.member)
+}
+
+/// A member as a record names it, by its type and ID.
+pub(crate) fn record_member_of((kind, id): (u64, [u8; 32])) -> MemberRef {
     let kind = MemberType::from_code(kind).unwrap_or(MemberType::Device);
     MemberRef { kind, id }
 }
@@ -374,7 +378,8 @@ impl Engine {
 
     /// The items this device keeps for `remote` to hand over a member
     /// connection with it: of each request it sent that is not acted on,
-    /// in a space it still holds, the request sealed to `remote`. The
+    /// in a space it still holds, and of each pending decline, the request
+    /// sealed to `remote`. The
     /// items whose 30 days have passed, or that the roster settled, end
     /// first ("How the leaver sends", "When the items end").
     #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
@@ -410,6 +415,10 @@ impl Engine {
                 }
             }
         }
+        // A pending decline's items too, though the device no longer
+        // follows its space (admission.md, 3.10 Welcomes, "A declined
+        // welcome").
+        out.extend(Self::decline_items_for(&state, remote, now));
         out
     }
 
@@ -536,7 +545,10 @@ impl Engine {
     /// of [`Engine::leave_acted`] hear of the space, unless the roster
     /// settled its requests first, as when the device holds its removal:
     /// then the acknowledgement is `UnknownRequest`, and nothing is told
-    /// twice.
+    /// twice. One for a request of a pending decline is checked against
+    /// the decline's record instead ("At a decliner"): from a device the
+    /// record lists, it ends the request's items, and once each request had
+    /// one the decline is confirmed, and the application hears it once.
     ///
     /// # Errors
     ///
@@ -550,6 +562,26 @@ impl Engine {
         // The roster may have settled the requests already: an
         // acknowledgement then tells nothing more.
         self.settle_in(&mut state, &space).await?;
+        // A request ID names a request of a `leave` record or of a
+        // `declined` one: the first are looked at first ("At a decliner").
+        let leaving = state
+            .leaves
+            .sent
+            .get(&space)
+            .is_some_and(|sent| sent.iter().any(|s| s.request == read.request));
+        if !leaving && Self::declines_request(&state, &space, &read.request) {
+            // A decline 30 days old is unconfirmed first.
+            let settled = self.settle_declines_in(&mut state).await?;
+            let confirmed = self.take_decline_done(&mut state, &space, signed).await;
+            drop(state);
+            for news in settled {
+                self.tell_settled(news);
+            }
+            if confirmed? {
+                self.tell_settled(crate::declines::Settled::Confirmed(space));
+            }
+            return Ok(());
+        }
         let done = {
             let sent = state.leaves.sent.get(&space);
             let member = sent.and_then(|sent| {
