@@ -54,6 +54,7 @@ impl Entry {
             grants: self.grants.iter().map(|grant| grant.0).collect(),
             since: self.since,
             welcomed: self.welcomed.iter().map(|event| event.0).collect(),
+            noticed: false,
         })
     }
 }

@@ -65,6 +65,7 @@
       "frasil:list",
       "frasil:body-keys",
       "frasil:recovery-entry",
+      "frasil:welcome-declined",
       "frasil:system",
       "frasil:move",
       "frasil:loro",
@@ -75,6 +76,7 @@
       "frasil:list",
       "frasil:body-keys",
       "frasil:recovery-entry",
+      "frasil:welcome-declined",
       "frasil:system"
     ]
   },

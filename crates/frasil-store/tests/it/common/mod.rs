@@ -165,9 +165,24 @@ pub fn opened_json(value: &TableValue) -> Json {
             if !forgotten.welcomed.is_empty() {
                 out["3"] = ids(&forgotten.welcomed);
             }
+            if forgotten.noticed {
+                out["5"] = json!(1);
+            }
             out
         }
         TableValue::Expected(since) => json!({"1": since}),
+        TableValue::Notice(notice) => {
+            let mut out = json!({
+                "1": hex(notice.space),
+                "2": ids(&notice.grants),
+                "3": notice.since,
+                "4": notice.expires_at,
+            });
+            if let Some(did) = notice.did {
+                out["5"] = json!(did.code());
+            }
+            out
+        }
         TableValue::Declined(declined) => {
             let items = |items: &[([u8; 32], Vec<u8>)]| {
                 Json::Array(

@@ -78,7 +78,11 @@ person ID = the event ID of the list's first event (events.md)
 - The **personal space** is a space that the person's first device founds
   right after the list's first event (section 3.7). Its roster grants the
   person. A client MUST NOT grant anyone in it but the person and the
-  person's own devices.
+  person's own devices. Besides the list, it carries the person's
+  recovery entries (section 2.8) and the decline notices by which one of
+  the person's devices tells the others that it declined a welcome
+  ([admission.md](admission.md), 3.10 Welcomes, "The person's other
+  devices").
 - Both IDs are the passkey's user handle (section 2.7) and are shown on the
   recovery sheet (section 2.6).
 

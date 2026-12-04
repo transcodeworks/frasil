@@ -13,6 +13,9 @@ pub const LIST: &str = "frasil:list";
 pub const BODY_KEYS: &str = "frasil:body-keys";
 /// A recovery entry, in the system stream (section 2.12; identity.md).
 pub const RECOVERY_ENTRY: &str = "frasil:recovery-entry";
+/// A decline notice, in the personal space's system stream (section 2.12;
+/// admission.md).
+pub const WELCOME_DECLINED: &str = "frasil:welcome-declined";
 /// The system stream's snapshot units (section 2.12).
 pub const SYSTEM: &str = "frasil:system";
 /// A move record, in a document stream (ext-restricted-spaces.md).
@@ -25,10 +28,11 @@ pub const RECORDS: &str = "frasil:records";
 pub const BLOBS: &str = "frasil:blobs";
 
 /// Frasil's types, in section 2.7's table's order.
-pub const FRASIL_TYPES: [&str; 8] = [
+pub const FRASIL_TYPES: [&str; 9] = [
     LIST,
     BODY_KEYS,
     RECOVERY_ENTRY,
+    WELCOME_DECLINED,
     SYSTEM,
     MOVE,
     LORO,
@@ -36,8 +40,8 @@ pub const FRASIL_TYPES: [&str; 8] = [
     BLOBS,
 ];
 
-/// The four types of the system stream.
-pub const SYSTEM_TYPES: [&str; 4] = [LIST, BODY_KEYS, RECOVERY_ENTRY, SYSTEM];
+/// The five types of the system stream.
+pub const SYSTEM_TYPES: [&str; 5] = [LIST, BODY_KEYS, RECOVERY_ENTRY, WELCOME_DECLINED, SYSTEM];
 
 /// Whether a text is an adapter type: 1 to 64 bytes, each `0x21` to `0x7e`.
 pub fn is_valid(type_: &str) -> bool {
@@ -47,7 +51,7 @@ pub fn is_valid(type_: &str) -> bool {
             .all(|byte| (MIN_TYPE_OCTET..=MAX_TYPE_OCTET).contains(&byte))
 }
 
-/// Whether a type is one of the system stream's four.
+/// Whether a type is one of the system stream's five.
 pub fn is_system(type_: &str) -> bool {
     SYSTEM_TYPES.contains(&type_)
 }

@@ -188,6 +188,7 @@ T_HEAD, T_LOG, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT = 0x00, 0x01, 0x02, 0x03, 0x
 T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT, T_FORGOTTEN = 0x05, 0x06, 0x07, 0x08
 T_EXPECTED = 0x09
 T_DECLINED = 0x0A
+T_NOTICE = 0x0B
 T_EVENT, T_OBJECT, T_KEY, T_OUTBOX = 0x10, 0x11, 0x12, 0x13
 T_ACK, T_LISTING, T_STATE, T_PSEUDONYM = 0x14, 0x15, 0x16, 0x17
 T_INVITE, T_CLAIM, T_REPLAY, T_VOUCHED, T_ENDPOINT, T_HOST = 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20
@@ -203,6 +204,7 @@ TABLES = {
     T_DEPOSIT_KEYS: ("deposit_keys", DEVICE), T_TOKEN: ("token", DEVICE),
     T_DEPOSIT: ("deposit", DEVICE), T_FORGOTTEN: ("forgotten", DEVICE),
     T_EXPECTED: ("expected", DEVICE), T_DECLINED: ("declined", DEVICE),
+    T_NOTICE: ("notice", DEVICE),
     T_EVENT: ("event", LOG), T_OBJECT: ("object", LOG), T_KEY: ("key", LOG),
     T_OUTBOX: ("outbox", LOG), T_ACK: ("ack", LOG), T_LISTING: ("listing", LOG),
     T_STATE: ("state", LOG), T_PSEUDONYM: ("pseudonym", LOG), T_INVITE: ("invite", LOG),
@@ -284,6 +286,12 @@ MAX_DECLINED_REQUESTS = 2
 ED25519_KEY, MLDSA65_KEY, XWING_KEY = 32, 1952, 1216
 DECLINE_CONFIRMED, DECLINE_UNCONFIRMED = 1, 2
 MAX_HELD_STAMP = 64
+# A `notice` record (admission.md, "The person's other devices"): the
+# grants of the person a decline notice names, as a leave request names
+# them.
+MAX_NOTICE_GRANTS = 64
+# What taking a notice did, a `notice` record's key 5.
+NOTICE_FORGOT, NOTICE_LISTED = 1, 2
 
 
 def hmac256(key: bytes, message: bytes) -> bytes:
@@ -372,7 +380,7 @@ def item_ok(table: int, item: bytes) -> bool:
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
-    if table in (T_DEPOSIT, T_LEAVE):
+    if table in (T_DEPOSIT, T_LEAVE, T_NOTICE):
         return len(item) == 16
     if table == T_OBJECT:
         return len(item) == 36
@@ -755,11 +763,13 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
             raise SpecError("Malformed")
         return value
     if table == T_FORGOTTEN:
-        m = _map(value, {1, 2, 3}, {1, 2})
+        m = _map(value, {1, 2, 3, 5}, {1, 2})
         # Key 1, the grants the roster reached the device by when it forgot
         # the space, strictly ascending; key 3, the events of welcomes found
         # to rest on them, oldest first, none twice and none of key 1,
-        # absent when there are none.
+        # absent when there are none; key 5, 1, for an entry a decline
+        # notice made that no welcome has confirmed, with one grant and no
+        # key 3.
         grants, welcomed = m[1], m.get(3, [])
         if not (_ascending(grants) and 1 <= len(grants) <= MAX_FORGOTTEN_GRANTS
                 and is_uint(m[2])
@@ -767,11 +777,24 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
                                     and 1 <= len(welcomed) <= MAX_FORGOTTEN_WELCOMED))
                 and all(is_bytes(e, 32) for e in welcomed)
                 and len({bytes(e) for e in welcomed}) == len(welcomed)
-                and not {bytes(e) for e in welcomed} & {bytes(g) for g in grants}):
+                and not {bytes(e) for e in welcomed} & {bytes(g) for g in grants}
+                and (5 not in m or (m[5] == 1 and len(grants) == 1 and 3 not in m))):
             raise SpecError("Malformed")
         return m
     if table == T_DECLINED:
         return _declined(value)
+    if table == T_NOTICE:
+        # Key 1, the space; key 2, the person's grants the notice names,
+        # strictly ascending; key 3, the T at which the device took it; key
+        # 4, its expires_at; key 5, what taking it did: 1 forgot the held
+        # space, 2 put the space on the forgotten list.
+        m = _map(value, {1, 2, 3, 4, 5}, {1, 2, 3, 4})
+        if not (is_bytes(m[1], 32) and _ascending(m[2])
+                and 1 <= len(m[2]) <= MAX_NOTICE_GRANTS
+                and is_uint(m[3]) and is_uint(m[4])
+                and (5 not in m or m[5] in (NOTICE_FORGOT, NOTICE_LISTED))):
+            raise SpecError("Malformed")
+        return m
     if table == T_EXPECTED:
         # Key 1, the T at which the application last named the space.
         m = _map(value, {1}, {1})
@@ -1763,6 +1786,37 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              "ext-libraries.md: the home peer the issuer returned")
     add("a hosted space's record", T_HOST, b"peer/entries", b"the peer role's own bytes",
         space)
+    notice_space = example("at-rest/notice/space")
+    notice_grants = sorted([example("at-rest/notice/grant/1"), example("at-rest/notice/grant/2")])
+    add("a decline notice this device took, naming one grant", T_NOTICE,
+        example("at-rest/notice/id/one")[:16],
+        cbor({1: notice_space, 2: notice_grants[:1], 3: 172800, 4: 1_795_132_800}),
+        label="notice/one",
+        note="admission.md, \"The person's other devices\": the item is the notice ID; key 1 "
+             "the space, key 2 the person's grants it names, key 3 the T at which the device "
+             "took it, key 4 its expires_at")
+    add("a decline notice this device took, naming two grants", T_NOTICE,
+        example("at-rest/notice/id/two")[:16],
+        cbor({1: notice_space, 2: notice_grants, 3: 259200, 4: 1_795_219_200}),
+        label="notice/two", note="key 2 is strictly ascending")
+    add("a decline notice whose taking forgot the held space", T_NOTICE,
+        example("at-rest/notice/id/forgot")[:16],
+        cbor({1: notice_space, 2: notice_grants[:1], 3: 345600, 4: 1_795_305_600,
+              5: NOTICE_FORGOT}),
+        label="notice/forgot",
+        note="key 5 of 1: the device opens and forgets a log of kind 4 of the space held no "
+             "later than key 3")
+    add("a decline notice whose taking put the space on the forgotten list", T_NOTICE,
+        example("at-rest/notice/id/listed")[:16],
+        cbor({1: notice_space, 2: notice_grants[:1], 3: 432000, 4: 1_795_392_000,
+              5: NOTICE_LISTED}),
+        label="notice/listed", note="key 5 of 2")
+    add("a space a decline notice put on the forgotten list", T_FORGOTTEN,
+        example("at-rest/forgotten/space/noticed"),
+        cbor({1: [example("at-rest/forgotten/person-grant")], 2: 432000, 5: 1}),
+        label="forgotten/noticed",
+        note="admission.md, \"The forgotten list\": key 5, an entry a notice made that no "
+             "welcome has confirmed, with the notice's key 4 as its one grant")
 
     # Refusals (at-rest.md, "Opening a record").
     addr_u, rec_u = unit_rec["address"], unit_rec["record"]
@@ -1940,7 +1994,15 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              "forgotten-unknown-key", "keys 1 to 3 only"),
             ("a forgotten record whose item is not a space ID",
              example("at-rest/forgotten/space")[:31], cbor({1: [grant], 2: 172800}),
-             "forgotten-item", "the item is a space ID, 32 bytes")):
+             "forgotten-item", "the item is a space ID, 32 bytes"),
+            ("a forgotten record whose key 5 is 2", None, cbor({1: [grant], 2: 172800, 5: 2}),
+             "forgotten-noticed-2", "key 5 is 1"),
+            ("a forgotten record a notice made with two grants", None,
+             cbor({1: sorted([grant, other]), 2: 172800, 5: 1}),
+             "forgotten-noticed-two", "an entry a notice made names one grant"),
+            ("a forgotten record a notice made that remembers an event", None,
+             cbor({1: [grant], 2: 172800, 3: [example("at-rest/forgotten/delivery/1")], 5: 1}),
+             "forgotten-noticed-welcomed", "an entry a notice made remembers no event")):
         bad = store.seal(T_FORGOTTEN,
                          item if item is not None else example("at-rest/forgotten/space"),
                          value, None, f"refused/{label}")
@@ -2115,6 +2177,56 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
            "the value's space ID is the log's")
     refuse("a device-wide record sealed under a log key", addr_h, head_under_log["record"],
            None, "device-wide records are sealed under the store secret's key")
+    notice_id = example("at-rest/notice/id/one")[:16]
+    notice_ok = {1: notice_space, 2: notice_grants, 3: 172800, 4: 1_795_132_800}
+
+    def noticed(**changes):
+        value = dict(notice_ok)
+        for key, val in changes.items():
+            k = int(key[1:])
+            if val is None:
+                value.pop(k, None)
+            else:
+                value[k] = val
+        return cbor(value)
+    for name, item, value, label, reason in (
+            ("a notice record with no space", None, noticed(k1=None), "notice-no-space",
+             "keys 1 to 4 are present"),
+            ("a notice record whose space is 31 bytes", None, noticed(k1=notice_space[:31]),
+             "notice-short-space", "key 1 is a space ID, 32 bytes"),
+            ("a notice record with no grant", None, noticed(k2=[]), "notice-no-grant",
+             "key 2 holds 1 to 64 grants"),
+            ("a notice record with 65 grants", None,
+             noticed(k2=sorted(example(f"at-rest/notice/grant/{i}") for i in range(65))),
+             "notice-65-grants", "key 2 holds 1 to 64 grants"),
+            ("a notice record whose grants are out of order", None,
+             noticed(k2=list(reversed(notice_grants))), "notice-unordered",
+             "key 2 is strictly ascending"),
+            ("a notice record that names a grant twice", None,
+             noticed(k2=[notice_grants[0], notice_grants[0]]), "notice-twice",
+             "key 2 is strictly ascending"),
+            ("a notice record with a grant of 31 bytes", None,
+             noticed(k2=[notice_grants[0][:31]]), "notice-short-grant",
+             "a grant is an event ID, 32 bytes"),
+            ("a notice record with no time it was taken", None, noticed(k3=None),
+             "notice-since", "keys 1 to 4 are present"),
+            ("a notice record with no expires_at", None, noticed(k4=None),
+             "notice-expires", "keys 1 to 4 are present"),
+            ("a notice record whose expires_at is not an unsigned integer", None,
+             noticed(k4=b"\x01"), "notice-expires-bytes", "key 4 is an unsigned integer"),
+            ("a notice record whose key 5 is 0", None, cbor({**notice_ok, 5: 0}),
+             "notice-did-0", "key 5 is 1 or 2"),
+            ("a notice record whose key 5 is 3", None, cbor({**notice_ok, 5: 3}),
+             "notice-did-3", "key 5 is 1 or 2"),
+            ("a notice record with an unknown key", None, cbor({**notice_ok, 6: 1}),
+             "notice-unknown-key", "keys 1 to 5 only"),
+            ("a notice record whose item is not a notice ID", notice_id[:15], noticed(),
+             "notice-item", "the item is a notice ID, 16 bytes"),
+            ("a notice record whose item is 32 bytes", notice_space, noticed(),
+             "notice-item-32", "the item is a notice ID, 16 bytes")):
+        bad = store.seal(T_NOTICE, item if item is not None else notice_id, value, None,
+                         f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], None, reason)
 
     # The mark, and continuity.
     def mark(gen, sid=store_id, label=""):
@@ -2489,7 +2601,8 @@ def self_test() -> None:
     assert {r["item"][:2] for r in a["records"] if r["table"] == T_KEY} == {
         "01", "02", "03", "04", "05"}
     forgotten = [r["opened"] for r in a["records"] if r["table"] == T_FORGOTTEN]
-    assert [sorted(f) for f in forgotten] == [["1", "2"], ["1", "2", "3"]], forgotten
+    assert [sorted(f) for f in forgotten] == [["1", "2"], ["1", "2", "3"], ["1", "2", "5"]], \
+        forgotten
     holds = [r["opened"] for r in a["records"] if r["table"] == T_HOLD]
     assert [sorted(o) for o in holds] == [["1"], ["1", "2"], ["1", "3"]], holds
     assert [r["opened"]["kind"] for r in a["records"] if r["table"] == T_LOG] == [
@@ -2553,6 +2666,9 @@ def self_test() -> None:
         "a forgotten record that remembers one of its grants": "Malformed",
         "a forgotten record with an unknown key": "Malformed",
         "a forgotten record whose item is not a space ID": "Malformed",
+        "a forgotten record whose key 5 is 2": "Malformed",
+        "a forgotten record a notice made with two grants": "Malformed",
+        "a forgotten record a notice made that remembers an event": "Malformed",
         "a leave record with neither items nor key 3": "Malformed",
         "a leave record with items and key 3": "Malformed",
         "a leave record with no time it was kept": "Malformed",
@@ -2599,7 +2715,25 @@ def self_test() -> None:
         "a declined record with nine peers": "Malformed",
         "a declined record with a peer of 513 bytes": "Malformed",
         "a device-wide record sealed under a log key": "Decrypt",
+        "a notice record with no space": "Malformed",
+        "a notice record whose space is 31 bytes": "Malformed",
+        "a notice record with no grant": "Malformed",
+        "a notice record with 65 grants": "Malformed",
+        "a notice record whose grants are out of order": "Malformed",
+        "a notice record that names a grant twice": "Malformed",
+        "a notice record with a grant of 31 bytes": "Malformed",
+        "a notice record with no time it was taken": "Malformed",
+        "a notice record with no expires_at": "Malformed",
+        "a notice record whose expires_at is not an unsigned integer": "Malformed",
+        "a notice record whose key 5 is 0": "Malformed",
+        "a notice record whose key 5 is 3": "Malformed",
+        "a notice record with an unknown key": "Malformed",
+        "a notice record whose item is not a notice ID": "Malformed",
+        "a notice record whose item is 32 bytes": "Malformed",
     }, errors
+    notices = [r["opened"] for r in a["records"] if r["table"] == T_NOTICE]
+    assert [len(o["2"]) for o in notices] == [1, 2, 1, 1], notices
+    assert [o.get("5") for o in notices] == [None, None, NOTICE_FORGOT, NOTICE_LISTED], notices
     outcomes = [d["outcome"] for d in a["continuity"]]
     assert outcomes == ["Current", "Restored", "Restored", "Restored", "Restored", "Restored",
                         "Restored", "Restored", "Current"], outcomes

@@ -94,14 +94,16 @@ STUB_KINDS = (KIND_UNIT,) + tuple(range(64, 128))
 TYPE_LIST = "frasil:list"
 TYPE_BODY_KEYS = "frasil:body-keys"
 TYPE_RECOVERY_ENTRY = "frasil:recovery-entry"
+TYPE_WELCOME_DECLINED = "frasil:welcome-declined"
 TYPE_SYSTEM = "frasil:system"
 TYPE_MOVE = "frasil:move"
 TYPE_LORO = "frasil:loro"
 TYPE_RECORDS = "frasil:records"
 TYPE_BLOBS = "frasil:blobs"
-FRASIL_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_SYSTEM,
-                TYPE_MOVE, TYPE_LORO, TYPE_RECORDS, TYPE_BLOBS)
-SYSTEM_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_SYSTEM)
+FRASIL_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
+                TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS, TYPE_BLOBS)
+SYSTEM_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
+                TYPE_SYSTEM)
 
 # A read-only person's list events (units.md, "Frasil's own units").
 LIST_EVENTS_CONTENT_NAME = "frasil/list-events"

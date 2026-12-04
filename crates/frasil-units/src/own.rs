@@ -8,6 +8,7 @@
 //! | `frasil:list` | an array of 1 to 16 signed device-list events, each a byte string, of one or more persons |
 //! | `frasil:body-keys` | an array of 1 to 1,024 pairs `[event ID, body key]`, bytes(32) each, strictly ascending by event ID |
 //! | `frasil:recovery-entry` | one recovery entry (identity.md) |
+//! | `frasil:welcome-declined` | one signed decline notice (admission.md) |
 //!
 //! A `frasil:system` unit is a snapshot unit of the system stream, whose
 //! snapshot state is [`SystemState`].

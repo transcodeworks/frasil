@@ -81,6 +81,9 @@ pub const MAX_FORGOTTEN_WELCOMED: usize = 16;
 /// member and one for the person (admission.md, 3.10 Welcomes, "A declined
 /// welcome").
 pub const MAX_DECLINED_REQUESTS: usize = 2;
+/// The most grants of the person a `notice` record names, as a decline
+/// notice names them (admission.md, 2.13 Wire formats, "A decline notice").
+pub const MAX_NOTICE_GRANTS: usize = 64;
 /// An Ed25519 key's length in a `declined` record.
 pub const ED25519_KEY: usize = 32;
 /// An ML-DSA-65 key's length in a `declined` record.
@@ -182,6 +185,10 @@ tables! {
     /// sealed to, and how the decline settled (admission.md, 3.10
     /// Welcomes, "A declined welcome").
     Declined = 0x0a, "declined", Device;
+    /// `0x0b`, a decline notice this device took, by the notice ID: the
+    /// space and the grants it names, when it was taken and when it expires
+    /// (admission.md, 3.10 Welcomes, "The person's other devices").
+    Notice = 0x0b, "notice", Device;
     /// `0x10`, an event, its state, flags, verdict class and first sight.
     Event = 0x10, "event", Log;
     /// `0x11`, an object's header or one of its chunks (units.md).
@@ -402,7 +409,7 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Expected
         | Table::Declined => item.len() == 32,
         Table::Token => item.len() == 64,
-        Table::Deposit | Table::Leave => item.len() == 16,
+        Table::Deposit | Table::Leave | Table::Notice => item.len() == 16,
         Table::Object => item.len() == 36,
         Table::Outbox => {
             item.len() == 40 && u64::from_be_bytes(item[32..].try_into().unwrap_or([0; 8])) >= 1
@@ -1300,6 +1307,10 @@ pub struct ForgottenRecord {
     /// Key 3: the events named by welcomes found to rest on those grants,
     /// 0 to 16, oldest first, none twice and none among the grants.
     pub welcomed: Vec<[u8; 32]>,
+    /// Key 5: whether a decline notice made the entry, for a space the
+    /// device did not hold, and no welcome has confirmed it since; then it
+    /// names one grant and remembers no event.
+    pub noticed: bool,
 }
 
 /// A `hold` record: what the device keeps of a log of kind 4 (admission.md,
@@ -1336,6 +1347,53 @@ impl LeaveRecord {
     /// Whether the request is acted on: the record keeps no item (key 3).
     pub fn acted_on(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+/// A `notice` record: a decline notice this device took, the item its
+/// notice ID (admission.md, 3.10 Welcomes, "The person's other devices").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeRecord {
+    /// Key 1: the space the notice names.
+    pub space: [u8; 32],
+    /// Key 2: the grants of the person the notice names, 1 to 64, strictly
+    /// ascending.
+    pub grants: Vec<[u8; 32]>,
+    /// Key 3: the timeline's `T` at which the device took the notice.
+    pub since: u64,
+    /// Key 4: the notice's `expires_at`, a wall-clock instant in whole
+    /// seconds.
+    pub expires_at: u64,
+    /// Key 5: what taking the notice did, if anything.
+    pub did: Option<NoticeDid>,
+}
+
+/// What taking a decline notice did, a `notice` record's key 5 (at-rest.md,
+/// "Tables").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeDid {
+    /// 1: it forgot the held space.
+    Forgot,
+    /// 2: it put the space on the forgotten list.
+    Listed,
+}
+
+impl NoticeDid {
+    /// The code key 5 holds.
+    pub fn code(self) -> u64 {
+        match self {
+            Self::Forgot => 1,
+            Self::Listed => 2,
+        }
+    }
+
+    /// The value of a code, if it is one.
+    pub fn from_code(code: u64) -> Option<Self> {
+        match code {
+            1 => Some(Self::Forgot),
+            2 => Some(Self::Listed),
+            _ => None,
+        }
     }
 }
 
@@ -1449,6 +1507,8 @@ pub enum TableValue {
     Expected(u64),
     /// `declined`: a held space the device declined.
     Declined(DeclinedRecord),
+    /// `notice`: a decline notice the device took.
+    Notice(NoticeRecord),
     /// `event`.
     Event(EventRecord),
     /// `object`: part 0, the object's header; part `i` ≥ 1, chunk `i − 1` as
@@ -1642,7 +1702,7 @@ fn read_deposit(value: &[u8]) -> Result<DepositRecord, ErrorClass> {
 /// A `forgotten` value (at-rest.md, "Tables").
 fn read_forgotten(value: &[u8]) -> Result<ForgottenRecord, ErrorClass> {
     let malformed = ErrorClass::Malformed;
-    let map = map_with(value, &[1, 2], &[3])?;
+    let map = map_with(value, &[1, 2], &[3, 5])?;
     let ids = |value: &Value| -> Result<Vec<[u8; 32]>, ErrorClass> {
         value
             .as_array()?
@@ -1670,10 +1730,43 @@ fn read_forgotten(value: &[u8]) -> Result<ForgottenRecord, ErrorClass> {
         }
         None => Vec::new(),
     };
+    // Key 5: an entry a notice made names one grant and remembers no event.
+    let noticed = match map.get(&5) {
+        None => false,
+        Some(value) => {
+            if value.as_unsigned()? != 1 || grants.len() != 1 || map.contains_key(&3) {
+                return Err(malformed);
+            }
+            true
+        }
+    };
     Ok(ForgottenRecord {
         grants,
         since: map[&2].as_unsigned()?,
         welcomed,
+        noticed,
+    })
+}
+
+/// A `notice` value (at-rest.md, "Tables"): keys 1 to 4, all present, and
+/// key 5, 1 or 2, when taking the notice did anything.
+fn read_notice(value: &[u8]) -> Result<NoticeRecord, ErrorClass> {
+    let map = map_with(value, &[1, 2, 3, 4], &[5])?;
+    let grants = ascending_ids(&map[&2])?;
+    if !(1..=MAX_NOTICE_GRANTS).contains(&grants.len()) {
+        return Err(ErrorClass::Malformed);
+    }
+    Ok(NoticeRecord {
+        space: map[&1].as_byte_array::<32>()?,
+        grants,
+        since: map[&3].as_unsigned()?,
+        expires_at: map[&4].as_unsigned()?,
+        did: match map.get(&5) {
+            None => None,
+            Some(value) => {
+                Some(NoticeDid::from_code(value.as_unsigned()?).ok_or(ErrorClass::Malformed)?)
+            }
+        },
     })
 }
 
@@ -2021,6 +2114,7 @@ impl TableValue {
             Self::Forgotten(_) => Table::Forgotten,
             Self::Expected(_) => Table::Expected,
             Self::Declined(_) => Table::Declined,
+            Self::Notice(_) => Table::Notice,
             Self::Event(_) => Table::Event,
             Self::Object(_) => Table::Object,
             Self::Key(_) => Table::Key,
@@ -2095,6 +2189,7 @@ impl TableValue {
             Table::Forgotten => Self::Forgotten(read_forgotten(value)?),
             Table::Expected => Self::Expected(map_with(value, &[1], &[])?[&1].as_unsigned()?),
             Table::Declined => Self::Declined(read_declined(value)?),
+            Table::Notice => Self::Notice(read_notice(value)?),
             Table::Event => Self::Event(read_event(item, value, log)?),
             Table::Object => {
                 check_object_value(item, value)?;
@@ -2418,6 +2513,17 @@ impl TableValue {
                 Value::Map(map).encode()
             }
             Self::Declined(declined) => encode_declined(declined),
+            Self::Notice(notice) => {
+                let mut map = Map::new();
+                map.insert(1, notice.space.into());
+                map.insert(2, ids_value(&notice.grants));
+                map.insert(3, notice.since.into());
+                map.insert(4, notice.expires_at.into());
+                if let Some(did) = notice.did {
+                    map.insert(5, did.code().into());
+                }
+                Value::Map(map).encode()
+            }
             Self::Hold(hold) => {
                 let mut map = Map::new();
                 map.insert(1, hold.since.into());
@@ -2452,6 +2558,9 @@ impl TableValue {
                 map.insert(2, forgotten.since.into());
                 if !forgotten.welcomed.is_empty() {
                     map.insert(3, ids(&forgotten.welcomed));
+                }
+                if forgotten.noticed {
+                    map.insert(5, 1_u64.into());
                 }
                 Value::Map(map).encode()
             }

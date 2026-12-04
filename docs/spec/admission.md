@@ -376,6 +376,30 @@ request ID is the one the leave request named. The content name
 `frasil/leave-done` names a signed leave acknowledgement, as a device
 mailbox item only. Its label is `frasil/leave-done/v1`.
 
+A **decline notice** (section 3.10, "The person's other devices"):
+
+```text
+notice = CBOR {1: 1, 2: space ID (32),
+               3: the person's grants in force (1 to 64 event IDs, strictly ascending),
+               4: the person's most senior grant in force (32), one of key 3's,
+               5: notice ID (16 random bytes), 6: person ID (32),
+               7: the signing device's device ID (32), 8: expires_at (unsigned)}
+signed = CBOR {1: notice (bytes),
+               2: the device's scheme-2 signature over
+                  "frasil/welcome-declined/v1" || field(notice) (3,373)}
+```
+
+The signing device is a device of the person that declined a held space
+under a grant of the person; key 3 holds the grants its leave request for
+the person named, and key 4 the grant by which the space's roster reached
+the person, as a `forgotten` record names it. `expires_at` is a wall-clock
+instant in whole seconds ([overview.md](overview.md), 6.6 Instants
+exchanged between parties). A notice travels only as the content of a
+`frasil:welcome-declined` unit in the system stream of the person's
+personal space ([units.md](units.md), "Frasil's own units"), never as a
+device mailbox item or a message. Its label is
+`frasil/welcome-declined/v1`.
+
 ### 2.14 Error classes
 
 The classes of [overview.md](overview.md), "Error classes", and these, all
@@ -398,6 +422,12 @@ of sort decision but `Left`, which is a report:
 | `WrongSpace`, `NotTheMember`, `Stale` | a leave request for another space, signed by a device that is not the member's, or whose grants are not the member's grants in force (section 3.17) |
 | `Left` | why this device seals nothing in a space: it has sent a leave request for its device member or its person (section 3.17) |
 | `UnknownRequest` | a leave acknowledgement for no request the device keeps unanswered in the space or in a pending decline of it, or from a device the request was not sealed to (section 3.17; section 3.10, "A declined welcome") |
+| `UntrustedSigner` | [identity.md](identity.md)'s class, for a decline notice whose signing device the receiving device's own person's merged list does not vouch for (section 3.10, "The person's other devices") |
+
+A decline notice also takes `WrongPerson`, for a notice of another person
+than the receiving device's, `Replayed`, for a notice whose ID the device
+has taken, and [overview.md](overview.md)'s `Expired`, all of sort
+decision.
 
 A leave request also takes two of [roster.md](roster.md)'s classes as a
 decision on the request: `NoSuchMember`, for a member not in the merged
@@ -1363,6 +1393,11 @@ time among them:
   from its members, and in the commit that keeps them puts the space on the
   forgotten list as ignoring does; then it forgets the space and each log
   held with it as ignoring does.
+- Another device of the person declines it: the device takes that
+  device's decline notice ("The person's other devices", below) and
+  forgets the space as ignoring does, sending nothing, when the space's
+  roster grants the device's own device member nothing and every grant in
+  force of its person is one the notice names.
 - A route of the device's own takes the space up. The held space is
   forgotten with what was held with it, as a check such a route ends is,
   and the route starts afresh.
@@ -1543,6 +1578,171 @@ under the same grants, and says nothing of it. A space held in memory
 only has its decline, and its deposits, in memory only, and a restart
 loses them.
 
+**The person's other devices.** A grant of the person reaches each of the
+person's devices, and each that holds welcomes holds the space on its own.
+So that the person answers a decline once, a device that declines tells
+the person's other devices by a **decline notice** (section 2.13), which
+travels in the person's personal space ([identity.md](identity.md), "The
+person ID and the personal space"): the space every device of the person
+follows, through peers and over member connections alike, and that no one
+but the person's devices may be granted. Nothing else carries it, so a
+notice needs no peer, dials nothing, and keeps nothing of its own to
+retry: it reaches each device as the personal space syncs.
+
+*Sending.* Once the decline's commit is made, and only when its requests
+include one for the device's person, the device writes one
+`frasil:welcome-declined` unit in the system stream of its personal space
+([units.md](units.md), "Frasil's own units"), its own commit, whose
+content is a decline notice signed by the device: the space; key 3, the
+grants the request for the person names; key 4, the most senior grant in
+force of the person in the held roster ([roster.md](roster.md), 3.2 The
+roster at a place); a notice ID drawn from a secure random source; the
+person; the device; and `expires_at`, its wall clock plus
+`welcome_retention` ([overview.md](overview.md), "Every timer"). It writes
+none:
+
+- when the decline has no request for its person, or that request names
+  no grant, as for a decline of its device member alone, which reaches no
+  other device;
+- when the person's most senior grant in force in the held roster is not
+  among the grants that request names, so that key 4 could not be one of
+  key 3's;
+- when its person's list, as it holds it, vouches for no device or
+  passkey member but itself ([identity.md](identity.md), 3.5 What a list
+  vouches for), or it holds no list of its person;
+- when the space is held in memory only, which would put its ID at rest
+  in the personal space;
+- when it does not know its person, its personal space, or its wall
+  clock, or does not follow its personal space;
+- when its secure random source gives no notice ID;
+- when it may not write in the personal space, or the write fails.
+
+A notice it does not write, for any of these reasons or because it
+stopped after the decline's commit, is not written later: the person's
+other devices then go on holding the space, to be answered on each. The
+decline stands either way.
+
+*Taking.* A device reads a `frasil:welcome-declined` unit only in the
+system stream of its own personal space: once its replica accepts the
+unit and the device can open it, and every such unit again each time the
+device opens. Such a unit anywhere else is kept and its content ignored.
+It checks the notice, in order:
+
+```text
+1. Both maps read, with the types, lengths and order of
+   section 2.13, key 4 among key 3's; key 1 is 1.             else Malformed / UnsupportedVersion
+2. Key 6 is this device's person.                              else WrongPerson
+3. Key 7 is not this device: a notice of its own is skipped,
+   and changes nothing.
+4. This device's person's merged list, as it holds it now,
+   vouches for key 7: an active list member that is a device
+   or a passkey member, has not forked, and is not waiting
+   (identity.md, 3.5 What a list vouches for).                 else UntrustedSigner
+5. It holds key 7's keys, which hash to its device ID.         else NoHybridKey
+6. The signature verifies.                                     else BadSignature
+7. check_expiry(expires_at, its wall clock,
+   welcome_retention, 60) (overview.md, 6.6).                  else Malformed / Expired
+8. It keeps no `notice` record of the notice ID.               else Replayed
+```
+
+A refusal changes nothing. Some refusals can pass: `UntrustedSigner`
+and `NoHybridKey`, until the device's list of its person vouches for the
+signer and holds its keys; `Expired` for want of a wall clock; and
+`Malformed` at step 7, an `expires_at` beyond the bound, as a declining
+device whose wall clock runs ahead of this one's gives. The device reads
+such a notice again from time to time while it runs, as it reads a unit
+it cannot open yet and a notice it does not take for want of room for its
+record (below), keeping at most 256 such units to read again, the one
+kept longest out first; it reads them all again when it next opens. Any
+other refusal is final.
+
+A notice that passes is **taken**, in one commit
+([at-rest.md](at-rest.md), 3.3 Committing) that keeps a `notice` record
+of it ([at-rest.md](at-rest.md), "Tables": its ID, the space, key 3's
+grants, the `T` of the device's timeline, `expires_at`, and what taking
+it did, when it did anything) and does what the device's own state of the
+space calls for:
+
+- A space the device keeps as its own, accepted, followed by a route of
+  its own or kept by a welcome: nothing. The roster removes it if an
+  administering device acts on the declining device's request.
+- A space the device holds for the application, whose roster, by the
+  device's own resolution, grants the device's own device member nothing
+  and grants its person at least one grant in force, every one of which
+  key 3 names: the device forgets it as ignoring does, in that commit
+  putting it on the forgotten list as ignoring puts it, then forgetting it
+  and each log held with it. It signs, sends and dials nothing for it: the
+  declining device asked already. A space held under a grant of the
+  device's own device member stays held, whatever key 3 names: key 3 is
+  read only as grants of the person, and the person's other devices have
+  no say over a grant of this device. So does a space held under a grant
+  of the person that key 3 does not name, such as a new grant.
+- Any other space, one the device does not follow, follows only to check
+  a welcome, or has on its forgotten list: when the device's policy holds
+  and the application does not expect the space, and the space has no
+  entry on the forgotten list that the device made itself, the device
+  puts it on the forgotten list with key 4 as its grant, marked as an
+  entry a notice made (below, "The forgotten list"); an entry a notice
+  made that does not name key 4 is replaced so, and one that names it
+  stays as it is. The device cannot tell, for a space it does not hold,
+  whether key 4 is a grant of its person: the mark makes its first
+  welcome checked against the roster before the entry counts. An entry
+  the device made itself stays as it is: a welcome of a new grant then
+  passes step 5 and is held, to be answered on this device. A device
+  whose policy keeps every welcome, and a space the application expects,
+  take nothing here: their welcome is kept.
+
+The client tells its application once that a held space went this way,
+when one did. The notice adds no decline to the device's own: the device
+signed no request, and lists none. A `notice` record says what taking the
+notice did: that it forgot a held space, that it put the space on the
+forgotten list, or, when it says neither, nothing. A device that opens
+with a log of kind 4 whose space a `notice` record names as one taking
+the notice forgot, held no later than the record's `T`, forgets it as
+taking the notice did, so a restart between the commit and the forget
+finishes it; a record of a notice that did nothing forgets nothing, then
+or later, whatever the space's roster has come to say. A device that
+holds a space while it keeps a `notice` record of the space puts in its
+`hold` record a `T` after the record's, even in the same second, so that
+a later hold is never taken for one the notice forgot. A notice therefore
+acts once: taken again from the personal space, or carried there again
+by any of the person's devices, it is `Replayed` while its record is
+kept, and `Expired` once its `expires_at` has passed; a space held again
+after it was taken, as once the application took the space off the
+forgotten list (`Device::unblock_forgotten`), expected it or followed it
+by a route of its own, stays held.
+
+A record is **spent** once the device's wall clock is past its
+`expires_at` and its timeline is more than `welcome_retention` plus 60
+seconds past the record's `T`; the device deletes a spent record as it
+opens and whenever it takes a notice, and keeps every other. The second
+bound holds a record for as long as the notice could be good from the
+time it was taken, whatever the wall clock says while the device runs
+(section 4, "A notice acts once"). The device keeps at most 4,096 records
+that are not spent: with that many, it takes no notice, and reads the
+notice again as above once one is spent.
+
+Between the person's devices:
+
+- **Both decline.** A device that declined the space itself holds it no
+  more, and its forgotten list names key 4 already: taking the other's
+  notice changes nothing there. Each device's decline goes on: an
+  administering device removes the person on the first request it takes,
+  and answers the other, whose member it then holds out by that removal
+  ("The answer"), so both are confirmed, and neither device signs more
+  than its own requests.
+- **The declining device takes the space up again** (accepting it held
+  again, expecting it, a route of its own), which ends its decline
+  ("A declined welcome"). Its notice is not withdrawn: the other devices
+  forgot the space already, and keep it on their forgotten lists until
+  their application takes it off, a route of their own takes it up, or a
+  new grant's welcome passes step 5.
+- **A device removed from the person.** A notice is checked against the
+  person's list as the receiving device holds it when it takes the
+  notice: once that list holds the signer's revocation, the signer's
+  notices are `UntrustedSigner`; before, they are taken (section 4, "A
+  notice is as fresh as the receiver's list").
+
 **The forgotten list.** Forgetting a space does not leave its roster: a
 signer still hands over, and a peer still holds, the welcome of the grant
 that reaches the device. So a device that forgets a space by its own
@@ -1579,8 +1779,30 @@ member's level or capabilities keeps its grants. From then on:
   reaches the device: a welcome that fails its checks brings nothing
   back.
 
-An entry remembers at most 16 events, the oldest out first, and the list
-holds at most 4,096 spaces, the one forgotten longest ago out first. The
+An entry **a notice made** ("The person's other devices", above), for a
+space the device did not hold, names one grant, the notice's key 4, which
+the device took on the word of a device of its person and could not check
+against the space's roster. Until a welcome's check confirms it, the
+entry is marked so, and is read otherwise:
+
+- A welcome for the space is followed and checked as above whatever event
+  it names: the mark makes the entry fail no welcome at step 5 before its
+  checks.
+- Once checks 1 to 4 pass, the welcome rests on the entry only when the
+  roster, by the device's own resolution, grants the device's own device
+  member nothing and the most senior grant in force of its person is the
+  entry's grant: the device forgets the space again, and the entry loses
+  its mark and remembers the welcome's event, as an entry the device made
+  itself. Otherwise the welcome passes step 5 and the device deletes the
+  entry, so a grant of the device's own device member, which a notice
+  cannot name for it, always comes back.
+
+An entry remembers at most 16 events, the oldest out first. The list
+holds at most 4,096 spaces the device forgot itself, the one forgotten
+longest ago out first, and apart from them at most 256 entries a notice
+made, the oldest of those out first: an entry a notice made never takes
+out an entry the device made itself, and one confirmed by a welcome
+counts as the device's own from then on. The
 application can read the list and take a space off it; the next welcome
 for that space is then followed as any other: a copy in the device
 mailbox at a peer, which the device collects from the mailbox's start, or
@@ -2377,6 +2599,82 @@ rule), and nothing sealed after it is wrapped for them.
   person (section 3.17, step 6) can have the person removed from a space.
   The person's other devices learn of it only as a removal, and only a
   new grant of the person, or of each device, restores them.
+- **What a decline notice shows.** A notice is sealed under the personal
+  space's keys and is read only by members of that space, which a client
+  grants to no one but the person and the person's own devices: no other
+  member of the declined space, and no granter, learns that the person
+  declined, nor on which device. A peer that hosts the personal space
+  stores one more unit there, from the declining device, of a notice's
+  size, and learns only what any unit tells it: its author, its time and
+  its size. A peer that also takes the decline's leave requests in that
+  device's mailbox, or that hosts the declined space, can put the two
+  together by time; it learns nothing it could not from a leave request
+  that follows any write in the personal space. A device's other devices
+  learn, as they would on any of its devices, which space it declined and
+  when.
+- **A notice is as fresh as the receiver's list.** A device takes a notice
+  of a signer its person's list vouches for as it holds that list: a device
+  removed from the person, whose revocation the receiver has not taken
+  yet, can still make the person's other devices forget a held space,
+  under the grants of the person that space's roster holds. What it can
+  cause is what the person's own answer would: the space goes on the
+  forgotten list, nothing is signed or sent for it, and the application
+  takes it off the list as any forgotten space. A notice never names
+  another person's space at a device of a different person (`WrongPerson`)
+  and never touches a space the receiver keeps.
+- **A notice speaks only for the person.** Keys 3 and 4 are whatever the
+  signing device wrote: a compromised device of the person, or one whose
+  revocation the receiver has not taken, can name any event, a grant of
+  the receiving device's own device member included, which it can read in
+  any space it shares. For a space the receiver holds, the receiver checks
+  the names against the roster: it forgets the space only when the roster
+  grants its device member nothing and grants its person only grants the
+  notice names, so a notice never takes away a space the device holds
+  under a grant of its own. For a space the receiver does not hold, it
+  cannot check them, and the entry the notice makes is marked: its first
+  welcome is fetched and checked, and rests on the entry only when the
+  roster grants the device member nothing and the person's most senior
+  grant in force is the entry's. A grant of the device's own device member
+  is therefore never held out by a notice, at the cost of one fetch of
+  the first welcome after each notice.
+- **A device of the person can fill the marked entries.** Any device the
+  receiver's list vouches for can write notices for spaces of its choosing,
+  each of which makes a marked entry at every other device of the person
+  that holds welcomes. Marked entries are bounded apart, at 256, the oldest
+  out first, and never take out an entry the device made itself, so such a
+  flood evicts only other marked entries: the welcomes those would have
+  held out are held again, which costs the person an answer on this
+  device, never a space and never a forgotten space of its own.
+- **A notice acts once.** A notice's ID and `expires_at` are signed. The
+  receiver keeps the ID of each notice it took until `expires_at` passes on
+  its wall clock, and refuses the notice after that as `Expired`, so a
+  notice carried again, by a peer that serves the personal space's units
+  again or by any device of the person, is `Replayed` or `Expired`, never
+  taken twice; and a notice that is taken names only the grants it names,
+  so a welcome of a new grant, and a space held again after the
+  application took it off the forgotten list, stay held. Once a record is
+  deleted, any wall-clock reading at or before the notice's `expires_at`
+  lets the notice be taken again, as [overview.md](overview.md), 6.6,
+  allows for any instant exchanged: a record goes only once the wall
+  clock is past `expires_at` and the timeline has counted more than 30
+  days and 60 seconds since the notice was taken, so a wall clock set
+  ahead while the device runs deletes nothing early, but a device that
+  starts with its wall clock far ahead counts that jump on its timeline
+  too ([overview.md](overview.md), 6.3) and deletes every record; started
+  again with a correct clock, it takes again each notice still within
+  its 30 days that the personal space carries, and forgets a space held
+  since under the grants those name. With 4,096 records kept the
+  receiver takes no further notice and holds those spaces until the
+  person answers on it, which costs the person an answer, never a space.
+- **Notices accumulate in the personal space.** Each decline of a space
+  held under a grant of the person leaves one `frasil:welcome-declined`
+  unit in the person's personal space, about 4 KB for a notice of one
+  grant, kept there as any unit is; no state of the system stream carries
+  it ([units.md](units.md), 2.12), so nothing replaces it. Every device of
+  the person reads every such unit it holds each time it opens, and
+  verifies the signature of each that is neither taken nor past its
+  `expires_at`. A person who declines often pays for it in the personal
+  space's size and in each device's opening time.
 - **A member of another space** (section 3.16) is admitted on the trust
   of the known space's roster alone: any administrator of the known space
   could have put the device ID there. A granter that admits a known
@@ -2487,3 +2785,28 @@ rule), and nothing sealed after it is wrapped for them.
   requests were not sealed to; `NoHybridKey` for a device the record lists
   with keys that do not hash to its ID; `BadSignature`; and the decline
   confirmed once both requests are acknowledged.
+- `decline_notice` (sections 2.13 and 3.10, "The person's other
+  devices"): a person's notice, signed by one of its two devices, with the
+  person's list; the other device's checks, in order: taken; skipped, its
+  own; `Malformed` for a senior grant that is not among key 3's, for
+  grants out of order, for no grant and for 65; `UnsupportedVersion`;
+  `WrongPerson`; `UntrustedSigner` for a device off the person's list, for
+  one the list revoked and for one it adds that waits; `BadSignature`;
+  `Malformed` for an `expires_at` past the wall clock's bound, `Expired`
+  for one passed and `Expired` at a device that knows no wall clock; and
+  `Replayed` for the same notice again; then what a taken notice does to
+  the space at the device, each case with the grants and senior grant
+  its notice names: nothing to a space it keeps; forgetting a space held
+  under the person's grants alone; nothing to one held under a grant of
+  the device too, to one held under a grant of the person the notice does
+  not name, and to one held under the device's own grant alone that the
+  notice names, alone or beside the person's; putting a space it does not
+  follow on the forgotten list with the senior grant, marked; nothing to
+  an entry the device made itself, whether it names the senior grant or
+  not, and to an entry a notice made that names it; replacing an entry a
+  notice made under another grant; and nothing at a device whose policy
+  keeps every welcome, or that expects the space. No case gives
+  `NoHybridKey`: every add a list places carries keys that give the
+  member's device ID, or is refused `NotCommitted`
+  ([identity.md](identity.md)), so step 5 fails only in an implementation
+  that holds a member without its keys.

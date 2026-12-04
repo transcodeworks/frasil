@@ -49,16 +49,27 @@ WELCOME_REQUEST_LABEL = b"frasil/welcome-request/v1"
 PROMPT_LABEL = b"frasil/admission/prompt/v1"
 LEAVE_REQUEST_LABEL = b"frasil/leave-request/v1"
 LEAVE_DONE_LABEL = b"frasil/leave-done/v1"
+WELCOME_DECLINED_LABEL = b"frasil/welcome-declined/v1"
 NEW_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL, SETUP_MAC_LABEL,
               SETUP_TAG_LABEL, INVITE_LOCATOR_LABEL, INVITE_DROP_LABEL, WELCOME_LABEL,
               ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, PROMPT_LABEL, LEAVE_REQUEST_LABEL,
-              LEAVE_DONE_LABEL]
+              LEAVE_DONE_LABEL, WELCOME_DECLINED_LABEL]
 ADMISSION_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL,
                     SETUP_MAC_LABEL, SETUP_TAG_LABEL, PROMPT_LABEL, WELCOME_LABEL,
                     ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, LEAVE_REQUEST_LABEL,
                     LEAVE_DONE_LABEL]
 LEAVE_REQUEST_CONTENT = "frasil/leave-request"
 LEAVE_DONE_CONTENT = "frasil/leave-done"
+# A decline notice (section 2.13; section 3.10, "The person's other
+# devices"): the unit type that carries it in the personal space's system
+# stream (units.md, "Frasil's own units"); its lifetime, welcome_retention,
+# and the skew check_expiry allows (overview.md, 6.6); the most notices a
+# device keeps a record of.
+WELCOME_DECLINED_TYPE = "frasil:welcome-declined"
+NOTICE_LIFETIME = 30 * 24 * 3600
+NOTICE_SKEW = 60
+NOTICE_ID_BYTES = 16
+MAX_NOTICES = 4096
 LEAVE_VERSION = 1
 LEAVE_MAX_GRANTS = 64
 
@@ -1731,6 +1742,131 @@ def on_decline_done(signed: bytes, decline: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Decline notices (admission.md, 2.13, and 3.10 Welcomes, "The person's other
+# devices").
+
+
+def decline_notice(space: bytes, grants, senior: bytes, notice_id: bytes, person: bytes,
+                   device: bytes, expires_at: int) -> bytes:
+    return cbor({1: LEAVE_VERSION, 2: space, 3: sorted(set(grants)), 4: senior, 5: notice_id,
+                 6: person, 7: device, 8: expires_at})
+
+
+def sign_notice(record: bytes, signer: hs.Signer) -> bytes:
+    return sign_record(WELCOME_DECLINED_LABEL, record, signer)
+
+
+def on_notice(signed: bytes, me: bytes, person: bytes, lst, now_wall: int | None,
+              taken) -> dict:
+    """"The person's other devices", "Taking", steps 1 to 8, at the device
+    `me` of the person `person`, whose merged list it holds is `lst`, with
+    its wall clock `now_wall` and the notice IDs of the `notice` records it
+    keeps, `taken`. Returns the notice, with "outcome" "taken", or only
+    {"outcome": "skipped"} for a notice of `me`'s own (step 3)."""
+    # 1: both maps, key 4 among key 3's, the version.
+    outer = _map(signed, {1, 2}, {1, 2})
+    if not is_bytes(outer[1]) or not is_bytes(outer[2], hs.HYBRID_SIGNATURE_BYTES):
+        raise SpecError("Malformed")
+    keys = set(range(1, 9))
+    v = _map(outer[1], keys, keys)
+    if v[1] != LEAVE_VERSION:
+        raise SpecError("UnsupportedVersion")
+    grants = v[3]
+    if not (is_bytes(v[2], 32) and isinstance(grants, list)
+            and 1 <= len(grants) <= LEAVE_MAX_GRANTS and all(is_bytes(g, 32) for g in grants)
+            and all(a < b for a, b in zip(grants, grants[1:]))
+            and is_bytes(v[4], 32) and v[4] in grants
+            and is_bytes(v[5], NOTICE_ID_BYTES) and is_bytes(v[6], 32) and is_bytes(v[7], 32)
+            and is_uint(v[8])):
+        raise SpecError("Malformed")
+    # 2: this device's person.
+    if v[6] != person:
+        raise SpecError("WrongPerson")
+    # 3: a notice of its own changes nothing.
+    if v[7] == me:
+        return {"outcome": "skipped"}
+    # 4: the list vouches for the signer (identity.md, 3.5).
+    if not signs_for_person(lst, v[7]):
+        raise SpecError("UntrustedSigner")
+    # 5: its keys, from the list's add, hash to its device ID.
+    m = lst.active_members()[v[7]]
+    if hs.device_id_of(m.identity, m.mldsa, m.xwing) != v[7]:
+        raise SpecError("NoHybridKey")
+    # 6: the signature.
+    if not identity.proof_ok(m.identity, m.mldsa, WELCOME_DECLINED_LABEL + field(outer[1]),
+                             outer[2]):
+        raise SpecError("BadSignature")
+    # 7: expires_at against the wall clock.
+    expiry = clocks.check_expiry(v[8], now_wall, NOTICE_LIFETIME, NOTICE_SKEW)
+    if expiry != "ok":
+        raise SpecError(expiry)
+    # 8: once.
+    if v[5] in taken:
+        raise SpecError("Replayed")
+    return {"outcome": "taken", "space": v[2], "grants": grants, "senior": v[4],
+            "notice": v[5], "person": v[6], "device": v[7], "expires_at": v[8]}
+
+
+def notice_effect(notice: dict, standing: dict) -> dict:
+    """What a taken notice does to its space at the device ("Taking"), by the
+    device's own state of the space, `standing`:
+
+    - {"kind": "kept"}: a space of its own;
+    - {"kind": "held", "device": bool, "person": [...]}: held for the
+      application, with whether the roster grants the device's own device
+      member a grant in force, and the person's grants in force;
+    - {"kind": "other", "holds": bool, "expected": bool, "entry": None or
+      {"grants": [...], "welcomed": [...], "noticed": bool}}: any other,
+      with whether its policy holds, whether the application expects the
+      space, and its entry on the forgotten list, `noticed` when a notice
+      made it and no welcome has confirmed it.
+
+    Returns {"effect": "nothing"}, {"effect": "forget"} (as ignoring does,
+    the entry as ignoring puts it), or {"effect": "list", "grants": [key 4]}
+    (an entry a notice made, marked so)."""
+    if standing["kind"] == "kept":
+        return {"effect": "nothing"}
+    if standing["kind"] == "held":
+        # Key 3 speaks only for the person: a grant of the device's own
+        # device member keeps the space, whatever key 3 names.
+        person = standing["person"]
+        if (not standing["device"] and person
+                and all(g in set(notice["grants"]) for g in person)):
+            return {"effect": "forget"}
+        return {"effect": "nothing"}
+    if not standing["holds"] or standing["expected"]:
+        return {"effect": "nothing"}
+    entry = standing["entry"]
+    if entry is None:
+        return {"effect": "list", "grants": [notice["senior"]]}
+    # An entry the device made itself stays as it is; one a notice made
+    # that names key 4 too; one a notice made under another grant is
+    # replaced.
+    if not entry["noticed"] or notice["senior"] in entry["grants"]:
+        return {"effect": "nothing"}
+    return {"effect": "list", "grants": [notice["senior"]]}
+
+
+def listed_fails_early(entry: dict, event: bytes) -> bool:
+    """"The forgotten list": whether a welcome naming `event` fails step 5
+    before it is followed: the entry names the event, among its grants or
+    the events it remembers, and no notice made it unconfirmed."""
+    return not entry["noticed"] and (event in entry["grants"] or event in entry["welcomed"])
+
+
+def listed_rests(entry: dict, device: bytes | None, person: bytes | None) -> bool:
+    """"The forgotten list": once checks 1 to 4 pass, whether the welcome
+    rests on the entry, by the most senior grant in force of the device's
+    own device member and of its person in the roster (None for one the
+    roster does not grant). An entry a notice made counts only when the
+    roster grants the device member nothing and the person's grant is the
+    entry's."""
+    if entry["noticed"]:
+        return device is None and person is not None and person in entry["grants"]
+    return all(g in entry["grants"] for g in (device, person) if g is not None)
+
+
+# ---------------------------------------------------------------------------
 # Welcome requests (admission.md, "The access request" and "Welcome requests").
 WELCOME_REASON_ERASURE_LATE = 1
 
@@ -2885,6 +3021,212 @@ def _leave_person_vectors() -> dict:
                      "outcome": on_leave(signed_by["d4"], later, r.hist.device("H"))["outcome"]}]}}
 
 
+# The wall clock at which the notice vectors' device checks: 2026-10-21.
+NOTICE_NOW = 1_792_540_800
+
+
+def _list_events(lst) -> list:
+    return [h(lst.log.events[i].signed) for i in lst.log.canonical(lst.view)]
+
+
+def _decline_notice_vectors() -> dict:
+    """A person P with two devices, d1 and d2 (section 3.10, "The person's
+    other devices"). d1 declines a space held under P's grants and writes a
+    notice; d2 checks it, step by step, then P's list revokes d3 and names
+    an agent that adds d4, which waits: neither is vouched for. Then what a
+    taken notice does to the space at d2, by its state of it."""
+    pd = identity.Person("d1", "admission/notice/list", linear=True)
+    pd.add("d1", "d2", identity.DEVICE)
+    first = pd.resolve()
+    first_events = _list_events(first)
+    person = pd.id
+    d1, d2 = pd.hist.device("d1"), pd.hist.device("d2")
+    s1 = pd.hist.signer("d1")
+    space = example("admission/notice/space")
+    grants = sorted([example("admission/notice/grant/1"), example("admission/notice/grant/2")])
+    senior = example("admission/notice/grant/2")
+    nid = example("admission/notice/id")[:NOTICE_ID_BYTES]
+    expires = NOTICE_NOW + NOTICE_LIFETIME
+    record = decline_notice(space, grants, senior, nid, person, d1, expires)
+    signed = sign_notice(record, s1)
+
+    def notice_with(changes: dict) -> bytes:
+        v = {1: LEAVE_VERSION, 2: space, 3: grants, 4: senior, 5: nid, 6: person, 7: d1,
+             8: expires}
+        v.update(changes)
+        return sign_notice(cbor(v), s1)
+    stranger = device_keys("notice-stranger")
+    unlisted = sign_notice(decline_notice(space, grants, senior, nid, person,
+                                          stranger.device_id, expires), stranger.signer)
+    forged = cbor({1: decline_notice(space, grants, senior,
+                                     example("admission/notice/other-id")[:NOTICE_ID_BYTES],
+                                     person, d1, expires), 2: uncbor(signed)[2]})
+    # d3 is added and revoked; an agent adds d4, which waits for a confirm.
+    pd.add("d1", "d3", identity.DEVICE)
+    pd.revoke("d1", "d3")
+    pd.add("d1", "agent", identity.AGENT)
+    pd.add("agent", "d4", identity.DEVICE)
+    later = pd.resolve()
+    assert not signs_for_person(later, pd.hist.device("d3"))
+    assert later.waiting(pd.hist.device("d4"))
+    signed_by = {n: sign_notice(decline_notice(space, grants, senior, nid, person,
+                                               pd.hist.device(n), expires), pd.hist.signer(n))
+                 for n in ("d3", "d4")}
+    lists = {"first": first, "later": later}
+
+    def check(name, notice, at="d2", lst="first", now=NOTICE_NOW, taken=()):
+        me = pd.hist.device(at)
+        try:
+            outcome = on_notice(notice, me, person, lists[lst], now, set(taken))["outcome"]
+        except SpecError as error:
+            outcome = error.error
+        return {"name": name, "signed": h(notice), "at": at, "list": lst, "now": now,
+                "taken": [h(t) for t in taken], "outcome": outcome}
+    checks = [
+        check("d1's notice, at d2", signed),
+        check("the same notice, at d1, which signed it", signed, at="d1"),
+        check("a senior grant that is not among key 3's",
+              notice_with({4: example("admission/notice/other-grant")})),
+        check("grants out of order", notice_with({3: list(reversed(grants))})),
+        check("version 2", notice_with({1: 2})),
+        check("another person's",
+              sign_notice(decline_notice(space, grants, senior, nid,
+                                         example("admission/notice/other-person"), d1, expires),
+                          s1)),
+        check("signed by a device off the person's list", unlisted),
+        check("signed by a device the list revoked", signed_by["d3"], lst="later"),
+        check("signed by a device the list adds that waits", signed_by["d4"], lst="later"),
+        check("d1's ID under another notice's signature", forged),
+        check("an expires_at past the wall clock's bound",
+              sign_notice(decline_notice(space, grants, senior, nid, person, d1,
+                                         NOTICE_NOW + NOTICE_LIFETIME + NOTICE_SKEW + 1), s1)),
+        check("checked once expires_at has passed", signed, now=expires + 1),
+        check("the same notice again, its ID taken", signed, taken=[nid]),
+        check("no grant", notice_with({3: []})),
+        check("65 grants",
+              notice_with({3: sorted([senior] + [example(f"admission/notice/many/{i}")
+                                                 for i in range(LEAVE_MAX_GRANTS)])})),
+        check("at a device that knows no wall clock", signed, now=None),
+    ]
+    assert [c["outcome"] for c in checks] == [
+        "taken", "skipped", "Malformed", "Malformed", "UnsupportedVersion", "WrongPerson",
+        "UntrustedSigner", "UntrustedSigner", "UntrustedSigner", "BadSignature", "Malformed",
+        "Expired", "Replayed", "Malformed", "Malformed", "Expired"], checks
+    # d1 stays vouched for in the later list.
+    assert on_notice(signed, d2, person, later, NOTICE_NOW, set())["outcome"] == "taken"
+    notice = on_notice(signed, d2, person, first, NOTICE_NOW, set())
+    device_grant = example("admission/notice/device-grant")
+    old = example("admission/notice/old-grant")
+
+    other_grant = example("admission/notice/person-grant/new")
+
+    def other(holds=True, expected=False, entry=None):
+        return {"kind": "other", "holds": holds, "expected": expected, "entry": entry}
+
+    def held(device=False, person=(senior,)):
+        return {"kind": "held", "device": device, "person": sorted(person)}
+
+    def entry(grants, welcomed=(), noticed=False):
+        return {"grants": list(grants), "welcomed": list(welcomed), "noticed": noticed}
+    ours = (grants, senior)
+    device_only = ([device_grant], device_grant)
+    device_and_person = (sorted([device_grant, senior]), senior)
+    cases = [
+        ("a space the device keeps", ours, {"kind": "kept"}),
+        ("a space held under the person's grants alone", ours, held()),
+        ("a space held under a grant of the device too", ours, held(device=True)),
+        ("a space held under a grant of the person the notice does not name", ours,
+         held(person=(senior, other_grant))),
+        ("a space held under the device's own grant, which the notice names", device_only,
+         held(device=True, person=())),
+        ("a space held under the device's own grant and the person's, both named",
+         device_and_person, held(device=True)),
+        ("a space the device does not follow", ours, other()),
+        ("a space whose entry the device made names the senior grant", ours,
+         other(entry=entry([senior]))),
+        ("a space whose entry the device made remembers the senior grant", ours,
+         other(entry=entry([old], [senior]))),
+        ("a space the device forgot under another grant", ours, other(entry=entry([old]))),
+        ("a space whose entry a notice made names the senior grant", ours,
+         other(entry=entry([senior], noticed=True))),
+        ("a space whose entry a notice made names another grant", ours,
+         other(entry=entry([old], noticed=True))),
+        ("a device whose policy keeps every welcome", ours, other(holds=False)),
+        ("a space the application expects", ours, other(expected=True)),
+    ]
+
+    def hexed(standing: dict) -> dict:
+        out = dict(standing)
+        if "person" in out:
+            out["person"] = [h(g) for g in out["person"]]
+        if out.get("entry") is not None:
+            e = out["entry"]
+            out["entry"] = {"grants": [h(g) for g in e["grants"]],
+                            "welcomed": [h(g) for g in e["welcomed"]],
+                            "noticed": e["noticed"]}
+        return out
+
+    def hexed_effect(effect: dict) -> dict:
+        out = dict(effect)
+        if "grants" in out:
+            out["grants"] = [h(g) for g in out["grants"]]
+        return out
+    effects = []
+    for name, (named, top), st in cases:
+        taken = dict(notice, grants=named, senior=top)
+        effects.append({"name": name, "grants": [h(g) for g in named], "senior": h(top),
+                        "standing": hexed(st), "effect": hexed_effect(notice_effect(taken, st))})
+    assert [e["effect"]["effect"] for e in effects] == [
+        "nothing", "forget", "nothing", "nothing", "nothing", "nothing", "list", "nothing",
+        "nothing", "nothing", "nothing", "list", "nothing", "nothing"], effects
+    # A welcome for a listed space ("The forgotten list"): whether it fails
+    # step 5 before it is followed, and, once checks 1 to 4 pass, whether it
+    # rests on the entry, by the roster's most senior grant in force of the
+    # device member and of the person.
+    listed_cases = [
+        ("an entry the device made, the welcome of its grant",
+         entry([senior]), senior, None, senior),
+        ("an entry the device made, a new grant of the device",
+         entry([senior]), device_grant, device_grant, senior),
+        ("an entry a notice made, the welcome of its grant, the person's alone",
+         entry([senior], noticed=True), senior, None, senior),
+        ("an entry a notice made, the welcome of its grant, the device's own",
+         entry([device_grant], noticed=True), device_grant, device_grant, None),
+        ("an entry a notice made, the person's grant beside the device's",
+         entry([senior], noticed=True), senior, device_grant, senior),
+        ("an entry a notice made, a new grant of the person",
+         entry([senior], noticed=True), other_grant, None, other_grant),
+    ]
+    listed = [{"name": name, "entry": hexed({"entry": e})["entry"], "event": h(event),
+               "device": None if dg is None else h(dg),
+               "person": None if pg is None else h(pg),
+               "early": listed_fails_early(e, event), "rests": listed_rests(e, dg, pg)}
+              for name, e, event, dg, pg in listed_cases]
+    assert [(c["early"], c["rests"]) for c in listed] == [
+        (True, True), (False, False), (False, True), (False, False), (False, False),
+        (False, False)], listed
+    return {
+        "label": WELCOME_DECLINED_LABEL.decode(),
+        "unit_type": WELCOME_DECLINED_TYPE,
+        "lifetime": NOTICE_LIFETIME,
+        "skew": NOTICE_SKEW,
+        "person": h(person),
+        "devices": {n: h(pd.hist.device(n)) for n in ("d1", "d2", "d3", "d4")},
+        "list_events": first_events,
+        "later_list_events": _list_events(later),
+        "space": h(space),
+        "grants": [h(g) for g in grants],
+        "senior": h(senior),
+        "id": h(nid),
+        "expires_at": expires,
+        "record": h(record),
+        "signed": h(signed),
+        "checks": checks,
+        "effects": effects,
+        "listed": listed,
+    }
+
+
 def _access_request_vectors() -> dict:
     dev = device_keys("requester-phone")
     target = example("admission/access/target")
@@ -2975,6 +3317,7 @@ def admission_vectors() -> dict:
         "leave_requests": _leave_request_vectors(),
         "leave_done": _leave_done_vectors(),
         "declined_done": _declined_done_vectors(),
+        "decline_notice": _decline_notice_vectors(),
     }
 
 
@@ -3325,7 +3668,9 @@ def self_test() -> None:
     assert list(v) == ["specification", "parameters", "transcript", "new_device", "negative",
                        "exchange_mailbox", "setup", "welcome", "top_up", "lookup",
                        "access_request", "welcome_request", "readmission",
-                       "leave_requests", "leave_done", "declined_done"], list(v)
+                       "leave_requests", "leave_done", "declined_done", "decline_notice"], list(v)
+    nv = v["decline_notice"]
+    assert [c["outcome"] for c in nv["checks"]][:3] == ["taken", "skipped", "Malformed"], nv
     dv = v["declined_done"]
     assert [(c["outcome"], c["after"]) for c in dv["checks"]][:5] == [
         ("acknowledged", "pending"), ("UnknownRequest", "pending"),

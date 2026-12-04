@@ -27,6 +27,9 @@ admission.json leave_done
 # admission.md, sections 3.10, "A declined welcome", and 3.17, "At a
 # decliner": tests/it/declined.rs
 admission.json declined_done
+# admission.md, sections 2.13, the decline notice, and 3.10, "The person's
+# other devices": tests/it/notices.rs
+admission.json decline_notice
 # ext-invite-links.md: tests/it/ext_invite_links.rs.
 # "The secret, its keys and the link", "The drop and its messages", "Making
 # an invite and keeping drops", "Invites in the roster", "Raced claims",

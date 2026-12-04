@@ -142,6 +142,7 @@ REGISTRY = [
     ("frasil/invite/drop/v1", "HKDF info of an invite drop's key, and its associated-data prefix", "ext-invite-links"),
     ("frasil/leave-request/v1", "prefix of what a leave request's signature signs", "admission"),
     ("frasil/leave-done/v1", "prefix of what a leave acknowledgement's signature signs", "admission"),
+    ("frasil/welcome-declined/v1", "prefix of what a decline notice's signature signs", "admission"),
     ("frasil/restricted-key/v1", "HKDF info prefix of a restricted space's content key", "ext-restricted-spaces"),
     ("frasil/parent-reference/v1", "HKDF info of the key that seals a restricted unit's parent state, and that seal's associated-data prefix", "ext-restricted-spaces"),
     ("frasil/ephemeral-key/v1", "HKDF info of the ephemeral key", "ext-ephemeral"),

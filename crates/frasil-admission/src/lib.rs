@@ -62,6 +62,7 @@ pub mod lookup;
 pub mod mailbox;
 pub mod message;
 pub mod new_device;
+pub mod notice;
 pub mod offer;
 pub mod qr;
 pub mod readmission;
@@ -148,6 +149,11 @@ frasil_base::error_classes! {
         /// (admission.md, 3.17 Leave requests, "An acknowledgement at the
         /// leaver", step 5).
         NotAnAdministrator = "not_an_administrator", Decision;
+        /// identity.md's class, for a decline notice whose signing device
+        /// the receiving device's own person's merged list does not vouch
+        /// for (admission.md, 3.10 Welcomes, "The person's other devices",
+        /// step 4).
+        UntrustedSigner = "untrusted_signer", Decision;
     }
 }
 
