@@ -5,10 +5,11 @@
 //! an administrator leaves only while a member is connected to hold its
 //! removal; a member that does not administer leaves with no administrator
 //! connected, its request handed over once one is, across its own restart
-//! and an administrator's inside its rank delay, and is told; an erased
-//! space goes at once; and every call that needs a peer refuses at once
-//! with `Error::Unhosted`. What a peer
-//! sees is tests/conformance's `client_unhosted`.
+//! and an administrator's inside its rank delay, and is told; a member
+//! removed while away learns of its removal from another member, which
+//! serves the removal's parent by ID; an erased space goes at once; and
+//! every call that needs a peer refuses at once with `Error::Unhosted`.
+//! What a peer sees is tests/conformance's `client_unhosted`.
 #![cfg(all(
     feature = "ext-unhosted-spaces",
     feature = "iroh",
@@ -772,6 +773,60 @@ async fn a_member_removed_while_away_learns_of_it_when_it_reconnects() {
     alice.close().await.unwrap();
     bob.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A member removed while it was away, by an administrator whose event
+/// before the removal is a unit, learns of its removal from another member
+/// it meets: that member serves it the removal in catch-up and, asked for
+/// it by ID, the unit the removal names as a parent (peers.md, "Catch-up";
+/// ext-unhosted-spaces.md, "Leaving").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removed_after_a_unit_learns_of_it_from_another_member() {
+    let dir = Directory::new("removed-after-a-unit");
+    let alice = device(44).await;
+    let bob = device(45).await;
+    let carol = dir.open(46).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "hello"))
+        .await
+        .unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    let carols = joined(&space, &carol, Level::Write).await;
+    let carol_id = carol.id();
+    until(|| async { carols.connected_members().contains(&bob.id()) }).await;
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    within(carols.wait_durable(DEADLINE)).await.unwrap();
+    carol.close().await.unwrap();
+    drop(carols);
+    drop(carol);
+    until(|| async { !space.connected_members().contains(&carol_id) }).await;
+
+    // Alice's event before the removal is a unit, which the removal names
+    // as its `prev`; Bob holds both before Alice goes.
+    note.edit(|doc| doc.get_text("body").insert(5, ", again"))
+        .await
+        .unwrap();
+    space.remove(carol_id).await.unwrap();
+    until(|| async {
+        !bobs
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .any(|member| member.id == carol_id)
+    })
+    .await;
+    alice.close().await.unwrap();
+
+    // Carol meets Bob alone.
+    let carol = dir.open(46).await;
+    let mut events = carol.events();
+    let carols = carol.space(space.id()).await.unwrap();
+    removed(&mut events, space.id()).await;
+    assert_eq!(carols.level().await, None);
+    bob.close().await.unwrap();
+    carol.close().await.unwrap();
 }
 
 /// The one member of `space` other than `device`.

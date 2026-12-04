@@ -142,6 +142,9 @@ pub struct SyncSession {
     stated_missing: bool,
     /// Events this side has sent on this session, or knows the other holds.
     known: BTreeSet<EventId>,
+    /// Under catch-up, the parents of the events this side has served on
+    /// this session, which it serves by ID (peers.md, "Catch-up").
+    served_parents: BTreeSet<EventId>,
     /// IDs asked for and not yet received.
     asked: BTreeSet<EventId>,
     /// `Path`s asked for, with the replica's heads when they were: asked
@@ -245,6 +248,7 @@ impl SyncSession {
             stated: BTreeSet::new(),
             stated_missing: false,
             known: BTreeSet::new(),
+            served_parents: BTreeSet::new(),
             asked: BTreeSet::new(),
             paths: BTreeMap::new(),
             serving: Serving::Everything,
@@ -926,7 +930,7 @@ impl SyncSession {
         if lacking.is_empty() {
             // Every event outside the past of their heads.
             let missing = self.narrowed(replica, after(replica, &heads));
-            actions.extend(self.events(replica, missing));
+            actions.extend(self.events(replica, missing, false));
         } else {
             actions.extend(self.want(lacking));
             // Send what they surely lack: everything outside the past of
@@ -937,7 +941,7 @@ impl SyncSession {
                 .filter(|id| replica.holds(*id))
                 .collect();
             let missing = self.narrowed(replica, after(replica, &held));
-            actions.extend(self.events(replica, missing));
+            actions.extend(self.events(replica, missing, false));
         }
         actions.extend(self.acknowledge_due(replica));
         actions.extend(self.ask_peer_stated(replica));
@@ -1113,11 +1117,11 @@ impl SyncSession {
         let mut missing = Vec::new();
         for id in wanted {
             match replica.event(id) {
-                Some(_) if self.may_serve(replica, id) => found.push(id),
+                Some(_) if self.may_serve_by_id(replica, id) => found.push(id),
                 _ => missing.push(id),
             }
         }
-        let mut actions = self.events(replica, found);
+        let mut actions = self.events(replica, found, true);
         if !missing.is_empty() {
             for chunk in missing.chunks(MAX_MESSAGE_ITEMS) {
                 actions.push(Action::Send(SyncMessage {
@@ -1238,7 +1242,7 @@ impl SyncSession {
             .filter(|id| !self.known.contains(id))
             .collect();
         let ids = self.narrowed(replica, ids);
-        self.events(replica, ids)
+        self.events(replica, ids, false)
     }
 
     /// Of these events, those the other side's `Heads` ask for: at a
@@ -1281,16 +1285,31 @@ impl SyncSession {
         }
     }
 
+    /// Whether this side may serve this event when the other asks for it
+    /// by ID: what it may serve, and under catch-up also any parent of an
+    /// event it served on this session (peers.md, "Catch-up").
+    fn may_serve_by_id(&self, replica: &Replica, id: EventId) -> bool {
+        self.may_serve(replica, id)
+            || (self.serving == Serving::CatchUp && self.served_parents.contains(&id))
+    }
+
     /// `Events` messages for these IDs, in canonical order with space
-    /// events first, each within the message limits.
-    fn events(&mut self, replica: &Replica, ids: Vec<EventId>) -> Vec<Action> {
+    /// events first, each within the message limits; `by_id` when the
+    /// other side asked for them by ID.
+    fn events(&mut self, replica: &Replica, ids: Vec<EventId>, by_id: bool) -> Vec<Action> {
         let Some(log) = replica.log() else {
             // Before the genesis, only what is staged.
             return Vec::new();
         };
         let ids: Vec<EventId> = ordered(log, ids)
             .into_iter()
-            .filter(|id| self.may_serve(replica, *id))
+            .filter(|id| {
+                if by_id {
+                    self.may_serve_by_id(replica, *id)
+                } else {
+                    self.may_serve(replica, *id)
+                }
+            })
             .filter(|id| !self.withheld.contains(id))
             .collect();
         let mut actions = Vec::new();
@@ -1311,6 +1330,9 @@ impl SyncSession {
             size += cost;
             batch.push(signed);
             self.known.insert(id);
+            if self.serving == Serving::CatchUp {
+                self.served_parents.extend(event.parents().iter().copied());
+            }
         }
         if !batch.is_empty() {
             actions.push(self.events_message(batch));
