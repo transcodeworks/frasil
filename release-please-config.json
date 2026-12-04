@@ -158,6 +158,16 @@
         },
         {
           "type": "toml",
+          "path": "crates/frasil-testkit/Cargo.toml",
+          "jsonpath": "$..[?(@.path && @.version)].version"
+        },
+        {
+          "type": "toml",
+          "path": "crates/frasil-uniffi/Cargo.toml",
+          "jsonpath": "$..[?(@.path && @.version)].version"
+        },
+        {
+          "type": "toml",
           "path": "crates/frasil-transport/Cargo.toml",
           "jsonpath": "$..[?(@.path && @.version)].version"
         },
