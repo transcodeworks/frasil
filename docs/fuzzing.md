@@ -115,6 +115,7 @@ A target that needs an extension names its feature in `required-features`.
 | `admission_records` | Signed records, sealed welcomes, lists, exchange mailboxes, lookups and access requests |
 | `admission_text` | QR codes and setup codes as text |
 | `admission_leave_request` | Leave requests and their checks before the roster's |
+| `admission_leave_done` | Leave acknowledgements and the leaver's checks of them |
 | `units_body` | Signed units, visible bodies, sealed parts, Frasil's own units, stream snapshots and objects |
 | `units_messages` | Sync messages |
 | `units_space_snapshot` | Space snapshots |

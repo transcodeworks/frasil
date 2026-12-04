@@ -3,9 +3,11 @@
 //! connection; a change is durable once the other member acknowledges it;
 //! a blob this device put stays until the application drops it, and it may;
 //! an administrator leaves only while a member is connected to hold its
-//! removal; a member that does not administer leaves only while an
-//! administrator is connected; an erased space goes at once; and every call
-//! that needs a peer refuses at once with `Error::Unhosted`. What a peer
+//! removal; a member that does not administer leaves with no administrator
+//! connected, its request handed over once one is, across its own restart
+//! and an administrator's inside its rank delay, and is told; an erased
+//! space goes at once; and every call that needs a peer refuses at once
+//! with `Error::Unhosted`. What a peer
 //! sees is tests/conformance's `client_unhosted`.
 #![cfg(all(
     feature = "ext-unhosted-spaces",
@@ -15,8 +17,13 @@
     feature = "adapter-blobs"
 ))]
 
-use frasil::{BlobState, Device, Error, HistoryMode, Level, Options, Space, Storage};
+use frasil::advanced::ManualClock;
+use frasil::{
+    BlobState, Device, Error, Event, HistoryMode, Level, Options, Space, SpaceId, Storage,
+};
 use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -42,14 +49,111 @@ where
     .await;
 }
 
+fn options() -> Options {
+    Options::new().loopback().never_restored()
+}
+
 async fn device(key: u8) -> Device {
-    Device::open_with(
-        Storage::Memory,
-        &[key; 32],
-        Options::new().loopback().never_restored(),
-    )
-    .await
-    .expect("a device")
+    Device::open_with(Storage::Memory, &[key; 32], options())
+        .await
+        .expect("a device")
+}
+
+/// A directory of its own for a device's store, removed when dropped.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!(
+            "frasil-unhosted-{name}-{}-{unique}",
+            std::process::id()
+        )))
+    }
+
+    async fn open(&self, key: u8) -> Device {
+        self.open_with(key, options()).await
+    }
+
+    async fn open_with(&self, key: u8, options: Options) -> Device {
+        Device::open_with(Storage::directory(&self.0), &[key; 32], options)
+            .await
+            .expect("a device")
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn is_member(space: &Space, device: &Device) -> bool {
+    space
+        .members()
+        .await
+        .unwrap()
+        .iter()
+        .any(|member| member.id == device.id())
+}
+
+/// Waits for this device's removal from `space` among `events`, and
+/// returns how often it was told before that that its leave requests were
+/// acted on.
+async fn told(events: &mut frasil::Events, space: SpaceId) -> usize {
+    let mut acted = 0;
+    within(async {
+        loop {
+            match events.next().await.expect("the device is open") {
+                Event::LeaveActedOn { space: s } if s == space => acted += 1,
+                Event::Removed { space: s } if s == space => return,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    acted
+}
+
+/// Waits until `left` is removed from `space` and told so, at `space`'s
+/// device and at its own.
+///
+/// The administering device hands its acknowledgement and the removal
+/// over the same connection, and either may be taken first: an
+/// acknowledgement taken first is reported once, before `Removed`; one
+/// taken after the removal tells nothing more and is not reported. So
+/// the leaver is told once or not at all before `Removed`, and never
+/// after it.
+async fn removed_and_told(
+    space: &Space,
+    left: &Device,
+    lefts: &Space,
+    events: &mut frasil::Events,
+) {
+    until(|| async { !is_member(space, left).await }).await;
+    let before = told(events, lefts.id()).await;
+    assert!(
+        matches!(before, 0 | 1),
+        "told {before} times before Removed"
+    );
+    assert!(lefts.level().await.is_none());
+    // Once `Removed` is reported, the leave is acted on.
+    assert!(lefts.leave_acted_on().await);
+    let id = lefts.id();
+    let after = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            match events.next().await {
+                Some(Event::LeaveActedOn { space: s }) if s == id => return,
+                Some(_) => {}
+                None => std::future::pending::<()>().await,
+            }
+        }
+    })
+    .await;
+    assert!(after.is_err(), "told after Removed");
 }
 
 /// `newcomer` joins `space` over a nearby connection at `level`, with
@@ -339,32 +443,164 @@ async fn calls_that_need_a_peer_refuse_at_once() {
     alice.close().await.unwrap();
 }
 
-/// A member that does not administer leaves by a request that reaches only
-/// an administering device connected now: with none, the call is refused,
-/// nothing is recorded, and the member writes on.
-#[cfg(feature = "ephemeral")]
+/// A member that does not administer leaves with no administering device
+/// connected: nothing waits, it writes nothing more, and its request,
+/// kept, is handed over once the administrator is back, which removes it
+/// and answers, and the member is told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leave_request_needs_a_connected_administrator() {
-    let alice = device(12).await;
+async fn a_member_leaves_with_no_administrator_connected_and_is_removed_once_one_connects() {
+    let alices = Directory::new("leave-alice");
+    let alice = alices.open(12).await;
     let bob = device(13).await;
     let space = alice.create_unhosted_space().await.unwrap();
+    let sid = space.id();
     let bobs = joined(&space, &bob, Level::Write).await;
+    let mut events = bob.events();
     alice.close().await.unwrap();
+    drop((space, alice));
     until(|| async { bobs.connected_members().is_empty() }).await;
+
     let started = Instant::now();
-    assert!(matches!(bobs.leave().await, Err(Error::Unhosted(_))));
+    bobs.leave().await.unwrap();
     assert!(started.elapsed() < AT_ONCE);
     let note = bobs.create_document().unwrap();
-    note.edit(|doc| doc.get_text("body").insert(0, "still here"))
+    let after = note
+        .edit(|doc| doc.get_text("body").insert(0, "after"))
+        .await;
+    assert_eq!(after.unwrap_err(), Error::Class("Left"));
+    assert!(!bobs.leave_acted_on().await);
+
+    let alice = alices.open(12).await;
+    let space = alice.space(sid).await.unwrap();
+    removed_and_told(&space, &bob, &bobs, &mut events).await;
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// The member leaves, closes and opens again before an administering
+/// device is back: its request, kept at rest with `Left`, still goes. Both
+/// open again under new member endpoint keys, so they find each other by
+/// local discovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_request_outlasts_the_leaver_s_restart() {
+    let alices = Directory::new("restart-alice");
+    let bobs_store = Directory::new("restart-bob");
+    let discovering = || options().local_discovery();
+    let alice = alices.open_with(21, discovering()).await;
+    let bob = bobs_store.open_with(22, discovering()).await;
+    let space = alice.create_unhosted_space().await.unwrap();
+    let sid = space.id();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    alice.close().await.unwrap();
+    drop((space, alice));
+    until(|| async { bobs.connected_members().is_empty() }).await;
+    bobs.leave().await.unwrap();
+    bob.close().await.unwrap();
+    drop((bobs, bob));
+
+    let bob = bobs_store.open_with(22, discovering()).await;
+    let mut events = bob.events();
+    let bobs = bob.space(sid).await.unwrap();
+    let note = bobs.create_document().unwrap();
+    let after = note
+        .edit(|doc| doc.get_text("body").insert(0, "after"))
+        .await;
+    assert_eq!(after.unwrap_err(), Error::Class("Left"));
+    assert!(!bobs.leave_acted_on().await);
+    let alice = alices.open_with(21, discovering()).await;
+    let space = alice.space(sid).await.unwrap();
+    removed_and_told(&space, &bob, &bobs, &mut events).await;
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
+/// Of two administering devices, the one ranked second takes the request
+/// over a member connection and closes inside its rank delay, which drops
+/// it; opened again, it takes the request again on the next connection,
+/// waits its delay from that sight, and removes the member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_administrator_that_restarts_inside_its_rank_delay_takes_the_request_again() {
+    // A device opened again comes back under new endpoint keys, so
+    // each finds the others by local discovery.
+    let discovering = || options().local_discovery();
+    let alices = Directory::new("rank-alice");
+    let kims = Directory::new("rank-kim");
+    let alice = alices.open_with(23, discovering()).await;
+    let kim = kims.open_with(24, discovering()).await;
+    let bob = Device::open_with(Storage::Memory, &[25; 32], discovering())
         .await
-        .unwrap();
-    bobs.forget().await.unwrap();
+        .expect("a device");
+    let space = alice.create_unhosted_space().await.unwrap();
+    let (sid, id) = (space.id(), frasil_events::EventId(*space.id().as_bytes()));
+    let kimss = joined(&space, &kim, Level::Write).await;
+    space.raise(kim.id(), 255).await.unwrap();
+    until(|| async { kimss.level().await == Some(Level::Administer) }).await;
+    let bobs = joined(&space, &bob, Level::Write).await;
+    until(|| async { bobs.members().await.unwrap().len() == 3 }).await;
+    until(|| async { kimss.members().await.unwrap().len() == 3 }).await;
+    let admins = [alice.engine().device_id().0, kim.engine().device_id().0];
+    let mut events = bob.events();
+    alice.close().await.unwrap();
+    kim.close().await.unwrap();
+    drop((space, kimss, alice, kim));
+    until(|| async { bobs.connected_members().is_empty() }).await;
+
+    // Bob asks with neither connected; the request's trigger decides
+    // which administering device ranks second.
+    let leaving = bob.engine().leave(id).await.unwrap();
+    let trigger = frasil_admission::leave::leave_trigger(&leaving.signed[0]);
+    let rank = |device: &[u8; 32]| {
+        frasil_space::leave::rank_delay(&id, &trigger, &admins, device, 1)
+            .unwrap()
+            .0
+    };
+    let (store, key) = if rank(&admins[0]) == 1 {
+        (&alices, 23)
+    } else {
+        assert_eq!(rank(&admins[1]), 1);
+        (&kims, 24)
+    };
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let open_late = async |clock: &Arc<ManualClock>| {
+        store
+            .open_with(key, discovering().clock(clock.clone()))
+            .await
+    };
+
+    // It takes the request over its member connection with Bob, and
+    // closes inside its rank delay, which has not begun to pass.
+    let clock = Arc::new(ManualClock::new(1_000, Some(wall)));
+    let late = open_late(&clock).await;
+    until(|| async { late.engine().leave_requests_waiting(id).await == 1 }).await;
+    assert_eq!(late.engine().act_on_leave_requests(id).await.unwrap(), None);
+    late.close().await.unwrap();
+    drop(late);
+
+    // Opened again, it holds no request, takes it again, and removes Bob
+    // once its delay has passed from that sight.
+    let clock = Arc::new(ManualClock::new(1_000, Some(wall)));
+    let late = open_late(&clock).await;
+    let lates = late.space(sid).await.unwrap();
+    assert!(is_member(&lates, &bob).await);
+    until(|| async { late.engine().leave_requests_waiting(id).await == 1 }).await;
+    assert_eq!(late.engine().act_on_leave_requests(id).await.unwrap(), None);
+    assert!(is_member(&lates, &bob).await);
+    clock.advance(
+        frasil_base::time::Timer::RotationStep
+            .spec()
+            .maximum
+            .unwrap(),
+    );
+    removed_and_told(&lates, &bob, &bobs, &mut events).await;
+    late.close().await.unwrap();
     bob.close().await.unwrap();
 }
 
 /// A member that does not administer leaves while an administrator is
 /// connected: its request reaches the administrator, which removes it.
-#[cfg(feature = "ephemeral")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_request_reaches_a_connected_administrator() {
     let alice = device(14).await;

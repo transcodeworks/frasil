@@ -2758,6 +2758,28 @@ impl<'a> Space<'a> {
         &self.valid_roster
     }
 
+    /// Each valid roster event of the merged view with each member it
+    /// granted: those its changes grant, the claimant a successor admits,
+    /// and at the root of a checkpoint's world each member its record
+    /// holds (admission.md, 3.17 Leave requests, "The answer").
+    pub fn grants_made(&self) -> BTreeSet<(EventId, MemberRef)> {
+        let root = self.world.as_ref().map(|world| world.root);
+        self.valid_roster
+            .iter()
+            .chain(root.iter())
+            .flat_map(|&id| {
+                let changes = match &self.world {
+                    Some(world) if world.root == id => world.changes.as_slice(),
+                    _ => self.changes(id),
+                };
+                changes
+                    .iter()
+                    .filter(|change| matches!(change.op, Op::Grant | Op::Succeed))
+                    .filter_map(move |change| change.member.map(|member| (id, member)))
+            })
+            .collect()
+    }
+
     /// The key events valid by the write rule.
     pub fn valid_keys(&self) -> &BTreeSet<EventId> {
         &self.valid_keys

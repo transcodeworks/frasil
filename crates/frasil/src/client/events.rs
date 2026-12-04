@@ -65,6 +65,20 @@ pub enum Event {
         /// The space.
         space: SpaceId,
     },
+    /// The space's administering devices acted on this device's leave
+    /// requests there ([`Space::leave`](super::Space::leave)): an
+    /// acknowledgement answered the last of them (admission.md, 3.17 Leave
+    /// requests, "An acknowledgement at the leaver").
+    /// [`Space::leave_acted_on`](super::Space::leave_acted_on) is now true.
+    /// An acknowledgement may come before the removal reaches this device,
+    /// and [`Event::Removed`] follows when it does; once the device holds
+    /// its removal, an acknowledgement tells nothing more, so this is not
+    /// reported after [`Event::Removed`] for the same requests. Reported
+    /// at most once per request to leave.
+    LeaveActedOn {
+        /// The space.
+        space: SpaceId,
+    },
     /// A welcome's checks passed, and the device holds its space for the
     /// application, as its
     /// [`WelcomePolicy::HoldUnrequested`](crate::WelcomePolicy::HoldUnrequested)
@@ -603,6 +617,26 @@ async fn next_ready(ready: &mut Option<broadcast::Receiver<frasil_events::EventI
     }
 }
 
+/// The next space whose administering devices acted on this device's
+/// leave requests; pending forever once the device stopped sending them.
+/// A holder that fell behind skips the oldest.
+async fn next_acted(acted: &mut Option<broadcast::Receiver<frasil_events::EventId>>) -> Event {
+    loop {
+        let Some(receiver) = acted.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(space) => {
+                return Event::LeaveActedOn {
+                    space: SpaceId::of(space),
+                };
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => *acted = None,
+        }
+    }
+}
+
 /// What became of the next welcome the device took.
 async fn next_welcome(
     welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
@@ -636,6 +670,9 @@ pub struct Events {
     /// Spaces the device may write in again after a restore, while the
     /// device sends them.
     ready: Option<broadcast::Receiver<frasil_events::EventId>>,
+    /// Spaces whose administering devices acted on this device's leave
+    /// requests, while the device sends them.
+    acted: Option<broadcast::Receiver<frasil_events::EventId>>,
     /// What became of the welcomes the device took, while it sends it.
     welcomes: Option<broadcast::Receiver<crate::device::WelcomeNews>>,
     /// The spaces the device reported moved, read once `moved` fell behind.
@@ -663,10 +700,12 @@ impl Events {
         let notices = engine.subscribe();
         let losses = Some(engine.losses());
         let ready = Some(engine.write_ready());
+        let acted = Some(engine.leave_acted());
         let welcomes = Some(engine.subscribe_welcomes());
         Self {
             losses,
             ready,
+            acted,
             welcomes,
             engine,
             counts: BTreeMap::new(),
@@ -701,6 +740,22 @@ impl Events {
                 report = next_report(&mut self.reports) => return Some(report),
                 loss = next_loss(&mut self.losses) => return Some(loss),
                 ready = next_ready(&mut self.ready) => return Some(ready),
+                acted = next_acted(&mut self.acted) => {
+                    // An acknowledgement taken just before the removal
+                    // may arrive here after it: once this holder reported
+                    // the removal, it tells nothing more, unless the
+                    // device is a member again, as after a notice this
+                    // holder missed, and this is a later leave.
+                    if let Event::LeaveActedOn { space } = &acted
+                        && self.removed.contains(&space.event())
+                    {
+                        if !self.is_member(space.event()).await {
+                            continue;
+                        }
+                        self.removed.remove(&space.event());
+                    }
+                    return Some(acted);
+                }
                 news = next_welcome(&mut self.welcomes) => {
                     match news {
                         crate::device::WelcomeNews::Kept(space) => {
@@ -757,6 +812,15 @@ impl Events {
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
+    }
+
+    /// Whether the view gives this device a level in the space.
+    async fn is_member(&self, space: frasil_events::EventId) -> bool {
+        let me = self.engine.device_id();
+        self.engine
+            .read(&space, |replica| replica.level_of(&me).is_some())
+            .await
+            .unwrap_or(false)
     }
 
     /// Whether this device has just lost its membership of the space: its

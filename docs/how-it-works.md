@@ -395,13 +395,22 @@ holds the removals. A self-removal does not rotate, since the leaver would
 hold the new key; another writer heals. A device that does not administer
 sends leave requests to the administering devices instead, one for its own
 device member and one for its person, each that the roster holds, and
-writes nothing more there. In a hosted space it keeps each request, at
-rest with the record that it left, as a deposit at every peer it knows
-for the space, connected or not, and deposits it again until a peer takes
-it, for up to 30 days; with no peer to keep it for and no administering
-device connected to take it, `Space::leave` fails and nothing changes. A
-device that left may call `Space::leave` again, which sends its requests
-again. An administering device acts on a request only
+writes nothing more there. It seals each request to each administering
+device whose keys it holds and keeps those items at rest with the record
+that it left, in every space: it hands them over each member connection
+with that device, at once and on each that opens later, so no
+administering device need be connected when it leaves. In a hosted space
+it also keeps each item as a deposit at every peer it knows for the
+space, connected or not, and deposits it again until a peer takes it.
+The items go when an administering device acknowledges the request, when
+the leaver holds its removal, after 30 days, or when it forgets the
+space. With no administering device's keys to seal to, `Space::leave`
+fails and nothing changes. A device with no later way to send, one built
+without member connections or a guest that keeps nothing at rest, leaves
+only when it knows a peer of the space to keep the requests for or an
+administering device is connected to take them as an ephemeral message;
+otherwise `Space::leave` fails with nothing signed or recorded. A device that left may call `Space::leave`
+again, which replaces its requests. An administering device acts on a request only
 if the roster lets it remove the member: any administrator removes a
 member below `administer`, and only one of a rank at least its own removes
 an administrator. The first of those whose rank delay passes checks the
@@ -412,6 +421,27 @@ path, stays in. The person's other devices write on until that removal
 reaches them, and then read it as any removal. A device raised to
 `administer` while its request waits writes again, and leaves as an
 administrator does.
+
+The administering device that removes the member answers each request it
+acted on with a signed acknowledgement, sealed to the leaver's device:
+over the member connection the request came on, or the next one, and in
+a hosted space as a deposit at the space's peers. It answers too when a
+request reaches it for a member its roster holds removed, under grants its
+roster shows granted that member, if the request's signing device could
+have asked for that member: at most four times for one member in a run,
+for the first 256 members it answers in the run. The leaver checks the signature, and that its roster holds the
+signing device at `administer` or names it as the author of the
+member's removal; it drops what it kept for the request. Once every
+request is answered or ended by the removal, and the roster grants the
+leaver's device and person through no grant the requests did not name,
+its leave is acted on: it gives `Event::LeaveActedOn` (`"leaveActedOn"`
+in the browser package), and `Space::leave_acted_on` asks the same. A
+request no one answers keeps the leave from being acted on while the
+member it named is still granted, past its 30 days too, and a new grant
+ends a leave acted on. The acknowledgement may come
+before the removal does, as when the leaver has no peer to fetch the
+removal from; a leaver that holds its removal first gets
+`Event::Removed` only, and no acknowledgement event after it.
 
 A removed member keeps everything it already received. When a space loses a
 device, each space that inherits the loss through a grant rotates in a

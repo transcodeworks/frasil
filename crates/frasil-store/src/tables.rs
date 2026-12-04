@@ -62,6 +62,14 @@ pub const MAX_WELCOME_PEERS: usize = 64;
 /// repeats, `welcome_redeposit` apart (admission.md, 3.10 Welcomes, "A
 /// welcome that waits").
 pub const WELCOME_DEPOSITS: u8 = 4;
+/// The most administering devices a `leave` record keeps items for
+/// (admission.md, 3.17 Leave requests, "How the leaver sends").
+pub const MAX_LEAVE_ITEMS: usize = 64;
+/// The shortest leave item: a wrap of an empty plaintext, 1,139 bytes.
+pub const MIN_LEAVE_ITEM: usize = 1_139;
+/// The longest leave item a `leave` record keeps: a leave request of 64
+/// grants sealed to a device mailbox fits.
+pub const MAX_LEAVE_ITEM: usize = 8_192;
 /// The most grants a `forgotten` record names: the most senior grant in
 /// force of the device and of its person (admission.md, 3.10 Welcomes,
 /// "The forgotten list").
@@ -220,6 +228,10 @@ tables! {
     /// the forgotten list, or the held space a carried log is held with
     /// (admission.md, 3.10 Welcomes, "A welcome held for the application").
     Hold = 0x24, "hold", Log;
+    /// `0x25`, a leave request this device sent in the space, by its
+    /// request ID: the items it keeps to hand over member connections, or
+    /// that it was acted on (admission.md, 3.17 Leave requests).
+    Leave = 0x25, "leave", Log;
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +386,7 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Forgotten
         | Table::Expected => item.len() == 32,
         Table::Token => item.len() == 64,
-        Table::Deposit => item.len() == 16,
+        Table::Deposit | Table::Leave => item.len() == 16,
         Table::Object => item.len() == 36,
         Table::Outbox => {
             item.len() == 40 && u64::from_be_bytes(item[32..].try_into().unwrap_or([0; 8])) >= 1
@@ -1287,6 +1299,30 @@ pub struct HoldRecord {
     pub with: Option<[u8; 32]>,
 }
 
+/// A `leave` record: a leave request this device sent in the space, the
+/// item its request ID (admission.md, 3.17 Leave requests, "How the leaver
+/// sends" and "When the items end").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaveRecord {
+    /// Key 1: the items kept to hand over member connections, each an
+    /// administering device's ID and the request sealed to its device
+    /// mailbox, 1,139 to 8,192 bytes; 1 to 64, strictly ascending by
+    /// device ID. Empty once the request is acted on (key 3).
+    pub items: Vec<([u8; 32], Vec<u8>)>,
+    /// Key 2: the timeline's `T` at which the device kept them.
+    pub since: u64,
+    /// Key 4: the member the request names, its type (0, this device's own
+    /// device member, or 1, its person) and its ID.
+    pub member: (u64, [u8; 32]),
+}
+
+impl LeaveRecord {
+    /// Whether the request is acted on: the record keeps no item (key 3).
+    pub fn acted_on(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 /// A record's value, by table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableValue {
@@ -1354,6 +1390,8 @@ pub enum TableValue {
     Welcome(WelcomeRecord),
     /// `hold`: what the device keeps of a log of kind 4.
     Hold(HoldRecord),
+    /// `leave`: a leave request this device sent in the space.
+    Leave(LeaveRecord),
     /// `announced`: the next member endpoint key the member the item names
     /// announced.
     Announced([u8; 32]),
@@ -1559,6 +1597,55 @@ fn read_hold(value: &[u8]) -> Result<HoldRecord, ErrorClass> {
     })
 }
 
+/// A `leave` value (at-rest.md, "Tables"): keys 2 and 4, and exactly one
+/// of keys 1 and 3.
+fn read_leave(value: &[u8]) -> Result<LeaveRecord, ErrorClass> {
+    let malformed = ErrorClass::Malformed;
+    let map = map_with(value, &[2, 4], &[1, 3])?;
+    let since = map[&2].as_unsigned()?;
+    let [kind, id] = map[&4].as_array()? else {
+        return Err(malformed);
+    };
+    let kind = kind.as_unsigned()?;
+    if kind > 1 {
+        return Err(malformed);
+    }
+    let member = (kind, id.as_byte_array::<32>()?);
+    match (map.get(&1), map.get(&3)) {
+        (None, Some(done)) if done.as_unsigned()? == 1 => Ok(LeaveRecord {
+            items: Vec::new(),
+            since,
+            member,
+        }),
+        (Some(items), None) => {
+            let items = items.as_array()?;
+            if !(1..=MAX_LEAVE_ITEMS).contains(&items.len()) {
+                return Err(malformed);
+            }
+            let mut out: Vec<([u8; 32], Vec<u8>)> = Vec::with_capacity(items.len());
+            for entry in items {
+                let [device, item] = entry.as_array()? else {
+                    return Err(malformed);
+                };
+                let device = device.as_byte_array::<32>()?;
+                let item = item.as_bytes()?;
+                if !(MIN_LEAVE_ITEM..=MAX_LEAVE_ITEM).contains(&item.len())
+                    || out.last().is_some_and(|(prior, _)| *prior >= device)
+                {
+                    return Err(malformed);
+                }
+                out.push((device, item.to_vec()));
+            }
+            Ok(LeaveRecord {
+                items: out,
+                since,
+                member,
+            })
+        }
+        _ => Err(malformed),
+    }
+}
+
 /// A `welcome` value (at-rest.md, "Tables").
 fn read_welcome(value: &[u8]) -> Result<WelcomeRecord, ErrorClass> {
     let malformed = ErrorClass::Malformed;
@@ -1645,6 +1732,7 @@ impl TableValue {
             Self::Retention(_) => Table::Retention,
             Self::Welcome(_) => Table::Welcome,
             Self::Hold(_) => Table::Hold,
+            Self::Leave(_) => Table::Leave,
         }
     }
 
@@ -1906,6 +1994,7 @@ impl TableValue {
             }
             Table::Welcome => Self::Welcome(read_welcome(value)?),
             Table::Hold => Self::Hold(read_hold(value)?),
+            Table::Leave => Self::Leave(read_leave(value)?),
             Table::Peers => {
                 let map = map_with(value, &[], &[1, 2])?;
                 let url = |value: &Value| {
@@ -2026,6 +2115,31 @@ impl TableValue {
                 if let Some(space) = hold.with {
                     map.insert(3, space.into());
                 }
+                Value::Map(map).encode()
+            }
+            Self::Leave(leave) => {
+                let mut map = Map::new();
+                if leave.items.is_empty() {
+                    map.insert(3, 1_u64.into());
+                } else {
+                    map.insert(
+                        1,
+                        Value::Array(
+                            leave
+                                .items
+                                .iter()
+                                .map(|(device, item)| {
+                                    Value::Array(vec![(*device).into(), item.as_slice().into()])
+                                })
+                                .collect(),
+                        ),
+                    );
+                }
+                map.insert(2, leave.since.into());
+                map.insert(
+                    4,
+                    Value::Array(vec![leave.member.0.into(), leave.member.1.into()]),
+                );
                 Value::Map(map).encode()
             }
             Self::Forgotten(forgotten) => {

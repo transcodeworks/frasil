@@ -178,6 +178,21 @@ pub fn opened_json(value: &TableValue) -> Json {
             }
             out
         }
+        TableValue::Leave(leave) => {
+            let mut out = json!({"2": leave.since, "4": [leave.member.0, hex(leave.member.1)]});
+            if leave.acted_on() {
+                out["3"] = json!(1);
+            } else {
+                out["1"] = Json::Array(
+                    leave
+                        .items
+                        .iter()
+                        .map(|(device, item)| json!([hex(device), hex(item)]))
+                        .collect(),
+                );
+            }
+            out
+        }
         TableValue::Announced(key) => hex(key),
         TableValue::Event(event) => {
             let mut out = json!({

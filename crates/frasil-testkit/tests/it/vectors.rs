@@ -215,6 +215,7 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "welcome_request",
             "readmission",
             "leave_requests",
+            "leave_done",
         ],
     ),
     (

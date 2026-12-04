@@ -1182,6 +1182,7 @@ export class Peer extends Handle<raw.Peer> {
 export type Event =
   | ChangedEvent
   | RemovedEvent
+  | LeaveActedOnEvent
   | WelcomeHeldEvent
   | SpaceWelcomedEvent
   | WriteReadyEvent
@@ -1566,6 +1567,20 @@ export interface ChangedEvent {
  */
 export interface RemovedEvent {
   readonly kind: "removed";
+  /** The space. */
+  readonly space: SpaceId;
+}
+
+/**
+ * The space's administering devices acted on this device's leave requests there
+ * ({@link Space.leave}): an acknowledgement answered the last of them that was open.
+ * {@link Space.leaveActedOn} is now `true`. It may come before the removal reaches this device,
+ * and a `"removed"` event follows when it does; once the device holds its removal, an
+ * acknowledgement tells nothing more, so it is not reported after `"removed"` for the same
+ * requests. Reported at most once per request to leave.
+ */
+export interface LeaveActedOnEvent {
+  readonly kind: "leaveActedOn";
   /** The space. */
   readonly space: SpaceId;
 }

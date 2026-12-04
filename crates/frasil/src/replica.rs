@@ -770,6 +770,9 @@ pub struct Replica {
     entitled: Vec<crate::healing::Lacking>,
     /// The valid roster events of the merged view.
     roster_events: BTreeSet<EventId>,
+    /// Each valid roster event of the merged view with each member it
+    /// granted ([`frasil_space::Space::grants_made`]).
+    grants_made: BTreeSet<(EventId, MemberRef)>,
     /// Events whose author administered at their place, for welcome checks.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     administrator_authors: BTreeSet<EventId>,
@@ -1204,6 +1207,7 @@ impl Replica {
             lacking: None,
             entitled: Vec::new(),
             roster_events: BTreeSet::new(),
+            grants_made: BTreeSet::new(),
             openings: BTreeMap::new(),
             bad_compactions: BTreeSet::new(),
             oversized_states: BTreeSet::new(),
@@ -4181,6 +4185,7 @@ impl Replica {
             self.policy = *space.policy();
             self.valid = space.valid().into_iter().collect();
             self.roster_events = space.valid_roster().iter().copied().collect();
+            self.grants_made = space.grants_made();
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             {
                 self.administrator_authors = space
@@ -4272,6 +4277,7 @@ impl Replica {
                 self.policy = judgement.policy;
                 let valid = &self.valid;
                 self.roster_events.retain(|id| valid.contains(id));
+                self.grants_made.retain(|(id, _)| valid.contains(id));
             }
             self.checkpoints.facts = judgement
                 .as_ref()
@@ -6716,6 +6722,12 @@ impl Replica {
     /// Whether an event is a valid roster event of the merged view.
     pub(crate) fn is_roster(&self, id: &EventId) -> bool {
         self.roster_events.contains(id)
+    }
+
+    /// Whether `event` is a valid roster event of the merged view that
+    /// granted `member` ([`frasil_space::Space::grants_made`]).
+    pub(crate) fn granted(&self, event: &EventId, member: &MemberRef) -> bool {
+        self.grants_made.contains(&(*event, *member))
     }
 
     /// The heals the view calls for at the last refresh.

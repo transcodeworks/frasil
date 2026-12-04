@@ -12,7 +12,10 @@
 //! after a restart goes to the peer its `peers` record names, and a leaver
 //! that left asks again, keeps one set of deposits however often it asks,
 //! and is removed once. A leaver whose only peer does not hold the space
-//! is refused, and writes on.
+//! keeps its request for a member connection, and writes nothing more
+//! there. The administering device's acknowledgement reaches the leaver
+//! through the peer, and the leaver is told once that its leave was acted
+//! on, then of its removal.
 
 use frasil::advanced::ManualClock;
 use frasil::{Device, Error, Event, Level, Options, Space, Storage};
@@ -650,10 +653,12 @@ async fn a_leave_is_kept_for_a_peer_known_only_from_the_peers_record() {
 }
 
 /// A member whose only peer connection is to a peer that does not hold
-/// the space, with no administering device connected, has no way to send
-/// a leave request: it is refused, signs and keeps nothing, and writes on.
+/// the space, with no administering device connected, deposits nothing:
+/// it keeps its request sealed to the administering device for the next
+/// member connection with it, and writes nothing more there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_member_whose_only_peer_does_not_hold_the_space_is_refused_and_writes_on() {
+async fn a_member_whose_only_peer_does_not_hold_the_space_keeps_its_request_for_a_member_connection()
+ {
     // A closed peer: it hosts no space it was not given.
     let peer = frasil_relay::testing::spawn_with(frasil_relay::testing::Options {
         settings: frasil_relay::Settings {
@@ -680,17 +685,16 @@ async fn a_member_whose_only_peer_does_not_hold_the_space_is_refused_and_writes_
     until(|| async { bobs.connected_members().is_empty() }).await;
     assert!(bobs.known_peers().await.unwrap().is_empty());
 
-    assert!(matches!(
-        within(bobs.leave()).await,
-        Err(Error::Connection(_))
-    ));
-    assert_eq!(bob.waiting_deposits().await, 0, "nothing is kept to send");
+    within(bobs.leave()).await.unwrap();
+    assert_eq!(bob.waiting_deposits().await, 0, "no deposit at that peer");
     assert_eq!(bobs.level().await, Some(Level::Write));
-    bobs.create_document()
+    let after = bobs
+        .create_document()
         .unwrap()
-        .edit(|doc| doc.get_text("body").insert(0, "still here"))
-        .await
-        .unwrap();
+        .edit(|doc| doc.get_text("body").insert(0, "after"))
+        .await;
+    assert_eq!(after.unwrap_err(), Error::Class("Left"));
+    assert!(!bobs.leave_acted_on().await);
 
     bob.close().await.unwrap();
     peer.shutdown().await;
@@ -779,6 +783,110 @@ async fn a_member_that_left_asks_again_and_is_removed_once() {
         None
     );
     assert!(!is_member(&space, &bob).await);
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The next of `space`'s leave events among `events`: that its leave was
+/// acted on, or its removal.
+async fn next_leave_event(events: &mut frasil::Events, space: frasil::SpaceId) -> Event {
+    within(async {
+        loop {
+            match events.next().await.expect("the device is open") {
+                event @ (Event::LeaveActedOn { space: s } | Event::Removed { space: s })
+                    if s == space =>
+                {
+                    return event;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+}
+
+/// A member leaves through the peer while its administering device is
+/// away, and closes. The administering device, back, collects the request,
+/// removes the member, and deposits its acknowledgement in the member's
+/// device mailbox at the peer. The member, back with no member
+/// connection and its space's sync paused so that its removal cannot reach
+/// it first, collects the
+/// acknowledgement and is told that its leave was acted on; once the sync
+/// resumes, it is told of its removal, and not again of its leave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_acknowledgement_reaches_the_leaver_through_the_peer() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice_store = Directory::new("ack-alice");
+    let bob_store = Directory::new("ack-bob");
+    let alice = alice_store.open(41).await;
+    let bob = bob_store.open(42).await;
+    let bob_id = bob.id();
+    let space = alice.create_space().await.unwrap();
+    let sid = space.id();
+    alice.connect(&peer.origin).await.unwrap();
+    let bobs = admit(&space, &bob).await;
+    let link = bob.connect(&peer.origin).await.unwrap();
+    until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+    until(|| async { link.status().spaces.contains(&sid) }).await;
+    until(|| async { space.is_durable().await }).await;
+    alice.close().await.unwrap();
+    drop((space, alice));
+    until(|| async { bobs.connected_members().is_empty() }).await;
+
+    within(bobs.leave()).await.unwrap();
+    assert_eq!(
+        bob.waiting_deposits().await,
+        0,
+        "the request is at the peer"
+    );
+    assert!(!bobs.leave_acted_on().await);
+    bob.close().await.unwrap();
+    drop((bobs, link, bob));
+
+    // Back, on a clock that moves past any wait before a deposit goes
+    // again, as the device's own upkeep may be attempting it too.
+    let hours = Hours::new();
+    let alice = alice_store.open_with(41, hours.options()).await;
+    let space = alice.space(sid).await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async {
+        alice.mailbox_upkeep().await;
+        space
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|member| member.id != bob_id)
+    })
+    .await;
+
+    // Bob opens again with no socket of its own for member connections,
+    // so that only the peer carries the answer to it.
+    let bob = bob_store.open_with(42, options().relay_only()).await;
+    bob.pause_sync([sid]);
+    let mut events = bob.events();
+    let bobs = bob.space(sid).await.unwrap();
+    bob.connect(&peer.origin).await.unwrap();
+    until(|| async {
+        hours.deposits_left(&alice).await;
+        bob.mailbox_upkeep().await;
+        bobs.leave_acted_on().await
+    })
+    .await;
+    assert!(bobs.connected_members().is_empty());
+    assert_eq!(
+        next_leave_event(&mut events, sid).await,
+        Event::LeaveActedOn { space: sid }
+    );
+    assert_eq!(bobs.level().await, Some(Level::Write), "not removed yet");
+    bob.resume_sync([sid]);
+    assert_eq!(
+        next_leave_event(&mut events, sid).await,
+        Event::Removed { space: sid }
+    );
+    assert!(bobs.leave_acted_on().await);
 
     alice.close().await.unwrap();
     bob.close().await.unwrap();

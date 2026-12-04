@@ -403,6 +403,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "admission_leave_done"
+path = "fuzz_targets/admission_leave_done.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "client_sync"
 path = "fuzz_targets/client_sync.rs"
 test = false
