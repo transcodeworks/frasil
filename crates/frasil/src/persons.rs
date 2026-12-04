@@ -469,8 +469,8 @@ impl Engine {
     }
 
     /// Takes one item of this device's own device mailbox (transport.md,
-    /// "The item seal"): a reader's list events, or a leave request
-    /// (admission.md, 3.17 Leave requests).
+    /// "The item seal"): a reader's list events, a leave request, or a
+    /// leave acknowledgement (admission.md, 3.17 Leave requests).
     ///
     /// # Errors
     ///
@@ -490,6 +490,9 @@ impl Engine {
         }
         if opened.content == mailbox::content::LEAVE_REQUEST {
             return self.take_mailbox_item(item).await;
+        }
+        if opened.content == mailbox::content::LEAVE_DONE {
+            return self.take_leave_done(&opened.body).await;
         }
         Err(Error::Class("UnknownContent"))
     }

@@ -2,7 +2,8 @@
 
 A device sends some things to another device through that device's mailbox
 at a peer: a welcome when a space grants a person, a leave request to the
-devices that administer a space, a person's list to a space's writers. A
+devices that administer a space and its acknowledgement back to the
+leaver, a person's list to a space's writers. A
 deposit in a device mailbox carries no credential, so the peer never learns
 who writes to which device. That also means the peer cannot tell honest mail
 from a stranger's, and a stranger can fill the room it keeps for such mail.

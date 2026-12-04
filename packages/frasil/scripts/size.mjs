@@ -59,7 +59,9 @@ const budgets = {
   // a read, keeping and dropping a blob, and the cache's budget and usage. 191,606 and 28,300 on
   // 2026-11-25, within that budget: those bindings as they are, with a reader's calls given up
   // and a store's refusal for want of room.
-  glue: { raw: 200_624, gzip: 29_431 },
+  // 199,294 and 29,459 on 2026-12-04, each budget a tenth above: the `leaveActedOn` call and its
+  // event, with the leave's other bindings.
+  glue: { raw: 219_224, gzip: 32_405 },
   // 38,909 and 7,774 on 2026-10-27 (32,435 and 6,948 on 2026-10-22), without comments (the
   // declarations keep them); 576 and 95 of the growth are the space-files calls.
   // 62,830 and 12,750 on 2026-11-07, each budget a tenth above: observed stores and their sharing,

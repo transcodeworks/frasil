@@ -98,7 +98,6 @@ sends or keeps anything, and without waiting on a peer:
 | `Blobs::reference_from` from or into an unhosted space | a reference rests on a hold at peers |
 | `Space::create_restricted`, `Document::carve_out` | restricted spaces and carve-outs of an unhosted space are not made |
 | `Space::leave` by an administrator with no other member connected (another device of its own person does not count when the leave removes the person) | only a member can hold its removal |
-| `Space::leave` by a member that does not administer, with no administrator connected | its request reaches only an administrator connected now |
 | `Space::admit_member`, `admit_member_administrator`, `grant_person` in a build without member connections, such as a browser's | no welcome can reach the newcomer |
 
 `Error::what_to_do` says what to do instead. In the browser package the
@@ -136,15 +135,24 @@ it pauses sync with peers, which an unhosted space never has.
   calling `Space::leave` again finishes once a member holds the removal,
   after a restart too: from then on each connection to a member hands it
   the removal, before or after the call.
-  A member that does not administer (with the `ephemeral` feature) sends
-  its leave request to the administrators connected at that moment; with
-  none connected the call returns `Error::Unhosted`, nothing is recorded,
-  and the member can still write, or forget the space with
-  `Space::forget`. The request travels on the ephemeral channel, as a
-  datagram that may be lost, and no one carries it later: it reaches an
-  administrator only if it arrives then. The call's success says it was
-  sent, not that it arrived. From then on the device writes nothing in the
-  space; if no administrator removes it, forget the space.
+  A member that does not administer needs no administrator connected. It
+  seals its leave requests to each administering device whose keys it
+  holds, keeps them at rest with the record that it left, and hands them
+  over each member connection with one of those devices, the one open
+  now and each that opens later, after a restart of either side too, for
+  up to 30 days; with the `ephemeral` feature it also sends them on the
+  ephemeral channel to those connected now. Nothing is deposited. An
+  administrator that acts on a request sends back a signed
+  acknowledgement over a member connection, and the member reports
+  `Event::LeaveActedOn`, then `Event::Removed` once the removal reaches
+  it. The call fails, with nothing signed or recorded, when the device
+  holds no administering device's keys to seal to, and, when no
+  administering device is connected to take the request as an ephemeral
+  message, for a guest that keeps nothing at rest and for a device built
+  without the `iroh` feature, which opens no member connection to hand it
+  over later. From then on
+  the device writes nothing in the space; if no administrator removes
+  it, forget the space.
 - **Erasure.** `Space::erase` signs the erasure, hands it to the members
   connected at that moment, waiting up to 5 seconds for one to acknowledge
   it, and then drops the space, keeping nothing of it: no peer ever held

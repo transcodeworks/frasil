@@ -2142,6 +2142,7 @@
       },
       "implements": [
         "frasil/access-request",
+        "frasil/leave-done",
         "frasil/leave-request",
         "frasil/list-events",
         "frasil/welcome-request"

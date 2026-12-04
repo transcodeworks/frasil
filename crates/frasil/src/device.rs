@@ -416,6 +416,10 @@ struct Shared {
     /// Spaces a restored device may sign in again, as each becomes so
     /// (at-rest.md, 3.6 "After a restore", step 2).
     write_ready: broadcast::Sender<EventId>,
+    /// Spaces whose administering devices acted on this device's leave
+    /// requests, as an acknowledgement says so (admission.md, 3.17 Leave
+    /// requests, "An acknowledgement at the leaver").
+    leave_acted: broadcast::Sender<EventId>,
     /// Every loss reported while the device runs: by whom, in which space,
     /// of which class.
     lost: std::sync::Mutex<BTreeSet<(Acknowledger, EventId, LossClass)>>,
@@ -559,6 +563,7 @@ impl Engine {
         device.load().await?;
         device.load_forgotten().await?;
         device.load_holding().await?;
+        device.load_leaves().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         device.load_welcomes().await?;
         device.find_personal_space().await;
@@ -676,6 +681,7 @@ impl Engine {
                 fetches: Arc::default(),
                 losses: broadcast::channel(256).0,
                 write_ready: broadcast::channel(256).0,
+                leave_acted: broadcast::channel(256).0,
                 lost: std::sync::Mutex::new(BTreeSet::new()),
                 links: std::sync::Mutex::new(crate::links::Links::default()),
             }),
@@ -1382,6 +1388,21 @@ impl Engine {
     /// restore", step 2). A space it may already sign in is never sent.
     pub fn write_ready(&self) -> broadcast::Receiver<EventId> {
         self.shared.write_ready.subscribe()
+    }
+
+    /// The spaces whose administering devices acted on this device's
+    /// leave requests, from now on, each as the acknowledgement that
+    /// settles the last of its requests there arrives (admission.md, 3.17
+    /// Leave requests, "An acknowledgement at the leaver"). A space whose
+    /// requests the roster settled, as when the device holds its removal,
+    /// is not sent.
+    pub fn leave_acted(&self) -> broadcast::Receiver<EventId> {
+        self.shared.leave_acted.subscribe()
+    }
+
+    /// Tells every holder of [`Engine::leave_acted`] of a space.
+    pub(crate) fn report_leave_acted(&self, space: EventId) {
+        let _ = self.shared.leave_acted.send(space);
     }
 
     /// Reports a loss: kept, and sent to every holder of [`Engine::losses`].
@@ -2349,7 +2370,7 @@ impl Engine {
         Self::shown_in(&state, space)
     }
 
-    fn shown_in(state: &State, space: &EventId) -> bool {
+    pub(crate) fn shown_in(state: &State, space: &EventId) -> bool {
         match state.replicas.get(space) {
             // A space held for the application is shown to no peer
             // (admission.md, 3.10 Welcomes, "A welcome held for the
@@ -2675,6 +2696,9 @@ impl Engine {
         state.pseudonyms.remove(space);
         state.erasing.remove(space);
         state.leaving.remove(space);
+        // Its leave requests' records went with its log (at-rest.md,
+        // "Tables", `leave`).
+        state.leaves.sent.remove(space);
         // Its waiting welcomes went with its log (at-rest.md, "Tables",
         // `welcome`).
         self.links().forget_welcomes(space);

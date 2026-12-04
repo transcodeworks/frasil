@@ -48,13 +48,17 @@ ACCESS_REQUEST_LABEL = b"frasil/access-request/v1"
 WELCOME_REQUEST_LABEL = b"frasil/welcome-request/v1"
 PROMPT_LABEL = b"frasil/admission/prompt/v1"
 LEAVE_REQUEST_LABEL = b"frasil/leave-request/v1"
+LEAVE_DONE_LABEL = b"frasil/leave-done/v1"
 NEW_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL, SETUP_MAC_LABEL,
               SETUP_TAG_LABEL, INVITE_LOCATOR_LABEL, INVITE_DROP_LABEL, WELCOME_LABEL,
-              ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, PROMPT_LABEL, LEAVE_REQUEST_LABEL]
+              ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, PROMPT_LABEL, LEAVE_REQUEST_LABEL,
+              LEAVE_DONE_LABEL]
 ADMISSION_LABELS = [COMMIT_LABEL, CODE_LABEL, HEADS_LABEL, SEAL_LABEL,
                     SETUP_MAC_LABEL, SETUP_TAG_LABEL, PROMPT_LABEL, WELCOME_LABEL,
-                    ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, LEAVE_REQUEST_LABEL]
+                    ACCESS_REQUEST_LABEL, WELCOME_REQUEST_LABEL, LEAVE_REQUEST_LABEL,
+                    LEAVE_DONE_LABEL]
 LEAVE_REQUEST_CONTENT = "frasil/leave-request"
+LEAVE_DONE_CONTENT = "frasil/leave-done"
 LEAVE_VERSION = 1
 LEAVE_MAX_GRANTS = 64
 
@@ -1570,15 +1574,17 @@ def leave_candidates(sp: roster.Space, member: tuple) -> list[bytes]:
                   and m != member and may_remove(sp, m[1], member))
 
 
-def on_leave(signed: bytes, sp: roster.Space, me: bytes, step: int = 2) -> dict:
+def on_leave(signed: bytes, sp: roster.Space, me: bytes, step: int = 2,
+             extra_keys=()) -> dict:
     """"Leave requests", at an administering device, steps 1 to 9: whether
     it removes the member, and after what delay over the request's
     candidates. A device that does not administer, or is the member, decides
-    nothing ("None")."""
+    nothing ("None"). `extra_keys` are key sets the device holds from
+    another source than the space's records."""
     def keys_of(device: bytes, member: tuple):
         """Step 2: the keys this device holds, from the device's grant, the
         person's list, or any other source the space's records give."""
-        return sp.key_sets()
+        return sp.key_sets() + list(extra_keys)
 
     try:
         req = read_leave(signed, keys_of)
@@ -1608,6 +1614,88 @@ def on_leave(signed: bytes, sp: roster.Space, me: bytes, step: int = 2) -> dict:
     order = kg.rank_order(sp.log.id, req["trigger"], candidates)
     pos = order.index(me)
     return {"outcome": "Remove", "rank": pos, "delay": clocks.rotation_delay(pos, step)}
+
+
+def granted_by(sp: roster.Space, event: bytes, member: tuple) -> bool:
+    """Whether `event` is a valid roster event of `sp`'s merged view, its
+    root included, whose changes grant `member`: a grant of it, or the
+    successor that admits it as its claimant."""
+    return event in sp.valid_roster and any(
+        c.op in (roster.GRANT, roster.SUCCEED) and c.member == member
+        for c in sp.changes(event))
+
+
+def leave_answers(signed: bytes, sp: roster.Space, me: bytes, extra_keys=()) -> bool:
+    """"Leave requests", "The answer", the second case: whether the
+    administering device `me` answers a request it takes, its member out of
+    the merged roster already. Steps 1 to 4 pass and step 5 fails; the
+    member's standing in the merged roster is out, by a removal; each grant
+    the request names is a valid roster event of that roster that granted
+    the member; and step 6 would pass for the member it names: the signing
+    device is that device member, or signs for that person in the person's
+    merged list `me` holds. `extra_keys` are key sets `me` holds from
+    another source (step 2). A request it refuses otherwise, or acts on
+    after its delay, is no such case: one it removes the member for is
+    answered when it signs that removal (the first case). How many it
+    answers for one member in a run is bounded apart."""
+    mine = sp.roster.get((roster.DEVICE, me))
+    if mine is None or not mine.present or mine.level != roster.ADMINISTER:
+        return False
+    if on_leave(signed, sp, me, extra_keys=extra_keys)["outcome"] != "NoSuchMember":
+        return False
+    req = read_leave(signed, lambda device, member: sp.key_sets() + list(extra_keys))
+    st = sp.roster.get(req["member"])
+    if st is None or st.present:
+        return False
+    if not all(granted_by(sp, g, req["member"]) for g in req["grants"]):
+        return False
+    kind, member = req["member"]
+    if kind == roster.DEVICE:
+        return member == req["device"]
+    lst = sp.lists.get(member)
+    return lst is not None and signs_for_person(lst, req["device"])
+
+
+def leave_done(space: bytes, request_id: bytes, device: bytes) -> bytes:
+    return cbor({1: LEAVE_VERSION, 2: space, 3: request_id, 4: device})
+
+
+def sign_leave_done(record: bytes, signer: hs.Signer) -> bytes:
+    return sign_record(LEAVE_DONE_LABEL, record, signer)
+
+
+def on_leave_done(signed: bytes, kept: dict, keys_of, sp: roster.Space) -> dict:
+    """"An acknowledgement at the leaver", steps 1 to 5. `kept` maps (space
+    ID, request ID) to the leaver's `leave` record of the request: the
+    devices it sealed the request to, whether it is acted on, and the
+    member it names. `keys_of(device)` gives the key sets the leaver holds
+    from any source; `sp` is the leaver's merged roster of the space."""
+    outer = _map(signed, {1, 2}, {1, 2})
+    if not is_bytes(outer[1]) or not is_bytes(outer[2], hs.HYBRID_SIGNATURE_BYTES):
+        raise SpecError("Malformed")
+    v = _map(outer[1], {1, 2, 3, 4}, {1, 2, 3, 4})
+    if v[1] != LEAVE_VERSION:
+        raise SpecError("UnsupportedVersion")
+    if not (is_bytes(v[2], 32) and is_bytes(v[3], 16) and is_bytes(v[4], 32)):
+        raise SpecError("Malformed")
+    record = kept.get((v[2], v[3]))
+    if record is None or record["acted"] or v[4] not in record["devices"]:
+        raise SpecError("UnknownRequest")
+    held = next((k for k in keys_of(v[4]) if hs.device_id_of(*k) == v[4]), None)
+    if held is None:
+        raise SpecError("NoHybridKey")
+    if not identity.proof_ok(held[0], held[1], LEAVE_DONE_LABEL + field(outer[1]), outer[2]):
+        raise SpecError("BadSignature")
+    # 5: at administer in the leaver's roster, or the author of a removal
+    # that holds the request's member out there.
+    signer = sp.roster.get((roster.DEVICE, v[4]))
+    administers = signer is not None and signer.present and signer.level == roster.ADMINISTER
+    member = sp.roster.get(record["member"])
+    removed = (member is not None and not member.present
+               and any(sp.log.events[e].author == v[4] for e in member.removed_by))
+    if not (administers or removed):
+        raise SpecError("NotAnAdministrator")
+    return {"space": v[2], "request": v[3], "device": v[4]}
 
 
 # ---------------------------------------------------------------------------
@@ -1722,6 +1810,8 @@ def _parameters() -> dict:
             "bytes_per_peer": MAILBOX_MAX_BYTES},
         "leave_request_content": LEAVE_REQUEST_CONTENT,
         "leave_request_label": LEAVE_REQUEST_LABEL.decode(),
+        "leave_done_content": LEAVE_DONE_CONTENT,
+        "leave_done_label": LEAVE_DONE_LABEL.decode(),
     }
 
 
@@ -2363,6 +2453,188 @@ def _leave_request_vectors() -> dict:
             "person": _leave_person_vectors()}
 
 
+def _leave_done_vectors() -> dict:
+    """"The answer" and "An acknowledgement at the leaver": a writer W of H
+    and K leaves by request. H, first in rank order, signs W's removal and
+    answers; K drops its wait. W asks again after its removal: both answer
+    as in the second case; a request for W from another device is answered
+    by none. Requests refused as Stale, HigherRank and NotTheMember are
+    answered by none, nor are, once W is out, a request of a device never in
+    the roster for itself under the space ID as its grant, though H holds
+    its keys, and one of W's naming A's grant. H then
+    lowers K and L to write: W takes K's acknowledgement, since K removed
+    it, and refuses L's as NotAnAdministrator."""
+    r = roster.Roster("H", "admission/leave/done")
+    r.hist.view["H"] = set(r.log.events)
+    r.grant("H", "K", roster.ADMINISTER, rank=100, label="H grants K administer at 100")
+    r.grant("H", "L", roster.ADMINISTER, rank=50, label="H grants L administer at 50")
+    gw = r.grant("H", "W", roster.WRITE, label="H grants W write")
+    ga = r.grant("H", "A", roster.ADMINISTER, rank=100, label="H grants A administer at 100")
+    r.sync("H", "K", "L", "W", "A")
+    w, a = roster_device_keys(r, "W"), roster_device_keys(r, "A")
+    sp = AdmissionSpace(r.log, None, keys=r.keyring())
+    names = {r.hist.device(n): n for n in ("H", "K", "L", "W", "A")}
+    rid = example("admission/leave/done/request")[:16]
+    record = leave_request(r.id, (roster.DEVICE, w.device_id), [gw], rid, w.device_id)
+    signed = sign_leave(record, w.signer)
+    decisions = {n: on_leave(signed, sp, r.hist.device(n)) for n in ("H", "K", "L")}
+    first = min((n for n in decisions if decisions[n]["outcome"] == "Remove"),
+                key=lambda n: decisions[n]["rank"])
+    # Refused requests, before the removal: none is answered.
+    stale = sign_leave(leave_request(r.id, (roster.DEVICE, w.device_id),
+                                     [example("admission/leave/done/old-grant")], rid,
+                                     w.device_id), w.signer)
+    higher = sign_leave(leave_request(r.id, (roster.DEVICE, a.device_id), [ga],
+                                      example("admission/leave/done/administrator")[:16],
+                                      a.device_id), a.signer)
+    other = roster_device_keys(r, "K")
+    not_member = sign_leave(leave_request(r.id, (roster.DEVICE, w.device_id), [gw], rid,
+                                          other.device_id), other.signer)
+    refused = []
+    for name, req, who in (("naming a grant no longer in force", stale, "H"),
+                           ("an administrator above this device's rank", higher, "L"),
+                           ("signed by a device that is not the member", not_member, "H")):
+        refused.append({"name": name, "signed": h(req), "device": who,
+                        "outcome": on_leave(req, sp, r.hist.device(who))["outcome"],
+                        "answers": leave_answers(req, sp, r.hist.device(who))})
+    rem = r.act(first, [roster.Change(roster.REMOVE, (roster.DEVICE, w.device_id))],
+                f"{first} removes W on its leave request")
+    r.sync("H", "K", "L", "W", "A")
+    after = AdmissionSpace(r.log, None, keys=r.keyring())
+    # W hands its request over again once it is out: every administering
+    # device that takes it answers.
+    again = {n: {"outcome": on_leave(signed, after, r.hist.device(n))["outcome"],
+                 "answers": leave_answers(signed, after, r.hist.device(n))}
+             for n in ("H", "K", "L")}
+    # A device never in the roster asks for itself under the space ID, which
+    # H's log holds, and H holds its keys: the member is out by no removal,
+    # and the space ID granted it nothing. W asks under A's grant, a roster
+    # event that granted another member.
+    stranger = device_keys("leave-done-stranger")
+    stranger_keys = [(stranger.identity, stranger.signer.mldsa_public, stranger.hybrid)]
+    assert r.id == r.log.genesis
+    never = sign_leave(leave_request(r.id, (roster.DEVICE, stranger.device_id), [r.id],
+                                     example("admission/leave/done/never")[:16],
+                                     stranger.device_id), stranger.signer)
+    under_a = sign_leave(leave_request(r.id, (roster.DEVICE, w.device_id), [ga],
+                                       example("admission/leave/done/under-a")[:16],
+                                       w.device_id), w.signer)
+    unanswered = [
+        {"name": "a device never in the roster, under the space ID", "signed": h(never),
+         "outcome": on_leave(never, after, r.hist.device("H"),
+                             extra_keys=stranger_keys)["outcome"],
+         "answers": leave_answers(never, after, r.hist.device("H"), stranger_keys)},
+        {"name": "the member out, under another member's grant", "signed": h(under_a),
+         "outcome": on_leave(under_a, after, r.hist.device("H"))["outcome"],
+         "answers": leave_answers(under_a, after, r.hist.device("H"))},
+    ]
+    # Another device that signs a request for W, out already: it could not
+    # have asked for W (step 6), so no one answers.
+    second = next(n for n in ("H", "K", "L") if n != first)
+    for_w = sign_leave(leave_request(r.id, (roster.DEVICE, w.device_id), [gw],
+                                     example("admission/leave/done/for-w")[:16],
+                                     r.hist.device(second)),
+                       roster_device_keys(r, second).signer)
+    not_entitled = {"signer": second, "signed": h(for_w),
+                    "answers": {n: {"outcome": on_leave(for_w, after, r.hist.device(n))["outcome"],
+                                    "answers": leave_answers(for_w, after, r.hist.device(n))}
+                                for n in ("H", "K", "L")}}
+    # The acknowledgement H signs, sealed to W as a device mailbox item.
+    hk = roster_device_keys(r, first)
+    done = leave_done(r.id, rid, hk.device_id)
+    signed_done = sign_leave_done(done, hk.signer)
+    eseed_done = eseed("admission/leave/done/seal")
+    import handshakes as hsk
+    sealed = hsk.seal_item(LEAVE_DONE_CONTENT, signed_done, w.device_id, w.hybrid, eseed_done)
+    opened = hsk.open_item(sealed["wrap"], w.device_id, w.hybrid_seed)
+    assert opened == {"content": LEAVE_DONE_CONTENT, "body": signed_done}
+
+    def keys_of(device):
+        return after.key_sets()
+    admins = sorted(r.hist.device(n) for n in ("H", "K", "L", "A"))
+    w_member = (roster.DEVICE, w.device_id)
+    kept = {(r.id, rid): {"devices": admins, "acted": False, "member": w_member}}
+    unknown = sign_leave_done(leave_done(r.id, example("admission/leave/done/unknown")[:16],
+                                         hk.device_id), hk.signer)
+    from_w = sign_leave_done(leave_done(r.id, rid, w.device_id), w.signer)
+    other_space = sign_leave_done(leave_done(example("admission/leave/done/other-space"), rid,
+                                             hk.device_id), hk.signer)
+    forged = cbor({1: leave_done(r.id, rid, r.hist.device(second)), 2: uncbor(signed_done)[2]})
+    from_stranger = sign_leave_done(leave_done(r.id, rid, stranger.device_id), stranger.signer)
+    kept_stranger = {(r.id, rid): {"devices": admins + [stranger.device_id], "acted": False,
+                                   "member": w_member}}
+    version_2 = sign_leave_done(cbor({1: 2, 2: r.id, 3: rid, 4: hk.device_id}), hk.signer)
+    short_id = sign_leave_done(cbor({1: 1, 2: r.id, 3: rid[:15], 4: hk.device_id}), hk.signer)
+    # H lowers K, which removed W, and L, which did not, to write.
+    lowerings = [r.change("H", n, roster.WRITE, label=f"H lowers {n} to write")
+                 for n in ("K", "L")]
+    r.sync("H", "K", "L", "W", "A")
+    lowered = AdmissionSpace(r.log, None, keys=r.keyring())
+    for n in ("K", "L"):
+        assert lowered.roster[(roster.DEVICE, r.hist.device(n))].level == roster.WRITE
+    from_l = sign_leave_done(leave_done(r.id, rid, r.hist.device("L")),
+                             roster_device_keys(r, "L").signer)
+    views = {"after": after, "lowered": lowered}
+
+    def check(name, done, view, kept_as=kept):
+        try:
+            outcome = "acted on" if on_leave_done(done, kept_as, keys_of, views[view]) else ""
+        except SpecError as error:
+            outcome = error.error
+        return {"name": name, "signed": h(done), "roster": view, "outcome": outcome}
+    checks = [
+        check("the acknowledgement of a request the leaver keeps", signed_done, "after"),
+        check("the same, once the request is acted on", signed_done, "after",
+              {(r.id, rid): {"devices": admins, "acted": True, "member": w_member}}),
+        check("an unknown request ID", unknown, "after"),
+        check("the request's ID in another space", other_space, "after"),
+        check("signed by the leaver, a device the request was not sealed to", from_w, "after"),
+        check("the signer's signature under another administering device's ID", forged,
+              "after"),
+        check("from a device the leaver sealed to but holds no keys of", from_stranger, "after",
+              kept_stranger),
+        check("a version 2", version_2, "after"),
+        check("a request ID of 15 bytes", short_id, "after"),
+        check("from the device that removed the member, lowered since", signed_done,
+              "lowered"),
+        check("from a device sealed to that no longer administers and removed no one",
+              from_l, "lowered"),
+    ]
+    assert [c["outcome"] for c in checks] == [
+        "acted on", "UnknownRequest", "UnknownRequest", "UnknownRequest", "UnknownRequest",
+        "BadSignature", "NoHybridKey", "UnsupportedVersion", "Malformed", "acted on",
+        "NotAnAdministrator"], checks
+    assert not any(c["answers"] for c in refused)
+    assert all(a["answers"] for a in again.values())
+    assert all(u["outcome"] == "NoSuchMember" and not u["answers"] for u in unanswered), \
+        unanswered
+    assert all(a["outcome"] == "NoSuchMember" and not a["answers"]
+               for a in not_entitled["answers"].values()), not_entitled
+    return {
+        "names": {h(d): n for d, n in names.items()},
+        "request": {"record": h(record), "signed": h(signed)},
+        "decisions": decisions,
+        "refused": refused,
+        "removal": {"by": first, "event": h(r.log.events[rem].signed), "answers": True},
+        "dropped_wait": [n for n in decisions if n != first and decisions[n]["outcome"] == "Remove"],
+        "after": summary(r, after),
+        "asked_again": again,
+        "unanswered": unanswered,
+        "stranger": {"ed25519_seed": h(stranger.signer.ed_seed)},
+        "asked_for_another": not_entitled,
+        "acknowledgement": {
+            "record": h(done), "signed": h(signed_done), "signer": first,
+            "signer_seed": h(hk.signer.ed_seed),
+            "leaver_xwing_seed": h(w.hybrid_seed), "leaver_device_id": h(w.device_id),
+            "eseed": h(eseed_done), "info": h(sealed["info"]), "item": h(sealed["wrap"]),
+            "plaintext": h(hsk.item_plaintext(LEAVE_DONE_CONTENT, signed_done))},
+        "kept": {"request": h(rid), "devices": [h(d) for d in admins],
+                 "member": [w_member[0], h(w_member[1])]},
+        "lowered": [h(r.log.events[e].signed) for e in lowerings],
+        "checks": checks,
+    }
+
+
 def _leave_administrator_vectors() -> dict:
     """Step 8: A asks to leave as a writer and is raised to administer at
     rank 100 before its request is decided. H (the top rank) and K (rank
@@ -2539,6 +2811,7 @@ def admission_vectors() -> dict:
         "welcome_request": _welcome_request_vectors(),
         "readmission": _readmission_vectors(),
         "leave_requests": _leave_request_vectors(),
+        "leave_done": _leave_done_vectors(),
     }
 
 
@@ -2889,7 +3162,7 @@ def self_test() -> None:
     assert list(v) == ["specification", "parameters", "transcript", "new_device", "negative",
                        "exchange_mailbox", "setup", "welcome", "top_up", "lookup",
                        "access_request", "welcome_request", "readmission",
-                       "leave_requests"], list(v)
+                       "leave_requests", "leave_done"], list(v)
     lv = v["leave_requests"]
     assert all(d["outcome"] == "Remove" for d in lv["decisions"].values())
     assert sorted(d["rank"] for d in lv["decisions"].values()) == [0, 1]

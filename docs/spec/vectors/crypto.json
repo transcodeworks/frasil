@@ -639,6 +639,12 @@
         "in": "admission.md"
       },
       {
+        "label": "frasil/leave-done/v1",
+        "hex": "66726173696c2f6c656176652d646f6e652f7631",
+        "used_as": "prefix of what a leave acknowledgement's signature signs",
+        "in": "admission.md"
+      },
+      {
         "label": "frasil/restricted-key/v1",
         "hex": "66726173696c2f726573747269637465642d6b65792f7631",
         "used_as": "HKDF info prefix of a restricted space's content key",

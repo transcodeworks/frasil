@@ -718,17 +718,34 @@ export class Space extends Handle<raw.Space> {
    * nothing there from then on; the space stays on this device until it is removed or forgotten. A
    * request for its person removes the person, which ends every device's path through the person; a
    * device of the person's that is also a device member, or is in through another path, stays in.
-   * The requests are kept with the record that it left, for every peer the device knows for the
-   * space, connected or not, and sent again until a peer takes them, for up to 30 days: resolving
-   * means they are kept to go, not that an administrator took them. A device that left may call
-   * `leave` again, which sends its requests again.
-   * Rejects with `not_allowed` for the last administering device, and with `connection` when no
-   * connected peer holds the removals within 30 seconds: the space then stays on this device, and
-   * a later call finishes leaving. A member that does not administer and knows no peer of the
-   * space is rejected with `connection`, and nothing changes.
+   * The requests are kept with the record that it left, sealed to each administering device, for
+   * every peer the device knows for the space, connected or not, and sent again until a peer takes
+   * them. Each goes for up to 30 days, until an administering device answers it or the device is
+   * removed: resolving means they are kept to go, not that an administrator took them. A browser
+   * opens no member connection, so a peer of the space is its one way to send them later. A
+   * `"leaveActedOn"` event, or {@link Space.leaveActedOn}, says that the administering devices
+   * answered; a `"removed"` event says that the device is out. A device that left may call `leave`
+   * again, which sends its requests again.
+   * Rejects with `not_allowed` for the last administering device, and for a member that holds no
+   * administering device's keys to seal its requests to; with `connection`, signing and recording
+   * nothing, for a member that knows no peer of the space when no administering device is
+   * connected to take its requests then; and with `connection` when no connected peer holds the
+   * removals within 30 seconds: the space then stays on this device, and a later call finishes
+   * leaving.
    */
   leave(): Promise<void> {
     return callAsync(() => this.#raw().leave() as Promise<void>);
+  }
+
+  /**
+   * Whether the space's administering devices acted on this device's leave requests there: each
+   * request since it last called {@link Space.leave} was answered by an acknowledgement or ended by
+   * a removal, and the roster grants neither this device nor its person through a grant the
+   * requests did not name. `false` for a space this device did not ask to leave, while a request
+   * goes unanswered, and once an administrator grants the device or its person again.
+   */
+  leaveActedOn(): Promise<boolean> {
+    return callAsync(() => this.#raw().leaveActedOn() as Promise<boolean>);
   }
 
   /**

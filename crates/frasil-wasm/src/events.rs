@@ -56,6 +56,10 @@ fn event_out(event: &Event) -> JsValue {
             .set("kind", "removed")
             .set("space", space.to_string())
             .build(),
+        Event::LeaveActedOn { space } => Obj::new()
+            .set("kind", "leaveActedOn")
+            .set("space", space.to_string())
+            .build(),
         Event::WelcomeHeld { welcome } => Obj::new()
             .set("kind", "welcomeHeld")
             .set("welcome", crate::device::held_welcome_out(welcome))

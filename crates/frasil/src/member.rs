@@ -104,6 +104,104 @@ const WAITING: usize = 4_096;
 /// The most bytes of sealed welcomes waiting on one connection.
 const WAITING_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most device mailbox items other than welcomes a device takes over
+/// one member connection in any minute, counted from the first, and hands
+/// over in any [`SEND_SPAN`] (transport.md, "Over a member connection").
+const ITEM_PUTS: u32 = 64;
+
+/// The span a device takes at most [`ITEM_PUTS`] item puts in.
+const TAKE_SPAN: Duration = Duration::from_secs(60);
+
+/// The span a device hands over at most [`ITEM_PUTS`] items in, ending at
+/// any instant: the minute the other side counts, and 10 seconds for the
+/// items to arrive, so that none it hands over is dropped.
+const SEND_SPAN: Duration = Duration::from_secs(70);
+
+/// A span of a connection's item puts, and how many went in it: the
+/// minute a device counts the items the other side hands over in.
+#[derive(Debug)]
+struct PutWindow {
+    /// How long a span lasts.
+    span: Duration,
+    /// When the current span began: at the first put after the last span
+    /// ended.
+    since: Option<Instant>,
+    /// The puts in it.
+    taken: u32,
+}
+
+impl PutWindow {
+    /// A window of `span`, with no put yet.
+    fn new(span: Duration) -> Self {
+        Self {
+            span,
+            since: None,
+            taken: 0,
+        }
+    }
+
+    /// Whether the current span still runs at `now`.
+    fn runs(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|since| now.duration_since(since) < self.span)
+    }
+
+    /// Whether a put at `now` fits: at most [`ITEM_PUTS`] in a span.
+    fn admit(&mut self, now: Instant) -> bool {
+        if !self.runs(now) {
+            self.since = Some(now);
+            self.taken = 0;
+        }
+        if self.taken >= ITEM_PUTS {
+            return false;
+        }
+        self.taken += 1;
+        true
+    }
+}
+
+/// The items a device handed over on one connection in the last
+/// [`SEND_SPAN`]: an item goes only while fewer than [`ITEM_PUTS`] went in
+/// the [`SEND_SPAN`] before it, so that any [`SEND_SPAN`] holds at most
+/// [`ITEM_PUTS`] (transport.md, "Over a member connection"). Every minute
+/// the other side counts in, from wherever it starts, takes only items
+/// handed over in the [`SEND_SPAN`] that ends with it, since each arrives
+/// within 10 seconds.
+#[derive(Debug, Default)]
+struct SendWindow {
+    /// When each item of the last [`SEND_SPAN`] went, oldest first: at most
+    /// [`ITEM_PUTS`].
+    sent: std::collections::VecDeque<Instant>,
+}
+
+impl SendWindow {
+    /// Forgets the items that went [`SEND_SPAN`] or more before `now`.
+    fn expire(&mut self, now: Instant) {
+        while self
+            .sent
+            .front()
+            .is_some_and(|sent| now.saturating_duration_since(*sent) >= SEND_SPAN)
+        {
+            self.sent.pop_front();
+        }
+    }
+
+    /// How many items may go at `now`.
+    fn room(&mut self, now: Instant) -> usize {
+        self.expire(now);
+        ITEM_PUTS as usize - self.sent.len()
+    }
+
+    /// Whether an item may go at `now`, counting it if so.
+    fn admit(&mut self, now: Instant) -> bool {
+        if self.room(now) == 0 {
+            return false;
+        }
+        self.sent.push_back(now);
+        true
+    }
+}
+
 /// The welcomes taken over one connection: those being checked, by space,
 /// and those waiting their turn, in the order they arrived, with the size
 /// each arrived at (admission.md, 3.10 Welcomes, "Taking a welcome").
@@ -458,6 +556,17 @@ struct Driver {
     /// each waits on: a new grant's welcome for the same space is handed
     /// over too.
     handed: BTreeSet<(EventId, EventId)>,
+    /// The leave requests this connection handed over, by space and
+    /// request ID (admission.md, 3.17 Leave requests, "How the leaver
+    /// sends").
+    leaves_handed: BTreeSet<(EventId, [u8; 16])>,
+    /// The device mailbox items other than welcomes the other side handed
+    /// over in the current minute (transport.md, "Over a member
+    /// connection").
+    item_puts: PutWindow,
+    /// The device mailbox items other than welcomes this side handed over
+    /// in the last [`SEND_SPAN`].
+    items_sent: SendWindow,
     /// The welcomes the other side handed over, being checked or waiting
     /// their turn.
     welcomes: Welcomes,
@@ -764,6 +873,9 @@ pub(crate) async fn run_member_led(
         opened: Instant::now(),
         started: Instant::now(),
         handed: BTreeSet::new(),
+        leaves_handed: BTreeSet::new(),
+        item_puts: PutWindow::new(TAKE_SPAN),
+        items_sent: SendWindow::default(),
         welcomes: Welcomes::default(),
         draining: BTreeMap::new(),
         counted: BTreeMap::new(),
@@ -1174,6 +1286,7 @@ impl Driver {
                     }
                     Event::Identified { .. } => {
                         self.hand_welcomes().await?;
+                        self.hand_leaves().await?;
                         // The dialer offers the spaces it shares with the
                         // other device at once, and the listener at its
                         // next tick, which offers what the dialer's view
@@ -1826,12 +1939,68 @@ impl Driver {
         Ok(())
     }
 
+    /// Hands the other device the leave requests this device keeps sealed
+    /// to it, each once on this connection, and the acknowledgements it
+    /// keeps for it, each once, as items of its device mailbox, once its
+    /// `Identify` has verified (admission.md, 3.17 Leave requests, "How
+    /// the leaver sends" and "The answer"). Items whose 30 days have
+    /// passed, or that the roster settled, end first. At most
+    /// [`ITEM_PUTS`] go in any [`SEND_SPAN`], so that the other side drops
+    /// none (transport.md, "Over a member connection"): the others wait for
+    /// a later call, which each tick makes.
+    async fn hand_leaves(&mut self) -> Result<()> {
+        let Some(remote) = self.session.remote_device().copied() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let room = self.items_sent.room(now);
+        if room == 0 {
+            return Ok(());
+        }
+        let mut items = Vec::new();
+        for handing in self.device.leave_items_for(&remote).await {
+            if items.len() >= room {
+                break;
+            }
+            if self.leaves_handed.insert((handing.space, handing.request)) {
+                items.push(handing.item);
+            }
+        }
+        let left = room - items.len();
+        items.extend(self.device.answers_for(&remote, left).await);
+        for item in items {
+            self.items_sent.admit(now);
+            self.put_item(&remote, item).await?;
+        }
+        Ok(())
+    }
+
+    /// Hands `remote` an item of its device mailbox.
+    async fn put_item(&mut self, remote: &DeviceId, item: Vec<u8>) -> Result<()> {
+        let put = MailboxPut {
+            request: 0,
+            address: mailbox::address(MailboxKind::Device, &remote.0),
+            item,
+            kind: MailboxKind::Device,
+        };
+        self.control
+            .send(&put.encode())
+            .await
+            .map_err(connection_error)
+    }
+
     /// An item of this device's own mailbox, handed over by the other
     /// device. A welcome its signer hands over waits its turn, and then
     /// makes this device follow the space and attach it on this
     /// connection, to be checked (admission.md, 3.10 Welcomes, "Taking a
-    /// welcome"). Anything else is dropped, and so is a welcome past the
-    /// bounds of the line.
+    /// welcome"). A leave request its signer hands over is taken as one
+    /// from the mailbox, and its answer, if any, goes back on this
+    /// connection; so is a leave acknowledgement its signer hands over
+    /// (admission.md, 3.17 Leave requests). Each put is tried as a welcome
+    /// first; past [`ITEM_PUTS`] other puts in a minute, the others of that
+    /// minute are dropped before they are opened as items, so each costs
+    /// at most two opens. Anything else is dropped, and so is a welcome
+    /// past the bounds of the line.
     async fn on_mailbox_put(&mut self, message: &Message) -> Result<()> {
         let Some(remote) = self.session.remote_device().copied() else {
             return Ok(());
@@ -1846,6 +2015,18 @@ impl Driver {
             return Ok(());
         }
         let Ok(welcome) = Welcome::open(&put.item, &me, self.device.xwing_seed()) else {
+            if !self.item_puts.admit(Instant::now()) {
+                return Ok(());
+            }
+            if let Ok(Some(answer)) = self.device.take_handed_item(&remote, &put.item).await {
+                // Within the span it goes back at once; otherwise it waits
+                // to be handed over later.
+                if self.items_sent.admit(Instant::now()) {
+                    self.put_item(&remote, answer).await?;
+                } else {
+                    self.device.keep_answer(remote, answer).await;
+                }
+            }
             return Ok(());
         };
         if welcome.approver != remote {
@@ -2214,6 +2395,7 @@ impl Driver {
     /// space, and the re-check.
     async fn on_notice(&mut self, notice: Notice) -> Result<()> {
         self.hand_welcomes().await?;
+        self.hand_leaves().await?;
         // A space held for the application, its attach ending or gone:
         // nothing goes for it (admission.md, 3.10 Welcomes, "A welcome
         // held for the application").
@@ -2701,6 +2883,7 @@ impl Driver {
         self.announce_all().await?;
         self.announce_whole().await?;
         self.hand_welcomes().await?;
+        self.hand_leaves().await?;
         if self.shared_due {
             self.offer_shared().await?;
         }
@@ -2710,7 +2893,94 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKING, WAITING, WAITING_BYTES, Welcomes, taken_before_admission};
+    use super::taken_before_admission;
+    use super::{CHECKING, ITEM_PUTS, PutWindow, SendWindow, WAITING, WAITING_BYTES, Welcomes};
+    use std::time::{Duration, Instant};
+
+    /// transport.md, "Over a member connection": at most 64 item puts in
+    /// any minute of a connection, counted from the first; the others of
+    /// that minute are dropped, and the next minute takes 64 again.
+    #[test]
+    fn a_connection_takes_at_most_64_item_puts_a_minute() {
+        let mut window = PutWindow::new(super::TAKE_SPAN);
+        let start = Instant::now();
+        let taken = (0..100)
+            .filter(|i| window.admit(start + Duration::from_millis(*i)))
+            .count();
+        assert_eq!(taken, ITEM_PUTS as usize);
+        assert!(!window.admit(start + Duration::from_secs(59)));
+        assert!(window.admit(start + Duration::from_secs(60)));
+        let more = (1..100)
+            .filter(|i| window.admit(start + Duration::from_secs(60) + Duration::from_millis(*i)))
+            .count();
+        assert_eq!(more, ITEM_PUTS as usize - 1);
+    }
+
+    /// transport.md, "Over a member connection": a sender hands over an
+    /// item only while fewer than 64 went in the 70 seconds before it, so
+    /// that each falls in a minute the other side takes it in, however late
+    /// within 10 seconds each arrives and wherever the other side's minute
+    /// starts.
+    #[test]
+    fn a_sender_stays_within_the_window_the_other_side_counts() {
+        /// Hands items over as `wants` asks, at each instant the number it
+        /// names, as far as the window lets; each arrives `delay(n)` after
+        /// it goes, in order, and the other side counts them as it does.
+        /// Returns how many went and how many the other side dropped.
+        fn run(wants: &[(u64, usize)], delay: impl Fn(usize) -> u64) -> (usize, usize) {
+            let mut sent = SendWindow::default();
+            let mut taken = PutWindow::new(super::TAKE_SPAN);
+            let start = Instant::now();
+            let mut arrived = start;
+            let (mut handed, mut dropped) = (0, 0);
+            for &(millis, want) in wants {
+                let now = start + Duration::from_millis(millis);
+                for _ in 0..want {
+                    if !sent.admit(now) {
+                        break;
+                    }
+                    let late = Duration::from_millis(delay(handed));
+                    arrived = arrived.max(now + late);
+                    if !taken.admit(arrived) {
+                        dropped += 1;
+                    }
+                    handed += 1;
+                }
+            }
+            (handed, dropped)
+        }
+
+        // One item, then 63 just before the sender's 70 seconds from the
+        // first end, then 64 as they end: the other side's minute that
+        // starts with the 63 takes only one more, and the sender's window
+        // lets only one more go.
+        let burst = [(0, 1), (69_000, 63), (70_000, 64)];
+        assert_eq!(run(&burst, |_| 0), (65, 0));
+        // The first item arrives 10 seconds late, so the other side's first
+        // minute starts at the same instant as the burst arrives.
+        assert_eq!(run(&burst, |n| if n == 0 { 10_000 } else { 0 }), (65, 0));
+
+        // A sender with items to hand over every half second for 10
+        // minutes, under delays from 0 to 10 seconds that vary item by item.
+        let steady: Vec<(u64, usize)> = (0..1_200).map(|i| (i * 500, 300)).collect();
+        for pattern in 0..16u64 {
+            let delay = |n: usize| {
+                let n = n as u64;
+                (n.wrapping_mul(2_654_435_761).wrapping_add(pattern * 97) >> 3) % 10_001
+            };
+            let (handed, dropped) = run(&steady, delay);
+            assert!(handed >= 64 * 8, "{handed}");
+            assert_eq!(dropped, 0, "pattern {pattern}");
+        }
+        // Bursts at every second just short of and at a 70-second mark.
+        let marks: Vec<(u64, usize)> = (0..20u64)
+            .flat_map(|k| [(k * 70_000 + 69_000, 64), (k * 70_000 + 70_000, 64)])
+            .collect();
+        for late in [0, 1_000, 5_000, 10_000] {
+            let (_, dropped) = run(&marks, |n| if n % 64 == 0 { late } else { 0 });
+            assert_eq!(dropped, 0);
+        }
+    }
     use frasil_admission::welcome::Welcome;
     use frasil_crypto::device::DeviceId;
     use frasil_events::EventId;

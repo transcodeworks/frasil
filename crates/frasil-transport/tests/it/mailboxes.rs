@@ -166,7 +166,7 @@ fn items() {
         .collect();
     assert!(implements.iter().all(|name| implements_core(name)));
     assert!(implements.iter().all(|name| content::implemented(name)));
-    assert_eq!(implements.len(), 4);
+    assert_eq!(implements.len(), 5);
 
     for row in family["items"].as_array().unwrap() {
         let content = text(&row["content"]);

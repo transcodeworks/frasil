@@ -51,6 +51,7 @@ export {
   Joining,
   JoiningPerson,
   type LateEvent,
+  type LeaveActedOnEvent,
   type ListCheckpointPendingEvent,
   type ListCheckpointRivalEvent,
   type ListCheckpointStatus,

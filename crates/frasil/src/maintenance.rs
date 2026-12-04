@@ -577,6 +577,10 @@ impl Engine {
         if self.checkpoint_policy().forget {
             self.forget_lists_before_checkpoints().await?;
         }
+        // The items of this device's leave requests that are past their 30
+        // days, or that the roster settled (admission.md, 3.17 Leave
+        // requests, "When the items end").
+        self.settle_leaves().await?;
         for space in self.presentable_spaces().await {
             // Invites' closes and revocations (ext-invite-links.md,
             // "Administering devices").

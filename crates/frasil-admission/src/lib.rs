@@ -138,6 +138,16 @@ frasil_base::error_classes! {
         BadMac = "bad_mac", Decision;
         /// A device already provisioned, or bound to another Offer.
         Provisioned = "provisioned", Decision;
+        /// A leave acknowledgement for no request the device keeps
+        /// unanswered in the space, or from a device the request was not
+        /// sealed to (admission.md, 3.17 Leave requests).
+        UnknownRequest = "unknown_request", Decision;
+        /// roster.md's class, for a leave acknowledgement from a device
+        /// that the leaver's merged roster neither holds at `administer`
+        /// nor names as the author of a removal of the request's member
+        /// (admission.md, 3.17 Leave requests, "An acknowledgement at the
+        /// leaver", step 5).
+        NotAnAdministrator = "not_an_administrator", Decision;
     }
 }
 

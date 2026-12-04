@@ -4,7 +4,8 @@
 //! requests, and the removal; step 8, a request for a member raised to
 //! administer, which only devices of a rank at least its own act on; and a
 //! person's request, signed by a device on its list, by one off it, by a
-//! revoked one and by a waiting one. The
+//! revoked one and by a waiting one; and the `leave_done` family, the
+//! acknowledgement and who answers. The
 //! histories are admission.py's, rebuilt here byte for byte by its
 //! builder's conventions (`common::history`).
 
@@ -116,13 +117,20 @@ fn h_and_k(prefix: &str) -> History {
     r
 }
 
-/// The parameters the leave request adds to admission.json's.
+/// The parameters the leave request and its acknowledgement add to
+/// admission.json's.
 #[test]
 fn leave_request_parameters() {
     let p = family("parameters");
     assert_eq!(p["leave_request_content"], content::LEAVE_REQUEST);
     assert!(content::implemented(content::LEAVE_REQUEST));
     assert_eq!(text(&p["leave_request_label"]).as_bytes(), LEAVE_REQUEST);
+    assert_eq!(p["leave_done_content"], content::LEAVE_DONE);
+    assert!(content::implemented(content::LEAVE_DONE));
+    assert_eq!(
+        text(&p["leave_done_label"]).as_bytes(),
+        frasil_crypto::labels::LEAVE_DONE
+    );
 }
 
 #[test]
@@ -451,5 +459,398 @@ fn a_leave_request_for_a_person() {
         ));
         assert_eq!(got["outcome"], want["outcome"]);
         assert_eq!(got["outcome"], "NotTheMember");
+    }
+}
+
+/// admission.json's `leave_done` family (admission.md, 2.13, the leave
+/// acknowledgement; 3.17, "The answer" and "An acknowledgement at the
+/// leaver"): W, a writer, asks to leave; the first of H, K and L in rank
+/// order removes it and answers; requests refused as `Stale`, `HigherRank`
+/// and `NotTheMember` are answered by none; W's request handed over again
+/// once it is out is answered by each administering device whose log
+/// holds W's grant; and the leaver's checks of the acknowledgement.
+#[test]
+fn leave_done() {
+    use frasil_admission::leave::{LeaveDone, answers_removed};
+    use frasil_transport::mailbox::{item_info, open_item, seal_leave_done_item_with};
+    let v = family("leave_done");
+    let prefix = "admission/leave/done";
+    let mut r = History::new("H", prefix);
+    let mut grants = BTreeMap::new();
+    for (name, level, rank) in [
+        ("K", Level::Administer, 100),
+        ("L", Level::Administer, 50),
+        ("W", Level::Write, 0),
+        ("A", Level::Administer, 100),
+    ] {
+        let change = if level == Level::Administer {
+            Change::grant_administrator(
+                r.device_keys(name),
+                rank,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+        } else {
+            Change::grant_device(
+                r.device_keys(name),
+                level,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+        };
+        let label = if level == Level::Administer {
+            format!("H grants {name} administer at {rank}")
+        } else {
+            format!("H grants {name} write")
+        };
+        grants.insert(name, r.rotate("H", vec![change], &label));
+    }
+    let all = ["H", "K", "L", "W", "A"];
+    r.sync(&all);
+    let named = names(&r, &all);
+    let expected_names: Map<String, Json> = named
+        .iter()
+        .map(|(id, name)| (hex::encode(id), json!(name)))
+        .collect();
+    assert_eq!(Json::Object(expected_names), v["names"]);
+    let ids: BTreeMap<&str, DeviceId> = all.iter().map(|n| (*n, r.device(n))).collect();
+    let device = |name: &str| ids[name];
+    let w = device("W");
+    let rid = example16(&format!("{prefix}/request"));
+    let request = |member: DeviceId, grants: Vec<EventId>, request, signer: &str| {
+        let leave = LeaveRequest {
+            space: r.id().0,
+            member: MemberRef::device(member),
+            grants,
+            request,
+            device: device(signer),
+        };
+        (leave.encode(), leave.sign(&r.signer(signer)))
+    };
+    let (record, signed) = request(w, vec![grants["W"]], rid, "W");
+    assert_eq!(hex::encode(&record), text(&v["request"]["record"]));
+    assert_eq!(hex::encode(&signed), text(&v["request"]["signed"]));
+
+    let ring = |r: &History| {
+        let keys = r.keyring();
+        let others = OtherLogs::default();
+        let space = resolve(r, &keys, &others);
+        let mut ring = KeyRing::new();
+        for name in all {
+            if let Some(held) = roster_keys(&space, &r.device(name)) {
+                ring.add_device(held);
+            }
+        }
+        ring
+    };
+    // `leave_answers`: steps 1 to 4 pass, step 5 refuses, the member is
+    // out by a removal, and each grant the request names is a valid roster
+    // event that granted it (`granted_by`).
+    let answers = |space: &Space<'_>, ring: &KeyRing, signed: &[u8], me: &DeviceId| {
+        let out = on_leave(signed, space, me, ring, |_, _| false, ROTATION_STEP);
+        let made = space.grants_made();
+        matches!(&out, Err(class) if class.name() == "NoSuchMember")
+            && LeaveRequest::verify(signed, ring).is_ok_and(|req| {
+                answers_removed(
+                    &req,
+                    space.roster(),
+                    |grant, member| made.contains(&(*grant, *member)),
+                    |_, _| false,
+                )
+            })
+    };
+    let before = ring(&r);
+    let keys = r.keyring();
+    let others = OtherLogs::default();
+    let space = resolve(&r, &keys, &others);
+    let mut decisions = Map::new();
+    for name in ["H", "K", "L"] {
+        let got = on_leave(
+            &signed,
+            &space,
+            &device(name),
+            &before,
+            |_, _| false,
+            ROTATION_STEP,
+        );
+        decisions.insert(name.into(), decision(got));
+    }
+    assert_eq!(Json::Object(decisions), v["decisions"]);
+
+    // Refused before the removal, and not answered.
+    let (_, stale) = request(
+        w,
+        vec![EventId(example(&format!("{prefix}/old-grant")))],
+        rid,
+        "W",
+    );
+    let (_, higher) = request(
+        device("A"),
+        vec![grants["A"]],
+        example16(&format!("{prefix}/administrator")),
+        "A",
+    );
+    let (_, not_member) = request(w, vec![grants["W"]], rid, "K");
+    let refused = [
+        ("naming a grant no longer in force", stale, "H"),
+        ("an administrator above this device's rank", higher, "L"),
+        ("signed by a device that is not the member", not_member, "H"),
+    ];
+    let want = v["refused"].as_array().unwrap();
+    assert_eq!(want.len(), refused.len());
+    for ((name, signed, who), want) in refused.iter().zip(want) {
+        assert_eq!(want["name"], *name);
+        assert_eq!(text(&want["signed"]), hex::encode(signed));
+        assert_eq!(want["device"], *who);
+        let got = on_leave(
+            signed,
+            &space,
+            &device(who),
+            &before,
+            |_, _| false,
+            ROTATION_STEP,
+        );
+        assert_eq!(decision(got)["outcome"], want["outcome"], "{name}");
+        let answered = answers(&space, &before, signed, &device(who));
+        assert_eq!(json!(answered), want["answers"], "{name}");
+        assert!(!answered);
+    }
+
+    // The first in rank removes W, and answers.
+    let first = text(&v["removal"]["by"]).to_owned();
+    assert_eq!(v["decisions"][&first]["rank"], 0);
+    // W was granted with history, so its removal rotates the grant key
+    // too (keys.md).
+    let removal = r.rotate_with(
+        &first,
+        vec![Change::remove(MemberRef::device(w))],
+        &format!("{first} removes W on its leave request"),
+        true,
+    );
+    assert_eq!(
+        hex::encode(r.log.event(removal).unwrap().signed()),
+        text(&v["removal"]["event"])
+    );
+    r.sync(&all);
+    let after_keys = r.keyring();
+    let after = resolve(&r, &after_keys, &others);
+    assert_eq!(summary(&r, &after, &named), v["after"]);
+
+    // Handed over again once W is out: each answers.
+    let held_after: std::collections::BTreeSet<EventId> = r.log.events().map(|e| e.id()).collect();
+    let mut again = Map::new();
+    for name in ["H", "K", "L"] {
+        let got = on_leave(
+            &signed,
+            &after,
+            &device(name),
+            &before,
+            |_, _| false,
+            ROTATION_STEP,
+        );
+        let answered = answers(&after, &before, &signed, &device(name));
+        again.insert(
+            name.into(),
+            json!({"outcome": decision(got)["outcome"], "answers": answered}),
+        );
+    }
+    assert_eq!(Json::Object(again), v["asked_again"]);
+    // A device never in the roster asks for itself under the space ID, and
+    // H holds its keys; W asks under A's grant, a roster event that granted
+    // another member. No one answers.
+    let stranger = Device::named("leave-done-stranger");
+    assert_eq!(
+        text(&v["stranger"]["ed25519_seed"]),
+        hex::encode(example("admission/leave-done-stranger/ed25519"))
+    );
+    let mut with_stranger = before.clone();
+    with_stranger.add_device(stranger.device_keys());
+    let never = LeaveRequest {
+        space: r.id().0,
+        member: MemberRef::device(stranger.device_id()),
+        grants: vec![r.id()],
+        request: example16(&format!("{prefix}/never")),
+        device: stranger.device_id(),
+    }
+    .sign(&stranger.signer);
+    let under_a = LeaveRequest {
+        space: r.id().0,
+        member: MemberRef::device(w),
+        grants: vec![grants["A"]],
+        request: example16(&format!("{prefix}/under-a")),
+        device: w,
+    }
+    .sign(&r.signer("W"));
+    // The space ID granted the founder, and nothing to anyone else.
+    assert!(
+        after
+            .grants_made()
+            .iter()
+            .filter(|(id, _)| *id == r.id())
+            .all(|(_, member)| *member == MemberRef::device(device("H")))
+    );
+    let unanswered = v["unanswered"].as_array().unwrap();
+    assert_eq!(unanswered.len(), 2);
+    for (want, (signed, ring)) in unanswered
+        .iter()
+        .zip([(&never, &with_stranger), (&under_a, &before)])
+    {
+        let name = text(&want["name"]);
+        assert_eq!(text(&want["signed"]), hex::encode(signed), "{name}");
+        let got = on_leave(
+            signed,
+            &after,
+            &device("H"),
+            ring,
+            |_, _| false,
+            ROTATION_STEP,
+        );
+        assert_eq!(decision(got)["outcome"], want["outcome"], "{name}");
+        let answered = answers(&after, ring, signed, &device("H"));
+        assert_eq!(json!(answered), want["answers"], "{name}");
+        assert!(!answered, "{name}");
+    }
+
+    // Another device signs a request for W, out already: it could not have
+    // asked for W (step 6), and no one answers.
+    let another = &v["asked_for_another"];
+    let second = text(&another["signer"]).to_owned();
+    assert_ne!(second, first);
+    let for_w = LeaveRequest {
+        space: r.id().0,
+        member: MemberRef::device(w),
+        grants: vec![grants["W"]],
+        request: example16(&format!("{prefix}/for-w")),
+        device: device(&second),
+    }
+    .sign(&r.signer(&second));
+    assert_eq!(hex::encode(&for_w), text(&another["signed"]));
+    let mut answered = Map::new();
+    for name in ["H", "K", "L"] {
+        let got = on_leave(
+            &for_w,
+            &after,
+            &device(name),
+            &before,
+            |_, _| false,
+            ROTATION_STEP,
+        );
+        let answers = answers(&after, &before, &for_w, &device(name));
+        answered.insert(
+            name.into(),
+            json!({"outcome": decision(got)["outcome"], "answers": answers}),
+        );
+    }
+    assert_eq!(Json::Object(answered), another["answers"]);
+
+    // The acknowledgement, sealed to W as a device mailbox item.
+    let ack = &v["acknowledgement"];
+    assert_eq!(text(&ack["signer"]), first);
+    let done = LeaveDone {
+        space: r.id().0,
+        request: rid,
+        device: device(&first),
+    };
+    assert_eq!(hex::encode(done.encode()), text(&ack["record"]));
+    let signed_done = done.sign(&r.signer(&first));
+    assert_eq!(hex::encode(&signed_done), text(&ack["signed"]));
+    assert_eq!(text(&ack["leaver_device_id"]), hex::encode(w.0));
+    assert_eq!(hex::encode(item_info(&w)), text(&ack["info"]));
+    let eseed_done = eseed(&format!("{prefix}/seal"));
+    assert_eq!(text(&ack["eseed"]), hex::encode(eseed_done));
+    let item = seal_leave_done_item_with(&signed_done, &r.device_keys("W"), &eseed_done).unwrap();
+    assert_eq!(hex::encode(&item), text(&ack["item"]));
+    let xwing_seed: [u8; 32] = hex::decode(text(&ack["leaver_xwing_seed"]))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let opened = open_item(&item, &w, &xwing_seed, content::implemented).unwrap();
+    assert_eq!(opened.content, content::LEAVE_DONE);
+    assert_eq!(opened.body, signed_done);
+
+    // The leaver's checks: `kept` names the administering devices the
+    // request was sealed to.
+    let admins: Vec<DeviceId> = {
+        let mut a: Vec<DeviceId> = ["H", "K", "L", "A"].iter().map(|n| device(n)).collect();
+        a.sort();
+        a
+    };
+    assert_eq!(
+        v["kept"]["devices"],
+        json!(admins.iter().map(|d| hex::encode(d.0)).collect::<Vec<_>>())
+    );
+    assert_eq!(text(&v["kept"]["request"]), hex::encode(rid));
+    assert_eq!(v["kept"]["member"], json!([0, hex::encode(w.0)]));
+
+    // H lowers K, which removed W, and L, which did not, to write.
+    let lowerings: Vec<EventId> = ["K", "L"]
+        .into_iter()
+        .map(|name| {
+            r.rotate(
+                "H",
+                vec![Change::set_level(
+                    MemberRef::device(device(name)),
+                    Level::Write,
+                )],
+                &format!("H lowers {name} to write"),
+            )
+        })
+        .collect();
+    r.sync(&all);
+    let lowered_events: Vec<String> = lowerings
+        .iter()
+        .map(|id| hex::encode(r.log.event(*id).unwrap().signed()))
+        .collect();
+    assert_eq!(json!(lowered_events), v["lowered"]);
+    let lowered_keys = r.keyring();
+    let lowered = resolve(&r, &lowered_keys, &others);
+    let after = r.resolve(Some(&held_after), &after_keys, &others);
+    for name in ["K", "L"] {
+        assert_eq!(
+            lowered.roster().level(&MemberRef::device(device(name))),
+            Some(Level::Write)
+        );
+    }
+    // Step 5: at administer in the leaver's roster, or the author of a
+    // removal that holds W out there.
+    let entitled = |space: &Space<'_>, done: &LeaveDone| {
+        let roster = space.roster();
+        roster.level(&MemberRef::device(done.device)) == Some(Level::Administer)
+            || matches!(
+                roster.standing(&MemberRef::device(w)),
+                Some(Standing::Out { removed_by }) if removed_by.iter().any(|id| {
+                    r.log.event(*id).is_some_and(|event| *event.author() == done.device)
+                })
+            )
+    };
+    let space_id = r.id().0;
+    let kept_by = |devices: Vec<DeviceId>, acted: bool| {
+        move |s: &[u8; 32], q: &[u8; 16], d: &DeviceId| {
+            *s == space_id && *q == rid && !acted && devices.contains(d)
+        }
+    };
+    let checks = v["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 11);
+    for check in checks {
+        let name = text(&check["name"]);
+        let signed: Vec<u8> = hex::decode(text(&check["signed"])).unwrap();
+        let mut devices = admins.clone();
+        if name == "from a device the leaver sealed to but holds no keys of" {
+            devices.push(LeaveDone::read(&signed).unwrap().device);
+        }
+        let acted = name == "the same, once the request is acted on";
+        let view = match text(&check["roster"]) {
+            "after" => &after,
+            "lowered" => &lowered,
+            other => panic!("{other}"),
+        };
+        let got = LeaveDone::verify(&signed, kept_by(devices, acted), &before, |done| {
+            entitled(view, done)
+        });
+        let outcome = match got {
+            Ok(_) => "acted on",
+            Err(class) => class.name(),
+        };
+        assert_eq!(outcome, text(&check["outcome"]), "{name}");
     }
 }

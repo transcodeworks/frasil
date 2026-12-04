@@ -109,11 +109,20 @@ pub mod content {
     pub const ACCESS_REQUEST: &str = "frasil/access-request";
     /// A signed leave request (admission.md, "Leave requests").
     pub const LEAVE_REQUEST: &str = "frasil/leave-request";
+    /// A signed leave acknowledgement (admission.md, "Leave requests",
+    /// "The answer").
+    pub const LEAVE_DONE: &str = "frasil/leave-done";
     /// Signed device-list events, with the space to forward them into
     /// (units.md, "Frasil's own units").
     pub const LIST_EVENTS: &str = "frasil/list-events";
     /// The content names a core implementation implements.
-    pub const CORE: [&str; 4] = [ACCESS_REQUEST, LEAVE_REQUEST, LIST_EVENTS, WELCOME_REQUEST];
+    pub const CORE: [&str; 5] = [
+        ACCESS_REQUEST,
+        LEAVE_REQUEST,
+        LEAVE_DONE,
+        LIST_EVENTS,
+        WELCOME_REQUEST,
+    ];
     /// A signed request from an existing member for a fresh welcome.
     pub const WELCOME_REQUEST: &str = "frasil/welcome-request";
 
@@ -182,6 +191,22 @@ pub fn seal_leave_item_with(
     randomness: &[u8; ENCAPSULATION_RANDOMNESS],
 ) -> Result<Vec<u8>, TransportClass> {
     seal_item_with(content::LEAVE_REQUEST, signed, recipient, randomness)
+}
+
+/// Seals a signed leave acknowledgement (admission.md, "Leave requests",
+/// "The answer") as an item for the device that signed the request, to
+/// the X-Wing key its device ID commits to, with the wrap's encapsulation
+/// randomness.
+///
+/// # Errors
+///
+/// As [`seal_item_with`].
+pub fn seal_leave_done_item_with(
+    signed: &[u8],
+    recipient: &DeviceKeys,
+    randomness: &[u8; ENCAPSULATION_RANDOMNESS],
+) -> Result<Vec<u8>, TransportClass> {
+    seal_item_with(content::LEAVE_DONE, signed, recipient, randomness)
 }
 
 /// An opened item.

@@ -128,14 +128,27 @@ impl Device {
         item: Vec<u8>,
         keep_at_rest: bool,
     ) -> Delivery {
-        let (id, record) = match self.new_deposit(url, address, item).await {
-            Ok(new) => new,
-            Err(error) => return Delivery::Delayed(error.to_string()),
-        };
-        if let Err(error) = self.keep_deposit(&id, &record, keep_at_rest).await {
-            return Delivery::Delayed(error.to_string());
-        }
-        self.first_attempt(id, record, keep_at_rest).await
+        self.try_deposit(url, address, item, keep_at_rest)
+            .await
+            .unwrap_or_else(|error| Delivery::Delayed(error.to_string()))
+    }
+
+    /// [`Device::deposit`], with an error when the deposit could not be
+    /// kept: then nothing goes.
+    ///
+    /// # Errors
+    ///
+    /// The store's; [`Error::NoRandomness`] for its ID.
+    pub(crate) async fn try_deposit(
+        &self,
+        url: &str,
+        address: [u8; 32],
+        item: Vec<u8>,
+        keep_at_rest: bool,
+    ) -> Result<Delivery> {
+        let (id, record) = self.new_deposit(url, address, item).await?;
+        self.keep_deposit(&id, &record, keep_at_rest).await?;
+        Ok(self.first_attempt(id, record, keep_at_rest).await)
     }
 
     /// Deposits a waiting welcome in its recipient's device mailbox at
@@ -563,11 +576,12 @@ impl Device {
         self.deposit(url, address, item, true).await.into_result()
     }
 
-    /// Runs what the device's upkeep runs for deposits at once: the kept
-    /// deposits that are due, and, with deposit tokens, the draws that are
-    /// due. For tests that move the device's clock.
+    /// Runs what the device's upkeep runs for deposits at once: the
+    /// acknowledgements of leave requests to deposit, the kept deposits
+    /// that are due, and, with deposit tokens, the draws that are due. For tests that move the device's clock.
     #[doc(hidden)]
     pub async fn deposit_upkeep(&self) {
+        self.deposit_answers().await;
         retry(self).await;
         #[cfg(feature = "ext-deposit-tokens")]
         super::tokens::upkeep(self).await;

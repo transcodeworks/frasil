@@ -645,6 +645,15 @@ impl Space {
         })
     }
 
+    /// Whether the space's administering devices acted on this device's
+    /// leave requests there: an acknowledgement answered each, or the
+    /// roster no longer holds what they named.
+    #[wasm_bindgen(js_name = leaveActedOn)]
+    pub fn leave_acted_on(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move { Ok(JsValue::from_bool(space.leave_acted_on().await)) })
+    }
+
     /// Forgets the space on this device; the roster does not change.
     pub fn forget(&self) -> Promise {
         let space = self.inner.clone();

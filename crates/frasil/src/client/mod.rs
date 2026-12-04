@@ -1656,6 +1656,7 @@ fn start_upkeep(inner: &Arc<Inner>) {
                     inner: inner.clone(),
                 };
                 person_grants::deposit_welcomes(&device).await;
+                device.deposit_answers().await;
                 deposits::retry(&device).await;
                 #[cfg(feature = "ext-deposit-tokens")]
                 tokens::upkeep(&device).await;
