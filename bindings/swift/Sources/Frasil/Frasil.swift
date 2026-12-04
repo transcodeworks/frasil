@@ -3091,6 +3091,45 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func createUnhostedSpaceOfKind(kind: String) async throws  -> Space
 
     /**
+     * Declines a space held for the application: the device signs, from
+     * the held space's roster, a leave request for each member by which
+     * the space reaches it, keeps them to deposit at the welcome's peers
+     * and hand over member connections for up to 30 days, and forgets the
+     * space onto the forgotten list, in one commit with no connection
+     * needed. The requests are ordinary leave requests, but for a device
+     * granted `administer`, which `Space.leave` refuses: its request tells
+     * an administering device that opens it that it comes from a decline,
+     * and only one of at least its rank can act on it.
+     *
+     * Beside what ignoring costs: a request for the device's person asks
+     * for the person's removal, which takes the space from the person's
+     * other devices, those that accepted it included; taking the space up
+     * again ends a pending decline, but a request an administering device
+     * already took still removes the member; and the device dials the
+     * peers the welcome's signer named, to deposit and to collect the
+     * answers, for up to 30 days, which shows them its network address and
+     * device ID, where ignoring sends nothing.
+     *
+     * `declines` lists the decline; the welcome listener hears at most
+     * once whether it was confirmed or unconfirmed. A device that keeps no
+     * deposit (no peer named, or an unhosted space) still declines, its
+     * requests going only over member connections, and ends unconfirmed
+     * after 30 days if none is made. Once the decline is kept it returns
+     * success: a deposit or a forget that fails is finished later. Errors:
+     * `UnknownSpace` when the space is not held; `NotAllowed` when no
+     * administering device's keys are held to seal to, the requests would
+     * name no grant or more than 64, or 64 declines are pending, the space
+     * staying held; the store's, from the commit that keeps the decline.
+     */
+    func declineWelcome(id: String) async throws
+
+    /**
+     * The declines this device keeps, the one declined longest ago first:
+     * each pending one, and each settled in the last 30 days; at most 64.
+     */
+    func declines() async  -> [WelcomeDecline]
+
+    /**
      * Follows what the device's deposits report, from now on.
      */
     func depositReports(listener: DepositListener)  -> Subscription
@@ -3526,6 +3565,76 @@ open func createUnhostedSpaceOfKind(kind: String)async throws  -> Space  {
             freeFunc: ffi_frasil_uniffi_rust_future_free_u64,
             liftFunc: FfiConverterTypeSpace_lift,
             errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Declines a space held for the application: the device signs, from
+     * the held space's roster, a leave request for each member by which
+     * the space reaches it, keeps them to deposit at the welcome's peers
+     * and hand over member connections for up to 30 days, and forgets the
+     * space onto the forgotten list, in one commit with no connection
+     * needed. The requests are ordinary leave requests, but for a device
+     * granted `administer`, which `Space.leave` refuses: its request tells
+     * an administering device that opens it that it comes from a decline,
+     * and only one of at least its rank can act on it.
+     *
+     * Beside what ignoring costs: a request for the device's person asks
+     * for the person's removal, which takes the space from the person's
+     * other devices, those that accepted it included; taking the space up
+     * again ends a pending decline, but a request an administering device
+     * already took still removes the member; and the device dials the
+     * peers the welcome's signer named, to deposit and to collect the
+     * answers, for up to 30 days, which shows them its network address and
+     * device ID, where ignoring sends nothing.
+     *
+     * `declines` lists the decline; the welcome listener hears at most
+     * once whether it was confirmed or unconfirmed. A device that keeps no
+     * deposit (no peer named, or an unhosted space) still declines, its
+     * requests going only over member connections, and ends unconfirmed
+     * after 30 days if none is made. Once the decline is kept it returns
+     * success: a deposit or a forget that fails is finished later. Errors:
+     * `UnknownSpace` when the space is not held; `NotAllowed` when no
+     * administering device's keys are held to seal to, the requests would
+     * name no grant or more than 64, or 64 declines are pending, the space
+     * staying held; the store's, from the commit that keeps the decline.
+     */
+open func declineWelcome(id: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_decline_welcome(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_void,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * The declines this device keeps, the one declined longest ago first:
+     * each pending one, and each settled in the last 30 days; at most 64.
+     */
+open func declines()async  -> [WelcomeDecline]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_declines(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeWelcomeDecline.lift,
+            errorHandler: nil
+
         )
 }
 
@@ -5815,6 +5924,21 @@ public protocol WelcomeListener: AnyObject, Sendable {
      */
     func welcomed(space: String)
 
+    /**
+     * A decline of a held space was confirmed: for each of its leave
+     * requests, a device it was sealed to acknowledged it. At most once
+     * for each decline, and missed when nothing listens then or the
+     * device stops just after the commit: `declines` keeps the outcome.
+     */
+    func declineConfirmed(space: String)
+
+    /**
+     * A decline of a held space ended unconfirmed: 30 days passed with a
+     * request unacknowledged. At most once for each decline, and missed
+     * as `decline_confirmed` can be: `declines` keeps the outcome.
+     */
+    func declineUnconfirmed(space: String)
+
 }
 /**
  * Hears what becomes of the welcomes a device takes.
@@ -5897,6 +6021,33 @@ open func welcomed(space: String)  {try! rustCall() {
 }
 }
 
+    /**
+     * A decline of a held space was confirmed: for each of its leave
+     * requests, a device it was sealed to acknowledged it. At most once
+     * for each decline, and missed when nothing listens then or the
+     * device stops just after the commit: `declines` keeps the outcome.
+     */
+open func declineConfirmed(space: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(space),$0
+    )
+}
+}
+
+    /**
+     * A decline of a held space ended unconfirmed: 30 days passed with a
+     * request unacknowledged. At most once for each decline, and missed
+     * as `decline_confirmed` can be: `declines` keeps the outcome.
+     */
+open func declineUnconfirmed(space: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(space),$0
+    )
+}
+}
+
 
 
 }
@@ -5961,6 +6112,54 @@ fileprivate struct UniffiCallbackInterfaceWelcomeListener {
                     throw UniffiInternalError.unexpectedStaleHandle
                 }
                 return uniffiObj.welcomed(
+                     space: try FfiConverterString.lift(space)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        declineConfirmed: { (
+            uniffiHandle: UInt64,
+            space: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWelcomeListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.declineConfirmed(
+                     space: try FfiConverterString.lift(space)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        declineUnconfirmed: { (
+            uniffiHandle: UInt64,
+            space: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWelcomeListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.declineUnconfirmed(
                      space: try FfiConverterString.lift(space)
                 )
             }
@@ -7837,6 +8036,115 @@ public func FfiConverterTypeReadOptions_lift(_ buf: RustBuffer) throws -> ReadOp
 #endif
 public func FfiConverterTypeReadOptions_lower(_ value: ReadOptions) -> RustBuffer {
     return FfiConverterTypeReadOptions.lower(value)
+}
+
+
+/**
+ * A decline of a held space the device keeps (`Device::declines`).
+ */
+public struct WelcomeDecline: Equatable, Hashable {
+    /**
+     * The space's ID.
+     */
+    public var space: String
+    /**
+     * The IDs of the members its leave requests ask to remove: this
+     * device, its person, or both.
+     */
+    public var members: [String]
+    /**
+     * How it stands: `pending`, while its requests are carried;
+     * `confirmed`, once, for each request, a device it was sealed to
+     * acknowledged it (the device holds no roster to check that the
+     * member was removed); `unconfirmed`, once 30 days passed without.
+     */
+    public var state: String
+    /**
+     * How long ago the application declined, in seconds of the device's
+     * timeline.
+     */
+    public var declinedForSeconds: UInt64
+    /**
+     * How long ago it was confirmed or unconfirmed, once it was.
+     */
+    public var settledForSeconds: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The space's ID.
+         */space: String,
+        /**
+         * The IDs of the members its leave requests ask to remove: this
+         * device, its person, or both.
+         */members: [String],
+        /**
+         * How it stands: `pending`, while its requests are carried;
+         * `confirmed`, once, for each request, a device it was sealed to
+         * acknowledged it (the device holds no roster to check that the
+         * member was removed); `unconfirmed`, once 30 days passed without.
+         */state: String,
+        /**
+         * How long ago the application declined, in seconds of the device's
+         * timeline.
+         */declinedForSeconds: UInt64,
+        /**
+         * How long ago it was confirmed or unconfirmed, once it was.
+         */settledForSeconds: UInt64?) {
+        self.space = space
+        self.members = members
+        self.state = state
+        self.declinedForSeconds = declinedForSeconds
+        self.settledForSeconds = settledForSeconds
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WelcomeDecline: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWelcomeDecline: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WelcomeDecline {
+        return
+            try WelcomeDecline(
+                space: FfiConverterString.read(from: &buf),
+                members: FfiConverterSequenceString.read(from: &buf),
+                state: FfiConverterString.read(from: &buf),
+                declinedForSeconds: FfiConverterUInt64.read(from: &buf),
+                settledForSeconds: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WelcomeDecline, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.space, into: &buf)
+        FfiConverterSequenceString.write(value.members, into: &buf)
+        FfiConverterString.write(value.state, into: &buf)
+        FfiConverterUInt64.write(value.declinedForSeconds, into: &buf)
+        FfiConverterOptionUInt64.write(value.settledForSeconds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomeDecline_lift(_ buf: RustBuffer) throws -> WelcomeDecline {
+    return try FfiConverterTypeWelcomeDecline.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWelcomeDecline_lower(_ value: WelcomeDecline) -> RustBuffer {
+    return FfiConverterTypeWelcomeDecline.lower(value)
 }
 
 // Note that we don't yet support `indirect` for enums.
@@ -9743,6 +10051,31 @@ fileprivate struct FfiConverterSequenceTypePendingListCheckpoint: FfiConverterRu
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffer {
+    typealias SwiftType = [WelcomeDecline]
+
+    public static func write(_ value: [WelcomeDecline], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWelcomeDecline.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WelcomeDecline] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WelcomeDecline]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWelcomeDecline.read(from: &buf))
+        }
+        return seq
+    }
+}
 private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
 private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
 
@@ -9892,6 +10225,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind() != 57887) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_decline_welcome() != 53188) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_declines() != 39536) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_deposit_reports() != 55454) {
@@ -10072,6 +10411,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed() != 45778) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed() != 50573) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed() != 41483) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {

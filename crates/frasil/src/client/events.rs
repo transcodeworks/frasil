@@ -100,6 +100,27 @@ pub enum Event {
         /// The space.
         space: SpaceId,
     },
+    /// A decline of a held space
+    /// ([`Device::decline_welcome`](super::Device::decline_welcome)) was
+    /// confirmed: for each of its leave requests, a device it was sealed to
+    /// acknowledged it. Reported at most once for each decline, and missed
+    /// when nothing listens then or the device stops just after the commit
+    /// that confirmed it: [`Device::declines`](super::Device::declines)
+    /// keeps the outcome.
+    WelcomeDeclineConfirmed {
+        /// The space.
+        space: SpaceId,
+    },
+    /// A decline of a held space ended unconfirmed: 30 days passed on the
+    /// device's timeline with a leave request of it unacknowledged, and the
+    /// device carries it no more. Reported at most once for each decline,
+    /// and missed when nothing listens then or the device stops just after
+    /// the commit that settled it:
+    /// [`Device::declines`](super::Device::declines) keeps the outcome.
+    WelcomeDeclineUnconfirmed {
+        /// The space.
+        space: SpaceId,
+    },
     /// A recovery agent added devices to this device's person
     /// (ext-recovery-agent.md, "Relay and veto"). Tell the person at once:
     /// unless one of their devices vetoes with [`Device::veto`], each
@@ -760,6 +781,16 @@ impl Events {
                     match news {
                         crate::device::WelcomeNews::Kept(space) => {
                             return Some(Event::SpaceWelcomed { space: SpaceId::of(space) });
+                        }
+                        crate::device::WelcomeNews::DeclineConfirmed(space) => {
+                            return Some(Event::WelcomeDeclineConfirmed {
+                                space: SpaceId::of(space),
+                            });
+                        }
+                        crate::device::WelcomeNews::DeclineUnconfirmed(space) => {
+                            return Some(Event::WelcomeDeclineUnconfirmed {
+                                space: SpaceId::of(space),
+                            });
                         }
                         // Answered meanwhile: nothing to report.
                         crate::device::WelcomeNews::Held(space) => {

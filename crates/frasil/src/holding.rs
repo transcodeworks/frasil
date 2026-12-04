@@ -346,7 +346,10 @@ impl Engine {
     /// its check, by `state`, in one commit: each log's `log` record goes
     /// as kind 4 with its `hold` record. The space's entry on the forgotten
     /// list, if it has one, stays until the space is answered. A space
-    /// kept in memory only is held in memory only.
+    /// kept in memory only is held in memory only. A space held while a
+    /// decline of it is pending is held later than the decline, even in
+    /// the same second, so that it is never taken for the hold the decline
+    /// was made from ([`Self::declined_already`]).
     ///
     /// # Errors
     ///
@@ -357,7 +360,10 @@ impl Engine {
         space: EventId,
         carried: &[EventId],
     ) -> Result<()> {
-        let since = self.timeline_now(state);
+        let mut since = self.timeline_now(state);
+        if let Some(declined) = crate::declines::pending_since(state, &space) {
+            since = since.max(declined.saturating_add(1));
+        }
         let was_forgotten = state.forgotten.get(&space).is_some();
         let mut batch = Batch::default();
         let mut holds = Vec::new();
@@ -395,7 +401,8 @@ impl Engine {
     /// the device opens (at-rest.md, "Tables", `hold` and `expected`): each
     /// log of kind 4 is held as its `hold` record says, a log held with a
     /// space that is not held being held as a space of its own, and a held
-    /// space the device cannot show is forgotten ([`Self::sweep_held`]);
+    /// space the device cannot show is forgotten ([`Self::sweep_held`]),
+    /// and so is one it declined before a restart cut the forget short;
     /// and the `expected` records past their bounds are deleted.
     ///
     /// # Errors
@@ -450,6 +457,19 @@ impl Engine {
             if let Some(hold) = state.holding.held.get_mut(&log) {
                 hold.with = None;
             }
+        }
+        // A space declined before a restart cut the forget short is
+        // forgotten as the decline would have (admission.md, 3.10
+        // Welcomes, "A declined welcome").
+        let declined: Vec<EventId> = state
+            .holding
+            .spaces()
+            .into_iter()
+            .filter(|space| self.declined_already(&state, space))
+            .collect();
+        for space in declined {
+            let _ = self.take_held(&mut state, &space);
+            self.forget_in(&mut state, &space).await?;
         }
         self.sweep_held(&mut state, now).await?;
         let mut stale = Batch::default();
@@ -619,6 +639,9 @@ impl Engine {
         if state.holding.space(space).is_none() {
             return Err(Error::UnknownSpace);
         }
+        // A space held again and accepted ends a pending decline of it
+        // (admission.md, 3.10 Welcomes, "A declined welcome").
+        crate::declines::end_pending(state, space).await?;
         let logs: Vec<EventId> = std::iter::once(*space)
             .chain(state.holding.carried(space))
             .collect();

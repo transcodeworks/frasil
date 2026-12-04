@@ -79,6 +79,11 @@ pub(crate) enum WelcomeNews {
     /// The space is the device's: a welcome kept it, or the application
     /// accepted it.
     Kept(EventId),
+    /// A decline of the space was confirmed (admission.md, 3.10 Welcomes,
+    /// "A declined welcome").
+    DeclineConfirmed(EventId),
+    /// A decline of the space ended unconfirmed.
+    DeclineUnconfirmed(EventId),
 }
 
 /// What a unit carries beside its content.
@@ -236,6 +241,9 @@ pub(crate) struct State {
     pub(crate) guests: crate::guests::GuestState,
     /// Leave requests sent and taken (admission.md, 3.17 Leave requests).
     pub(crate) leaves: crate::leave_requests::LeaveState,
+    /// The held spaces this device declined (admission.md, 3.10 Welcomes,
+    /// "A declined welcome").
+    pub(crate) declines: crate::declines::Declines,
     /// The objects the application holds through its providers
     /// (at-rest.md, "Held objects").
     pub(crate) held: crate::held::HeldObjects,
@@ -562,6 +570,7 @@ impl Engine {
         device.lock().await.person = person;
         device.load().await?;
         device.load_forgotten().await?;
+        device.load_declines().await?;
         device.load_holding().await?;
         device.load_leaves().await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
@@ -671,6 +680,7 @@ impl Engine {
                     #[cfg(feature = "ext-guests")]
                     guests: crate::guests::GuestState::default(),
                     leaves: crate::leave_requests::LeaveState::default(),
+                    declines: crate::declines::Declines::default(),
                     held: crate::held::HeldObjects::default(),
                     retained: crate::retention::Retained::default(),
                     readers,

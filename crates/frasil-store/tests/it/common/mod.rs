@@ -168,6 +168,40 @@ pub fn opened_json(value: &TableValue) -> Json {
             out
         }
         TableValue::Expected(since) => json!({"1": since}),
+        TableValue::Declined(declined) => {
+            let items = |items: &[([u8; 32], Vec<u8>)]| {
+                Json::Array(
+                    items
+                        .iter()
+                        .map(|(device, item)| json!([hex(device), hex(item)]))
+                        .collect(),
+                )
+            };
+            let mut out = json!({
+                "1": declined.requests.iter().map(|r| json!([
+                    hex(r.request),
+                    [r.member.0, hex(r.member.1)],
+                    items(&r.items),
+                ])).collect::<Vec<_>>(),
+                "2": declined.grants.iter().map(hex).collect::<Vec<_>>(),
+                "4": declined.since,
+            });
+            if let Some((outcome, at)) = declined.settled {
+                out["5"] = json!([outcome.code(), at]);
+            } else {
+                out["3"] = Json::Array(
+                    declined
+                        .devices
+                        .iter()
+                        .map(|d| json!([hex(d.device), hex(d.ed), hex(&d.mldsa), hex(&d.xwing)]))
+                        .collect(),
+                );
+            }
+            if !declined.peers.is_empty() {
+                out["6"] = json!(declined.peers);
+            }
+            out
+        }
         TableValue::Hold(hold) => {
             let mut out = json!({"1": hold.since});
             if hold.was_forgotten {

@@ -216,6 +216,15 @@ impl Engine {
     ///
     /// The store's.
     pub(crate) async fn list_by_choice_in(&self, state: &mut State, space: &EventId) -> Result<()> {
+        match self.by_choice_entry(state, space) {
+            Some(entry) => put_entry(state, *space, entry).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The entry [`Self::list_by_choice_in`] puts for `space`, by `state`:
+    /// none when its roster no longer grants this device.
+    pub(crate) fn by_choice_entry(&self, state: &mut State, space: &EventId) -> Option<Entry> {
         let me = self.device_id();
         let grants = state
             .replicas
@@ -224,7 +233,7 @@ impl Engine {
             .map(|replica| grants_reaching(replica, &me, state.person))
             .unwrap_or_default();
         if grants.is_empty() {
-            return Ok(());
+            return None;
         }
         let since = self.timeline_now(state);
         let at_rest = !state.vault.is_memory_only(&space.0);
@@ -236,13 +245,12 @@ impl Engine {
         welcomed.retain(|event| !grants.contains(event));
         let over = welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
         welcomed.drain(..over);
-        let entry = Entry {
+        Some(Entry {
             grants,
             since,
             welcomed,
             at_rest,
-        };
-        put_entry(state, *space, entry).await
+        })
     }
 
     /// Whether a welcome for `space` naming `event` is refused with
@@ -297,13 +305,16 @@ impl Engine {
     }
 }
 
-/// Takes `space` off the forgotten list, its record deleted. Whether it was
-/// on it.
+/// Takes `space` off the forgotten list, its record deleted, and ends a
+/// pending decline of it. Whether it was on it.
 ///
 /// # Errors
 ///
 /// The store's.
 pub(crate) async fn take_off(state: &mut State, space: &EventId) -> Result<bool> {
+    // A space taken up ends a pending decline of it (admission.md, 3.10
+    // Welcomes, "A declined welcome").
+    crate::declines::end_pending(state, space).await?;
     let Some(entry) = state.forgotten.entries.remove(space) else {
         return Ok(false);
     };
@@ -341,6 +352,52 @@ pub(crate) async fn remember_in(state: &mut State, space: &EventId, event: Event
     let over = entry.welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
     entry.welcomed.drain(..over);
     put_entry(state, *space, entry).await
+}
+
+/// Stages, in `batch`, `entry` for `space`, at rest unless it is kept in
+/// memory, with the deletion of those the bound would take out: for a
+/// commit that keeps it with other records. Returns the spaces taken out,
+/// for [`apply_entry`] once the commit is made.
+///
+/// # Errors
+///
+/// The store's.
+pub(crate) fn stage_entry(
+    state: &State,
+    batch: &mut Batch,
+    space: EventId,
+    entry: &Entry,
+) -> Result<Vec<EventId>> {
+    let entries = &state.forgotten.entries;
+    let count = entries.len() + usize::from(!entries.contains_key(&space));
+    let over = count.saturating_sub(MAX_FORGOTTEN);
+    let out: Vec<EventId> = state
+        .forgotten
+        .by_age()
+        .into_iter()
+        .filter(|oldest| *oldest != space)
+        .take(over)
+        .collect();
+    for gone in &out {
+        if entries.get(gone).is_some_and(|entry| entry.at_rest) {
+            state.vault.delete_device(batch, Table::Forgotten, &gone.0);
+        }
+    }
+    if entry.at_rest {
+        state
+            .vault
+            .put_device(batch, Table::Forgotten, &space.0, &entry.record())?;
+    }
+    Ok(out)
+}
+
+/// Puts `entry` for `space` in memory, and takes out `out`, once the
+/// commit [`stage_entry`] staged them in is made.
+pub(crate) fn apply_entry(state: &mut State, space: EventId, entry: Entry, out: &[EventId]) {
+    for gone in out {
+        state.forgotten.entries.remove(gone);
+    }
+    state.forgotten.entries.insert(space, entry);
 }
 
 /// Puts `entry` for `space`, at rest unless it is kept in memory, with the

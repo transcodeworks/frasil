@@ -397,7 +397,7 @@ of sort decision but `Left`, which is a report:
 | `SetupMismatch`, `BadMac`, `Provisioned` | the setup flow |
 | `WrongSpace`, `NotTheMember`, `Stale` | a leave request for another space, signed by a device that is not the member's, or whose grants are not the member's grants in force (section 3.17) |
 | `Left` | why this device seals nothing in a space: it has sent a leave request for its device member or its person (section 3.17) |
-| `UnknownRequest` | a leave acknowledgement for no request the device keeps unanswered in the space, or from a device the request was not sealed to (section 3.17) |
+| `UnknownRequest` | a leave acknowledgement for no request the device keeps unanswered in the space or in a pending decline of it, or from a device the request was not sealed to (section 3.17; section 3.10, "A declined welcome") |
 
 A leave request also takes two of [roster.md](roster.md)'s classes as a
 decision on the request: `NoSuchMember`, for a member not in the merged
@@ -406,7 +406,8 @@ deciding device's (section 3.17, steps 5 and 8). A leave acknowledgement
 takes roster.md's `NotAnAdministrator`, for a signing device that the
 leaver's merged roster neither holds at `administer` nor names as the author
 of a removal of the request's member (section 3.17, "An acknowledgement at
-the leaver", step 5).
+the leaver", step 5), which a decliner, whose `declined` record stands for
+its roster, never gives ("At a decliner").
 
 A peer's refusals of exchange messages travel as [transport.md](transport.md)
 says, with these reason codes: `malformed` 400, `mailbox_in_use` 409,
@@ -1357,6 +1358,11 @@ time among them:
   it, which goes on no list. Nothing is sent. The same grant's welcome
   then costs no fetch, and a new grant's is followed, checked and held
   again.
+- The application **declines** it ("A declined welcome", below). The
+  device asks, by leave requests signed from the held space, to be removed
+  from its members, and in the commit that keeps them puts the space on the
+  forgotten list as ignoring does; then it forgets the space and each log
+  held with it as ignoring does.
 - A route of the device's own takes the space up. The held space is
   forgotten with what was held with it, as a check such a route ends is,
   and the route starts afresh.
@@ -1393,7 +1399,149 @@ it, acknowledges nothing of it, presents it nowhere, dials no member for
 it, and takes its welcome no more when it comes again, since it takes no
 welcome for a space it holds; an ignored space is one on the forgotten
 list, which knows the welcome. Neither sends anything a device whose
-policy keeps every welcome would not send.
+policy keeps every welcome would not send. A declined space sends what a
+member that leaves by request sends, and while its decline is pending the
+device collects its device mailbox at the peers its welcome named, and
+nothing else.
+
+**A declined welcome.** Declining answers a held space a third way: the
+device asks to be removed from the space's members, and forgets the space
+as ignoring does. From the held space, by its roster as the device holds
+it, the device signs a leave request (section 2.13) for each member by
+which the roster reaches it, its own device member and its person, each
+that the roster holds, naming that member's grants in force, as a member
+that leaves by request does (section 3.17). A device the roster holds at
+`administer` declines so too: it signs nothing in a space it holds, so it
+cannot lower itself there, and a device given a space at `administer`
+can still decline it. These are ordinary leave requests, and an administering
+device acts on them, and answers them, as on any ("The answer"): nothing
+in them, in their items or in how they are sent says that they decline a
+welcome, but for one whose member is a device at `administer`, which no
+member that leaves sends, since such a device leaves by lowering itself
+(section 4, "A decline looks like any leave, but for an administering
+device's"). Step 8 of section 3.17
+holds such a request for an administering device whose rank is at least
+the member's. Until it is removed, such a device is still an
+administering device of the space to the others: their leavers seal
+requests to it, which it drops, since it does not hold the space, and
+with no other administering device of at least its rank nothing removes
+it, and its decline ends unconfirmed.
+
+The device seals each request to each administering device of the roster
+other than itself whose keys it holds, one item for each ("How the leaver
+sends"). When there are more than 64 such devices, it seals to 64 of
+them: first those that step 8 of section 3.17 lets remove each member its
+requests name, then those that it lets remove one of them, then the
+rest, each group by device ID, ascending; with 64 or fewer, it seals to
+the devices a member that leaves by request seals to. In a space whose
+genesis does not mark it unhosted
+([ext-unhosted-spaces.md](ext-unhosted-spaces.md)), it keeps a deposit of
+each item at each peer its `peers` record names, which holds the
+welcome's peer hints ([at-rest.md](at-rest.md), "Tables"). It sends
+nothing on the ephemeral channel: the held space is attached nowhere.
+
+In one commit ([at-rest.md](at-rest.md), 3.3 Committing) the device keeps
+the decline as a `declined` record of the space ([at-rest.md](at-rest.md),
+"Tables"): the requests' IDs, the member each names, the grants they name,
+the items of each, the keys of the devices they are sealed to, the peers
+it keeps deposits at, and the `T` of its timeline at which it declined;
+those deposits; and the space's entry on the forgotten list, put as
+ignoring puts it. It then forgets the space and each log held with it, as
+ignoring does. A device that opens with a log of kind 4 whose space has a
+pending `declined` record, which it held no later than it declined (its
+`hold` record's `T` is not after the `declined` record's), and in whose
+roster each member by which the roster reaches the device has no grant in
+force that the record does not name, found as the decline finds them,
+forgets that log as the decline would have, so a restart between the two
+finishes the decline. That is the hold the decline was made from, and no
+other: a device that holds a space while a decline of it is pending puts
+in its `hold` record a `T` after the `declined` record's, even when its
+timeline reads the same second; and a space held after it declined, as
+when its application took the space off the forgotten list once the
+decline settled and the same grant's welcome came again, stays held, and
+is answered as any held space; declining it again replaces the decline
+(below). A device whose forget fails after the decline's commit forgets
+what is left of the space before it takes the space up again by any
+route and before the decline settles. The device
+declines nothing, and the space stays held with nothing signed or kept,
+when it holds no administering device's keys to seal to, when the
+requests would name no grant or more than 64, when it can open no member
+connection and keeps no deposit for any peer, and when it keeps 64
+declines that are pending (below). A device that can open member
+connections but keeps no deposit declines: its requests then reach an
+administering device only over a member connection with it, and a
+decline none reaches ends unconfirmed.
+
+The device hands a decline's items over member connections and keeps its
+deposits as a leaver does ("How the leaver sends"): each item to the
+device it is sealed to, once on each member connection with that device,
+once its `Identify` has verified, whether or not the two share a space
+then; and each deposit under the sender's rule
+([transport.md](transport.md), "A sender keeps what was refused"). In an
+unhosted space member connections are its only way. An administering
+device deposits its answer at the peers of the space it knows ("The
+answer"), and the device that declined follows the space at no peer, so
+while a decline is pending the device also collects its device mailbox
+([transport.md](transport.md), "Collecting a device mailbox") at each
+peer its `declined` record names, whether or not it is connected to that
+peer, on a collecting connection of its own as at any peer
+([transport.md](transport.md), 3.12 What a peer learns of a device); it
+stops collecting at a peer once no pending decline names it. At a peer it
+is connected to, it collects as it does there anyway. At any other, it
+collects after the peers it is connected to, and no other work of the
+device waits for such a collection: at most 8 run at once, for all its
+declines, the peers of earlier declines taken first; each ends at most
+30 seconds after its opening began, answered or not, and closes its
+connection. It collects at such a peer again no sooner than 60 seconds
+after a collection the peer answered with its items, and no sooner than
+a wait drawn at random from half to all of a bound after one that failed,
+that the peer refused or that met the 30 seconds: the bound is a minute
+after the first such collection in a row, doubled after each further
+one, to at most an hour. A decline is
+**pending** until an acknowledgement of each of its requests has been
+taken ("An acknowledgement at the leaver", "At a decliner"), when it is
+**confirmed**, or until `mailbox_retention` ([overview.md](overview.md),
+"Every timer"), 30 days, has passed on the device's timeline since it
+declined, when it is **unconfirmed**. An acknowledgement taken ends its
+request's items, and the device deletes the `deposit` records whose item is
+one of them in the same commit. The commit that settles the decline,
+confirmed or unconfirmed, keeps the outcome and the `T` at which it
+settled, and no item, no key and no peer, and deletes every deposit of
+the decline: the device hands an unconfirmed decline's items over, and
+collects for it, no more. The client
+tells its application once that a decline is confirmed, or once that it is
+unconfirmed. It keeps a settled decline until `mailbox_retention` has
+passed since it settled, so that its application can read the outcome, and
+keeps at most 64 declines: a decline kept past the bound deletes, in its
+commit, the settled decline that settled first, and with 64 pending the
+device refuses to decline.
+
+A new grant's welcome for a declined space is followed, checked and held
+again, as for an ignored one: the forgotten list knows the grants the
+space was declined under. A pending decline of the space goes on beside
+the held space. Its requests name the old grants, so an administering
+device refuses one as `Stale` (section 3.17, step 7) while the member it
+names holds a grant it does not name, and answers one whose member it
+holds out by a removal under the grants it names, as any ("The answer"):
+a decline of a person's grant is still confirmed when the new grant is of
+the device. Declining the space again replaces the decline: in the commit
+that keeps the new one, the device deletes the earlier record and the
+deposits whose item is one of its, as a leaver that asks again does.
+
+When the device takes up a space it has a pending decline of, the decline
+ends: by a route of its own, by a welcome it keeps, or by its
+application accepting the space held again, naming it as expected, or
+taking it off the forgotten list. In one
+commit the device deletes the decline's record and the deposits whose item
+is one of its, and hands its items over no more. A request an
+administering device took before then may still remove the member it
+names, under the grants it names: a member granted again since by a new
+grant is not removed, since the request is `Stale`, but one still in under
+those grants is, and the device learns it as any removal of itself. A
+settled decline stays as it is, beside a space held again or taken up
+under the same grants, and says nothing of it. A space held in memory
+only has its decline, and its deposits, in memory only, and a restart
+loses them.
 
 **The forgotten list.** Forgetting a space does not leave its roster: a
 signer still hands over, and a peer still holds, the welcome of the grant
@@ -1645,7 +1793,8 @@ Roster events need `administer`, and a self-removal never rotates, so a
 member that is not an administering device leaves by request: a guest
 ([ext-guests.md](ext-guests.md)), a device member, or a person through one
 of its devices. An administrator leaves by its own self-lowering event, and
-a writer heals.
+a writer heals; a device that declines a held space asks by request
+whatever its level (section 3.10, "A declined welcome").
 
 A device that leaves by request names, each in a request of its own, its
 own device member and its person, each that the merged roster holds:
@@ -1969,6 +2118,24 @@ roster no longer holds the grants, the client tells nothing more than its
 removal, which its roster shows; an acknowledgement that arrives after
 that is `UnknownRequest`, so the leaver is told once.
 
+**At a decliner.** A device that declined a held space (section 3.10, "A
+declined welcome") holds no roster of it, and no `leave` record. It checks
+an acknowledgement of one of the decline's requests by the same steps, in
+the same order, its `declined` record standing for both: at step 2, the
+record of the named space is pending and keeps items of the request, and
+the signing device is among the devices the record lists, those its
+requests were sealed to; at step 3, the device's keys come from that list
+or any other source; and step 5 holds of every signing device step 2
+passes, since the list stands for the roster the device held when it
+declined. A device checks an acknowledgement against its `leave` records
+first and its `declined` records next: a request ID, drawn at random,
+names a request of one or the other. A refusal changes nothing. One that
+passes ends the request's items, and the decline is confirmed once each of
+its requests has had one ("A declined welcome"). An acknowledgement for a
+request whose items ended, or for a decline that is settled or that the
+device no longer keeps, is `UnknownRequest`, so the device tells its
+application once.
+
 **The person's other devices.** A request for a person removes the person,
 which ends every device's path through the person, those of devices that
 never asked included; a device of the person's that is also a device
@@ -2128,6 +2295,58 @@ rule), and nothing sealed after it is wrapped for them.
   follows the space, or has not yet received the event that lowered the
   signer, cannot tell, and takes the acknowledgement of a device lowered
   in a roster it does not hold.
+- **A decliner trusts the devices it sealed to.** A device that declined
+  a held space (section 3.10, "A declined welcome") holds no roster of it
+  once it forgot it, so it takes an acknowledgement from any device its
+  requests were sealed to, by the list of devices and keys its `declined`
+  record keeps: the administering devices of the roster it held when it
+  declined. A device lowered from `administer` since, or one that never
+  removed the member, can so confirm a decline that did not happen. The
+  cost is a decline shown confirmed while the member is still granted:
+  members go on wrapping keys for it, as for a leaver no one removed; the
+  welcome of the same grant still costs no fetch, by the forgotten list;
+  and a new grant's welcome is held again. A device outside that list
+  confirms nothing, and a decline whose requests no one acknowledges ends
+  unconfirmed after 30 days, so the application is never told that a
+  decline it cannot verify was confirmed by a device it did not seal to.
+- **A decline looks like any leave, but for an administering device's.**
+  Its requests are ordinary leave requests, signed by the member from the
+  roster it was granted under and carried as any leaver's: the
+  administering devices, the members and the peers see a member that left
+  by request and its removal, and nothing that tells a decline from a
+  leave. The one exception is a request whose member is a device at
+  `administer`: a member that leaves never sends one, since such a device
+  leaves by lowering itself (section 3.17), so the administering devices
+  that open it can tell that the device declined the space. The removal
+  it causes is one administrator removing another, as any.
+  A request for a person at `administer` tells nothing, since a device of
+  the person's that is not itself at `administer` leaves so too.
+- **A decliner dials the peers its welcome named.** A device that
+  declined a space it never accepted deposits its requests at each peer
+  the welcome named and collects its device mailbox there, on connections
+  of its own, for up to 30 days or until the decline settles (section
+  3.10, "A declined welcome"). Whoever signed the welcome chose those
+  peers, up to 8, and so can have a peer of its own learn the device's
+  network address, when it declined and, by its collection, its device ID
+  ([transport.md](transport.md), 3.12 What a peer learns of a device),
+  though the device never accepted the space; ignoring the space instead
+  dials no one. The deposits reveal to the peer only the recipient's
+  mailbox address and ciphertext, as a leaver's do. A peer that takes the
+  connection and never answers, or refuses each collection, costs the
+  device no other work: it takes one of the 8 collections the device runs
+  at once for all its declines, for at most 30 seconds, and is asked
+  again after a wait that grows from a minute to an hour, so at most
+  twice an hour once it has grown. A welcome's signer that names 8 such
+  peers can so delay, for a while, the collections at the peers of the
+  device's other declines, and so how soon those are confirmed, but not
+  whether they are.
+- **An administering decliner stays an administering device until it is
+  removed.** A device that declined a space it was granted at
+  `administer` is still, in the others' rosters, an administering device
+  of the space: leavers seal their requests to it, and it drops them,
+  since it does not hold the space, so a leaver relies on the others; and
+  when no other administering device has a rank of at least its own,
+  nothing removes it and its decline ends unconfirmed.
 - **Member connections carry requests, not authority.** A leave request
   handed over a member connection is the item a peer would hold, sealed to
   its addressee and signed by its leaver, and is checked as one collected
@@ -2257,3 +2476,14 @@ rule), and nothing sealed after it is wrapped for them.
   already and for a device the request was not sealed to,
   `BadSignature`, `NoHybridKey`, `UnsupportedVersion`, `Malformed`, and
   `NotAnAdministrator` from the lowered device that removed no one.
+- `declined_done` (section 3.10, "A declined welcome", and section 3.17,
+  "At a decliner"): a decline's two requests, for the device member and
+  for the person, signed from the held space and sealed to its two
+  administering devices; the decliner's checks with its `declined` record
+  standing for its roster: confirmed from either device the requests were
+  sealed to, from one that no roster lists at `administer` any longer
+  included; `UnknownRequest` for an unknown request ID, for a request
+  acknowledged already, for a settled decline and for a device the
+  requests were not sealed to; `NoHybridKey` for a device the record lists
+  with keys that do not hash to its ID; `BadSignature`; and the decline
+  confirmed once both requests are acknowledged.

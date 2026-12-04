@@ -317,6 +317,47 @@ impl Device {
         }))
     }
 
+    /// Declines a space held for the application (admission.md, 3.10
+    /// Welcomes, "A declined welcome"): the device signs, from the held
+    /// space's roster, an ordinary leave request for each member by which
+    /// the space reaches it, keeps them to deposit at the welcome's peers
+    /// for up to 30 days, collecting its device mailbox there for the
+    /// answers, and forgets the space onto the forgotten list, in one
+    /// commit with no connection needed. A device granted `administer`
+    /// declines too, which tells an administering device that opens its
+    /// request that it comes from a decline. Declining asks for the
+    /// person's removal when the space reaches the device through its
+    /// person, and shows the welcome's peers the device's network address.
+    /// `unknown_space` when the space is not held; `not_allowed`, the space
+    /// staying held, when no administering device's keys are held to seal
+    /// to, the requests would name no grant or more than 64, or 64 declines
+    /// are pending; `connection` in a build that opens no member connection
+    /// when the welcome named no peer.
+    #[wasm_bindgen(js_name = declineWelcome)]
+    pub fn decline_welcome(&self, space: String) -> Result<Promise, JsValue> {
+        let space = crate::convert::id::<frasil::SpaceId>(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            device.decline_welcome(space).await.js()?;
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+
+    /// The declines this device keeps, the one declined longest ago first:
+    /// each pending one, and each confirmed or unconfirmed in the last 30
+    /// days, at most 64. Each `{ space, members, state, declinedForSeconds,
+    /// settledForSeconds }`, `state` one of `"pending"`, `"confirmed"` and
+    /// `"unconfirmed"`, `settledForSeconds` `null` while pending.
+    #[wasm_bindgen(js_name = declines)]
+    pub fn declines(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            Ok(array(device.declines().await, |decline| {
+                decline_out(&decline)
+            }))
+        })
+    }
+
     /// Notes that the application expects a space, as after it asked for
     /// access to it: its welcome is kept rather than held. Resolves to
     /// whether the space was held, and so accepted now.
@@ -1086,6 +1127,37 @@ fn admission_out(report: &frasil::SpaceAdmission) -> JsValue {
                 .cloned()
                 .map(crate::error::error)
                 .unwrap_or(JsValue::UNDEFINED),
+        )
+        .build()
+}
+
+/// A decline of a held space, as JavaScript sees it: IDs in hex, the state
+/// by name, and its ages in seconds, `settledForSeconds` `null` while it is
+/// pending.
+pub(crate) fn decline_out(decline: &frasil::WelcomeDecline) -> JsValue {
+    Obj::new()
+        .set("space", decline.space.to_string())
+        .set(
+            "members",
+            array(&decline.members, |member| JsValue::from(member.to_string())),
+        )
+        .set(
+            "state",
+            match decline.state {
+                frasil::DeclineState::Confirmed => "confirmed",
+                frasil::DeclineState::Unconfirmed => "unconfirmed",
+                _ => "pending",
+            },
+        )
+        .set(
+            "declinedForSeconds",
+            JsValue::from(decline.declined_for.as_secs() as f64),
+        )
+        .set(
+            "settledForSeconds",
+            decline
+                .settled_for
+                .map_or(JsValue::NULL, |d| JsValue::from(d.as_secs() as f64)),
         )
         .build()
 }

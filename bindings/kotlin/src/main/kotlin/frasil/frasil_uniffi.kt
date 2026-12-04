@@ -654,6 +654,12 @@ internal interface UniffiCallbackInterfaceWelcomeListenerMethod0 : com.sun.jna.C
 internal interface UniffiCallbackInterfaceWelcomeListenerMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceWelcomeListenerMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceWelcomeListenerMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceWriteReadyListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`ready`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -802,25 +808,31 @@ internal open class UniffiVTableCallbackInterfaceLossListener(
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "held", "welcomed")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "held", "welcomed", "declineConfirmed", "declineUnconfirmed")
 internal open class UniffiVTableCallbackInterfaceWelcomeListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `held`: UniffiCallbackInterfaceWelcomeListenerMethod0? = null,
     @JvmField internal var `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
+    @JvmField internal var `declineConfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod2? = null,
+    @JvmField internal var `declineUnconfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod3? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
         `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `held`: UniffiCallbackInterfaceWelcomeListenerMethod0? = null,
         `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
-    ): UniffiVTableCallbackInterfaceWelcomeListener(`uniffiFree`,`uniffiClone`,`held`,`welcomed`,), Structure.ByValue
+        `declineConfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod2? = null,
+        `declineUnconfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod3? = null,
+    ): UniffiVTableCallbackInterfaceWelcomeListener(`uniffiFree`,`uniffiClone`,`held`,`welcomed`,`declineConfirmed`,`declineUnconfirmed`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWelcomeListener) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `held` = other.`held`
         `welcomed` = other.`welcomed`
+        `declineConfirmed` = other.`declineConfirmed`
+        `declineUnconfirmed` = other.`declineUnconfirmed`
     }
 
 }
@@ -946,6 +958,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_decline_welcome(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_declines(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_reports(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
@@ -1065,6 +1081,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(
     ): Int
@@ -1232,6 +1252,10 @@ external fun uniffi_frasil_uniffi_fn_method_device_create_unhosted_space(`ptr`: 
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_create_unhosted_space_of_kind(`ptr`: Long,`kind`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_decline_welcome(`ptr`: Long,`id`: RustBuffer.ByValue,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_device_declines(`ptr`: Long,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_deposit_tokens(`ptr`: Long,`peer`: RustBuffer.ByValue,
@@ -1377,6 +1401,10 @@ external fun uniffi_frasil_uniffi_fn_init_callback_vtable_welcomelistener(`vtabl
 external fun uniffi_frasil_uniffi_fn_method_welcomelistener_held(`ptr`: Long,`welcome`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_clone_writereadylistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1642,6 +1670,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind() != 57887) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_decline_welcome() != 53188) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_declines() != 39536) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_deposit_reports() != 55454) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1820,6 +1854,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed() != 45778) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed() != 50573) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed() != 41483) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
@@ -6038,6 +6078,45 @@ public interface DeviceInterface {
     suspend fun `createUnhostedSpaceOfKind`(`kind`: kotlin.String): Space
 
     /**
+     * Declines a space held for the application: the device signs, from
+     * the held space's roster, a leave request for each member by which
+     * the space reaches it, keeps them to deposit at the welcome's peers
+     * and hand over member connections for up to 30 days, and forgets the
+     * space onto the forgotten list, in one commit with no connection
+     * needed. The requests are ordinary leave requests, but for a device
+     * granted `administer`, which `Space.leave` refuses: its request tells
+     * an administering device that opens it that it comes from a decline,
+     * and only one of at least its rank can act on it.
+     *
+     * Beside what ignoring costs: a request for the device's person asks
+     * for the person's removal, which takes the space from the person's
+     * other devices, those that accepted it included; taking the space up
+     * again ends a pending decline, but a request an administering device
+     * already took still removes the member; and the device dials the
+     * peers the welcome's signer named, to deposit and to collect the
+     * answers, for up to 30 days, which shows them its network address and
+     * device ID, where ignoring sends nothing.
+     *
+     * `declines` lists the decline; the welcome listener hears at most
+     * once whether it was confirmed or unconfirmed. A device that keeps no
+     * deposit (no peer named, or an unhosted space) still declines, its
+     * requests going only over member connections, and ends unconfirmed
+     * after 30 days if none is made. Once the decline is kept it returns
+     * success: a deposit or a forget that fails is finished later. Errors:
+     * `UnknownSpace` when the space is not held; `NotAllowed` when no
+     * administering device's keys are held to seal to, the requests would
+     * name no grant or more than 64, or 64 declines are pending, the space
+     * staying held; the store's, from the commit that keeps the decline.
+     */
+    suspend fun `declineWelcome`(`id`: kotlin.String)
+
+    /**
+     * The declines this device keeps, the one declined longest ago first:
+     * each pending one, and each settled in the last 30 days; at most 64.
+     */
+    suspend fun `declines`(): List<WelcomeDecline>
+
+    /**
      * Follows what the device's deposits report, from now on.
      */
     fun `depositReports`(`listener`: DepositListener): Subscription
@@ -6511,6 +6590,83 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         { FfiConverterTypeSpace.lift(it) },
         // Error FFI converter
         FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Declines a space held for the application: the device signs, from
+     * the held space's roster, a leave request for each member by which
+     * the space reaches it, keeps them to deposit at the welcome's peers
+     * and hand over member connections for up to 30 days, and forgets the
+     * space onto the forgotten list, in one commit with no connection
+     * needed. The requests are ordinary leave requests, but for a device
+     * granted `administer`, which `Space.leave` refuses: its request tells
+     * an administering device that opens it that it comes from a decline,
+     * and only one of at least its rank can act on it.
+     *
+     * Beside what ignoring costs: a request for the device's person asks
+     * for the person's removal, which takes the space from the person's
+     * other devices, those that accepted it included; taking the space up
+     * again ends a pending decline, but a request an administering device
+     * already took still removes the member; and the device dials the
+     * peers the welcome's signer named, to deposit and to collect the
+     * answers, for up to 30 days, which shows them its network address and
+     * device ID, where ignoring sends nothing.
+     *
+     * `declines` lists the decline; the welcome listener hears at most
+     * once whether it was confirmed or unconfirmed. A device that keeps no
+     * deposit (no peer named, or an unhosted space) still declines, its
+     * requests going only over member connections, and ends unconfirmed
+     * after 30 days if none is made. Once the decline is kept it returns
+     * success: a deposit or a forget that fails is finished later. Errors:
+     * `UnknownSpace` when the space is not held; `NotAllowed` when no
+     * administering device's keys are held to seal to, the requests would
+     * name no grant or more than 64, or 64 declines are pending, the space
+     * staying held; the store's, from the commit that keeps the decline.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `declineWelcome`(`id`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_decline_welcome(
+                uniffiHandle,
+                FfiConverterString.lower(`id`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * The declines this device keeps, the one declined longest ago first:
+     * each pending one, and each settled in the last 30 days; at most 64.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `declines`() : List<WelcomeDecline> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_declines(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeWelcomeDecline.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -9755,6 +9911,21 @@ public interface WelcomeListener {
      */
     fun `welcomed`(`space`: kotlin.String)
 
+    /**
+     * A decline of a held space was confirmed: for each of its leave
+     * requests, a device it was sealed to acknowledged it. At most once
+     * for each decline, and missed when nothing listens then or the
+     * device stops just after the commit: `declines` keeps the outcome.
+     */
+    fun `declineConfirmed`(`space`: kotlin.String)
+
+    /**
+     * A decline of a held space ended unconfirmed: 30 days passed with a
+     * request unacknowledged. At most once for each decline, and missed
+     * as `decline_confirmed` can be: `declines` keeps the outcome.
+     */
+    fun `declineUnconfirmed`(`space`: kotlin.String)
+
     companion object
 }
 
@@ -9891,6 +10062,41 @@ open class WelcomeListenerImpl: Disposable, AutoCloseable, WelcomeListener
 
 
 
+    /**
+     * A decline of a held space was confirmed: for each of its leave
+     * requests, a device it was sealed to acknowledged it. At most once
+     * for each decline, and missed when nothing listens then or the
+     * device stops just after the commit: `declines` keeps the outcome.
+     */override fun `declineConfirmed`(`space`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(
+        it,
+        FfiConverterString.lower(`space`),_status)
+}
+    }
+
+
+
+
+    /**
+     * A decline of a held space ended unconfirmed: 30 days passed with a
+     * request unacknowledged. At most once for each decline, and missed
+     * as `decline_confirmed` can be: `declines` keeps the outcome.
+     */override fun `declineUnconfirmed`(`space`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(
+        it,
+        FfiConverterString.lower(`space`),_status)
+}
+    }
+
+
+
+
 
 
 
@@ -9932,6 +10138,30 @@ internal object uniffiCallbackInterfaceWelcomeListener {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
+    internal object `declineConfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod2 {
+        override fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWelcomeListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`declineConfirmed`(
+                    FfiConverterString.lift(`space`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `declineUnconfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod3 {
+        override fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWelcomeListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`declineUnconfirmed`(
+                    FfiConverterString.lift(`space`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -9950,6 +10180,8 @@ internal object uniffiCallbackInterfaceWelcomeListener {
         uniffiClone,
         `held`,
         `welcomed`,
+        `declineConfirmed`,
+        `declineUnconfirmed`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -11436,6 +11668,82 @@ public object FfiConverterTypeReadOptions: FfiConverterRustBuffer<ReadOptions> {
             FfiConverterBoolean.write(value.`keep`, buf)
             FfiConverterBoolean.write(value.`uncached`, buf)
             FfiConverterBoolean.write(value.`local`, buf)
+    }
+}
+
+
+
+/**
+ * A decline of a held space the device keeps (`Device::declines`).
+ */
+data class WelcomeDecline (
+    /**
+     * The space's ID.
+     */
+    var `space`: kotlin.String
+    ,
+    /**
+     * The IDs of the members its leave requests ask to remove: this
+     * device, its person, or both.
+     */
+    var `members`: List<kotlin.String>
+    ,
+    /**
+     * How it stands: `pending`, while its requests are carried;
+     * `confirmed`, once, for each request, a device it was sealed to
+     * acknowledged it (the device holds no roster to check that the
+     * member was removed); `unconfirmed`, once 30 days passed without.
+     */
+    var `state`: kotlin.String
+    ,
+    /**
+     * How long ago the application declined, in seconds of the device's
+     * timeline.
+     */
+    var `declinedForSeconds`: kotlin.ULong
+    ,
+    /**
+     * How long ago it was confirmed or unconfirmed, once it was.
+     */
+    var `settledForSeconds`: kotlin.ULong?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWelcomeDecline: FfiConverterRustBuffer<WelcomeDecline> {
+    override fun read(buf: ByteBuffer): WelcomeDecline {
+        return WelcomeDecline(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WelcomeDecline) = (
+            FfiConverterString.allocationSize(value.`space`) +
+            FfiConverterSequenceString.allocationSize(value.`members`) +
+            FfiConverterString.allocationSize(value.`state`) +
+            FfiConverterULong.allocationSize(value.`declinedForSeconds`) +
+            FfiConverterOptionalULong.allocationSize(value.`settledForSeconds`)
+    )
+
+    override fun write(value: WelcomeDecline, buf: ByteBuffer) {
+            FfiConverterString.write(value.`space`, buf)
+            FfiConverterSequenceString.write(value.`members`, buf)
+            FfiConverterString.write(value.`state`, buf)
+            FfiConverterULong.write(value.`declinedForSeconds`, buf)
+            FfiConverterOptionalULong.write(value.`settledForSeconds`, buf)
     }
 }
 
@@ -13803,6 +14111,34 @@ public object FfiConverterSequenceTypePendingListCheckpoint: FfiConverterRustBuf
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypePendingListCheckpoint.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffer<List<WelcomeDecline>> {
+    override fun read(buf: ByteBuffer): List<WelcomeDecline> {
+        val len = buf.getInt()
+        return List<WelcomeDecline>(len) {
+            FfiConverterTypeWelcomeDecline.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WelcomeDecline>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWelcomeDecline.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WelcomeDecline>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWelcomeDecline.write(it, buf)
         }
     }
 }

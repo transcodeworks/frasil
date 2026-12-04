@@ -292,3 +292,95 @@ async fn an_unhosted_space_held_and_accepted_syncs_over_member_connections() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A device whose store is `dir`, which finds the other on loopback by
+/// local discovery once either opens again.
+#[cfg(feature = "ext-unhosted-spaces")]
+async fn discovering(dir: &Path, key: u8, policy: WelcomePolicy) -> Device {
+    Device::open_with(
+        Storage::Directory(dir.to_owned()),
+        &[key; 32],
+        Options::new()
+            .loopback()
+            .local_discovery()
+            .never_restored()
+            .welcome_policy(policy),
+    )
+    .await
+    .expect("a device")
+}
+
+/// A held unhosted space declined with the granter away and no peer: the
+/// decline is pending, with nothing deposited, and the space is forgotten.
+/// Once the granter is back, the member connection of the space the two
+/// share hands the request over; the granter removes the member as on any
+/// leave request, its roster showing an ordinary removal, and answers on
+/// that connection, and the decline is confirmed, told once.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unhosted_decline_is_confirmed_once_the_administrator_connects() {
+    let granters = dir("decline-granter");
+    let members = dir("decline-member");
+    let granter = discovering(&granters, 134, WelcomePolicy::FollowAll).await;
+    let member = discovering(&members, 135, WelcomePolicy::HoldUnrequested).await;
+    let known = known_space(&granter, &member).await;
+    let space = granter.create_unhosted_space().await.unwrap();
+    let sid = space.id();
+    space
+        .admit_member(known.id(), member.id(), Level::Write)
+        .await
+        .unwrap();
+    until("the unhosted space held", async || {
+        !member.held_welcomes().await.is_empty()
+    })
+    .await;
+    let mut events = member.events();
+    granter.close().await.unwrap();
+    drop((space, known, granter));
+
+    member.decline_welcome(sid).await.unwrap();
+    assert!(member.held_welcomes().await.is_empty());
+    assert!(member.space(sid).await.is_err());
+    assert_eq!(member.forgotten_spaces().await, [sid]);
+    assert_eq!(
+        member.waiting_deposits().await,
+        0,
+        "unhosted: nothing deposited"
+    );
+    let declines = member.declines().await;
+    assert_eq!(declines.len(), 1);
+    assert_eq!(declines[0].space, sid);
+    assert_eq!(declines[0].members, [member.id()]);
+    assert_eq!(declines[0].state, frasil::DeclineState::Pending);
+
+    let granter = discovering(&granters, 134, WelcomePolicy::FollowAll).await;
+    let space = granter.space(sid).await.unwrap();
+    until("the member removed", async || {
+        space
+            .members()
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.id != member.id())
+    })
+    .await;
+    within(async {
+        loop {
+            if let Event::WelcomeDeclineConfirmed { space } = events.next().await.unwrap()
+                && space == sid
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        member.declines().await[0].state,
+        frasil::DeclineState::Confirmed
+    );
+    for device in [granter, member] {
+        device.close().await.unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&granters);
+    let _ = std::fs::remove_dir_all(&members);
+}

@@ -321,6 +321,20 @@ typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod1)(uint64_t, RustBuff
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD2
+typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod2)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD3
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD3
+typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod3)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_READY_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_READY_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceWriteReadyListenerMethod0)(uint64_t, int8_t, void* _Nonnull,
@@ -414,6 +428,8 @@ typedef struct UniffiVTableCallbackInterfaceWelcomeListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceWelcomeListenerMethod0 _Nonnull held;
     UniffiCallbackInterfaceWelcomeListenerMethod1 _Nonnull welcomed;
+    UniffiCallbackInterfaceWelcomeListenerMethod2 _Nonnull declineConfirmed;
+    UniffiCallbackInterfaceWelcomeListenerMethod3 _Nonnull declineUnconfirmed;
 } UniffiVTableCallbackInterfaceWelcomeListener;
 
 #endif
@@ -684,6 +700,16 @@ uint64_t uniffi_frasil_uniffi_fn_method_device_create_unhosted_space(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_CREATE_UNHOSTED_SPACE_OF_KIND
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_CREATE_UNHOSTED_SPACE_OF_KIND
 uint64_t uniffi_frasil_uniffi_fn_method_device_create_unhosted_space_of_kind(uint64_t ptr, RustBuffer kind
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_DECLINE_WELCOME
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_DECLINE_WELCOME
+uint64_t uniffi_frasil_uniffi_fn_method_device_decline_welcome(uint64_t ptr, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_DECLINES
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_DECLINES
+uint64_t uniffi_frasil_uniffi_fn_method_device_declines(uint64_t ptr
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_DEPOSIT_REPORTS
@@ -1049,6 +1075,16 @@ void uniffi_frasil_uniffi_fn_method_welcomelistener_held(uint64_t ptr, RustBuffe
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_WELCOMED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_WELCOMED
 void uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(uint64_t ptr, RustBuffer space, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_CONFIRMED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_CONFIRMED
+void uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(uint64_t ptr, RustBuffer space, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
+void uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(uint64_t ptr, RustBuffer space, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_WRITEREADYLISTENER
@@ -1631,6 +1667,18 @@ uint16_t uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_ki
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DECLINE_WELCOME
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DECLINE_WELCOME
+uint16_t uniffi_frasil_uniffi_checksum_method_device_decline_welcome(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DECLINES
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DECLINES
+uint16_t uniffi_frasil_uniffi_checksum_method_device_declines(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DEPOSIT_REPORTS
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_DEPOSIT_REPORTS
 uint16_t uniffi_frasil_uniffi_checksum_method_device_deposit_reports(void
@@ -1988,6 +2036,18 @@ uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_held(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_WELCOMED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_WELCOMED
 uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_CONFIRMED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_CONFIRMED
+uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WELCOMELISTENER_DECLINE_UNCONFIRMED
+uint16_t uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(void
 
 );
 #endif

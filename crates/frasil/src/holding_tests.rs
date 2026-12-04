@@ -26,7 +26,7 @@ async fn open(key: u8, policy: WelcomePolicy) -> Device {
 
 /// A welcome of `space` naming `event`: only its space, event and
 /// approver are read once its checks passed.
-fn welcome(space: EventId, event: EventId, approver: &Engine) -> Welcome {
+pub(crate) fn welcome(space: EventId, event: EventId, approver: &Engine) -> Welcome {
     Welcome {
         space: space.0,
         event,
@@ -43,7 +43,11 @@ fn welcome(space: EventId, event: EventId, approver: &Engine) -> Welcome {
 /// A space of `granter`'s that grants `to` at `level`, which `to` follows
 /// with every event of it under a check its welcome's checks passed: the
 /// welcome and the check, still to settle.
-async fn granted(granter: &Engine, to: &Engine, level: Level) -> (EventId, Welcome, Taken) {
+pub(crate) async fn granted(
+    granter: &Engine,
+    to: &Engine,
+    level: Level,
+) -> (EventId, Welcome, Taken) {
     let space = granter.create_space().await.unwrap();
     let grant = granter
         .grant_device(
@@ -711,7 +715,7 @@ async fn checks_under_way_take_the_slots_of_spaces_that_may_be_held() {
 }
 
 /// `count` spaces held, granted by `granter` to `to`.
-async fn hold_many(granter: &Engine, to: &Engine, count: usize) -> Vec<EventId> {
+pub(crate) async fn hold_many(granter: &Engine, to: &Engine, count: usize) -> Vec<EventId> {
     let mut held = Vec::new();
     for _ in 0..count {
         let (space, welcome, taken) = granted(granter, to, Level::Read).await;
@@ -997,13 +1001,13 @@ async fn removals_while_held_are_taken_once_accepted() {
 
 /// A store whose commits fail once those it still allows are spent, as
 /// when the application stops there.
-struct Failing {
+pub(crate) struct Failing {
     inner: frasil_store::MemoryStore,
     allowed: std::sync::atomic::AtomicUsize,
 }
 
 impl Failing {
-    fn allow(&self, commits: usize) {
+    pub(crate) fn allow(&self, commits: usize) {
         self.allowed
             .store(commits, std::sync::atomic::Ordering::SeqCst);
     }
@@ -1044,14 +1048,14 @@ impl frasil_store::Store for Failing {
 }
 
 /// A device on a store the test stops, opened again on the same store.
-struct Stoppable {
-    store: Arc<Failing>,
+pub(crate) struct Stoppable {
+    pub(crate) store: Arc<Failing>,
     slot: Arc<crate::advanced::MemorySlot>,
     sealed: Vec<u8>,
 }
 
 impl Stoppable {
-    async fn create() -> (Self, Engine) {
+    pub(crate) async fn create() -> (Self, Engine) {
         let store = Arc::new(Failing {
             inner: frasil_store::MemoryStore::new(),
             allowed: std::sync::atomic::AtomicUsize::new(usize::MAX),
@@ -1082,7 +1086,7 @@ impl Stoppable {
     }
 
     /// The device opened again, every commit allowed.
-    async fn reopen(&self, engine: Engine) -> Engine {
+    pub(crate) async fn reopen(&self, engine: Engine) -> Engine {
         drop(engine);
         self.store.allow(usize::MAX);
         let again = Engine::open(

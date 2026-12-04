@@ -1137,6 +1137,43 @@ impl From<frasil::HeldWelcome> for HeldWelcome {
     }
 }
 
+/// A decline of a held space the device keeps (`Device::declines`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WelcomeDecline {
+    /// The space's ID.
+    pub space: String,
+    /// The IDs of the members its leave requests ask to remove: this
+    /// device, its person, or both.
+    pub members: Vec<String>,
+    /// How it stands: `pending`, while its requests are carried;
+    /// `confirmed`, once, for each request, a device it was sealed to
+    /// acknowledged it (the device holds no roster to check that the
+    /// member was removed); `unconfirmed`, once 30 days passed without.
+    pub state: String,
+    /// How long ago the application declined, in seconds of the device's
+    /// timeline.
+    pub declined_for_seconds: u64,
+    /// How long ago it was confirmed or unconfirmed, once it was.
+    pub settled_for_seconds: Option<u64>,
+}
+
+impl From<frasil::WelcomeDecline> for WelcomeDecline {
+    fn from(decline: frasil::WelcomeDecline) -> Self {
+        Self {
+            space: decline.space.to_string(),
+            members: decline.members.iter().map(ToString::to_string).collect(),
+            state: match decline.state {
+                frasil::DeclineState::Confirmed => "confirmed",
+                frasil::DeclineState::Unconfirmed => "unconfirmed",
+                _ => "pending",
+            }
+            .to_owned(),
+            declined_for_seconds: decline.declined_for.as_secs(),
+            settled_for_seconds: decline.settled_for.map(|d| d.as_secs()),
+        }
+    }
+}
+
 /// Hears what becomes of the welcomes a device takes.
 #[uniffi::export(with_foreign)]
 pub trait WelcomeListener: Send + Sync {
@@ -1147,6 +1184,15 @@ pub trait WelcomeListener: Send + Sync {
     /// passed and the device kept it, or the application accepted it once
     /// held.
     fn welcomed(&self, space: String);
+    /// A decline of a held space was confirmed: for each of its leave
+    /// requests, a device it was sealed to acknowledged it. At most once
+    /// for each decline, and missed when nothing listens then or the
+    /// device stops just after the commit: `declines` keeps the outcome.
+    fn decline_confirmed(&self, space: String);
+    /// A decline of a held space ended unconfirmed: 30 days passed with a
+    /// request unacknowledged. At most once for each decline, and missed
+    /// as `decline_confirmed` can be: `declines` keeps the outcome.
+    fn decline_unconfirmed(&self, space: String);
 }
 
 impl DeviceOptions {
@@ -1353,6 +1399,56 @@ impl Device {
         Ok(run(async move { device.ignore_welcome(id).await }).await?)
     }
 
+    /// Declines a space held for the application: the device signs, from
+    /// the held space's roster, a leave request for each member by which
+    /// the space reaches it, keeps them to deposit at the welcome's peers
+    /// and hand over member connections for up to 30 days, and forgets the
+    /// space onto the forgotten list, in one commit with no connection
+    /// needed. The requests are ordinary leave requests, but for a device
+    /// granted `administer`, which `Space.leave` refuses: its request tells
+    /// an administering device that opens it that it comes from a decline,
+    /// and only one of at least its rank can act on it.
+    ///
+    /// Beside what ignoring costs: a request for the device's person asks
+    /// for the person's removal, which takes the space from the person's
+    /// other devices, those that accepted it included; taking the space up
+    /// again ends a pending decline, but a request an administering device
+    /// already took still removes the member; and the device dials the
+    /// peers the welcome's signer named, to deposit and to collect the
+    /// answers, for up to 30 days, which shows them its network address and
+    /// device ID, where ignoring sends nothing.
+    ///
+    /// `declines` lists the decline; the welcome listener hears at most
+    /// once whether it was confirmed or unconfirmed. A device that keeps no
+    /// deposit (no peer named, or an unhosted space) still declines, its
+    /// requests going only over member connections, and ends unconfirmed
+    /// after 30 days if none is made. Once the decline is kept it returns
+    /// success: a deposit or a forget that fails is finished later. Errors:
+    /// `UnknownSpace` when the space is not held; `NotAllowed` when no
+    /// administering device's keys are held to seal to, the requests would
+    /// name no grant or more than 64, or 64 declines are pending, the space
+    /// staying held; the store's, from the commit that keeps the decline.
+    pub async fn decline_welcome(&self, id: String) -> Result<()> {
+        let id = parse(&id)?;
+        let device = self.inner.clone();
+        Ok(run(async move { device.decline_welcome(id).await }).await?)
+    }
+
+    /// The declines this device keeps, the one declined longest ago first:
+    /// each pending one, and each settled in the last 30 days; at most 64.
+    pub async fn declines(&self) -> Vec<WelcomeDecline> {
+        let device = self.inner.clone();
+        run(async move {
+            device
+                .declines()
+                .await
+                .into_iter()
+                .map(WelcomeDecline::from)
+                .collect()
+        })
+        .await
+    }
+
     /// Notes that the application expects a space, as after it asked for
     /// access to it: its welcome is kept rather than held. The expectation
     /// lasts until a welcome or a route of the device's own brings the
@@ -1374,6 +1470,12 @@ impl Device {
                 match event {
                     frasil::Event::WelcomeHeld { welcome } => listener.held(welcome.into()),
                     frasil::Event::SpaceWelcomed { space } => listener.welcomed(space.to_string()),
+                    frasil::Event::WelcomeDeclineConfirmed { space } => {
+                        listener.decline_confirmed(space.to_string());
+                    }
+                    frasil::Event::WelcomeDeclineUnconfirmed { space } => {
+                        listener.decline_unconfirmed(space.to_string());
+                    }
                     _ => {}
                 }
             }

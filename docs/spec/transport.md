@@ -929,7 +929,9 @@ none. It keeps an item just before its first attempt, or, for a peer it
 is not connected to, earlier: its first attempt there then waits for the
 next time the device attempts what it keeps, and the wait counts towards
 the 30 days. A leaver keeps its leave requests so at every peer of the space
-it knows ([admission.md](admission.md), 3.17 Leave requests). An item
+it knows ([admission.md](admission.md), 3.17 Leave requests), and so does a
+device that declined a held space, at the peers its `declined` record
+names ([admission.md](admission.md), "A declined welcome"). An item
 deposited twice is opened twice, and every receiving
 procedure takes the second as nothing new. `too_large` and `malformed`
 are final. Exchange mailboxes and invite drops are deposited within their
@@ -988,7 +990,10 @@ ends.
 A leaver hands its leave requests over so to the administering devices
 they are sealed to, and an administering device its acknowledgements to
 the device that signed the request ([admission.md](admission.md), 3.17
-Leave requests, "How the leaver sends" and "The answer"). A device takes a
+Leave requests, "How the leaver sends" and "The answer"). A device that
+declined a held space hands its requests over so too, on any member
+connection with a device they are sealed to, though it no longer follows
+the space ([admission.md](admission.md), "A declined welcome"). A device takes a
 `frasil/leave-request` put only from the request's signing device and a
 `frasil/leave-done` put only from the acknowledgement's signing device,
 each checked as for one collected from its mailbox, and drops a put of any

@@ -581,6 +581,10 @@ impl Engine {
         // days, or that the roster settled (admission.md, 3.17 Leave
         // requests, "When the items end").
         self.settle_leaves().await?;
+        // The declines whose 30 days passed are unconfirmed, and those
+        // settled 30 days ago go (admission.md, 3.10 Welcomes, "A declined
+        // welcome").
+        self.settle_declines().await?;
         for space in self.presentable_spaces().await {
             // Invites' closes and revocations (ext-invite-links.md,
             // "Administering devices").

@@ -221,9 +221,9 @@ pub struct TakingUp {
 
 impl TakingUp {
     /// The route followed the space and succeeded: it leaves the forgotten
-    /// list (admission.md, 3.10 Welcomes, "The forgotten list"), and the
-    /// application expects it no more ("A welcome held for the
-    /// application"). A route
+    /// list (admission.md, 3.10 Welcomes, "The forgotten list"), a pending
+    /// decline of it ends ("A declined welcome"), and the application
+    /// expects it no more ("A welcome held for the application"). A route
     /// calls this after its last step that can fail, so that one that fails
     /// leaves the list as it was.
     ///
@@ -376,6 +376,9 @@ impl Engine {
     ///
     /// The store's.
     pub(crate) async fn end_check_in(&self, state: &mut State, space: &EventId) -> Result<()> {
+        // What a decline left of the space at rest goes first: the route
+        // starts afresh.
+        crate::declines::finish_forgets(state).await?;
         match state
             .checking
             .get(space)

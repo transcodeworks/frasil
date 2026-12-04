@@ -188,6 +188,8 @@ private final class Welcomes: WelcomeListener, @unchecked Sendable {
     let welcomed = Heard<String>()
     func held(welcome: HeldWelcome) { held.add(welcome) }
     func welcomed(space: String) { welcomed.add(space) }
+    func declineConfirmed(space: String) {}
+    func declineUnconfirmed(space: String) {}
 }
 
 @Test func aDeviceThatHoldsWelcomesAnswersForWhatItHolds() async throws {
@@ -208,6 +210,10 @@ private final class Welcomes: WelcomeListener, @unchecked Sendable {
     await #expect(throws: FrasilError.self) {
         try await device.ignoreWelcome(id: other)
     }
+    await #expect(throws: FrasilError.self) {
+        try await device.declineWelcome(id: other)
+    }
+    #expect(await device.declines().isEmpty)
     #expect(try await device.expectSpace(id: other) == false)
     #expect(welcomes.held.all().isEmpty)
     reports.cancel()

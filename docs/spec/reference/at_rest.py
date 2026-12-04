@@ -187,6 +187,7 @@ SEALED_CHUNK_MIN = 24 + 16
 T_HEAD, T_LOG, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT = 0x00, 0x01, 0x02, 0x03, 0x04
 T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT, T_FORGOTTEN = 0x05, 0x06, 0x07, 0x08
 T_EXPECTED = 0x09
+T_DECLINED = 0x0A
 T_EVENT, T_OBJECT, T_KEY, T_OUTBOX = 0x10, 0x11, 0x12, 0x13
 T_ACK, T_LISTING, T_STATE, T_PSEUDONYM = 0x14, 0x15, 0x16, 0x17
 T_INVITE, T_CLAIM, T_REPLAY, T_VOUCHED, T_ENDPOINT, T_HOST = 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20
@@ -201,7 +202,7 @@ TABLES = {
     T_EPOCH: ("epoch", DEVICE), T_NEXT_ENDPOINT: ("next_endpoint", DEVICE),
     T_DEPOSIT_KEYS: ("deposit_keys", DEVICE), T_TOKEN: ("token", DEVICE),
     T_DEPOSIT: ("deposit", DEVICE), T_FORGOTTEN: ("forgotten", DEVICE),
-    T_EXPECTED: ("expected", DEVICE),
+    T_EXPECTED: ("expected", DEVICE), T_DECLINED: ("declined", DEVICE),
     T_EVENT: ("event", LOG), T_OBJECT: ("object", LOG), T_KEY: ("key", LOG),
     T_OUTBOX: ("outbox", LOG), T_ACK: ("ack", LOG), T_LISTING: ("listing", LOG),
     T_STATE: ("state", LOG), T_PSEUDONYM: ("pseudonym", LOG), T_INVITE: ("invite", LOG),
@@ -275,6 +276,13 @@ WELCOME_DEPOSITS = 4
 # remembers (admission.md, "The forgotten list").
 MAX_FORGOTTEN_GRANTS = 2
 MAX_FORGOTTEN_WELCOMED = 16
+# A `declined` record (admission.md, "A declined welcome"): one or two
+# requests, the device member's and the person's; the devices the items are
+# sealed to, as many as a `leave` record keeps items for, each with its
+# Ed25519, ML-DSA-65 and X-Wing keys; the outcome of a settled decline.
+MAX_DECLINED_REQUESTS = 2
+ED25519_KEY, MLDSA65_KEY, XWING_KEY = 32, 1952, 1216
+DECLINE_CONFIRMED, DECLINE_UNCONFIRMED = 1, 2
 MAX_HELD_STAMP = 64
 
 
@@ -360,7 +368,7 @@ def item_ok(table: int, item: bytes) -> bool:
         return item == b""
     if table in (T_LOG, T_EVENT, T_ACK, T_LISTING, T_REPLAY, T_INVITE, T_CLAIM, T_VOUCHED,
                  T_ENDPOINT, T_HELD, T_ANNOUNCED, T_DEPOSIT_KEYS, T_DROPPED,
-                 T_RETENTION, T_WELCOME, T_FORGOTTEN, T_EXPECTED):
+                 T_RETENTION, T_WELCOME, T_FORGOTTEN, T_EXPECTED, T_DECLINED):
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
@@ -437,6 +445,61 @@ def _expressed_again(pairs) -> bool:
 def _ascending(ids, length: int = 32) -> bool:
     return (isinstance(ids, list) and all(is_bytes(i, length) for i in ids)
             and all(a < b for a, b in zip(ids, ids[1:])))
+
+
+def _declined(value: bytes) -> dict:
+    """A `declined` value (at-rest.md, "Tables"): key 1, the requests,
+    [request ID (16), member, items], strictly ascending by request ID, no
+    member twice, the items as a `leave` record's key 1 holds them, each
+    device among key 3's; key 2, the grants named; key 3, the devices the
+    items are sealed to with their keys, exactly while key 5 is absent;
+    key 4, the T of the decline; key 5, [outcome, T] once it settled; key 6,
+    the peers it deposits and collects at, as a `peers` record's key 1
+    holds them, only while key 5 is absent. While pending, some request
+    keeps items; once settled, none does."""
+    m = _map(value, {1, 2, 3, 4, 5, 6}, {1, 2, 4})
+    requests, grants = m[1], m[2]
+    settled = 5 in m
+    if (3 in m) == settled or not is_uint(m[4]):
+        raise SpecError("Malformed")
+    if 6 in m and (settled or not (isinstance(m[6], list) and 1 <= len(m[6]) <= MAX_PEER_HINTS
+                                   and all(isinstance(u, str)
+                                           and 1 <= len(u.encode()) <= MAX_PEER_URL
+                                           for u in m[6]))):
+        raise SpecError("Malformed")
+    if not (_ascending(grants) and 1 <= len(grants) <= MAX_LEFT_GRANTS):
+        raise SpecError("Malformed")
+    devices = m.get(3, [])
+    if 3 in m and not (isinstance(devices, list) and 1 <= len(devices) <= MAX_LEAVE_ITEMS
+                       and all(isinstance(d, list) and len(d) == 4 and is_bytes(d[0], 32)
+                               and is_bytes(d[1], ED25519_KEY) and is_bytes(d[2], MLDSA65_KEY)
+                               and is_bytes(d[3], XWING_KEY) for d in devices)
+                       and all(a[0] < b[0] for a, b in zip(devices, devices[1:]))):
+        raise SpecError("Malformed")
+    if settled and not (isinstance(m[5], list) and len(m[5]) == 2
+                        and m[5][0] in (DECLINE_CONFIRMED, DECLINE_UNCONFIRMED)
+                        and is_uint(m[5][0]) and is_uint(m[5][1])):
+        raise SpecError("Malformed")
+    listed = {bytes(d[0]) for d in devices}
+    if not (isinstance(requests, list) and 1 <= len(requests) <= MAX_DECLINED_REQUESTS):
+        raise SpecError("Malformed")
+    for r in requests:
+        if not (isinstance(r, list) and len(r) == 3 and is_bytes(r[0], 16)
+                and isinstance(r[1], list) and len(r[1]) == 2 and is_uint(r[1][0])
+                and r[1][0] in (0, 1) and is_bytes(r[1][1], 32)
+                and isinstance(r[2], list) and len(r[2]) <= MAX_LEAVE_ITEMS
+                and all(isinstance(e, list) and len(e) == 2 and is_bytes(e[0], 32)
+                        and bytes(e[0]) in listed and is_bytes(e[1])
+                        and MIN_MAILBOX_ITEM <= len(e[1]) <= MAX_LEAVE_ITEM for e in r[2])
+                and all(a[0] < b[0] for a, b in zip(r[2], r[2][1:]))):
+            raise SpecError("Malformed")
+    if not all(a[0] < b[0] for a, b in zip(requests, requests[1:])):
+        raise SpecError("Malformed")
+    if len({(r[1][0], bytes(r[1][1])) for r in requests}) != len(requests):
+        raise SpecError("Malformed")
+    if any(r[2] for r in requests) == settled:
+        raise SpecError("Malformed")
+    return m
 
 
 def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
@@ -707,6 +770,8 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
                 and not {bytes(e) for e in welcomed} & {bytes(g) for g in grants}):
             raise SpecError("Malformed")
         return m
+    if table == T_DECLINED:
+        return _declined(value)
     if table == T_EXPECTED:
         # Key 1, the T at which the application last named the space.
         m = _map(value, {1}, {1})
@@ -1309,6 +1374,62 @@ def _plain(value):
     return value
 
 
+def declined_devices(admins: list) -> list:
+    """The devices a `declined` record's items are sealed to, each with its
+    keys: fixed bytes of the right lengths, by device ID."""
+    out = []
+    for i, admin in enumerate(admins):
+        tag = f"at-rest/declined/keys/{i + 1}"
+        out.append([admin, example(tag + "/ed"), (example(tag + "/mldsa") * 61)[:MLDSA65_KEY],
+                    (example(tag + "/xwing") * 38)[:XWING_KEY]])
+    return out
+
+
+# The peers a pending `declined` record of at-rest.json's `records` names.
+DECLINED_PEERS = ["https://peer-a.example", "https://peer-b.example"]
+
+
+def declined_rows(device_id: bytes, item: bytes, admins: list) -> list:
+    """The `declined` records of at-rest.json's `records`: a pending decline
+    of the device member and the person, the same once the person's request
+    was acknowledged, and a confirmed and an unconfirmed one."""
+    person = example("at-rest/declined/person")
+    ids = sorted([example("at-rest/declined/request/device")[:16],
+                  example("at-rest/declined/request/person")[:16]])
+    members = {ids[0]: [0, device_id], ids[1]: [1, person]}
+    grants = sorted([example("at-rest/declined/grant/device"),
+                     example("at-rest/declined/grant/person")])
+    devices = declined_devices(admins)
+    both = [[a, item] for a in admins]
+
+    def requests(kept):
+        return [[r, members[r], both if r in kept else []] for r in ids]
+    device_request = next(r for r in ids if members[r][0] == 0)
+    return [
+        ("a pending decline of the device member and of the person",
+         {1: requests(set(ids)), 2: grants, 3: devices, 4: 172800, 6: DECLINED_PEERS},
+         "declined/pending",
+         "admission.md, \"A declined welcome\": the item is the space ID; key 1 each request "
+         "with the member it names and its items, as a leave record keeps them; key 2 the "
+         "grants they name; key 3 the administering devices they are sealed to, with their "
+         "keys, by which an acknowledgement is checked; key 4 the T of the decline; key 6 "
+         "the peers the welcome named, where its deposits are kept and its device mailbox "
+         "collected while it is pending"),
+        ("a pending decline whose request for the person was acknowledged",
+         {1: requests({device_request}), 2: grants, 3: devices, 4: 172800},
+         "declined/one-acknowledged",
+         "\"At a decliner\": the acknowledged request keeps no item; the other keeps its "
+         "items, so the decline is still pending; no key 6: the welcome named no peer"),
+        ("a confirmed decline", {1: requests(set()), 2: grants, 4: 172800, 5: [1, 259200]},
+         "declined/confirmed",
+         "key 5: confirmed at T 259200; no item, no key and no peer is kept once it settled"),
+        ("an unconfirmed decline", {1: requests(set()), 2: grants, 4: 172800,
+                                    5: [2, 172800 + 30 * 86400]},
+         "declined/unconfirmed",
+         "key 5: unconfirmed once mailbox_retention, 30 days, passed since key 4"),
+    ]
+
+
 def at_rest_vectors(persons: dict | None = None) -> dict:
     """at-rest.json: the families of at-rest.md, "Test vectors"."""
     persons = persons or _persons()
@@ -1621,6 +1742,9 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         cbor({2: 86400, 3: 1, 4: own}), space, label="leave/done",
         note="\"When the items end\": an acknowledgement came, or the roster no longer holds "
              "the grants; the record keeps no item, and still names its member")
+    declined_space = example("at-rest/declined/space")
+    for row in declined_rows(device_id, leave_item, leave_admins):
+        add(row[0], T_DECLINED, declined_space, cbor(row[1]), label=row[2], note=row[3])
     add("a space held for the application", T_HOLD, b"", cbor({1: 172800}), held_space,
         label="hold/space",
         note="admission.md, \"A welcome held for the application\": key 1 the T at which "
@@ -1902,6 +2026,81 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         bad = store.seal(T_EXPECTED,
                          item if item is not None else example("at-rest/expected/space"),
                          value, None, f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], None, reason)
+    declined_space = example("at-rest/declined/space")
+    pending = declined_rows(device_id, leave_item, leave_admins)[0][1]
+    ids = [r[0] for r in pending[1]]
+    devices = pending[3]
+    stranger = example("at-rest/declined/stranger")
+
+    def declined(**changes):
+        value = {k: v for k, v in pending.items()}
+        for key, val in changes.items():
+            k = int(key[1:])
+            if val is None:
+                value.pop(k, None)
+            else:
+                value[k] = val
+        return cbor(value)
+    req = pending[1]
+    nothing = [[r[0], r[1], []] for r in req]
+    for name, item, value, label, reason in (
+            ("a declined record with no request", None, declined(k1=[]),
+             "declined-no-request", "key 1 holds 1 or 2 requests"),
+            ("a declined record with three requests", None,
+             declined(k1=req + [[b"\xff" * 16, [0, stranger], req[0][2]]]),
+             "declined-three", "key 1 holds 1 or 2 requests"),
+            ("a declined record whose requests are out of order", None,
+             declined(k1=[req[1], req[0]]), "declined-unordered",
+             "key 1 is strictly ascending by request ID"),
+            ("a declined record that names a member twice", None,
+             declined(k1=[req[0], [req[1][0], req[0][1], req[1][2]]]), "declined-member-twice",
+             "no member twice"),
+            ("a declined record with an item for a device key 3 does not list", None,
+             declined(k1=[[req[0][0], req[0][1], [[stranger, leave_item]]], req[1]]),
+             "declined-unlisted", "each item's device is among key 3's"),
+            ("a declined record with no grant", None, declined(k2=[]), "declined-no-grant",
+             "key 2 holds 1 to 64 grants"),
+            ("a declined record with 65 grants", None,
+             declined(k2=sorted(example(f"at-rest/declined/grant/{i}") for i in range(65))),
+             "declined-65-grants", "key 2 holds 1 to 64 grants"),
+            ("a pending declined record with no devices", None, declined(k3=None),
+             "declined-no-devices", "key 3 is present exactly when key 5 is absent"),
+            ("a settled declined record that keeps its devices", None,
+             declined(k1=nothing, k5=[1, 259200], k6=None), "declined-settled-devices",
+             "key 3 is present exactly when key 5 is absent"),
+            ("a settled declined record that keeps an item", None,
+             declined(k3=None, k5=[2, 259200], k6=None), "declined-settled-item",
+             "once key 5 is present no request keeps items"),
+            ("a pending declined record with no item", None, declined(k1=nothing),
+             "declined-pending-nothing", "while key 5 is absent a request keeps items"),
+            ("a declined record with an outcome of 3", None,
+             declined(k1=nothing, k3=None, k5=[3, 259200], k6=None),
+             "declined-outcome",
+             "the outcome is 1, confirmed, or 2, unconfirmed"),
+            ("a declined record whose ML-DSA-65 key is 1,951 bytes", None,
+             declined(k3=[[d[0], d[1], d[2][:-1], d[3]] for d in devices]),
+             "declined-mldsa", "an ML-DSA-65 key is 1,952 bytes"),
+            ("a declined record whose devices are out of order", None,
+             declined(k3=[devices[1], devices[0]]), "declined-devices-unordered",
+             "key 3 is strictly ascending by device ID"),
+            ("a declined record with no time it declined", None, declined(k4=None),
+             "declined-since", "key 4 is present"),
+            ("a settled declined record that keeps its peers", None,
+             declined(k1=nothing, k3=None, k5=[1, 259200]), "declined-settled-peers",
+             "key 6 is present only while key 5 is absent"),
+            ("a declined record with an empty key 6", None, declined(k6=[]),
+             "declined-no-peer", "key 6 holds 1 to 8 peers"),
+            ("a declined record with nine peers", None,
+             declined(k6=[f"https://peer-{i}.example" for i in range(9)]),
+             "declined-nine-peers", "key 6 holds 1 to 8 peers"),
+            ("a declined record with a peer of 513 bytes", None,
+             declined(k6=["https://" + "p" * 505]), "declined-long-peer",
+             "a peer is a text of 1 to 512 bytes"),
+            ("a declined record whose item is not a space ID", declined_space[:31],
+             declined(), "declined-item", "the item is a space ID, 32 bytes")):
+        bad = store.seal(T_DECLINED, item if item is not None else declined_space, value, None,
+                         f"refused/{label}")
         refuse(name, bad["address"], bad["record"], None, reason)
     unknown_kind = store.seal(T_LOG, example("at-rest/checking/space"),
                               bytes([5]) + example("at-rest/checking/log-key"), None,
@@ -2297,6 +2496,9 @@ def self_test() -> None:
         LOG_SPACE, LOG_LIST, LOG_CHECKING, LOG_HELD]
     welcomes = [r["opened"] for r in a["records"] if r["table"] == T_WELCOME]
     assert [sorted(w) for w in welcomes] == [["1", "2", "3"], ["1", "2", "3", "4"]], welcomes
+    declines = [r["opened"] for r in a["records"] if r["table"] == T_DECLINED]
+    assert [sorted(o) for o in declines] == [["1", "2", "3", "4", "6"], ["1", "2", "3", "4"],
+                                             ["1", "2", "4", "5"], ["1", "2", "4", "5"]], declines
     leaves = [r["opened"] for r in a["records"] if r["table"] == T_LEAVE]
     assert [sorted(o) for o in leaves] == [["1", "2", "4"], ["1", "2", "4"], ["2", "3", "4"]], leaves
     errors = {c["name"]: c["error"] for c in a["record_refusals"]}
@@ -2376,6 +2578,26 @@ def self_test() -> None:
         "an expected record whose item is not a space ID": "Malformed",
         "a retention record whose item is not an object ID": "Malformed",
         "a claim naming another space": "Malformed",
+        "a declined record with no request": "Malformed",
+        "a declined record with three requests": "Malformed",
+        "a declined record whose requests are out of order": "Malformed",
+        "a declined record that names a member twice": "Malformed",
+        "a declined record with an item for a device key 3 does not list": "Malformed",
+        "a declined record with no grant": "Malformed",
+        "a declined record with 65 grants": "Malformed",
+        "a pending declined record with no devices": "Malformed",
+        "a settled declined record that keeps its devices": "Malformed",
+        "a settled declined record that keeps an item": "Malformed",
+        "a pending declined record with no item": "Malformed",
+        "a declined record with an outcome of 3": "Malformed",
+        "a declined record whose ML-DSA-65 key is 1,951 bytes": "Malformed",
+        "a declined record whose devices are out of order": "Malformed",
+        "a declined record with no time it declined": "Malformed",
+        "a declined record whose item is not a space ID": "Malformed",
+        "a settled declined record that keeps its peers": "Malformed",
+        "a declined record with an empty key 6": "Malformed",
+        "a declined record with nine peers": "Malformed",
+        "a declined record with a peer of 513 bytes": "Malformed",
         "a device-wide record sealed under a log key": "Decrypt",
     }, errors
     outcomes = [d["outcome"] for d in a["continuity"]]
