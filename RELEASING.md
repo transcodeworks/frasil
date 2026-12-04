@@ -34,6 +34,11 @@ and the fuzz packages are `publish = false`.
 A change that is incompatible on the wire is a new protocol number as well as
 a breaking version.
 
+To set a release's version outright, end a commit message on `main` with a
+`Release-As: X.Y.Z` footer. release-please takes the newest such footer among
+the commits since the last release's tag, before it counts breaking changes
+and features.
+
 No workflow stores a registry token: crates.io and npm both trust this
 repository's `release.yml` through OpenID Connect. If a crates.io publish
 stops part way, rerunning the job skips the crates already in the index at
