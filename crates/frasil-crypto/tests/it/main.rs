@@ -8,4 +8,5 @@ mod keys_and_wraps;
 mod mldsa65_known_answers;
 mod properties;
 mod schemes;
+mod slhdsa_known_answers;
 mod wycheproof;

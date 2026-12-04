@@ -14,6 +14,7 @@ text or here.
 | [`primitives.py`](primitives.py) | HKDF, Ed25519 point arithmetic, strict verification and signing, the X25519 ladder, HChaCha20 and XChaCha20-Poly1305, HPKE base mode, each checked against its standard's own vectors |
 | [`xwing.py`](xwing.py) | ML-KEM-768 (FIPS 203), X-Wing, and HPKE with X-Wing, written out and checked against the known answers in [`kats/xwing.json`](kats/xwing.json) |
 | [`mldsa.py`](mldsa.py) | ML-DSA-65 (FIPS 204), written out and checked against Wycheproof's ML-DSA-65 vectors, a subset vendored in [`kats/mldsa65.json`](kats/mldsa65.json) |
+| [`slhdsa.py`](slhdsa.py) | SLH-DSA-SHA2-192s (FIPS 205): key generation from the three components, deterministic signing and verification, written out and checked against NIST's ACVP known answers, a subset vendored in [`kats/slhdsa-sha2-192s.json`](kats/slhdsa-sha2-192s.json) |
 | [`formats.py`](formats.py) | Deterministic CBOR, fixed example inputs, the identifier rule and the X-Wing key check |
 | [`crypto.py`](crypto.py) | [crypto.md](../crypto.md): the label registry, key checks with Wycheproof, test fixtures |
 | [`wraps.py`](wraps.py) | crypto.md's X-Wing wrap and its opening |
@@ -49,8 +50,11 @@ text or here.
 
 The `cryptography` package provides Ed25519, X25519, ChaCha20-Poly1305 and an
 HKDF to check against, and OpenSSL's ML-DSA through the same package as a
-second check of `mldsa.py`. The standard library provides SHA-256 and HMAC.
-Everything else is written here.
+second check of `mldsa.py`. The pinned `cryptography` has no SLH-DSA, so
+`slhdsa.py` is checked against NIST's answers, and its one answer of its
+own, over the empty message, is checked again by `frasil-crypto`'s tests.
+The standard library provides SHA-256, SHA-512 and HMAC. Everything else is
+written here.
 
 ## Running it
 

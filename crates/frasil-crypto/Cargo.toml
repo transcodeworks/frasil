@@ -24,6 +24,7 @@ hmac.workspace = true
 hpke = { workspace = true, features = ["x25519"] }
 ml-dsa.workspace = true
 sha2.workspace = true
+slh-dsa.workspace = true
 subtle.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
