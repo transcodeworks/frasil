@@ -5939,6 +5939,16 @@ public protocol WelcomeListener: AnyObject, Sendable {
      */
     func declineUnconfirmed(space: String)
 
+    /**
+     * Another device of the person declined a space this device held, and
+     * this device forgot it as `ignore_welcome` does, freeing its slot.
+     * The decline is the other device's: `declines` does not list it. At
+     * most once for each space, and missed when nothing listens then or
+     * the device stops just after the commit: `held_welcomes` is what is
+     * held.
+     */
+    func declinedElsewhere(space: String)
+
 }
 /**
  * Hears what becomes of the welcomes a device takes.
@@ -6042,6 +6052,22 @@ open func declineConfirmed(space: String)  {try! rustCall() {
      */
 open func declineUnconfirmed(space: String)  {try! rustCall() {
     uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(space),$0
+    )
+}
+}
+
+    /**
+     * Another device of the person declined a space this device held, and
+     * this device forgot it as `ignore_welcome` does, freeing its slot.
+     * The decline is the other device's: `declines` does not list it. At
+     * most once for each space, and missed when nothing listens then or
+     * the device stops just after the commit: `held_welcomes` is what is
+     * held.
+     */
+open func declinedElsewhere(space: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_welcomelistener_declined_elsewhere(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(space),$0
     )
@@ -6160,6 +6186,30 @@ fileprivate struct UniffiCallbackInterfaceWelcomeListener {
                     throw UniffiInternalError.unexpectedStaleHandle
                 }
                 return uniffiObj.declineUnconfirmed(
+                     space: try FfiConverterString.lift(space)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        declinedElsewhere: { (
+            uniffiHandle: UInt64,
+            space: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWelcomeListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.declinedElsewhere(
                      space: try FfiConverterString.lift(space)
                 )
             }
@@ -10417,6 +10467,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed() != 41483) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere() != 56539) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {

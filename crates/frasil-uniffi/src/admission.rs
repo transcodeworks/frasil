@@ -738,6 +738,8 @@ mod tests {
         fn decline_unconfirmed(&self, space: String) {
             self.settled.lock().unwrap().push((space, false));
         }
+
+        fn declined_elsewhere(&self, _: String) {}
     }
 
     /// Waits up to a minute until `done`.

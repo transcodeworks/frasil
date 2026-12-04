@@ -384,3 +384,97 @@ async fn an_unhosted_decline_is_confirmed_once_the_administrator_connects() {
     let _ = std::fs::remove_dir_all(&granters);
     let _ = std::fs::remove_dir_all(&members);
 }
+
+/// A person's laptop and phone, with no peer, both hold a space a stranger
+/// granted the person over member connections. The laptop declines it:
+/// its notice reaches the phone in the personal space over the member
+/// connection the two share, and the phone forgets the held space, told
+/// once, with no decline of its own and nothing asked of the space
+/// (admission.md, 3.10 Welcomes, "The person's other devices").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decline_on_one_device_of_the_person_reaches_the_other_with_no_peer() {
+    let stranger = memory(140).await;
+    let laptop = Device::open_with(
+        Storage::Memory,
+        &[141; 32],
+        Options::new()
+            .loopback()
+            .never_restored()
+            .welcome_policy(WelcomePolicy::HoldUnrequested),
+    )
+    .await
+    .unwrap();
+    let phone = Device::open_with(
+        Storage::Memory,
+        &[142; 32],
+        Options::new()
+            .loopback()
+            .never_restored()
+            .welcome_policy(WelcomePolicy::HoldUnrequested),
+    )
+    .await
+    .unwrap();
+    let (laptops, phones) = (laptop.engine(), phone.engine());
+    let id = laptop.make_person(&[141; 32]).await.unwrap();
+    let person = *id.as_bytes();
+    let (keys, proof) = phones.list_keys(&person, &laptops.device_id());
+    laptops.add_device(keys, proof).await.unwrap();
+    phones
+        .adopt_person(person, laptops.list_events(&person).await, &[142; 32])
+        .await
+        .unwrap();
+    stranger
+        .engine()
+        .receive_list(laptops.list_events(&person).await)
+        .await
+        .unwrap();
+    let personal = laptops.personal_space().await.unwrap();
+    phones.follow(personal).await;
+    phones
+        .ingest(personal, laptops.events(&personal).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.personal_space().await.map(|id| *id.as_bytes()),
+        Some(personal.0)
+    );
+    // Member connections: the person's two devices, and each with the
+    // stranger.
+    let shared = known_space(&laptop, &phone).await;
+    let to_laptop = known_space(&stranger, &laptop).await;
+    let to_phone = known_space(&stranger, &phone).await;
+
+    let space = stranger.create_space().await.unwrap();
+    let sid = space.id();
+    space.grant_person(id, Level::Write).await.unwrap();
+    for device in [&laptop, &phone] {
+        until("the space held", async || {
+            device.held_welcomes().await.iter().any(|w| w.space == sid)
+        })
+        .await;
+    }
+    let mut events = phone.events();
+    laptop.decline_welcome(sid).await.unwrap();
+    until("the phone's held welcome gone", async || {
+        phone.held_welcomes().await.is_empty()
+    })
+    .await;
+    within(async {
+        loop {
+            if let Event::WelcomeDeclinedElsewhere { space } = events.next().await.unwrap()
+                && space == sid
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(phone.declines().await.is_empty());
+    assert!(phone.space(sid).await.is_err());
+    assert_eq!(phone.forgotten_spaces().await, [sid]);
+    assert_eq!(laptop.declines().await.len(), 1);
+    drop((shared, to_laptop, to_phone, space));
+    for device in [stranger, laptop, phone] {
+        device.close().await.unwrap();
+    }
+}

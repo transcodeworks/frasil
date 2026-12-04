@@ -154,7 +154,9 @@ impl Device {
     /// held, checks under way that may end held counted with them: past
     /// it, a welcome the device would hold waits where it is, in the
     /// mailbox or at the device that signed it, and comes again once an
-    /// answer frees a slot.
+    /// answer frees a slot. A space another device of the person declined
+    /// is forgotten here once that device's notice arrives
+    /// ([`Event::WelcomeDeclinedElsewhere`](super::Event::WelcomeDeclinedElsewhere)).
     pub async fn held_welcomes(&self) -> Vec<HeldWelcome> {
         self.engine()
             .held_spaces()
@@ -219,7 +221,23 @@ impl Device {
     ///
     /// - A request for the device's person asks for the person's
     ///   removal, which takes the space from the person's other devices,
-    ///   those that accepted it included.
+    ///   those that accepted it included. Once the decline is kept, the
+    ///   device also writes a signed decline notice in the person's
+    ///   personal space, which only the person's devices read: each other
+    ///   device whose roster of the space grants it nothing itself, and
+    ///   grants the person only grants the decline names, forgets the
+    ///   space as [`Device::ignore_welcome`] does when its personal space
+    ///   syncs, and
+    ///   [`Event::WelcomeDeclinedElsewhere`](super::Event::WelcomeDeclinedElsewhere)
+    ///   tells its application; one that has not seen the space yet lists
+    ///   it as forgotten, checking its first welcome before the entry
+    ///   counts. No notice is written for a decline of the device member
+    ///   alone, when the person's most senior grant is not among those the
+    ///   decline names, when the person's list vouches for no other device
+    ///   or passkey member, for a space kept in memory only, when the
+    ///   device knows neither its person, its personal space nor its wall
+    ///   clock, or when its random source fails, and a notice that fails
+    ///   to be written is not written later.
     /// - Taking the space up again under the same grant ends a pending
     ///   decline, but a request an administering device already took still
     ///   removes the member it names while the member holds the grants it

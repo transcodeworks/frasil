@@ -76,6 +76,10 @@ fn event_out(event: &Event) -> JsValue {
             .set("kind", "welcomeDeclineUnconfirmed")
             .set("space", space.to_string())
             .build(),
+        Event::WelcomeDeclinedElsewhere { space } => Obj::new()
+            .set("kind", "welcomeDeclinedElsewhere")
+            .set("space", space.to_string())
+            .build(),
         Event::Delayed { peer, reason } => Obj::new()
             .set("kind", "delayed")
             .set("peer", peer.as_str())

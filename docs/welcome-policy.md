@@ -71,7 +71,9 @@ These spaces are kept as if no policy held:
 
 A grant of the device's person, rather than of the device, reaches each of
 the person's devices: each one that holds welcomes holds the space
-separately, and the person answers it on each.
+separately. Accepting or ignoring it answers it on that device alone;
+declining it on one answers it on the others too (see
+[The person's other devices](#the-persons-other-devices)).
 
 ## Seeing what is held
 
@@ -195,7 +197,9 @@ What declining costs, beside ignoring:
 - A request for the device's person asks for the person's removal, which
   takes the space from each of the person's devices, those that accepted
   it included. A grant of the person reaches the device through the
-  person, so declining it on one device declines it for all.
+  person, so declining it on one device declines it for all, and the
+  others forget their held copy of it when their personal space syncs
+  ("The person's other devices", below).
 - Taking the space up again under the same grant, by accepting it held
   again, expecting it, a route of the device's own or taking it off the
   forgotten list, ends a pending decline, but a request an administering
@@ -224,6 +228,98 @@ to the others: their leavers seal requests to it, which it drops, since it
 no longer holds the space, and if no other administering device has a
 rank of at least its own, nothing removes it and the decline ends
 unconfirmed.
+
+### The person's other devices
+
+A decline that asks for the person's removal also tells the person's other
+devices, so that the person answers once. Once the decline is kept, the
+device writes a signed **decline notice** in the person's personal space,
+the space every device of the person follows and no one else may be
+granted: the space, the person's grants the decline names, and a lifetime
+of 30 days. The personal space carries it as it syncs, through peers or
+over a member connection between the person's devices, so it needs no
+always-on peer, dials nothing and keeps nothing to retry.
+
+A device of the person that takes the notice checks that its own person's
+device list vouches for the device that signed it, as it holds that list
+then, and that the notice is the person's and not past its 30 days. Then,
+in one commit:
+
+- a space it holds for the application whose roster grants the device
+  itself nothing, and grants the person only grants the notice names, is
+  forgotten as `ignore_welcome` forgets it, onto the forgotten list, its
+  slot freed, and `Event::WelcomeDeclinedElsewhere` tells the application
+  once. The device signs, sends and dials nothing for the space, and its
+  `declines()` lists no decline of it: the decline is the other device's;
+- a space it holds under a grant of the device itself stays held, whatever
+  the notice names: a notice speaks only for the person. So does one held
+  under a grant of the person the notice does not name, such as a newer
+  one;
+- a space it accepted, follows or keeps is left as it is: the roster takes
+  the person out when an administering device acts on the request;
+- a space it has not seen yet goes on its forgotten list under the
+  person's grant, marked as the notice's: the welcome that arrives later
+  is fetched and checked once, and is not held when the roster grants the
+  device itself nothing and the person that grant. A welcome of a grant
+  of the device itself is held as any. A space already on the forgotten
+  list by the device's own choice stays as it is. A device that follows
+  every welcome, or a space the application expects, keeps the welcome as
+  before.
+
+The event can be missed, when nothing listens or the device stops just
+after the commit; `held_welcomes()` is what is held. The browser package's
+event is `"welcomeDeclinedElsewhere"`, and the native bindings'
+`WelcomeListener` hears `declinedElsewhere(space)`. A notice acts once: a
+space held again after it, by a new grant, by taking it off the forgotten
+list, expecting it or a route of the device's own, stays held, across a
+restart too. A restart between taking the notice and forgetting the space
+finishes the forget as the device opens; a notice that did nothing when
+it was taken does nothing later. A device keeps a record of each notice
+it took until the notice's 30 days have passed both on its wall clock and
+on its own timeline, at most 4,096; with that many, it takes no notice
+until some are spent.
+
+A notice refused for a reason that can pass, a signer the device's list
+of the person does not vouch for yet, no wall clock, an `expires_at` more
+than 60 seconds beyond its own clock's 30 days, or no room for its
+record, and a unit of the personal space the device cannot open yet, are
+read again at each upkeep pass, at most 256 of them, the oldest out
+first; every notice is read again as the device opens.
+
+What this costs:
+
+- The notice names the space and the person's grants of it, sealed under
+  the personal space's keys: only the person's own devices read it. Peers
+  that host the personal space see one more unit there, of about 4 KB
+  for a notice of one grant, signed by the declining device when it
+  declined, as they see any unit; members and peers of the declined space
+  learn nothing of it. The units stay in the personal space, and each
+  device of the person reads them all as it opens: declining often makes
+  the personal space larger and opening slower.
+- Nothing is written when the decline names only the device; when the
+  person's most senior grant in the space is not among those it names;
+  when the person's list vouches for no other device or passkey member;
+  when the space is held in memory only; when the device knows neither its
+  person, its personal space nor its wall clock; when its random source
+  fails; or when the write in the personal space fails. A notice not
+  written, for any of these reasons or because the device stopped just
+  after the decline's commit, is not written later: the other devices go
+  on holding the space, to be answered there.
+- Withdrawing the decline, by taking the space up again on the declining
+  device, withdraws no notice: the other devices keep the space on their
+  forgotten lists until a new grant, `unblock_forgotten`, `expect_space` or
+  a route of their own brings it back.
+- A device the person removed from its list still has its notices taken by
+  a device that has not received that removal yet. Such a device, or one
+  compromised, can make the person's other devices forget spaces held
+  under the person's grants, and fill their forgotten lists with entries
+  of its own; those are bounded at 256 apart from the spaces the device
+  forgot itself, which they never push out. It cannot take away a space
+  held under a grant of the device itself.
+- A device whose wall clock read far ahead as it started counts that time
+  on its own timeline too, and so deletes its notice records early;
+  started again with the right time, it takes again each notice still
+  within its 30 days.
 
 ### Where a decline stands
 
@@ -293,6 +389,12 @@ unconfirmed with nothing sent.
 - At most 64 declines are kept, pending and settled: past it, a new decline
   takes out the settled one that settled first, and with 64 pending the
   device declines nothing.
+- A device keeps at most 4,096 records of decline notices it took, each
+  until its 30 days have passed on both clocks: with 4,096 kept, it takes
+  none until some are spent, and reads the rest again at its next upkeep
+  pass or as it next opens.
+- A device's forgotten list holds at most 4,096 spaces it forgot itself
+  and, apart, at most 256 entries notices made.
 - A device that keeps a space in memory only, as a guest that keeps
   nothing at rest, holds it in memory only, and a restart loses it; a
   decline of such a space, and its deposits, are kept in memory only

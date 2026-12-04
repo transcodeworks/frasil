@@ -660,6 +660,9 @@ internal interface UniffiCallbackInterfaceWelcomeListenerMethod2 : com.sun.jna.C
 internal interface UniffiCallbackInterfaceWelcomeListenerMethod3 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceWelcomeListenerMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceWriteReadyListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`ready`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -808,7 +811,7 @@ internal open class UniffiVTableCallbackInterfaceLossListener(
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "held", "welcomed", "declineConfirmed", "declineUnconfirmed")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "held", "welcomed", "declineConfirmed", "declineUnconfirmed", "declinedElsewhere")
 internal open class UniffiVTableCallbackInterfaceWelcomeListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
@@ -816,6 +819,7 @@ internal open class UniffiVTableCallbackInterfaceWelcomeListener(
     @JvmField internal var `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
     @JvmField internal var `declineConfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod2? = null,
     @JvmField internal var `declineUnconfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod3? = null,
+    @JvmField internal var `declinedElsewhere`: UniffiCallbackInterfaceWelcomeListenerMethod4? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -824,7 +828,8 @@ internal open class UniffiVTableCallbackInterfaceWelcomeListener(
         `welcomed`: UniffiCallbackInterfaceWelcomeListenerMethod1? = null,
         `declineConfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod2? = null,
         `declineUnconfirmed`: UniffiCallbackInterfaceWelcomeListenerMethod3? = null,
-    ): UniffiVTableCallbackInterfaceWelcomeListener(`uniffiFree`,`uniffiClone`,`held`,`welcomed`,`declineConfirmed`,`declineUnconfirmed`,), Structure.ByValue
+        `declinedElsewhere`: UniffiCallbackInterfaceWelcomeListenerMethod4? = null,
+    ): UniffiVTableCallbackInterfaceWelcomeListener(`uniffiFree`,`uniffiClone`,`held`,`welcomed`,`declineConfirmed`,`declineUnconfirmed`,`declinedElsewhere`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWelcomeListener) {
         `uniffiFree` = other.`uniffiFree`
@@ -833,6 +838,7 @@ internal open class UniffiVTableCallbackInterfaceWelcomeListener(
         `welcomed` = other.`welcomed`
         `declineConfirmed` = other.`declineConfirmed`
         `declineUnconfirmed` = other.`declineUnconfirmed`
+        `declinedElsewhere` = other.`declinedElsewhere`
     }
 
 }
@@ -1085,6 +1091,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(
     ): Int
@@ -1405,6 +1413,8 @@ external fun uniffi_frasil_uniffi_fn_method_welcomelistener_welcomed(`ptr`: Long
 external fun uniffi_frasil_uniffi_fn_method_welcomelistener_decline_confirmed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_welcomelistener_decline_unconfirmed(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_welcomelistener_declined_elsewhere(`ptr`: Long,`space`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_clone_writereadylistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1860,6 +1870,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed() != 41483) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere() != 56539) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
@@ -9926,6 +9939,16 @@ public interface WelcomeListener {
      */
     fun `declineUnconfirmed`(`space`: kotlin.String)
 
+    /**
+     * Another device of the person declined a space this device held, and
+     * this device forgot it as `ignore_welcome` does, freeing its slot.
+     * The decline is the other device's: `declines` does not list it. At
+     * most once for each space, and missed when nothing listens then or
+     * the device stops just after the commit: `held_welcomes` is what is
+     * held.
+     */
+    fun `declinedElsewhere`(`space`: kotlin.String)
+
     companion object
 }
 
@@ -10097,6 +10120,26 @@ open class WelcomeListenerImpl: Disposable, AutoCloseable, WelcomeListener
 
 
 
+    /**
+     * Another device of the person declined a space this device held, and
+     * this device forgot it as `ignore_welcome` does, freeing its slot.
+     * The decline is the other device's: `declines` does not list it. At
+     * most once for each space, and missed when nothing listens then or
+     * the device stops just after the commit: `held_welcomes` is what is
+     * held.
+     */override fun `declinedElsewhere`(`space`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_welcomelistener_declined_elsewhere(
+        it,
+        FfiConverterString.lower(`space`),_status)
+}
+    }
+
+
+
+
 
 
 
@@ -10162,6 +10205,18 @@ internal object uniffiCallbackInterfaceWelcomeListener {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
+    internal object `declinedElsewhere`: UniffiCallbackInterfaceWelcomeListenerMethod4 {
+        override fun callback(`uniffiHandle`: Long,`space`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWelcomeListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`declinedElsewhere`(
+                    FfiConverterString.lift(`space`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -10182,6 +10237,7 @@ internal object uniffiCallbackInterfaceWelcomeListener {
         `welcomed`,
         `declineConfirmed`,
         `declineUnconfirmed`,
+        `declinedElsewhere`,
     )
 
     // Registers the foreign callback with the Rust side.

@@ -121,6 +121,20 @@ pub enum Event {
         /// The space.
         space: SpaceId,
     },
+    /// Another device of the person declined a space this device held for
+    /// the application, and this device forgot the space as
+    /// [`Device::ignore_welcome`](super::Device::ignore_welcome) does,
+    /// freeing its slot: the person answered once. The decline is the
+    /// other device's, and [`Device::declines`](super::Device::declines)
+    /// does not list it here. Reported at most once for each space so
+    /// forgotten, and missed when nothing listens then or the device stops
+    /// just after the commit that took the notice:
+    /// [`Device::held_welcomes`](super::Device::held_welcomes) is what is
+    /// held.
+    WelcomeDeclinedElsewhere {
+        /// The space.
+        space: SpaceId,
+    },
     /// A recovery agent added devices to this device's person
     /// (ext-recovery-agent.md, "Relay and veto"). Tell the person at once:
     /// unless one of their devices vetoes with [`Device::veto`], each
@@ -789,6 +803,11 @@ impl Events {
                         }
                         crate::device::WelcomeNews::DeclineUnconfirmed(space) => {
                             return Some(Event::WelcomeDeclineUnconfirmed {
+                                space: SpaceId::of(space),
+                            });
+                        }
+                        crate::device::WelcomeNews::DeclinedElsewhere(space) => {
+                            return Some(Event::WelcomeDeclinedElsewhere {
                                 space: SpaceId::of(space),
                             });
                         }

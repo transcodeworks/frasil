@@ -5,12 +5,16 @@
 //! nothing fetched, and one that rests on the grants the device forgot the
 //! space under forgets it again, its event remembered. Each entry is kept
 //! at rest as a `forgotten` record (at-rest.md, "Tables"), or in memory
-//! for a space kept in memory only.
+//! for a space kept in memory only. An entry a decline notice made, for a
+//! space the device did not hold, is marked until a welcome's check
+//! confirms it, and bounded apart (admission.md, "The person's other
+//! devices").
 
 use crate::at_rest::Batch;
 use crate::device::{Engine, State};
 use crate::error::Result;
 use crate::replica::Replica;
+use frasil_admission::notice::Listed;
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
 use frasil_space::MemberRef;
@@ -18,9 +22,14 @@ use frasil_store::tables::{LogKind, MAX_FORGOTTEN_WELCOMED};
 use frasil_store::{ForgottenRecord, Table, TableValue};
 use std::collections::BTreeMap;
 
-/// The most spaces the forgotten list holds; past it, the one forgotten
-/// longest ago goes.
+/// The most spaces the forgotten list holds that the device forgot
+/// itself; past it, the one of those forgotten longest ago goes.
 pub const MAX_FORGOTTEN: usize = 4_096;
+
+/// The most entries a decline notice made that the list holds apart from
+/// those; past it, the oldest of them goes, never an entry the device made
+/// itself.
+pub const MAX_FORGOTTEN_BY_NOTICE: usize = 256;
 
 /// One space on the forgotten list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,17 +45,31 @@ pub(crate) struct Entry {
     /// Whether its `forgotten` record is at rest: not for a space kept in
     /// memory only.
     pub(crate) at_rest: bool,
+    /// Whether a decline notice made it, for a space the device did not
+    /// hold, and no welcome's check has confirmed it since: its one grant
+    /// is the notice's word, not the roster's.
+    pub(crate) noticed: bool,
 }
 
 impl Entry {
-    /// Whether a welcome naming `event` is known to rest on the grants the
-    /// device forgot the space under.
+    /// The entry as the notice rules read it.
+    pub(crate) fn listed(&self) -> Listed {
+        Listed {
+            grants: self.grants.clone(),
+            welcomed: self.welcomed.clone(),
+            noticed: self.noticed,
+        }
+    }
+
+    /// Whether a welcome naming `event` fails step 5 with nothing followed
+    /// or fetched: the entry names it, and is not one a notice made that no
+    /// welcome has confirmed, whose welcome is always checked.
     #[cfg_attr(
         not(any(feature = "server", feature = "iroh", feature = "server-socket")),
         allow(dead_code)
     )]
     pub(crate) fn knows(&self, event: &EventId) -> bool {
-        self.grants.contains(event) || self.welcomed.contains(event)
+        self.listed().fails_early(event)
     }
 
     fn record(&self) -> TableValue {
@@ -54,7 +77,7 @@ impl Entry {
             grants: self.grants.iter().map(|grant| grant.0).collect(),
             since: self.since,
             welcomed: self.welcomed.iter().map(|event| event.0).collect(),
-            noticed: false,
+            noticed: self.noticed,
         })
     }
 }
@@ -73,39 +96,73 @@ impl Forgotten {
 
     /// The spaces on the list, the one forgotten longest ago first.
     fn by_age(&self) -> Vec<EventId> {
+        self.by_age_of(|_| true)
+    }
+
+    /// The spaces on the list of one kind, made by a notice or not, the one
+    /// forgotten longest ago first.
+    fn by_age_of(&self, kind: impl Fn(&Entry) -> bool) -> Vec<EventId> {
         let mut spaces: Vec<(u64, EventId)> = self
             .entries
             .iter()
+            .filter(|(_, entry)| kind(entry))
             .map(|(space, entry)| (entry.since, *space))
             .collect();
         spaces.sort();
         spaces.into_iter().map(|(_, space)| space).collect()
     }
 
-    /// Puts an entry, and takes out the oldest past the bound. Returns the
+    /// Puts an entry, and takes out the oldest past the bounds. Returns the
     /// spaces taken out, with whether their records were at rest.
     fn put(&mut self, space: EventId, entry: Entry) -> Vec<(EventId, bool)> {
         self.entries.insert(space, entry);
         self.trim(Some(space))
     }
 
-    /// Takes out the oldest entries past the bound, never `keep`'s. Returns
-    /// the spaces taken out, with whether their records were at rest.
+    /// Takes out the oldest entries of each kind past its bound, never
+    /// `keep`'s. Returns the spaces taken out, with whether their records
+    /// were at rest.
     fn trim(&mut self, keep: Option<EventId>) -> Vec<(EventId, bool)> {
-        let over = self.entries.len().saturating_sub(MAX_FORGOTTEN);
-        if over == 0 {
-            return Vec::new();
+        let mut out = Vec::new();
+        for noticed in [false, true] {
+            let of_kind = self.by_age_of(|entry| entry.noticed == noticed);
+            let over = of_kind.len().saturating_sub(bound(noticed));
+            for oldest in of_kind
+                .into_iter()
+                .filter(|oldest| Some(*oldest) != keep)
+                .take(over)
+            {
+                if let Some(entry) = self.entries.remove(&oldest) {
+                    out.push((oldest, entry.at_rest));
+                }
+            }
         }
-        self.by_age()
+        out
+    }
+}
+
+impl Forgotten {
+    /// The entries putting one of `space` of the kind `noticed` takes out:
+    /// the oldest of that kind past its bound, never `space`'s own, so an
+    /// entry a notice made never takes out one the device made itself.
+    fn out_for(&self, space: EventId, noticed: bool) -> Vec<EventId> {
+        let of_kind = self.by_age_of(|other| other.noticed == noticed);
+        let count = of_kind.iter().filter(|other| **other != space).count() + 1;
+        let over = count.saturating_sub(bound(noticed));
+        of_kind
             .into_iter()
-            .filter(|oldest| Some(*oldest) != keep)
+            .filter(|oldest| *oldest != space)
             .take(over)
-            .filter_map(|oldest| {
-                self.entries
-                    .remove(&oldest)
-                    .map(|entry| (oldest, entry.at_rest))
-            })
             .collect()
+    }
+}
+
+/// The bound of one kind of entry: made by a notice, or by the device.
+fn bound(noticed: bool) -> usize {
+    if noticed {
+        MAX_FORGOTTEN_BY_NOTICE
+    } else {
+        MAX_FORGOTTEN
     }
 }
 
@@ -119,18 +176,30 @@ pub(crate) fn grants_reaching(
     device: &DeviceId,
     person: Option<[u8; 32]>,
 ) -> Vec<EventId> {
-    let roster = replica.roster();
-    let mut grants: Vec<EventId> = [
-        roster.state(&MemberRef::device(*device)),
-        person.and_then(|person| roster.state(&MemberRef::person(person))),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|state| state.seniority.grant)
-    .collect();
+    let (device, person) = senior_grants(replica, device, person);
+    let mut grants: Vec<EventId> = [device, person].into_iter().flatten().collect();
     grants.sort();
     grants.dedup();
     grants
+}
+
+/// The most senior grant in force of this device's own device member and
+/// of its person in a space's roster, each `None` when the roster does not
+/// grant it.
+pub(crate) fn senior_grants(
+    replica: &Replica,
+    device: &DeviceId,
+    person: Option<[u8; 32]>,
+) -> (Option<EventId>, Option<EventId>) {
+    let roster = replica.roster();
+    (
+        roster
+            .state(&MemberRef::device(*device))
+            .map(|state| state.seniority.grant),
+        person
+            .and_then(|person| roster.state(&MemberRef::person(person)))
+            .map(|state| state.seniority.grant),
+    )
 }
 
 impl Engine {
@@ -170,6 +239,7 @@ impl Engine {
                 since: record.since,
                 welcomed: record.welcomed.into_iter().map(EventId).collect(),
                 at_rest: true,
+                noticed: record.noticed,
             };
             state.forgotten.entries.insert(EventId(space), entry);
         }
@@ -251,6 +321,7 @@ impl Engine {
             since,
             welcomed,
             at_rest,
+            noticed: false,
         })
     }
 
@@ -337,7 +408,9 @@ pub(crate) fn drop_entry(state: &mut State, space: &EventId) {
 }
 
 /// The entry of `space` remembers `event`, a welcome's found to rest on
-/// the grants the space was forgotten under, the oldest out past 16.
+/// the grants the space was forgotten under, the oldest out past 16. An
+/// entry a notice made is confirmed so, and counts as the device's own
+/// from then on.
 ///
 /// # Errors
 ///
@@ -346,12 +419,16 @@ pub(crate) async fn remember_in(state: &mut State, space: &EventId, event: Event
     let Some(mut entry) = state.forgotten.get(space).cloned() else {
         return Ok(());
     };
-    if entry.knows(&event) {
-        return Ok(());
+    let confirmed = std::mem::take(&mut entry.noticed);
+    if entry.grants.contains(&event) || entry.welcomed.contains(&event) {
+        if !confirmed {
+            return Ok(());
+        }
+    } else {
+        entry.welcomed.push(event);
+        let over = entry.welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
+        entry.welcomed.drain(..over);
     }
-    entry.welcomed.push(event);
-    let over = entry.welcomed.len().saturating_sub(MAX_FORGOTTEN_WELCOMED);
-    entry.welcomed.drain(..over);
     put_entry(state, *space, entry).await
 }
 
@@ -370,15 +447,7 @@ pub(crate) fn stage_entry(
     entry: &Entry,
 ) -> Result<Vec<EventId>> {
     let entries = &state.forgotten.entries;
-    let count = entries.len() + usize::from(!entries.contains_key(&space));
-    let over = count.saturating_sub(MAX_FORGOTTEN);
-    let out: Vec<EventId> = state
-        .forgotten
-        .by_age()
-        .into_iter()
-        .filter(|oldest| *oldest != space)
-        .take(over)
-        .collect();
+    let out = state.forgotten.out_for(space, entry.noticed);
     for gone in &out {
         if entries.get(gone).is_some_and(|entry| entry.at_rest) {
             state.vault.delete_device(batch, Table::Forgotten, &gone.0);
@@ -425,7 +494,7 @@ async fn put_entry(state: &mut State, space: EventId, entry: Entry) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Forgotten, MAX_FORGOTTEN};
+    use super::{Entry, Forgotten, MAX_FORGOTTEN, MAX_FORGOTTEN_BY_NOTICE};
     use frasil_events::EventId;
 
     fn entry(since: u64) -> Entry {
@@ -434,6 +503,7 @@ mod tests {
             since,
             welcomed: Vec::new(),
             at_rest: true,
+            noticed: false,
         }
     }
 
@@ -455,6 +525,49 @@ mod tests {
         assert!(list.get(&newest).is_some());
         // An entry put again in place takes nothing out.
         assert!(list.put(newest, entry(1_000_001)).is_empty());
+    }
+
+    fn noticed(since: u64) -> Entry {
+        Entry {
+            noticed: true,
+            ..entry(since)
+        }
+    }
+
+    fn space(n: u64, tag: u8) -> EventId {
+        let mut id = [tag; 32];
+        id[..8].copy_from_slice(&n.to_be_bytes());
+        EventId(id)
+    }
+
+    /// Entries a notice made are bounded apart, at 256, the oldest of them
+    /// out first: a flood of them never takes out an entry the device made
+    /// itself, and the device's own entries take out none of them.
+    #[test]
+    fn entries_a_notice_made_are_bounded_apart() {
+        let mut list = Forgotten::default();
+        for n in 0..MAX_FORGOTTEN as u64 {
+            assert!(list.put(space(n, 0), entry(1_000 + n)).is_empty());
+        }
+        for n in 0..MAX_FORGOTTEN_BY_NOTICE as u64 {
+            assert!(list.put(space(n, 1), noticed(n)).is_empty(), "apart");
+        }
+        // Older than every entry, and still only the oldest noticed goes.
+        for n in 0..4_096_u64 {
+            let out = list.put(space(n, 2), noticed(500 + n));
+            assert_eq!(out.len(), 1);
+            assert!(!list.entries.contains_key(&out[0].0));
+            assert!(out[0].0.0[31] != 0, "never one of the device's own");
+        }
+        let own = list.entries.values().filter(|e| !e.noticed).count();
+        let by_notice = list.entries.values().filter(|e| e.noticed).count();
+        assert_eq!((own, by_notice), (MAX_FORGOTTEN, MAX_FORGOTTEN_BY_NOTICE));
+        // One of the device's own takes out its own kind's oldest only.
+        let out = list.put(space(9, 3), entry(9_999_999));
+        assert_eq!(out, vec![(space(0, 0), true)]);
+        assert_eq!(list.out_for(space(10, 3), false), vec![space(1, 0)]);
+        assert_eq!(list.out_for(space(10, 4), true).len(), 1);
+        assert!(list.out_for(space(9, 3), false).is_empty(), "in place");
     }
 
     /// Loaded as the device opens, the records are put in unsorted and the
