@@ -262,9 +262,13 @@ impl Engine {
             .await?;
         // The records the last own commit foresaw may have gone with the
         // log: an event of it that comes back is written again.
-        state.foreseen = None;
+        state.foreseen.clear();
         state.replicas.remove(space);
         state.outboxes.remove(space);
+        // Its `key_set_written` record went with the log: a device that
+        // holds the space again writes its statement there once more
+        // (crypto.md, 2.7 Key sets, "How often").
+        state.key_sets.forget_space(space);
         // Its waiting welcomes went with its log (at-rest.md, "Tables",
         // `welcome`).
         self.links().forget_welcomes(space);

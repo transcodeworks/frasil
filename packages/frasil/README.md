@@ -121,7 +121,7 @@ difference: admission by code is not available in browsers yet (see
 | `device.id` | its member ID |
 | `device.createSpace()`, `device.createSpaceOfKind(kind)`, `device.space(id)`, `device.spaces()` | its spaces; `space.kind()` reads the kind an application gave a space |
 | `device.connect(url)`, `device.peers()` | always-on peers; `peer.status()`, which lists among the rest the spaces in which the peer served less than the device knows of (`withheld`) or lost events it acknowledged (`rolledBack`), and `peer.close()` |
-| `device.events()` | `await events.next()` or `for await (const event of events)`: `"changed"`, `"removed"` (this device left the space's roster), `"leaveActedOn"` (the space's administering devices answered this device's leave requests), `"welcomeHeld"` and `"spaceWelcomed"` (a welcome's space held for the application, or now the device's), `"welcomeDeclineConfirmed"` and `"welcomeDeclineUnconfirmed"` (a declined welcome's leave requests all acknowledged, or 30 days passed without), `"welcomeDeclinedElsewhere"` (another device of the person declined a space this device held, which it forgot: `device.heldWelcomes()` is what is held), `"moved"`, `"delayed"`, `"delivered"`, `"undelivered"`, `"depositPeerDistrusted"`, and what the device detects of its peers and members: `"withheld"` (a peer served less than the device knows of), `"rolledBack"` (a peer, or with `member` a member, lost events it acknowledged), `"badStatement"` (a member's head statement named events it could not supply), and checkpoints: `"checkpointPending"` (with `waitingFor`), `"checkpointInEffect"`, `"badCheckpoint"`, `"late"` (with the `changes` to make again), `"mixedCut"`, `"checkpointRival"`, `"checkpointWithheld"`, `"backdatedCheckpoint"`, `"listCheckpointPending"` and `"listCheckpointRival"`; and `"needsLaterVersion"` (the space uses a document of a later version than this build: the device signs nothing more there) |
+| `device.events()` | `await events.next()` or `for await (const event of events)`: `"changed"`, `"removed"` (this device left the space's roster), `"leaveActedOn"` (the space's administering devices answered this device's leave requests), `"welcomeHeld"` and `"spaceWelcomed"` (a welcome's space held for the application, or now the device's), `"welcomeDeclineConfirmed"` and `"welcomeDeclineUnconfirmed"` (a declined welcome's leave requests all acknowledged, or 30 days passed without), `"welcomeDeclinedElsewhere"` (another device of the person declined a space this device held, which it forgot: `device.heldWelcomes()` is what is held), `"moved"`, `"delayed"`, `"delivered"`, `"undelivered"`, `"depositPeerDistrusted"`, and what the device detects of its peers and members: `"withheld"` (a peer served less than the device knows of), `"rolledBack"` (a peer, or with `member` a member, lost events it acknowledged), `"badStatement"` (a member's head statement named events it could not supply), and checkpoints: `"checkpointPending"` (with `waitingFor`), `"checkpointInEffect"`, `"badCheckpoint"`, `"late"` (with the `changes` to make again), `"mixedCut"`, `"checkpointRival"`, `"checkpointWithheld"`, `"backdatedCheckpoint"`, `"listCheckpointPending"` and `"listCheckpointRival"`; `"needsLaterVersion"` (the space uses a document of a later version than this build: the device signs nothing more there); and key sets: `"keySetConflict"` (a member device's key-set statement contradicts the one this device pinned for it, with `member` and `seq`; `device.keySetConflicts(member)` gives the first 8 again, kept in storage with the pin) and `"badDerivation"` (this device's check of its own continuity key failed: it writes no key-set statement) |
 | `device.deriveKey(purpose)`, `space.deriveKey(purpose)` | 32-byte keys for the application's own data at rest, one per purpose, for the device or for one space |
 | `device.close()` | stops its upkeep and connections |
 | `device.createRecoverySheet()`, `Device.recover(storage, unlockKey, sheet, peerUrl)` | a recovery sheet for the device's person, and a new device made from it after every other is lost; IndexedDB retains the recovered keys across reopening |
@@ -639,17 +639,17 @@ what changed after.
 ## Size
 
 `scripts/size.mjs --check` (`pnpm size`) fails when a file is over its budget.
-Measured at 0.1.0, in bytes:
+Measured on 2026-12-05, in bytes:
 
 | | raw | gzip | brotli | budget (raw, gzip) |
 |---|---|---|---|---|
-| the WebAssembly module | 11,440,228 | 3,451,228 | 2,271,929 | 11,955,637, 3,603,281 |
+| the WebAssembly module | 12,468,619 | 3,765,619 | 2,468,423 | 13,166,370, 3,961,819 |
 | the module as shipped, as a file (`dist/wasm/…_bg.wasm`) | the module's | the module's | the module's | — |
-| the module inlined, base64 (`@frasil/client/embedded`) | 15,253,726 | 4,886,905 | 3,056,056 | — |
-| the index entry's module, with SQLite (`@frasil/client/index`) | 12,965,333 | 4,137,241 | 2,782,040 | — |
-| wasm-bindgen's glue | 191,606 | 28,300 | 22,938 | 200,624, 29,431 |
-| the TypeScript layer, without comments | 92,619 | 19,406 | 16,582 | 101,881, 21,347 |
-| the media service worker's script (`dist/media-sw.js`) | 5,366 | — | — | — |
+| the module inlined, base64 (`@frasil/client/embedded`) | 16,624,914 | 5,322,456 | 3,316,900 | — |
+| the index entry's module, with SQLite (`@frasil/client/index`) | 13,991,014 | 4,454,237 | 2,979,143 | — |
+| wasm-bindgen's glue | 202,046 | 30,082 | 24,289 | 219,224, 32,405 |
+| the TypeScript layer, without comments | 100,156 | 21,162 | 18,041 | 101,881, 21,347 |
+| the media service worker's script (`dist/media-sw.js`) | 8,646 | — | — | — |
 
 The module's budget covers it with ext-invite-links, ext-restricted-spaces,
 ephemeral, ext-app-requests, ext-libraries, ext-drive, space-files and

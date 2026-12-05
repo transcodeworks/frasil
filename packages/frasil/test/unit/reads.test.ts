@@ -54,6 +54,11 @@ describe("records", () => {
   it("say which rows a write touched, and where it was made", async () => {
     const space = await device.createSpace();
     const records = space.createRecords();
+    // The device's first write in the space comes with its key-set statement, a unit of the system
+    // stream, after which the space is resolved again in full: any row may have changed.
+    const first = next<F.RecordChange>((cb) => records.onChange(cb));
+    await records.write((tx) => tx.insert("lists", "l1"));
+    expect(await first).toEqual({ kind: "all" });
     const spaceChange = next<F.SpaceChange>((cb) => space.onChange(cb));
     const change = next<F.RecordChange>((cb) => records.onChange(cb));
     await records.write((tx) => tx.insert("tasks", "b").insert("tasks", "a"));

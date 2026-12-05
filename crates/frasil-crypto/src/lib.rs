@@ -3,7 +3,7 @@
 //! with it.
 //!
 //! Frasil's primitives, key checks, the X-Wing wrap, signature schemes and
-//! a device's continuity key.
+//! a device's continuity key and key set.
 //!
 //! Specified by `docs/spec/crypto.md`, sections 2 (Formats) and
 //! 3 (Procedures). Its vectors are `docs/spec/vectors/crypto.json`, all but
@@ -16,6 +16,8 @@
 //! - [`continuity`]: a device's or a passkey member's SLH-DSA-SHA2-192s
 //!   continuity key, derived from its identity seed or PRF output, its hash,
 //!   and the check of its derivation.
+//! - [`key_set`]: a device's key-set statement, its check, and the pin a
+//!   replica keeps of it.
 //! - [`device`]: a device's keys commitment and device ID, and the types
 //!   that keep an Ed25519 key, a keys commitment and a device ID apart.
 //! - [`keys`]: the checks every public key passes where it enters.
@@ -38,6 +40,7 @@ pub mod continuity;
 pub mod counts;
 pub mod device;
 pub mod fixtures;
+pub mod key_set;
 pub mod keys;
 pub mod labels;
 pub mod mldsa65;
@@ -55,6 +58,12 @@ frasil_base::error_classes! {
         /// derivation fails: its signature of the empty message does not
         /// verify. It writes no key-set statement.
         BadDerivation = "bad_derivation", Report;
+        /// A valid key-set statement that contradicts the device's pin: one
+        /// at any `seq` that binds another continuity key; another at the
+        /// pin's `seq`; one at the `seq` before whose ID is not the pin's
+        /// `prev`; or one at the `seq` after whose `prev` is not the pin.
+        /// It voids nothing.
+        KeySetConflict = "key_set_conflict", Report;
     }
 }
 

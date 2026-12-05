@@ -99,6 +99,7 @@ A target that needs an extension names its feature in `required-features`.
 |---|---|
 | `base_cbor` | Deterministic CBOR, whole and streamed |
 | `crypto_signature` | Signatures of schemes 0 and 2, the kind's policy, the ML-DSA-65 decoder |
+| `crypto_key_set` | Key-set statements, the content of a `frasil:key-set` unit: decoding and the ten checks |
 | `crypto_wrap` | The X-Wing wrap's layout, and opening it |
 | `events_decode` | Signed events, refs and equivocation proofs |
 | `identity_body` | The device-list event's body and its checks |

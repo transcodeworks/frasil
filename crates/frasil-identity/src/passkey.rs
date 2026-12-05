@@ -22,15 +22,18 @@
 //!
 //! The output is taken as its own type, every key is derived from it at
 //! once, `prk` is never exposed, and the output and every derived secret are
-//! zeroised when dropped. No error carries any of them. `continuity` is the
-//! one derivation not made here: `frasil_crypto::continuity` makes it, from
-//! the same output and person ID, into the member's continuity key
-//! (crypto.md, "Key sets").
+//! zeroised when dropped. No error carries any of them. `continuity` is
+//! derived apart, by [`continuity_key`], since it costs some 20 ms that
+//! deriving the member does not need: it calls
+//! `frasil_crypto::continuity::ContinuityKey::from_passkey` on the same
+//! output and person ID, which makes the 72 bytes into the member's
+//! continuity key (crypto.md, "Key sets").
 
 use crate::IdentityClass;
 use crate::keys::{FetchKey, MemberKeys};
 use frasil_base::ErrorClass;
 use frasil_base::notation::push_field;
+use frasil_crypto::continuity::ContinuityKey;
 use frasil_crypto::labels::{
     PASSKEY_EXTRACT, PASSKEY_FETCH, PASSKEY_HYBRID, PASSKEY_MEMBER, PASSKEY_MLDSA,
     PASSKEY_PRF_INPUT, PASSKEY_UNLOCK,
@@ -196,6 +199,13 @@ impl PasskeyMember {
     pub fn unlock_key(&self) -> &[u8; 32] {
         &self.unlock
     }
+}
+
+/// A passkey member's continuity key: `continuity` of `passkey_keys`, made
+/// into an SLH-DSA-SHA2-192s key pair (crypto.md, 2.7 "Key sets"). Its
+/// statement binds it in entry 4.
+pub fn continuity_key(person_id: &[u8; 32], output: &PrfOutput) -> ContinuityKey {
+    ContinuityKey::from_passkey(person_id, &output.0)
 }
 
 impl core::fmt::Debug for PasskeyMember {

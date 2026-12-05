@@ -81,6 +81,7 @@ macro_rules! copied {
 
 copied!(
     crypto_continuity_keys,
+    crypto_key_sets,
     crypto_keys_and_wraps,
     crypto_mldsa65_known_answers,
     crypto_schemes,

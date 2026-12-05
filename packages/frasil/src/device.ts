@@ -596,6 +596,17 @@ export class Device extends Handle<raw.Device> {
   }
 
   /**
+   * The key-set statements of the device `member` that contradicted this device's pin of it
+   * (`KeySetConflict`), in the order found: the first 8 at most, each also reported once as a
+   * `"keySetConflict"` event. Those found in spaces kept in the device's storage stay there with
+   * the pin, so a reload, or an event missed, loses none of them. Empty for a device this device
+   * holds no pin of.
+   */
+  async keySetConflicts(member: MemberId): Promise<KeySetConflict[]> {
+    return await callAsync(() => this.raw().keySetConflicts(member) as Promise<KeySetConflict[]>);
+  }
+
+  /**
    * The spaces this device holds for the application, the one held longest ago first. A device
    * opened with `welcomePolicy: "holdUnrequested"` holds the space of a welcome nobody asked for
    * once its checks pass, unless the application expects it ({@link Device.expectSpace}) or the
@@ -1281,7 +1292,9 @@ export type Event =
   | RankAttemptRefusedEvent
   | BackdatedCheckpointEvent
   | ListCheckpointPendingEvent
-  | ListCheckpointRivalEvent;
+  | ListCheckpointRivalEvent
+  | KeySetConflictEvent
+  | BadDerivationEvent;
 
 /**
  * A valid checkpoint of the space waits for votes: it takes effect once each administrator in
@@ -1549,6 +1562,39 @@ export interface BadStatementEvent {
   readonly space: SpaceId;
   /** The member that made it. */
   readonly member: MemberId;
+}
+
+/**
+ * A member device's key-set statement contradicts the one this device pinned for it
+ * (`KeySetConflict`): that device signed two key sets, or both its signature keys are in other
+ * hands. The pin stays and nothing else changes; no verdict reads a pin. Reported once per
+ * statement the device keeps with the pin, and of the others once while it runs;
+ * {@link Device.keySetConflicts} gives those it keeps again.
+ */
+export interface KeySetConflictEvent {
+  readonly kind: "keySetConflict";
+  /** The space whose unit carried the statement. */
+  readonly space: SpaceId;
+  /** The device whose statement it is. */
+  readonly member: MemberId;
+  /** The statement's sequence number. */
+  readonly seq: bigint;
+}
+
+/** A key-set statement that contradicted this device's pin of its device. */
+export interface KeySetConflict {
+  /** The space whose unit carried the statement. */
+  readonly space: SpaceId;
+  /** The statement's sequence number. */
+  readonly seq: bigint;
+}
+
+/**
+ * This device's check of its continuity key's derivation failed (`BadDerivation`): it writes no
+ * key-set statement while it is open. Reported once.
+ */
+export interface BadDerivationEvent {
+  readonly kind: "badDerivation";
 }
 
 /** How many deposit tokens a device holds for a peer, and whether it draws there. */

@@ -31,6 +31,17 @@ async fn signed(engine: &Engine, space: EventId, id: EventId) -> Vec<u8> {
         .unwrap()
 }
 
+/// The unit that carries a device's key-set statement, which its first unit
+/// `first` in a space follows in the same commit (crypto.md, 2.7 Key sets).
+async fn statement_before(engine: &Engine, space: EventId, first: EventId) -> Vec<u8> {
+    let prev = engine
+        .read(&space, |r| r.log().unwrap().event(first).unwrap().prev())
+        .await
+        .unwrap()
+        .expect("the statement unit before it");
+    signed(engine, space, prev).await
+}
+
 async fn status(engine: &Engine, space: EventId, id: EventId) -> Option<&'static str> {
     engine
         .read(&space, |r| {
@@ -80,8 +91,12 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
         })
         .await
         .unwrap();
+    let carols = statement_before(&carol, space, unit).await;
     alice
-        .ingest(space, vec![signed(&carol, space, unit).await])
+        .ingest(
+            space,
+            vec![carols.clone(), signed(&carol, space, unit).await],
+        )
         .await
         .unwrap();
     let b1 = alice
@@ -108,6 +123,7 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
         .ingest(
             space,
             vec![
+                carols,
                 signed(&alice, space, unit).await,
                 signed(&alice, space, removal).await,
             ],
@@ -176,8 +192,14 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
             .to_string(),
         "Carol"
     );
-    // Beta stays out until Bob opens it; then he reads what he witnessed.
+    // Beta stays out until Bob opens it; then he reads what he witnessed,
+    // once he holds the unit of the system stream that carries Alice's
+    // key-set statement, which her first unit in Beta follows (crypto.md,
+    // 2.7 Key sets).
     assert!(bob.document(&space, &beta.stream()).await.is_err());
+    bob.ingest(space, vec![statement_before(&alice, space, b1).await])
+        .await
+        .unwrap();
     bob.hold_stream(space, beta.stream()).await.unwrap();
     assert_eq!(
         bob.document(&space, &beta.stream())
@@ -230,6 +252,16 @@ async fn fork_evidence_across_streams_counts_once_both_streams_are_held() {
             .unwrap();
     }
     bob.hold_stream(space, alpha.stream()).await.unwrap();
+
+    // Carol's first unit comes with her key-set statement (crypto.md, 2.7
+    // Key sets), which Bob holds with it: the units that fork are later.
+    carol
+        .edit_document(space, &alpha, |doc| {
+            doc.get_text("body").insert(0, "0").unwrap();
+        })
+        .await
+        .unwrap();
+    bob.ingest(space, carol.events(&space).await).await.unwrap();
 
     // Carol writes in Beta, then, restored from a backup taken before,
     // signs the same sequence number again in Alpha: her chain forks

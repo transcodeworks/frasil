@@ -198,8 +198,10 @@ mod records {
         },
         /// Any row of any table may have changed: a snapshot replaced the
         /// stream's state, the space's members changed, so that a writer's
-        /// changes may count or no longer count, or the feed fell behind.
-        /// Read the tables again.
+        /// changes may count or no longer count, the space was resolved
+        /// again in full, as it is after a unit of the system stream such
+        /// as the key-set statement a device writes with its first unit in
+        /// a space, or the feed fell behind. Read the tables again.
         All,
     }
 

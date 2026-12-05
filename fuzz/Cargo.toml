@@ -81,6 +81,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "crypto_key_set"
+path = "fuzz_targets/crypto_key_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "adapter_records"
 path = "fuzz_targets/adapter_records.rs"
 test = false

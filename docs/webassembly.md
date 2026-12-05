@@ -209,6 +209,16 @@ up to the run lengths its columns name.
 - **One thread.** The device's futures are not `Send` on this target,
   since a browser's storage answers through promises. Its upkeep runs on
   the page's event loop while the device is open.
+- **The continuity key's check.** A device's first unit in a space
+  comes with its key-set statement, and its first write while it is open
+  derives its continuity key and checks the derivation
+  ([how it works](how-it-works.md#key-sets)). On this target the check
+  runs on the thread that runs the device, before that write takes the
+  device's lock, once per device while it is open, and takes some 850 ms;
+  the device's later first units take some 6 ms more than another write. A
+  device that opens with its own pin at rest only derives the key again.
+  A page that cannot spare the thread runs the device in a dedicated
+  worker.
 
 ## Blobs in a browser
 
@@ -374,8 +384,9 @@ CI runs Chromium and WebKit.
 
 `Space.pending_authored_changes().await` (npm `space.pendingAuthoredChanges()`,
 a `bigint`) counts locally authored events awaiting the same acknowledgement
-as `flush()`. It counts units and roster, key and storage events, rather than
-application operations. An always-on peer acknowledges durability; without
+as `flush()`. It counts units, the device's key-set statement among them,
+and roster, key and storage events, rather than application operations. An
+always-on peer acknowledges durability; without
 one, another member can acknowledge it. `Event::PendingChanges` (npm
 `pendingChanges`, with `space` and `count`) reports observed count changes.
 Rapid changes may coalesce; read the method for the current count. The first

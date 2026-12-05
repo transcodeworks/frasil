@@ -45,6 +45,8 @@ const budgets = {
   // welcomes held for the application, their records at rest and the calls that answer them; the
   // rest (11,909,873 and 3,582,434 before them) came after 2026-11-17, before any budget was
   // raised.
+  // 12,468,619 and 3,765,619 on 2026-12-05, within the budget, key sets among them:
+  // SLH-DSA-SHA2-192s to derive and check the continuity key, statements and pins.
   module: { raw: 13_166_370, gzip: 3_961_819 },
   // 118,346 and 17,923 on 2026-10-27 (85,780 and 14,309 on 2026-10-22): the glue of the root API's
   // bindings with those extensions; 2,721 and 520 of the growth are the space-files bindings.
