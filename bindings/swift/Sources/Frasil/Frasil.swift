@@ -3206,6 +3206,21 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func ignoreWelcome(id: String) async throws
 
     /**
+     * The key-set statements of the device `member` that contradicted
+     * this device's pin of it, in the order found: the first 8 at most,
+     * each also reported once through `key_set_reports`. Those found in
+     * spaces kept at rest stay at rest with the pin, so a restart, or a
+     * report missed, loses none of them. Empty for a device this device
+     * holds no pin of.
+     */
+    func keySetConflicts(member: String) async throws  -> [KeySetConflict]
+
+    /**
+     * Follows what the device reports of key sets, from now on.
+     */
+    func keySetReports(listener: KeySetListener)  -> Subscription
+
+    /**
      * The checkpoints of this device's person's device list: the one in
      * effect, those waiting for votes with whom each waits for, and
      * whether the device forgot the list's earlier events. None for a
@@ -3825,6 +3840,43 @@ open func ignoreWelcome(id: String)async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeFrasilError_lift
         )
+}
+
+    /**
+     * The key-set statements of the device `member` that contradicted
+     * this device's pin of it, in the order found: the first 8 at most,
+     * each also reported once through `key_set_reports`. Those found in
+     * spaces kept at rest stay at rest with the pin, so a restart, or a
+     * report missed, loses none of them. Empty for a device this device
+     * holds no pin of.
+     */
+open func keySetConflicts(member: String)async throws  -> [KeySetConflict]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_key_set_conflicts(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(member)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeKeySetConflict.lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Follows what the device reports of key sets, from now on.
+     */
+open func keySetReports(listener: KeySetListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_device_key_set_reports(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeKeySetListener_lower(listener),$0
+    )
+})
 }
 
     /**
@@ -4671,6 +4723,217 @@ public func FfiConverterTypeInvitation_lift(_ handle: UInt64) throws -> Invitati
 #endif
 public func FfiConverterTypeInvitation_lower(_ value: Invitation) -> UInt64 {
     return FfiConverterTypeInvitation.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears what a device reports of key sets.
+ */
+public protocol KeySetListener: AnyObject, Sendable {
+
+    /**
+     * A member device's key-set statement contradicts its pin, or this
+     * device's own check failed.
+     */
+    func reported(report: KeySetReport)
+
+}
+/**
+ * Hears what a device reports of key sets.
+ */
+open class KeySetListenerImpl: KeySetListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_keysetlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_keysetlistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * A member device's key-set statement contradicts its pin, or this
+     * device's own check failed.
+     */
+open func reported(report: KeySetReport)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_keysetlistener_reported(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeKeySetReport_lower(report),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceKeySetListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceKeySetListener = UniffiVTableCallbackInterfaceKeySetListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeKeySetListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface KeySetListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeKeySetListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface KeySetListener: handle missing in uniffiClone")
+            }
+        },
+        reported: { (
+            uniffiHandle: UInt64,
+            report: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeKeySetListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.reported(
+                     report: try FfiConverterTypeKeySetReport_lift(report)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceKeySetListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceKeySetListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitKeySetListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_keysetlistener(UniffiCallbackInterfaceKeySetListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeySetListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<KeySetListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = KeySetListener
+
+    public static func lift(_ handle: UInt64) throws -> KeySetListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return KeySetListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: KeySetListener) -> UInt64 {
+         if let rustImpl = value as? KeySetListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeySetListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: KeySetListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetListener_lift(_ handle: UInt64) throws -> KeySetListener {
+    return try FfiConverterTypeKeySetListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetListener_lower(_ value: KeySetListener) -> UInt64 {
+    return FfiConverterTypeKeySetListener.lower(value)
 }
 
 
@@ -7530,6 +7793,77 @@ public func FfiConverterTypeHeldWelcome_lower(_ value: HeldWelcome) -> RustBuffe
 
 
 /**
+ * A valid key-set statement of a member device that contradicted the one
+ * this device pinned for it (`KeySetConflict`), as
+ * `Device::key_set_conflicts` gives it.
+ */
+public struct KeySetConflict: Equatable, Hashable {
+    /**
+     * The ID of the space whose unit carried the statement.
+     */
+    public var space: String
+    /**
+     * The statement's `seq`.
+     */
+    public var seq: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The ID of the space whose unit carried the statement.
+         */space: String,
+        /**
+         * The statement's `seq`.
+         */seq: UInt64) {
+        self.space = space
+        self.seq = seq
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension KeySetConflict: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeySetConflict: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeySetConflict {
+        return
+            try KeySetConflict(
+                space: FfiConverterString.read(from: &buf),
+                seq: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: KeySetConflict, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.space, into: &buf)
+        FfiConverterUInt64.write(value.seq, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetConflict_lift(_ buf: RustBuffer) throws -> KeySetConflict {
+    return try FfiConverterTypeKeySetConflict.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetConflict_lower(_ value: KeySetConflict) -> RustBuffer {
+    return FfiConverterTypeKeySetConflict.lower(value)
+}
+
+
+/**
  * A membership change of this device that a checkpoint made late, and that
  * the device does not make again by itself: the administrator decides
  * whether to make it again (roster.md, 3.15.7, "Work concurrent with a
@@ -9336,6 +9670,104 @@ public func FfiConverterTypeFrasilError_lower(_ value: FrasilError) -> RustBuffe
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * What a device reports of key sets (crypto.md, 2.7 Key sets and 3.12
+ * Key-set pins).
+ */
+
+public enum KeySetReport: Equatable, Hashable {
+
+    /**
+     * A valid key-set statement of a member device contradicts the one
+     * this device pinned for it (`KeySetConflict`): that device signed two
+     * key sets, or both its signature keys are in other hands. The pin
+     * stays and nothing else changes. Reported once per statement the
+     * device keeps with the pin, and of the others once while it runs;
+     * `Device::key_set_conflicts` gives those it keeps again.
+     */
+    case conflict(
+        /**
+         * The ID of the space whose unit carried the statement.
+         */space: String,
+        /**
+         * The device's member ID.
+         */member: String,
+        /**
+         * The statement's `seq`.
+         */seq: UInt64
+    )
+    /**
+     * This device's check of its continuity key's derivation failed
+     * (`BadDerivation`): it writes no key-set statement while it is open.
+     * Reported once.
+     */
+    case badDerivation
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension KeySetReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeySetReport: FfiConverterRustBuffer {
+    typealias SwiftType = KeySetReport
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeySetReport {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .conflict(space: try FfiConverterString.read(from: &buf), member: try FfiConverterString.read(from: &buf), seq: try FfiConverterUInt64.read(from: &buf)
+        )
+
+        case 2: return .badDerivation
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: KeySetReport, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .conflict(space,member,seq):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(space, into: &buf)
+            FfiConverterString.write(member, into: &buf)
+            FfiConverterUInt64.write(seq, into: &buf)
+
+
+        case .badDerivation:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetReport_lift(_ buf: RustBuffer) throws -> KeySetReport {
+    return try FfiConverterTypeKeySetReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeySetReport_lower(_ value: KeySetReport) -> RustBuffer {
+    return FfiConverterTypeKeySetReport.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * What a late membership change did.
  */
 
@@ -10005,6 +10437,31 @@ fileprivate struct FfiConverterSequenceTypeHeldWelcome: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeKeySetConflict: FfiConverterRustBuffer {
+    typealias SwiftType = [KeySetConflict]
+
+    public static func write(_ value: [KeySetConflict], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeKeySetConflict.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [KeySetConflict] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [KeySetConflict]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeKeySetConflict.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLateChange: FfiConverterRustBuffer {
     typealias SwiftType = [LateChange]
 
@@ -10310,6 +10767,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_ignore_welcome() != 9335) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_key_set_conflicts() != 57692) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_key_set_reports() != 8412) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_list_checkpoints() != 53594) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10362,6 +10825,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_durablelistener_failed() != 45463) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_keysetlistener_reported() != 54104) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_losslistener_reported() != 62652) {
@@ -10537,6 +11003,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitCheckpointListener()
     uniffiCallbackInitDepositListener()
     uniffiCallbackInitDurableListener()
+    uniffiCallbackInitKeySetListener()
     uniffiCallbackInitLossListener()
     uniffiCallbackInitWelcomeListener()
     uniffiCallbackInitWriteReadyListener()

@@ -42,7 +42,9 @@ export type Origin = "local" | "remote";
 
 /**
  * A change of a Records stream: the rows of one table a write touched, by key, or `"all"` when
- * any row may have changed (a snapshot, a change of who writes, or a feed that fell behind).
+ * any row may have changed (a snapshot, a change of who writes, the space resolved again in full,
+ * as after the key-set statement unit a device writes with its first unit in a space, or a feed
+ * that fell behind).
  */
 export type RecordChange =
   | {

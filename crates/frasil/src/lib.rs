@@ -329,6 +329,7 @@ pub mod index;
 mod intake;
 #[cfg(feature = "ext-invite-links")]
 mod invite_links;
+mod key_sets;
 mod known_members;
 #[cfg(test)]
 mod later_version_tests;
@@ -447,9 +448,10 @@ pub use client::Undo;
 #[cfg(feature = "ext-recovery-agent")]
 pub use client::{AgentKeys, AgentPolicy, NamedAgent};
 pub use client::{
-    Arrival, Arrivals, BlobId, DeclineState, Device, Event, Events, HeldWelcome, Member, MemberId,
-    MemberKind, Observation, Observed, Options, Origin, Receipt, Space, SpaceChange, SpaceChanges,
-    SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind, UnitId, VersionId, WelcomeDecline,
+    Arrival, Arrivals, BlobId, DeclineState, Device, Event, Events, HeldWelcome, KeySetConflict,
+    Member, MemberId, MemberKind, Observation, Observed, Options, Origin, Receipt, Space,
+    SpaceChange, SpaceChanges, SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind, UnitId,
+    VersionId, WelcomeDecline,
 };
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,
@@ -521,6 +523,9 @@ pub use frasil_store::BoxFuture;
 pub use frasil_store::DeviceBoundSlot;
 /// A storage or device-bound slot backend failure.
 pub use frasil_store::StoreError;
+/// The most conflicts a device keeps of one device's key-set statements
+/// ([`Device::key_set_conflicts`]).
+pub use frasil_store::tables::MAX_KEY_SET_CONFLICTS;
 pub use held::{ObjectPolicy, ObjectProvider, ObjectReader, ObjectStat, ObjectWriter};
 /// History: who changed what, when, for documents and tables.
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]

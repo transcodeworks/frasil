@@ -641,6 +641,9 @@ pub struct Replica {
     forks: frasil_events::ForkPoints,
     /// Body keys handed over, as each sender handed them: provisional.
     bodies: BTreeMap<EventId, Vec<Secret>>,
+    /// The generation of the keys that open units: see
+    /// [`Replica::opening_keys`].
+    opening_generation: u64,
     /// Body keys this device opened or derived, which it hands newcomers.
     opened_bodies: BTreeMap<EventId, Secret>,
     /// The rotations held `Sealed` whose own deliveries this device has
@@ -1121,6 +1124,13 @@ impl core::fmt::Debug for Replica {
     }
 }
 
+/// A generation of a replica's keys that open units no replica took
+/// before while the process runs (see [`Replica::opening_keys`]).
+fn next_opening_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Replica {
     /// Pauses in this process, until called again with `false`, the check
     /// of each refresh against a resolution from scratch that a debug
@@ -1164,6 +1174,7 @@ impl Replica {
             verified: BTreeMap::new(),
             forks: frasil_events::ForkPoints::default(),
             bodies: BTreeMap::new(),
+            opening_generation: next_opening_generation(),
             opened_bodies: BTreeMap::new(),
             removal_tried: BTreeSet::new(),
             wraps_tried: WrapsTried::new(),
@@ -1949,12 +1960,17 @@ impl Replica {
 
     /// Takes a rotation's secrets this device drew or opened earlier.
     pub(crate) fn keep_secrets(&mut self, rotation: EventId, secrets: RotationSecrets) {
-        self.secrets.entry(rotation).or_default().merge(&secrets);
+        if self.secrets.entry(rotation).or_default().merge(&secrets) {
+            self.opening_generation = next_opening_generation();
+        }
     }
 
     /// Takes a merged state's key received whole: provisional.
     pub(crate) fn keep_state(&mut self, state: RotationSet, key: Secret) {
-        self.states.entry(state).or_insert(key);
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.states.entry(state) {
+            entry.insert(key);
+            self.opening_generation = next_opening_generation();
+        }
     }
 
     /// Takes the state a welcome or an invite's drop hands a newcomer,
@@ -2033,6 +2049,16 @@ impl Replica {
         keyring
     }
 
+    /// The generation of the keys the replica holds that open units: the
+    /// rotations whose content secrets it holds, the states whose keys it
+    /// holds, and the body keys it holds. Each change to that set takes a
+    /// generation no replica held before while the process runs, so a
+    /// changed generation is when a unit it could not open may open, and
+    /// reading it costs nothing.
+    pub(crate) const fn opening_keys(&self) -> u64 {
+        self.opening_generation
+    }
+
     /// Takes body keys handed over for single events: provisional, each
     /// checked against its event's commitment where the event is held
     /// (keys.md, "Body keys"). Returns those that are new.
@@ -2050,6 +2076,9 @@ impl Replica {
                 held.push(Zeroizing::new(*key));
                 new.push(*id);
             }
+        }
+        if !new.is_empty() {
+            self.opening_generation = next_opening_generation();
         }
         new
     }
@@ -3909,6 +3938,7 @@ impl Replica {
                 kept.push(id);
             }
             if !kept.is_empty() {
+                self.opening_generation = next_opening_generation();
                 refreshed.bodies.extend(kept);
                 continue;
             }
@@ -3973,6 +4003,7 @@ impl Replica {
                 for (id, secrets) in taken.rotations {
                     if self.secrets.entry(id).or_default().merge(&secrets) {
                         refreshed.taken.push(id);
+                        self.opening_generation = next_opening_generation();
                     }
                 }
                 for (state, key) in taken.states {
@@ -3981,6 +4012,7 @@ impl Replica {
                     {
                         refreshed.states.push(state);
                         entry.insert(key);
+                        self.opening_generation = next_opening_generation();
                     }
                 }
                 continue;
@@ -4004,6 +4036,7 @@ impl Replica {
                         self.bodies.entry(id).or_default().push(key);
                         refreshed.bodies.push(id);
                     }
+                    self.opening_generation = next_opening_generation();
                     continue;
                 }
             }
@@ -4546,7 +4579,11 @@ impl Replica {
             &dropped,
             &sealing,
         );
+        let before = self.secrets.len();
         self.secrets.retain(|id, _| !gone.contains(&id.0));
+        if self.secrets.len() != before {
+            self.opening_generation = next_opening_generation();
+        }
         gone
     }
 
@@ -5935,6 +5972,27 @@ impl Replica {
         ids: impl IntoIterator<Item = EventId>,
         type_: &str,
     ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
+        self.system_units_where(ids, type_, Status::is_valid)
+    }
+
+    /// [`Self::system_units_split`], of the units of any verdict the
+    /// replica has reached, valid or void: such as a unit the checkpoint in
+    /// effect makes late, or one refused, whose content is still its
+    /// writer's.
+    pub(crate) fn judged_system_units_split(
+        &self,
+        ids: impl IntoIterator<Item = EventId>,
+        type_: &str,
+    ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
+        self.system_units_where(ids, type_, |_| true)
+    }
+
+    fn system_units_where(
+        &self,
+        ids: impl IntoIterator<Item = EventId>,
+        type_: &str,
+        verdict: impl Fn(&Status) -> bool,
+    ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
         let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
             return (Vec::new(), Vec::new());
         };
@@ -5951,7 +6009,7 @@ impl Replica {
         let mut out = Vec::new();
         let mut unopened = Vec::new();
         for id in ids {
-            if !self.status(&id).is_some_and(Status::is_valid) {
+            if !self.status(&id).is_some_and(&verdict) {
                 continue;
             }
             let Some(event) = log.event(id) else {

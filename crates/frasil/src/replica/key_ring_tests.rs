@@ -110,9 +110,18 @@ async fn a_device_opened_again_resolves_new_units_from_the_resolution_its_load_k
     // One space: a resolution of another space the device holds would
     // change what this one reads of it.
     let (alice, held, bob, spaces) = scene(1).await;
+    let (space, doc) = &spaces[0];
+    // Bob's first unit comes with his key-set statement, a unit of the
+    // system stream, which a kept resolution does not take as it takes a
+    // content unit (crypto.md, 2.7 Key sets): it is placed before the load.
+    bob.edit_document(*space, doc, |d| {
+        let _ = d.get_text("body").insert(0, "b");
+    })
+    .await
+    .unwrap();
+    alice.ingest(*space, bob.events(space).await).await.unwrap();
     drop(alice);
     let alice = held.open(1).await;
-    let (space, doc) = &spaces[0];
     for _ in 0..3 {
         let before = full_resolutions(&alice, *space).await;
         bob.edit_document(*space, doc, |d| {

@@ -29,6 +29,7 @@ mod ids;
     )
 ))]
 mod invite;
+mod key_sets;
 #[cfg(all(
     feature = "ext-invite-links",
     any(feature = "server", feature = "iroh", feature = "server-socket")
@@ -140,6 +141,7 @@ pub use held::PutVersion;
 pub use ids::{BlobId, ChangeId, CheckpointId, MemberId, SpaceId, StreamId, UnitId, VersionId};
 #[cfg(feature = "iroh")]
 pub use invite::{Invitation, InvitationCanceller};
+pub use key_sets::KeySetConflict;
 #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
 pub use lent::{
     Lent, PENDING_LIMIT as LENT_PENDING_LIMIT, RETRY_LIMIT as LENT_RETRY_LIMIT,

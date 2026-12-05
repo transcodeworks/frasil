@@ -634,7 +634,7 @@ impl Engine {
         // A lent document's operations reach a unit before the export.
         #[cfg(feature = "adapter-loro")]
         self.flush_lent_in(from).await?;
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let me = self.device_id();
         let (original, type_, history_free, metadata) = {
             let replica = state.replicas.get(&from).ok_or(Error::UnknownSpace)?;
@@ -747,7 +747,7 @@ impl Engine {
     pub async fn reapply_late_writes(&self, space: EventId) -> Result<Vec<EventId>> {
         let me = self.device_id();
         let mut written = Vec::new();
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let due = {
             let Some(replica) = state.replicas.get(&space) else {
                 return Ok(written);

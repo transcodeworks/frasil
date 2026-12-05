@@ -1026,6 +1026,64 @@ pub trait CheckpointListener: Send + Sync {
     fn reported(&self, report: CheckpointReport);
 }
 
+/// What a device reports of key sets (crypto.md, 2.7 Key sets and 3.12
+/// Key-set pins).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KeySetReport {
+    /// A valid key-set statement of a member device contradicts the one
+    /// this device pinned for it (`KeySetConflict`): that device signed two
+    /// key sets, or both its signature keys are in other hands. The pin
+    /// stays and nothing else changes. Reported once per statement the
+    /// device keeps with the pin, and of the others once while it runs;
+    /// `Device::key_set_conflicts` gives those it keeps again.
+    Conflict {
+        /// The ID of the space whose unit carried the statement.
+        space: String,
+        /// The device's member ID.
+        member: String,
+        /// The statement's `seq`.
+        seq: u64,
+    },
+    /// This device's check of its continuity key's derivation failed
+    /// (`BadDerivation`): it writes no key-set statement while it is open.
+    /// Reported once.
+    BadDerivation,
+}
+
+impl KeySetReport {
+    /// The report of a device event, if it is one of key sets.
+    fn of(event: frasil::Event) -> Option<Self> {
+        Some(match event {
+            frasil::Event::KeySetConflict { space, member, seq } => Self::Conflict {
+                space: space.to_string(),
+                member: member.to_string(),
+                seq,
+            },
+            frasil::Event::BadDerivation => Self::BadDerivation,
+            _ => return None,
+        })
+    }
+}
+
+/// A valid key-set statement of a member device that contradicted the one
+/// this device pinned for it (`KeySetConflict`), as
+/// `Device::key_set_conflicts` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeySetConflict {
+    /// The ID of the space whose unit carried the statement.
+    pub space: String,
+    /// The statement's `seq`.
+    pub seq: u64,
+}
+
+/// Hears what a device reports of key sets.
+#[uniffi::export(with_foreign)]
+pub trait KeySetListener: Send + Sync {
+    /// A member device's key-set statement contradicts its pin, or this
+    /// device's own check failed.
+    fn reported(&self, report: KeySetReport);
+}
+
 /// What a device opens with. Each field left out takes the default's
 /// value. None of it is stored: give it at each open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1618,6 +1676,37 @@ impl Device {
         Subscription::spawn(&self.runtime, async move {
             while let Some(event) = events.next().await {
                 if let Some(report) = CheckpointReport::of(event) {
+                    listener.reported(report);
+                }
+            }
+        })
+    }
+
+    /// The key-set statements of the device `member` that contradicted
+    /// this device's pin of it, in the order found: the first 8 at most,
+    /// each also reported once through `key_set_reports`. Those found in
+    /// spaces kept at rest stay at rest with the pin, so a restart, or a
+    /// report missed, loses none of them. Empty for a device this device
+    /// holds no pin of.
+    pub async fn key_set_conflicts(&self, member: String) -> Result<Vec<KeySetConflict>> {
+        let member: frasil::MemberId = parse(&member)?;
+        let device = self.inner.clone();
+        let conflicts = run(async move { device.key_set_conflicts(member).await }).await?;
+        Ok(conflicts
+            .into_iter()
+            .map(|conflict| KeySetConflict {
+                space: conflict.space.to_string(),
+                seq: conflict.seq,
+            })
+            .collect())
+    }
+
+    /// Follows what the device reports of key sets, from now on.
+    pub fn key_set_reports(&self, listener: Arc<dyn KeySetListener>) -> Arc<Subscription> {
+        let mut events = self.inner.events();
+        Subscription::spawn(&self.runtime, async move {
+            while let Some(event) = events.next().await {
+                if let Some(report) = KeySetReport::of(event) {
                     listener.reported(report);
                 }
             }

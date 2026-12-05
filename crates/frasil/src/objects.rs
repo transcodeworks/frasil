@@ -3216,7 +3216,7 @@ impl Engine {
     ) -> Result<EventId> {
         use frasil_adapter_blobs::content::Change;
         let named = objects.clone();
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let id = self
             .write_parts(
                 &mut state,

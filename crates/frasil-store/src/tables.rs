@@ -84,6 +84,10 @@ pub const MAX_DECLINED_REQUESTS: usize = 2;
 /// The most grants of the person a `notice` record names, as a decline
 /// notice names them (admission.md, 2.13 Wire formats, "A decline notice").
 pub const MAX_NOTICE_GRANTS: usize = 64;
+
+/// The most conflicts a `key_set` record keeps, its key 5 (at-rest.md,
+/// "Tables"): the first ones the device found for the pin's device.
+pub const MAX_KEY_SET_CONFLICTS: usize = 8;
 /// An Ed25519 key's length in a `declined` record.
 pub const ED25519_KEY: usize = 32;
 /// An ML-DSA-65 key's length in a `declined` record.
@@ -111,6 +115,7 @@ macro_rules! tables {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal, $scope:ident; )*) => {
         /// A table (at-rest.md, "Tables"). Every other code is `Malformed`.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[non_exhaustive]
         pub enum Table {
             $( $(#[$doc])* $variant, )*
         }
@@ -189,6 +194,11 @@ tables! {
     /// space and the grants it names, when it was taken and when it expires
     /// (admission.md, 3.10 Welcomes, "The person's other devices").
     Notice = 0x0b, "notice", Device;
+    /// `0x0c`, this device's pin of a device's key-set statements, its own
+    /// included, by that device's ID: the pinned statement's `seq`, its
+    /// statement ID, its `prev`, the SHA-256 of the continuity key it binds
+    /// and the first conflicts found (crypto.md, "Key-set pins").
+    KeySet = 0x0c, "key_set", Device;
     /// `0x10`, an event, its state, flags, verdict class and first sight.
     Event = 0x10, "event", Log;
     /// `0x11`, an object's header or one of its chunks (units.md).
@@ -254,6 +264,10 @@ tables! {
     /// request ID: the items it keeps to hand over member connections, or
     /// that it was acted on (admission.md, 3.17 Leave requests).
     Leave = 0x25, "leave", Log;
+    /// `0x26`, the `seq` of the latest key-set statement of this device
+    /// that a unit it wrote in the log carries, so that it writes that
+    /// statement there once (crypto.md, 2.7 Key sets, "How often").
+    KeySetWritten = 0x26, "key_set_written", Log;
 }
 
 // ---------------------------------------------------------------------------
@@ -389,7 +403,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::NextEndpoint
         | Table::State
         | Table::Peers
-        | Table::Hold => item.is_empty(),
+        | Table::Hold
+        | Table::KeySetWritten => item.is_empty(),
         Table::Log
         | Table::Event
         | Table::Ack
@@ -407,7 +422,8 @@ pub fn check_item(table: Table, item: &[u8]) -> Result<(), ErrorClass> {
         | Table::Welcome
         | Table::Forgotten
         | Table::Expected
-        | Table::Declined => item.len() == 32,
+        | Table::Declined
+        | Table::KeySet => item.len() == 32,
         Table::Token => item.len() == 64,
         Table::Deposit | Table::Leave | Table::Notice => item.len() == 16,
         Table::Object => item.len() == 36,
@@ -1368,6 +1384,39 @@ pub struct NoticeRecord {
     pub did: Option<NoticeDid>,
 }
 
+/// A `key_set` record: this device's pin of a device's key-set statements,
+/// its own included, the item that device's ID (crypto.md, "Key-set
+/// pins").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeySetRecord {
+    /// Key 1: the pinned statement's `seq`, at least 1.
+    pub seq: u64,
+    /// Key 2: the pinned statement's ID.
+    pub statement: [u8; 32],
+    /// Key 3: the pinned statement's `prev`, exactly when `seq` is above 1.
+    pub prev: Option<[u8; 32]>,
+    /// Key 4: the 32 bytes of the statement's entry of code 4, the SHA-256
+    /// of the continuity key it binds.
+    pub continuity: [u8; 32],
+    /// Key 5: the valid statements of the device that contradicted the
+    /// pin, the first [`MAX_KEY_SET_CONFLICTS`] found, in the order found;
+    /// absent when there are none.
+    pub conflicts: Vec<KeySetConflict>,
+}
+
+/// A statement that contradicted a pin, an entry of a `key_set` record's
+/// key 5: an array of the statement's `seq`, its ID and the space whose
+/// unit carried it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeySetConflict {
+    /// The statement's `seq`, at least 1.
+    pub seq: u64,
+    /// The statement's ID.
+    pub statement: [u8; 32],
+    /// The space whose unit carried the statement.
+    pub space: [u8; 32],
+}
+
 /// What taking a decline notice did, a `notice` record's key 5 (at-rest.md,
 /// "Tables").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1481,6 +1530,7 @@ pub struct DeclinedRecord {
 
 /// A record's value, by table.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableValue {
     /// `head`.
     Head(Head),
@@ -1509,6 +1559,11 @@ pub enum TableValue {
     Declined(DeclinedRecord),
     /// `notice`: a decline notice the device took.
     Notice(NoticeRecord),
+    /// `key_set`: the device's pin of another device's key-set statements.
+    KeySet(KeySetRecord),
+    /// `key_set_written`: the `seq`, at least 1, of the latest key-set
+    /// statement of this device that a unit it wrote in the log carries.
+    KeySetWritten(u64),
     /// `event`.
     Event(EventRecord),
     /// `object`: part 0, the object's header; part `i` ≥ 1, chunk `i − 1` as
@@ -1768,6 +1823,59 @@ fn read_notice(value: &[u8]) -> Result<NoticeRecord, ErrorClass> {
             }
         },
     })
+}
+
+/// A `key_set` value (at-rest.md, "Tables"): keys 1, 2 and 4, key 1 at
+/// least 1, key 3 exactly when key 1 is above 1, and key 5, when present,
+/// 1 to [`MAX_KEY_SET_CONFLICTS`] conflicts of distinct statements.
+fn read_key_set(value: &[u8]) -> Result<KeySetRecord, ErrorClass> {
+    let map = map_with(value, &[1, 2, 4], &[3, 5])?;
+    let seq = map[&1].as_unsigned()?;
+    let prev = map.get(&3).map(Value::as_byte_array::<32>).transpose()?;
+    if seq == 0 || prev.is_some() != (seq > 1) {
+        return Err(ErrorClass::Malformed);
+    }
+    let conflicts = match map.get(&5) {
+        None => Vec::new(),
+        Some(value) => read_key_set_conflicts(value)?,
+    };
+    Ok(KeySetRecord {
+        seq,
+        statement: map[&2].as_byte_array::<32>()?,
+        prev,
+        continuity: map[&4].as_byte_array::<32>()?,
+        conflicts,
+    })
+}
+
+/// A `key_set` record's key 5: an array of 1 to
+/// [`MAX_KEY_SET_CONFLICTS`] entries, each an array of an unsigned `seq` of
+/// at least 1, a statement ID and a space ID, no statement twice.
+fn read_key_set_conflicts(value: &Value) -> Result<Vec<KeySetConflict>, ErrorClass> {
+    let entries = value.as_array()?;
+    if !(1..=MAX_KEY_SET_CONFLICTS).contains(&entries.len()) {
+        return Err(ErrorClass::Malformed);
+    }
+    let mut conflicts: Vec<KeySetConflict> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let [seq, statement, space] = entry.as_array()? else {
+            return Err(ErrorClass::Malformed);
+        };
+        let conflict = KeySetConflict {
+            seq: seq.as_unsigned()?,
+            statement: statement.as_byte_array::<32>()?,
+            space: space.as_byte_array::<32>()?,
+        };
+        if conflict.seq == 0
+            || conflicts
+                .iter()
+                .any(|kept| kept.statement == conflict.statement)
+        {
+            return Err(ErrorClass::Malformed);
+        }
+        conflicts.push(conflict);
+    }
+    Ok(conflicts)
 }
 
 /// A `hold` value (at-rest.md, "Tables").
@@ -2115,6 +2223,8 @@ impl TableValue {
             Self::Expected(_) => Table::Expected,
             Self::Declined(_) => Table::Declined,
             Self::Notice(_) => Table::Notice,
+            Self::KeySet(_) => Table::KeySet,
+            Self::KeySetWritten(_) => Table::KeySetWritten,
             Self::Event(_) => Table::Event,
             Self::Object(_) => Table::Object,
             Self::Key(_) => Table::Key,
@@ -2190,6 +2300,11 @@ impl TableValue {
             Table::Expected => Self::Expected(map_with(value, &[1], &[])?[&1].as_unsigned()?),
             Table::Declined => Self::Declined(read_declined(value)?),
             Table::Notice => Self::Notice(read_notice(value)?),
+            Table::KeySet => Self::KeySet(read_key_set(value)?),
+            Table::KeySetWritten => match map_with(value, &[1], &[])?[&1].as_unsigned()? {
+                0 => return Err(ErrorClass::Malformed),
+                seq => Self::KeySetWritten(seq),
+            },
             Table::Event => Self::Event(read_event(item, value, log)?),
             Table::Object => {
                 check_object_value(item, value)?;
@@ -2512,6 +2627,11 @@ impl TableValue {
                 map.insert(1, (*since).into());
                 Value::Map(map).encode()
             }
+            Self::KeySetWritten(seq) => {
+                let mut map = Map::new();
+                map.insert(1, (*seq).into());
+                Value::Map(map).encode()
+            }
             Self::Declined(declined) => encode_declined(declined),
             Self::Notice(notice) => {
                 let mut map = Map::new();
@@ -2521,6 +2641,33 @@ impl TableValue {
                 map.insert(4, notice.expires_at.into());
                 if let Some(did) = notice.did {
                     map.insert(5, did.code().into());
+                }
+                Value::Map(map).encode()
+            }
+            Self::KeySet(pin) => {
+                let mut map = Map::new();
+                map.insert(1, pin.seq.into());
+                map.insert(2, pin.statement.into());
+                if let Some(prev) = pin.prev {
+                    map.insert(3, prev.into());
+                }
+                map.insert(4, pin.continuity.into());
+                if !pin.conflicts.is_empty() {
+                    map.insert(
+                        5,
+                        Value::Array(
+                            pin.conflicts
+                                .iter()
+                                .map(|conflict| {
+                                    Value::Array(vec![
+                                        conflict.seq.into(),
+                                        conflict.statement.into(),
+                                        conflict.space.into(),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    );
                 }
                 Value::Map(map).encode()
             }
