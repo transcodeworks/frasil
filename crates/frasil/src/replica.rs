@@ -4172,8 +4172,15 @@ impl Replica {
                 .collect();
             let in_skeleton: BTreeSet<DeviceId> = space.administrator_slots().into_keys().collect();
             self.skeleton_differs = space.skeleton().is_some() && in_roster != in_skeleton;
-            if *space.screened().keys() != self.found_keys {
-                self.found_keys = space.screened().keys().clone();
+            // The grants' keys, and the keys of the checkpoint record's
+            // members, whose grants the view no longer holds (crypto.md,
+            // 2.3, "Keys by their hash").
+            let mut found = space.screened().keys().clone();
+            if let Some(root) = space.root_keys() {
+                found.extend(root);
+            }
+            if found != self.found_keys {
+                self.found_keys = found;
             }
             self.awaits_keys = space.view().iter().any(|id| {
                 matches!(

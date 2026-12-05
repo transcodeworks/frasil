@@ -1,8 +1,10 @@
 //! The key ring costs no resolution it does not need: a device opened again
 //! resolves a space's new units from the resolution its load kept, and keys
-//! it holds already change nothing (crypto.md, "Keys by their hash").
+//! it holds already change nothing. The keys of a checkpoint record's
+//! members are among those it holds (crypto.md, "Keys by their hash").
 
 use crate::advanced::{AdapterRegistry, Engine, MemorySlot, MemoryStore, Platform};
+use frasil_crypto::device::KeySource;
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, Via};
 use frasil_store::{DeviceBoundSlot, Store};
@@ -146,4 +148,41 @@ async fn keys_the_device_holds_already_resolve_nothing_again() {
     for ((space, _), before) in spaces.iter().zip(before) {
         assert_eq!(full_resolutions(&alice, *space).await, before);
     }
+}
+
+/// Whether `engine` finds `device`'s keys among those `space` gives, and
+/// among every key it holds.
+async fn found(
+    engine: &Engine,
+    space: EventId,
+    device: frasil_crypto::device::DeviceId,
+) -> (bool, bool) {
+    let in_space = engine
+        .read(&space, |r| r.found_keys().device_keys(&device).is_some())
+        .await
+        .unwrap();
+    let held = engine.lock().await.keys().device_keys(&device).is_some();
+    (in_space, held)
+}
+
+/// Once a checkpoint is in effect, the grants before it leave the view,
+/// and a member they granted is named by the checkpoint record alone: a
+/// device finds that member's keys there, among the keys it holds
+/// (crypto.md, 2.3, "Keys by their hash").
+#[tokio::test]
+async fn a_device_finds_the_keys_of_a_member_only_a_checkpoint_record_names() {
+    let (alice, _held, bob, spaces) = scene(1).await;
+    let (space, _) = spaces[0];
+    assert_eq!(found(&alice, space, bob.device_id()).await, (true, true));
+    let checkpoint = alice.propose_checkpoint(space).await.unwrap();
+    assert_eq!(
+        alice
+            .checkpoint_status(&space)
+            .await
+            .unwrap()
+            .in_effect
+            .map(|id| EventId(*id.as_bytes())),
+        Some(checkpoint)
+    );
+    assert_eq!(found(&alice, space, bob.device_id()).await, (true, true));
 }
