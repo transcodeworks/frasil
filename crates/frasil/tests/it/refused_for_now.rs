@@ -4,7 +4,10 @@
 //! and whose timers fire only when the test releases them. Each wait the
 //! device draws is read where the connection asks for it, so these tests
 //! check the waits' bounds and what is sent after each one without
-//! depending on how long anything takes.
+//! depending on how long anything takes. A peer that holds a child pending
+//! on a refused parent, answering nothing for it, gets the child again
+//! when it acknowledges the parent, and an event that descends from no
+//! refused one only once.
 //!
 //! A live `frasil-relay` refusing events is `tests/conformance`'s
 //! (`client_refused_events`).
@@ -55,6 +58,17 @@ struct FakePeer {
     refusals: Mutex<BTreeMap<EventId, usize>>,
     /// Every event the peer stored and acknowledged.
     stored: Mutex<Vec<EventId>>,
+    /// How many times each event arrived.
+    sent: Mutex<BTreeMap<EventId, usize>>,
+    /// Refuses, with this code and this many times each, only the events
+    /// at these places in `arrived`.
+    refusing_at: Mutex<Option<(&'static str, std::ops::Range<usize>, usize)>>,
+    /// The distinct events that arrived since `refusing_at` was set, in
+    /// the order each first arrived.
+    arrived: Mutex<Vec<EventId>>,
+    /// Whether an event whose parents it has not all stored is held
+    /// pending, answered nothing.
+    holds_pending: Mutex<bool>,
     /// Every timer the connection asked for, in order.
     timers: Mutex<Vec<Timer>>,
 }
@@ -70,6 +84,33 @@ impl FakePeer {
     /// times, and stores it after that.
     fn refuse(&self, code: &'static str, times: usize) {
         *self.refusing.lock().unwrap() = Some((code, times));
+    }
+
+    /// Of the distinct events that arrive from now on, stores the first
+    /// `skip`, refuses the next `events` with `code`, `times` times each,
+    /// and stores the others.
+    fn refuse_after(&self, skip: usize, code: &'static str, events: usize, times: usize) {
+        self.arrived.lock().unwrap().clear();
+        *self.refusing_at.lock().unwrap() = Some((code, skip..skip + events, times));
+    }
+
+    /// The distinct events that arrived since [`FakePeer::refuse_after`],
+    /// in the order each first arrived.
+    fn arrived(&self) -> Vec<EventId> {
+        self.arrived.lock().unwrap().clone()
+    }
+
+    /// Holds an event whose parents it has not all stored pending, and
+    /// answers nothing for it, as a peer does (peers.md, 3.2 Storing an
+    /// event, "Pending"); the same event sent again once they are stored
+    /// is stored and acknowledged.
+    fn hold_pending(&self) {
+        *self.holds_pending.lock().unwrap() = true;
+    }
+
+    /// How many times each event arrived.
+    fn sent(&self) -> BTreeMap<EventId, usize> {
+        self.sent.lock().unwrap().clone()
     }
 
     fn refusals(&self) -> BTreeMap<EventId, usize> {
@@ -148,6 +189,34 @@ impl FakePeer {
         else {
             return;
         };
+        *self.sent.lock().unwrap().entry(id).or_default() += 1;
+        let refusing_at = self.refusing_at.lock().unwrap().clone();
+        if let Some((code, places, times)) = refusing_at {
+            let place = {
+                let mut arrived = self.arrived.lock().unwrap();
+                arrived.iter().position(|a| *a == id).unwrap_or_else(|| {
+                    arrived.push(id);
+                    arrived.len() - 1
+                })
+            };
+            if places.contains(&place) {
+                let mut refusals = self.refusals.lock().unwrap();
+                let refused = refusals.entry(id).or_default();
+                if *refused < times {
+                    *refused += 1;
+                    drop(refusals);
+                    self.send(
+                        EventRefused {
+                            space: space.0,
+                            event: id.0,
+                            code: code.to_owned(),
+                        }
+                        .encode(),
+                    );
+                    return;
+                }
+            }
+        }
         let refusing = *self.refusing.lock().unwrap();
         if let Some((code, times)) = refusing {
             let mut refusals = self.refusals.lock().unwrap();
@@ -163,6 +232,15 @@ impl FakePeer {
                     }
                     .encode(),
                 );
+                return;
+            }
+        }
+        if *self.holds_pending.lock().unwrap() {
+            let stored = self.stored.lock().unwrap();
+            let parents = frasil_events::decode(signed)
+                .map(|event| event.parents().to_vec())
+                .unwrap_or_default();
+            if !parents.iter().all(|parent| stored.contains(parent)) {
                 return;
             }
         }
@@ -381,4 +459,69 @@ async fn a_change_refused_busy_is_sent_again_after_each_wait() {
 #[tokio::test]
 async fn a_change_refused_rate_limited_is_sent_again_after_each_wait() {
     refused_then_stored("rate_limited", 3).await;
+}
+
+/// A change of seven events in a chain, each of which the peer holds
+/// pending while a parent is not stored, answering nothing for it. The
+/// peer stores the first two and refuses the next `refused` `rate_limited`
+/// once each. Once a refused event is stored, the events that name it as a
+/// parent go again, and so on down the chain: the change becomes durable;
+/// the first two, which descend from no refused event, are sent once; and
+/// no other event is sent more than twice beyond its refusals, however
+/// many others were refused.
+#[tokio::test]
+async fn the_events_a_peer_held_pending_on_a_refused_one_go_again_once() {
+    const BEFORE: usize = 2;
+    for refused in [1, 2, 5] {
+        let peer = Arc::new(FakePeer::default());
+        let (device, space, link) = connected(&peer).await;
+        peer.hold_pending();
+        peer.refuse_after(BEFORE, "rate_limited", refused, 1);
+        let note = space.create_document().unwrap();
+        for word in ["g", "f", "e", "d", "c", "b", "a"] {
+            note.edit(|doc| doc.get_text("body").insert(0, word))
+                .await
+                .unwrap();
+        }
+        until("the peer refuses them", async || {
+            peer.refusals().len() == refused
+        })
+        .await;
+        let deadline = tokio::time::Instant::now() + HANG;
+        let mut released = 0;
+        while !space.is_durable().await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{refused} refused: the change becomes durable"
+            );
+            let timers = peer.timers();
+            peer.release_since(released);
+            released = timers;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let refusals = peer.refusals();
+        let arrived = peer.arrived();
+        assert_eq!(
+            arrived.len(),
+            BEFORE + 5,
+            "{refused} refused: one event per edit"
+        );
+        let before = &arrived[..BEFORE];
+        assert!(before.iter().all(|event| !refusals.contains_key(event)));
+        let sent = peer.sent();
+        for event in &arrived {
+            let times = sent[event];
+            let limit = if before.contains(event) {
+                1
+            } else {
+                refusals.get(event).copied().unwrap_or(0) + 2
+            };
+            assert!(
+                times <= limit,
+                "{refused} refused: an event sent {times} times, over {limit}"
+            );
+        }
+        assert!(link.status().connected);
+        device.close().await.unwrap();
+    }
 }

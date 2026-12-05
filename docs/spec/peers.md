@@ -485,7 +485,16 @@ judges nothing of it.
   connection: it is not sent again there for this rule.
 - Meanwhile the device MAY send other events of the space, in any order.
   A child that reaches the peer before its refused parent is held pending
-  there until the parent is stored (section 3.2, "Pending").
+  there until the parent is stored (section 3.2, "Pending"), and the peer
+  answers nothing for it.
+- When an `Ack` on the connection names among its heads an event the
+  peer refused for now there, or an event sent again under this rule
+  that is still in the outbox, the device sends again there, once, each
+  event of its outbox that names one of those events as a parent, unless
+  that event's own sending again is scheduled. Each such event is taken
+  so at the first `Ack` that names it. A child thus goes again once for
+  each `Ack` that names one of its parents so, and an event with no such
+  parent is not sent again under this rule.
 - Bounds and waits belong to the connection and do not carry across
   connections. A new connection offers the event again with the rest of
   the outbox ([units.md](units.md)), and a refusal there starts at

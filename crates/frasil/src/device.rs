@@ -3925,6 +3925,31 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The events of the space's outbox that name one of `parents` as a
+    /// parent, in the outbox's order.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) async fn outbox_children(
+        &self,
+        space: &EventId,
+        parents: &[EventId],
+    ) -> Vec<EventId> {
+        let state = self.lock().await;
+        let (Some(outbox), Some(log)) = (
+            state.outboxes.get(space),
+            state.replicas.get(space).and_then(Replica::log),
+        ) else {
+            return Vec::new();
+        };
+        outbox
+            .pending()
+            .map(|(_, id)| *id)
+            .filter(|id| {
+                log.event(*id)
+                    .is_some_and(|event| event.parents().iter().any(|p| parents.contains(p)))
+            })
+            .collect()
+    }
+
     /// After a restore: the device holds a space's log as another party
     /// served it, so it sets each of its signers' tips to the newer
     /// of the tip and its newest event there, and may sign there again
