@@ -485,28 +485,35 @@ async fn stop(peer: frasil_relay::testing::TestPeer, device: &Device) -> Stopped
     stopped
 }
 
-/// A member asks to leave while its peer is down: its request is kept for
-/// the peer, at rest with its `Left`, and goes once the peer runs again,
-/// where the administering device collects it and removes the member. The
+/// A member asks to leave while its peer is down and its administering
+/// device away: its request is kept for the peer, at rest with its `Left`,
+/// and goes once the peer runs again, where the administering device,
+/// back, collects it and removes the member. The administering device is
+/// away so that no member connection carries the request meanwhile. The
 /// leaver's clock moves only when the test moves it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_requested_while_the_peer_is_down_is_delivered_when_it_is_back() {
     let records = Restartable::new();
     let peer = records.start().await;
     let origin = peer.origin.clone();
-    let alice = device(31).await;
+    let alice_store = Directory::new("alice-down");
+    let alice = alice_store.open(31).await;
     let hours = Hours::new();
     let bob = Device::open_with(Storage::Memory, &[32; 32], hours.options())
         .await
         .unwrap();
+    let mut events = bob.events();
     let space = alice.create_space().await.unwrap();
+    let sid = space.id();
     alice.connect(&origin).await.unwrap();
     let bobs = admit(&space, &bob).await;
     let link = bob.connect(&origin).await.unwrap();
     until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
     // The peer grants Bob the space: it is a peer of the space.
-    until(|| async { link.status().spaces.contains(&bobs.id()) }).await;
-    within(space.flush()).await.unwrap();
+    until(|| async { link.status().spaces.contains(&sid) }).await;
+    until(|| async { space.is_durable().await }).await;
+    alice.close().await.unwrap();
+    drop((space, alice));
 
     // The peer stops; Bob asks to leave with no peer connected.
     let stopped = stop(peer, &bob).await;
@@ -524,11 +531,23 @@ async fn a_leave_requested_while_the_peer_is_down_is_delivered_when_it_is_back()
         "the request is kept to go"
     );
     // Attempts while the peer is down keep it.
+    let set = bob.waiting_deposits().await;
     assert!(hours.deposits_left(&bob).await);
+    let _ = deposits_reported(&mut events).await;
 
-    // The peer runs again: the request goes, and Alice removes Bob.
+    // The peer runs again: the request goes there.
     let peer = records.restart(stopped).await;
     until(|| async { !hours.deposits_left(&bob).await }).await;
+    assert_eq!(
+        deposits_reported(&mut events).await,
+        (set, 0),
+        "the request was delivered to the peer, none given up"
+    );
+
+    // Alice, back, collects it and removes Bob.
+    let alice = alice_store.open(31).await;
+    let space = alice.space(sid).await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
     until(|| async {
         alice.mailbox_upkeep().await;
         !is_member(&space, &bob).await
