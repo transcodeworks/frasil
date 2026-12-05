@@ -260,6 +260,9 @@ impl Engine {
                 &residue_state,
             )
             .await?;
+        // The records the last own commit foresaw may have gone with the
+        // log: an event of it that comes back is written again.
+        state.foreseen = None;
         state.replicas.remove(space);
         state.outboxes.remove(space);
         // Its waiting welcomes went with its log (at-rest.md, "Tables",

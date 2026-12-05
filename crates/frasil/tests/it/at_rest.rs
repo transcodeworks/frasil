@@ -256,3 +256,67 @@ async fn a_restored_device_finishes_a_space_it_originates() {
     device.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bob's last commit is his unit in Alice's space. He forgets the space,
+/// follows it again and takes Alice's events, his unit among them: it is
+/// written at rest, so Bob opened again holds it and writes after it.
+#[tokio::test]
+async fn an_own_event_that_comes_back_after_the_space_is_forgotten_is_at_rest() {
+    let store = Arc::new(MemoryStore::new());
+    let slot = Arc::new(MemorySlot::new());
+    let platform = || {
+        Platform::new(
+            Arc::clone(&store) as Arc<dyn Store>,
+            Arc::clone(&slot) as Arc<dyn DeviceBoundSlot>,
+        )
+    };
+    let registry = AdapterRegistry::with_builtins();
+    let (alice, _) = Engine::create(Platform::memory(), &[1; 32], registry.clone())
+        .await
+        .unwrap();
+    let (bob, sealed) = Engine::create(platform(), &[2; 32], registry.clone())
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let doc = alice.new_document().unwrap();
+    let write = |text: &'static str| {
+        move |d: &loro::LoroDoc| {
+            let body = d.get_text("body");
+            body.insert(body.len_unicode(), text).unwrap();
+        }
+    };
+    alice.edit_document(space, &doc, write("a")).await.unwrap();
+    bob.follow(space).await;
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    bob.edit_document(space, &doc, write("b")).await.unwrap();
+    alice.ingest(space, bob.events(&space).await).await.unwrap();
+
+    bob.forget_space(&space).await.unwrap();
+    bob.follow(space).await;
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    let held = bob.events(&space).await;
+    bob.keep_reading().await.unwrap();
+    drop(bob);
+    let bob = Engine::open(platform(), &sealed, &[2; 32], registry)
+        .await
+        .unwrap();
+    let mut again = bob.events(&space).await;
+    again.sort();
+    let mut held = held;
+    held.sort();
+    assert_eq!(again, held, "every event, Bob's own among them, at rest");
+    bob.edit_document(space, &doc, write("c")).await.unwrap();
+    alice.ingest(space, bob.events(&space).await).await.unwrap();
+    let seen = alice.document(&space, &doc.stream()).await.unwrap();
+    assert_eq!(text(&seen), "abc");
+}

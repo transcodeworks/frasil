@@ -152,7 +152,7 @@ pub(crate) struct State {
     /// The `event` record an own event was committed with, as its verdict
     /// was foreseen: the settle after it writes the record again only if
     /// the verdict differs.
-    foreseen: Option<(EventId, EventRecord)>,
+    pub(crate) foreseen: Option<(EventId, EventRecord)>,
     pub(crate) replicas: BTreeMap<EventId, Replica>,
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
@@ -2715,6 +2715,9 @@ impl Engine {
             Box::pin(self.forget_in(state, log)).await?;
         }
         state.vault.forget(&space.0).await?;
+        // The records the last own commit foresaw may have gone with the
+        // log: an event of it that comes back is written again.
+        state.foreseen = None;
         state.checking.remove(space);
         state.holding.remove(space);
         state.replicas.remove(space);
