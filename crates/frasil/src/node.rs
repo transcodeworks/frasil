@@ -842,6 +842,12 @@ impl Node {
         Ok(())
     }
 
+    /// How many member connections the node began to serve.
+    #[cfg(test)]
+    pub(crate) fn served(&self) -> u64 {
+        self.shared.next_connection.load(Ordering::Relaxed)
+    }
+
     /// Whether the node holds a member connection with an endpoint key.
     pub fn connected_to(&self, key: &[u8; 32]) -> bool {
         self.shared
