@@ -415,6 +415,98 @@ async fn an_erasure_a_checkpoint_made_late_after_the_drop_is_void_once_the_devic
     assert!(alice.spaces().await.contains(&space), "the space lives on");
 }
 
+/// Alice's last commit in a space is a unit after her erasure and after a
+/// checkpoint that makes the erasure late. She drops the space for the
+/// erasure and fetches it again: her unit comes back and is written at
+/// rest, so Alice opened again holds it.
+#[tokio::test]
+async fn an_own_unit_that_comes_back_after_the_drop_for_erasure_is_at_rest() {
+    let bob = device().await;
+    let space = bob.create_space().await.unwrap();
+    let medium = Medium::new();
+    let registry = AdapterRegistry::with_builtins();
+    let (alice, sealed) = Engine::create(medium.platform(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    alice.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    let granted = bob
+        .grant_device_at(
+            space,
+            alice.public_keys().clone(),
+            Level::Administer,
+            Some(200),
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carry(&bob, &alice, space).await;
+    alice.enrol(&space).await.unwrap();
+    sync(&alice, &bob, space).await;
+    acknowledged(&alice, space).await;
+    acknowledged(&bob, space).await;
+
+    // Alice erases; Bob, apart, lowers her and checkpoints, which makes
+    // the erasure late once she holds it. Her unit then follows both, and
+    // is her last commit before she drops the space.
+    alice
+        .sign_skeleton(space, &frasil_peers::body::StorageBody::Erase)
+        .await
+        .unwrap();
+    bob.set_level(
+        space,
+        frasil_space::MemberRef::device(alice.device_id()),
+        Level::Write,
+    )
+    .await
+    .unwrap();
+    bob.propose_checkpoint(space).await.unwrap();
+    carry(&bob, &alice, space).await;
+    let doc = alice.new_document().unwrap();
+    let unit = alice
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "after").unwrap();
+        })
+        .await
+        .unwrap();
+    // Bob's snapshot from before her unit reaches him, so that the unit
+    // comes back to her as an event.
+    let snapshot = bob.newcomer_snapshot(&space, granted).await.unwrap();
+    sync(&alice, &bob, space).await;
+    acknowledged(&alice, space).await;
+    alice.drop_for_erasure(&space).await.unwrap();
+
+    assert!(alice.erasure_late_at(&space, "wss://peer").await);
+    alice.refetch_erased(&space).await.unwrap();
+    alice
+        .adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&bob, &alice, space).await;
+    assert_eq!(
+        alice.settle_refetched(&space).await.unwrap(),
+        Some(crate::erasing::Refetched::Void)
+    );
+    let held = alice.events(&space).await;
+    assert!(
+        held.iter()
+            .any(|signed| frasil_events::decode(signed).unwrap().id() == unit),
+        "her unit came back"
+    );
+    alice.keep_reading().await.unwrap();
+    drop(alice);
+    let alice = Engine::open(medium.platform(), &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    let again = alice.events(&space).await;
+    assert!(
+        again
+            .iter()
+            .any(|signed| frasil_events::decode(signed).unwrap().id() == unit),
+        "her unit at rest"
+    );
+}
+
 /// Alice, granted to administer, enrols and erases the space apart from
 /// Bob, who checkpoints meanwhile with her slot unenrolled. Told that a
 /// peer serves that checkpoint, she fetches the space again, votes for it,
