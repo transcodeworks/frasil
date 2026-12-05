@@ -63,8 +63,16 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 # a client installs ring as the process default before it builds one.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 
-# 4. Loro (adapter-loro.md).
+# 4. Loro (adapter-loro.md). loro requires its own crates by caret, and
+# loro 1.17.0 does not build with loro-internal 1.20.0, so the crates that
+# use loro also require each of these at the version loro 1.17.0 was
+# released with. A build with no lock file then resolves the same versions.
 loro = "=1.17.0"
+loro-internal = "=1.17.0"
+loro-common = "=1.17.0"
+loro-kv-store = "=1.17.0"
+loro-delta = "=1.13.0"
+loro_fractional_index = "=1.13.0"
 
 # 5. Storage: SQLite, built from source (at-rest.md), and the peer's
 # S3-compatible object store (peers.md). rust-s3's own TLS features bring

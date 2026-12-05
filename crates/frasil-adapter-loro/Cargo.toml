@@ -16,6 +16,12 @@ frasil-base = { path = "../frasil-base", version = "0.2.0" }
 # SHA-256 and the `frasil/loro-peer/v1` label (crypto.md).
 frasil-crypto = { path = "../frasil-crypto", version = "0.2.0" }
 loro.workspace = true
+# Held at the versions loro 1.17.0 builds with (the root Cargo.toml).
+loro-internal.workspace = true
+loro-common.workspace = true
+loro-kv-store.workspace = true
+loro-delta.workspace = true
+loro_fractional_index.workspace = true
 
 [dev-dependencies]
 frasil-testkit = { path = "../frasil-testkit" }
