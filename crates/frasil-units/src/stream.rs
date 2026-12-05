@@ -113,7 +113,7 @@ pub fn check_stream(stream: &StreamId, opening: &Opening, type_: &str) -> Result
 }
 
 /// What section 3.2, step 16, checks of a valid unit before its adapter's
-/// own checks, in order: a unit of one of the five system types outside
+/// own checks, in order: a unit of one of the six system types outside
 /// the system stream, or of any other type inside it, is refused as content
 /// (`WrongStream`); then the stream check; then a type this replica has no
 /// adapter for is kept and its content ignored (`UnknownAdapter`).

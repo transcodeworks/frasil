@@ -552,6 +552,85 @@ forbid agents, which the person is told before naming one, and
 `Device::veto` revokes a device an agent added (`Event::AgentAdded`). See [identity.md](spec/identity.md) and
 [ext-recovery-agent.md](spec/ext-recovery-agent.md).
 
+## Key sets
+
+Each device holds a continuity key, an SLH-DSA-SHA2-192s key derived from
+its identity seed, beside its Ed25519, ML-DSA-65 and X-Wing keys. Its
+key-set statement names all four by their hashes, under its device ID, and
+is signed with the device's hybrid signature. A device writes it in each
+space where it writes units, as a unit of type `frasil:key-set` in the
+system stream, sealed as any unit: just before its first unit there, in
+the same commit, and once per space. It writes none before a roster, key,
+storage or device-list event, so an administrator whose first write
+admits or removes a device writes its statement with its first unit
+after, and a device with `read` writes none. A record of the space's own
+keeps the `seq` of the statement written there, so a checkpoint, a
+restart or forgetting a past brings no second one. Forgetting the space,
+or dropping it for the device's own erasure, forgets that record too, and
+a device that holds the space again writes its statement there once
+more. frasil-identity's `passkey::continuity_key` derives a passkey
+member's continuity key from its PRF output; the client signs only
+device-list events with a passkey member, and a device list carries no
+statement. Every replica that keeps
+and opens one of those units checks the statement and pins it, by device
+ID, at rest; a peer opens none. A replica that knows no key sets keeps,
+forwards and serves the unit as any unit of the system stream, and finds
+its content of a type it does not know; no verdict reads a pin. A device
+admitted without history opens none of the statement units written
+before its admission, and pins a device from the next statement that
+device writes in a space they share. See [crypto.md](spec/crypto.md),
+2.7, 3.11 and 3.12.
+
+A second valid statement of one device that contradicts the pin gives
+`Event::KeySetConflict` (`"keySetConflict"` in the browser package, and
+`KeySetReport::Conflict` through `Device::key_set_reports` in the Swift
+and Kotlin bindings), with the member and the statement's `seq`. The pin
+stays, nothing else changes, and it is no evidence of a fork: that device
+signed two key sets, or its keys are in other hands. The pin keeps the
+first 8 such statements at rest, and `Device::key_set_conflicts`
+(`keySetConflicts`, and `key_set_conflicts` in Swift and Kotlin) gives
+them again, after a restart or a report the application missed.
+
+A replica checks each statement unit it opens in the commit that keeps
+it, and one it could not open in the first commit after its keys changed
+that opens it. A unit it cannot open is no error, and a content longer
+than 4,083 bytes, the largest statement, is refused before it is decoded.
+The statements of a space that no check has run on, as when a store kept
+them with no pin, are checked and pinned at the space's first need: the
+first commit that keeps its events, or the first question about a pin. A
+statement the replica knows valid, as the one its pin at rest holds, is
+not verified again, so reopening a device does not verify the statements
+it pinned before; and a replica verifies at most 16 statement units of
+one device in one space while it runs, the first in the order of that
+device's chain there, where the device's own statement unit comes before
+its other units, and ignores that device's later ones there. A device's statements are indexed by `seq`, and those that
+wait for the device's keys are one entry.
+
+A statement unit is a unit of the system stream, which a replica judges
+with the space's own events: a device's first unit in a space, with the
+statement unit before it, makes every replica that keeps the space
+resolve it in full once, as any unit of the system stream does. Change
+feeds then report everything in that space as changed once
+(`RecordChange::All` for a Records stream), and an application reads it
+again. See [crypto.md](spec/crypto.md), section 4, "What statements cost
+others".
+
+Before its first statement, a device checks that its continuity key
+derives as the specification says. The check takes some 200 ms natively,
+and runs once per device: its own pin at rest shows that the check
+passed, and a device that opens with it only derives the key again (some
+20 ms). Natively both start in the background as the device opens, off
+the async runtime's workers and outside the device's lock, so no read,
+ingest or other write waits for them; a write right after opening that
+comes before they end waits for them before it starts. A failed check
+gives `Event::BadDerivation` (`"badDerivation"`) at the first write that
+would carry the statement, and the device writes no statement while it
+is open. In a browser the derivation and the check run at the first
+write, on the thread that runs the client, before the write takes the
+device's lock, so a page that cannot spare the thread runs the client in
+a dedicated worker ([WebAssembly](webassembly.md), "Clocks, storage and
+threads").
+
 ## Writing straight after opening
 
 A device opened from a store that may have been restored from a backup

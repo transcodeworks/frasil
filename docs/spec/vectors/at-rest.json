@@ -1033,6 +1033,23 @@
       "note": "ext-unhosted-spaces.md, \"Before the genesis\": the device presents the space to the peers it fetches it from again after a restart, until it reads the mark"
     },
     {
+      "name": "the key-set statement this device wrote in the space",
+      "table": 38,
+      "table_name": "key_set_written",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "",
+      "value": "a10101",
+      "opened": {
+        "1": 1
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "plaintext": "00000000a10101",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "nonce": "29854d89fd33ca1ccfed2b84570a5994ae004dadd5f44d5a",
+      "record": "0129854d89fd33ca1ccfed2b84570a5994ae004dadd5f44d5a8b8a398706257977ea6166e4b27df77965e8fdc9e749ce",
+      "note": "crypto.md, 2.7 Key sets, \"How often\": the seq of the latest statement of this device that a unit of its carries in the space; a table of its own, which a reader that does not know it never scans"
+    },
+    {
       "name": "the log's state: the kept checkpoint of a log that forgot",
       "table": 22,
       "table_name": "state",
@@ -1949,6 +1966,76 @@
       "nonce": "8329bc60aa13140d0e8023e9585ef7ef8e3f9a32321c9eb7",
       "record": "018329bc60aa13140d0e8023e9585ef7ef8e3f9a32321c9eb76166da078575c4b229e8a3d86504f1f26899a92bcf66e08c68b355b081260942be88f0290f061bf99199780d08f1b490db18f6c0c4b4a5a8b869459d5cacbf840815057bd7e71be2ee2af5136ea474a5f7ca0c4dd2e4794c0926654be8dcb5993e",
       "note": "admission.md, \"The forgotten list\": key 5, an entry a notice made that no welcome has confirmed, with the notice's key 4 as its one grant"
+    },
+    {
+      "name": "a pin of another device's key-set statement at seq 1",
+      "table": 12,
+      "table_name": "key_set",
+      "log": null,
+      "item": "6ac02c839729e83b996317761b50c84443f3446b32ce1173f69248f24d9f90fa",
+      "value": "a301010258200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267",
+      "opened": {
+        "1": 1,
+        "2": "0472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11",
+        "4": "d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267"
+      },
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "plaintext": "000000206ac02c839729e83b996317761b50c84443f3446b32ce1173f69248f24d9f90faa301010258200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "nonce": "3e39ebbc32b392c88f10ffc99c3dbeaa0d5d59bbcd358604",
+      "record": "013e39ebbc32b392c88f10ffc99c3dbeaa0d5d59bbcd358604107fb9d4f6b57c4737cb3022f641848a672e985d6ac86c1750bde3922c5debfc1bc7b10abb6d8e38555fded9a5ee7d434830a249a80ffd86d2d1ae99eea8fb3a7af892f80d8b07e81c5ce3b57cec952b9e01f5f4514c47347363a8b5c0e3dfe219a5e18de672a518e99b1a66066138231b53d7b36c5d2dcf8a6a0d1349",
+      "note": "crypto.md, \"Key-set pins\": the item is the device ID; key 1 the pinned statement's seq, key 2 its statement ID, key 4 the SHA-256 of the continuity key its entry of code 4 binds; no key 3 at seq 1"
+    },
+    {
+      "name": "a pin at seq 2, with the statement's prev",
+      "table": 12,
+      "table_name": "key_set",
+      "log": null,
+      "item": "00a8e195ffe2fa0469fc8dafd6e15521339d1fb56dc90739e53d943c1b68d198",
+      "value": "a401020258207f3a30332127646cdb3a6a25cd53379fad3d613fb2b9c5087d0ccf4a08f60c1c0358200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267",
+      "opened": {
+        "1": 2,
+        "2": "7f3a30332127646cdb3a6a25cd53379fad3d613fb2b9c5087d0ccf4a08f60c1c",
+        "3": "0472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11",
+        "4": "d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267"
+      },
+      "address": "000000000000000000000000000000000c730bdafb2ae07bcd212c1541eb6e4859",
+      "plaintext": "0000002000a8e195ffe2fa0469fc8dafd6e15521339d1fb56dc90739e53d943c1b68d198a401020258207f3a30332127646cdb3a6a25cd53379fad3d613fb2b9c5087d0ccf4a08f60c1c0358200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000c730bdafb2ae07bcd212c1541eb6e4859",
+      "nonce": "2ddb06eae4de16f7a27c0743f976928cccd9d7e2d01ce9c2",
+      "record": "012ddb06eae4de16f7a27c0743f976928cccd9d7e2d01ce9c23356087dfbeecbe618a09355e02b723f94adbb76a977cabd3b075f99426186d94c456da7a068e79f60473ed484dbbab45e1e93ac960a501a42d576ca5af88c0264009ed69f5fb346214b76393cb364276cfd65cae35bbd0e7fddc8c983d9357a77bea66f564339c8efefe984c1871e6db072f9cb55da2520104d4ca326be3617573d8b3e9bde0c6ec1bbd53efebcd56de8ff63c0680d8b94caf94b53dced81ae",
+      "note": "key 3, the statement's prev, exactly when key 1 is above 1"
+    },
+    {
+      "name": "a pin with the two conflicts found since",
+      "table": 12,
+      "table_name": "key_set",
+      "log": null,
+      "item": "8b124ec35297f1c8aba6746217bb4d53fdd566f8da86237d2b2dbf36e31d987f",
+      "value": "a401010258200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267058283015820247a93f67ef544711ea5c1028639e21bd6be1659c2b6352863d63961d3f142675820da580edc7f2982f3a968b5282945f80476a086d06c59c49d6456e6fc06f33773830258200525e491c144b108ec0c57a9758d60685afecb4f0434f20aa67b9b1a4066983d582081b87f8f5363e611aa12e7e3e5dd19984388627ce83c0de9ab01a41c468378bc",
+      "opened": {
+        "1": 1,
+        "2": "0472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11",
+        "4": "d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267",
+        "5": [
+          [
+            1,
+            "247a93f67ef544711ea5c1028639e21bd6be1659c2b6352863d63961d3f14267",
+            "da580edc7f2982f3a968b5282945f80476a086d06c59c49d6456e6fc06f33773"
+          ],
+          [
+            2,
+            "0525e491c144b108ec0c57a9758d60685afecb4f0434f20aa67b9b1a4066983d",
+            "81b87f8f5363e611aa12e7e3e5dd19984388627ce83c0de9ab01a41c468378bc"
+          ]
+        ]
+      },
+      "address": "000000000000000000000000000000000c9fd599b6f6495c3aac676ca5a51a7fc0",
+      "plaintext": "000000208b124ec35297f1c8aba6746217bb4d53fdd566f8da86237d2b2dbf36e31d987fa401010258200472eb0a093fdc9d0fd4f6ebccad1c815ae8a8c1341b6e73fc5c3dd620b6bc11045820d2df20ef5544210e016af35884f185af9c3ca06617dab5140ac95f134407f267058283015820247a93f67ef544711ea5c1028639e21bd6be1659c2b6352863d63961d3f142675820da580edc7f2982f3a968b5282945f80476a086d06c59c49d6456e6fc06f33773830258200525e491c144b108ec0c57a9758d60685afecb4f0434f20aa67b9b1a4066983d582081b87f8f5363e611aa12e7e3e5dd19984388627ce83c0de9ab01a41c468378bc",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f763101000000000000000000000000000000000c9fd599b6f6495c3aac676ca5a51a7fc0",
+      "nonce": "defcdb72d0b35f1ac11046b5a0d6fdf7455a1c9d7a730db1",
+      "record": "01defcdb72d0b35f1ac11046b5a0d6fdf7455a1c9d7a730db14d644173537ff11a103112f4e5fcdb58b390b07865696c5129f83f49f2be9f2fb80cf4465c3b293d65b406dca7bb5d28e7a09a680c9f86faa6a1a2cc99dbc1e5f71f7e75cc615da19caaa6f65b16fa902c988c52b10fef0ddadffa84d707159767cabe9ce6fd98f375c0bd6bf5cf6799eccea094a4952a04c6612399d5d74af36c72c5e15fa2074d668d0027f033f3e433e922760201bcff597e1337f08b32504dad5c0bbf4ef77c5a3feb30c1fe1343a201e92b5161c25637b5d6768868cf585a7f79ad933fec890b20107f773c5c5583e6d1d16ba2747bc38cc4b3602cf0aa05faa444cab5c127b6436660112bb8fb176afb96011386e0cb0f4b992c084cfd67f8aa354d794ca8c28df6",
+      "note": "key 5, the first valid statements of the device that contradicted the pin, in the order found, each its seq, its statement ID and the space whose event carried it"
     }
   ],
   "record_refusals": [
@@ -2106,6 +2193,51 @@
       "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
       "error": "Malformed",
       "reason": "key 10, when present, is the unsigned integer 1"
+    },
+    {
+      "name": "a state with a key 11",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e16024f5fee36c1a259214b6a3452e99533",
+      "record": "01dc76f042a871e85693492860d64c6ccfec80dc8a155368c70e0a8ae6c880fb127ab486598215297e8eccbdea987ef2cba8281555bd",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "keys 1 to 10 only"
+    },
+    {
+      "name": "a key_set_written record at seq 0",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "record": "01866c47c7a08b6a4b709a237883e93c63a0d6df5a78e32ce6276fc0e4b60da3357b0895443a695fe54cac832d54ff8f",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 1 is a seq, at least 1"
+    },
+    {
+      "name": "a key_set_written record whose seq is a byte string",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "record": "013c92b9f55c9190b00b10915edb0822923010aeeb861cd8b0b2a69d9f5e16937ce1a59d208c130a6401161578a275350a",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 1 is an unsigned integer"
+    },
+    {
+      "name": "a key_set_written record with no seq",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "record": "01d5539a6794d9ca29168e3963dbd7a458fb9122d6c9a8432462811dd866d9ed7bb5f9cff968e8392566cccaaf1f",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 1 is present"
+    },
+    {
+      "name": "a key_set_written record with an unknown key",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e26af6ca6830ea0ac480e6029923b2d8e9a",
+      "record": "015b8cf1b0d22b6d6fc143d58177ca633f89358e753911ece889f79875021b9e12fac6ceee0253a22097d42bf206f4b28a51",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 1 only"
     },
     {
       "name": "a dropped record of origin 2 with a height",
@@ -3031,6 +3163,177 @@
       "log_key": null,
       "error": "Malformed",
       "reason": "the item is a notice ID, 16 bytes"
+    },
+    {
+      "name": "a key_set record with no seq",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01ea76eb8bd71fc0ee975e83e5e6c59d748ac91081735429ce3131d75b048d3ca0ca4535b18098f0686f442f94ccdba3ff11536b1bac8368ab87406b47fb996dee3f65682e9ca2c88a5f2e52c3607571fa502640418f4cf305338c1f10b46172d7e9babde601f590e1b94ac9ff5c15394406de31ef7c3099ed063ead4c4203dfa60fe3f944e8ccc831a62261000f0b2ae826931a",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1, 2 and 4 are present"
+    },
+    {
+      "name": "a key_set record at seq 0",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01cfc2a87f04a82a5958fe14393f93a9b09ec3e5ebea49b2b01af79899a088c7332c7a3b918ee378b7f79972da297095955ec2c2c35a13c9d72cdd37a50dc1f5c09cb8b2fd46262a61391cea8abddbe96675e06d1b27c0060210915b5b8390c203a167a19234a66a9cccf6778b906d479a5ef8ac36481564af4c3c05cb22210b9656267c7f4773d50bcfbff3f50c5c980e89c6515b42",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 is at least 1"
+    },
+    {
+      "name": "a key_set record whose seq is a byte string",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "0118e8c3c0839bae5d95389f3bec9a6f5c79ca90bf70b64705691c82af9dd343825716cd90187bb060757c52840414162d217553465d6ea8d2112da10b2b3e74d763b1992c0d589214e22f10f546357b8eba9f230a385c225dd35425ba1e140ac09ee44aadd1a2cd56f02654dc649d2dc933298d6d4a37ead53ab31b4062f3cd63e26b0046579e3bfa1407c89df120db72b5ed892505f7",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 1 is an unsigned integer"
+    },
+    {
+      "name": "a key_set record with no statement ID",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "016232cd4effb2474bd6cb825014249dca2a228e1c920cad825facbdb1b9d20ddba241287ce3f2ac5879a990c65881eb42ce27d92b312cb9dc65a7f5e0d4e19246b4e91e37665e82730c67bbec40d28ead3b2cbfc40f702c679163e01f1988eb5f9b239c3a85ad5f53ae42b1f93064da0ca461",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1, 2 and 4 are present"
+    },
+    {
+      "name": "a key_set record whose statement ID is 31 bytes",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "015e78a500935d39b304e96871fb85fd8d1c08f2decd03a290d11776fe6e016a600537b61732d61422dcaebd44f7874752a5c4d9ac9a73b7dfdf43fe0538618e0c4c5019769402ca811a727cf49d92e3ac23b582851ac42bf379719e0b1c431b46f7aab0a49aeecc42b4f6c995e960df76e986f979d1d5c0f6a1fc6c83b92b4870658899fbb7458a25f5823d3c61e54a5f65726cec",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 2 is a statement ID, 32 bytes"
+    },
+    {
+      "name": "a key_set record with a prev at seq 1",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01d8e38c15eb6c454103bf3e3ea8a112d123df5e06ecd47b5ef69eb3c4f901ced8d627e4895461b05e3faa1a69e1d4543709deb776f9da878fe72682eac8ef4861e6b89ce650434482e06a9863d919943e80d9fb3a0408ffc4444143b24e653c4f0fccbc722e36268f2b632cd262fafcb70ed560893c28f26e3f4de5d04c356ac23639049a077a7854de004e0903703e3210e236c7d3a5a67aea5a435715ce4e1b04d74566d4c8f121ca5fd0a27eee1aff2dec4ae5950dc2fe",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 is present exactly when key 1 is above 1"
+    },
+    {
+      "name": "a key_set record with no prev at seq 2",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "0180bf06768e332356fbf7efb6d72b4ceae0566b3f6ef45715e296565e44fbef28ca0cf2aa90b39d9e68484e2e61d0e020bb95aeda6c92c084946fbe668faaab04d25491f43cb16ed108137f3a01b99824f6b9872f03f77c3df0d6b332be1a9e26978eaa77613f8934110492259c1c780dedeb1a62c4bf22b60d2816973060f434b12f0c10f886361bef67e2bac706382660e523f748",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 is present exactly when key 1 is above 1"
+    },
+    {
+      "name": "a key_set record whose prev is 31 bytes",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "0143c79b912d2e0286c18457d8fe51615e67b398e4d1f62329e76bff32fc8da45c778816bc9e0da6b147cda7b5cd5a8d20c96f7b77bc57c92bf077d4afcd9884a83a2d95724ab461da9f99ea8ddd04f42e86302ce6724c6696a6de3704686168dc0aedee4b55fda37b362138f5cd10fe968206ecb27de4da314c8e4859f9f6ee6d90ef1b56d6d1c886498663665ea3dee5d4d4f11c567f08216a1b9343790f86da00759b5020e2d55026b005e71ad44133a133f019d02d18",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 3 is a statement ID, 32 bytes"
+    },
+    {
+      "name": "a key_set record with no continuity key",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01861b75e7644ed5a3b558b7f490adac2158fecfa30fe68b8c8baeb6a8877b2a57079f8d3e2850e0ed4a4a8a8cf5ba4741faa1902f36b8240f33a79da2b550bc034bd68805cdb2696add936d05bac491b536ecc796af6e8778e8d2a9cc9b2a127c03751618ba335b8d1c67bd97308fd624e6ca",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1, 2 and 4 are present"
+    },
+    {
+      "name": "a key_set record whose continuity key's hash is 48 bytes",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01dfb01fa589d0f5d6f3db060fb2b7a41de8f9ce1f54d9ec159ec9fdc56343d9040b822b38775f86ffa73feb9573d2ce8295a4276e8766c17e78f2ce8503fb37cd6f2b4c39075e9e0688223556628d05200229fb28745b34c438654e261f3d82c0055c16b62eef2fc4afbe214cde171ae691ca5098a3e574ba53be53148ec54e5975ff40af7fa43772fb1fc6506331ef931fa43f53b8101f1c44e5d5aeb839ca69c695a008a3",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 4 is the SHA-256 of the continuity key, 32 bytes"
+    },
+    {
+      "name": "a key_set record with an unknown key",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01744d836df460498746c46a4f3ee580ecd66993a82e0261aeb0727ef929c9522d773f80f80282c4614c55b692bfb84933399547497bce934626cbaa19cc88d1cef453b639634c4733dc035c51a0c280e3149b46756df7b12eda06fa5f7b01b8ea73720018a0f06fa0be2ccde28d14222b8a5d640e185ddb24c0a365deba2f50b024f71505a1b8490c3c29c20ddd72bdaaaeee3386c6c156",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "keys 1 to 5 only"
+    },
+    {
+      "name": "a key_set record whose key 5 is empty",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01ce31cbdafc068751404d70df7b92ca7e84cfe70b994d47e67f220df70b440261a47f86cb9b07dabf4676a5a663bf17f88efa1c82fe4551befffb4e4ac208e07377674d95ae0bbcb011bb6f8d759d169b27354c28d5331bdc85fff309b78f8d7820830a7a21ea65a1679c20ad919602d771006f042210ba1f92e1b214e659b0f93348999b99171c5fff13df8ff338c2939a467e34659451",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 5 holds 1 to 8 conflicts"
+    },
+    {
+      "name": "a key_set record with nine conflicts",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "0109c32a2bdf3f7751e7bba0bf3c0fc748712aac637575648e5f3fcf70ae61f165a1fc3bdf8047ccdd0c502660667887dca866c049a78249a5136d05aa8dcad836f47a7317ebb6846bb376db1bab106f09666904b73184087807c63348d796b8f7de5d95a005c1afaf60c59cc8aa4c5b9d6fa47dd08ecefb24755a14832f1069ffd6856291a8beeb433a9a46fbd6333d3edc95a2a302113e6fd8a8428fa38fe165b36ae49a294c05581010f2dbe09487e21a2b1c8235f69f5b70f2aefad5a773798a3e12c171cd32b2f550a56d3a73f5b76ac345c39f59963c7b35d1b02e49725282d4c0900eec68c442055b5c5366025b7188359631a7df2d9f21e103ede70e7a2366b85b72ff5aa16717d65a50f1b3bd74ea1dd5bc9b0a06c965dc722a9658394b2e93a67afb58a6538602d7a0283d022bc07285772309e8d362df89d8a4ab7e12f4f32664026639b85ea680044f4387ea536a69ce38b038255aa6906c77b3f0ba882582dc2a66dee3348f43956f3eec15b0d03569206a54134ccb838100459f2d17f83a9c22600e6ff5ad0f564bb36ec96a4a5a994942c95f0dd30b2e9558ab47f9ad9eb8f33502a6169df1e9b56d97cf565228744a611de5f1f661c8f979ed2efb741e37609a3e2fb8891b21ad5c1c226f43aaa364b7aaefc58082fbebb4a988a6d56cec45be8d281397a4ebec4105aa3c4bf60c04b3e2b9e32d0cba7690c38f706bc1146256a91512c70aef91696245a9c6a6222b704d04d82850689575c622d25c45bce3a0dc638b61a056986d235d14ab1fa897b5a864c045c338815e44ed7f5e6ce0907db4f7a4662653d20df415ac2c0f0185038657ff3e7d7a53addefb22c0a0d90cbde76f2dea3e95b804840ee5fa8069b760952775f64620273f60f0efc3b40100099f77494b8c56e0e085a3ade6c0ffb07b49fd74640dcd61cacdc3ff5efd54a8c37068418446bdbd8c99319adebdcd7ded9ad26916cbd0397a0f1ec6260897d5888ccd1387d8036ba83e60771c1e56f07c0b1e796b5a17548e8e9c1f1babf037854a8391f242fade7f8c8a957600c7e5c908dadc54ddef80477f03b6bdd5123e83b751e640bd2f",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 5 holds 1 to 8 conflicts"
+    },
+    {
+      "name": "a key_set record whose key 5 is not an array",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01b8bd4902b701b4d941add02646f40ac9eb2684ea7aa416aeed337bcf71d48741f488c852dbc2f686652a0dc58ce81981aa7c6b341c6d4ab6edeec8075c893aa04dfdadcc39694c9a13fb3b4b56d4710fce8b70713483ace62a2758dda82a765ee5201f9fcd5921d48bbb3af417063be7e867def808a74fd217391dbeab8177fd9144726b3522f15c3ff14e7b2409c287daa43534aa81d8",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "key 5 is an array of conflicts"
+    },
+    {
+      "name": "a key_set record with a conflict at seq 0",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01c31a1052b2ccbb916243fa7495ff464d71f1f574a7a65a7ed8f9f97932d3b32e0007cded53157d3c23671d4353399b4ce69411789d833bd878937dd521e7130664a8505528a82050b4b73dae973f2f8b8a21c42c6cd7f823212e7f10676d14f6d83a68072e17ca0502fc8c3ea40c886f7aba4f70b275cd2476d60f700af68a844dfdfe463f644099ff7437d4b98ae7ed64855bd0b4e03850da95dca6518ec598232e9f15965153c3c100455b8c567a08d5bff9caf07a3b78a198d6ef79f71b011b5c15be595aafbe797c13edd48588bc96ad073cf12c1b9d040b94a3a6",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a conflict's seq is at least 1"
+    },
+    {
+      "name": "a key_set record with a conflict of two items",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01c692d519545064a2ced180cd3d89036535646b4edd1c1148dcea90d1d7111b4a6857a3bc758dfc0fe10623ae31fbd6732c852b3922ab55c4f58d3ad1956e9f8298a47e276e9e9e56d1d87d5ca0452d717ed1dc6cba65c68c07981e55694fda876720aa4aaba0cebdc5e60736c4246ec0a52790f01456adee178c3c67b44d1dfe0bf6cdc4db0b8d951e7a0183cbb0642847d7d630d7a5c3ca0f4f2510352df433446193797fb4573d66c41907c0e67c6a2442354c25c9d535c92966",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a conflict is its seq, statement ID and space ID"
+    },
+    {
+      "name": "a key_set record with one statement in two conflicts",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "01a761da7e9af58fde346c8b2f5ff1e8b2b45c355b611a04894095fcd0a979ac2d5ff6afabfb20800e51c6fca996f6b766691b5ddf06d1f1f910b47799e18b246ae0612fbc9f34351b73b8bd761fa7a00b53463ea3825cef51d83254c0f357839968773fe8614601f031a6a87455cf09e24601a19fbfc05ae67baf3d95439ce8d2d847bbe1d448f0c41a0868578f827d3ce476150b4c227385ff76dab8fa5b28a20a50dfe4ed6b42813fb4ed972c83df950f868ba600fe0ab9bd15ad4d6d5f8d278913628c9854148ceccd92d0cbf9355e5160d46d1593fd9842614f7b719d376d868d13b03a0d4cb54728316631a1aa6cf7e5141501db6d7f19da0a5dacef34b29af5768412d12c49614e8fc5cc954ddc7173b78787efb120676cea4c63bb948c1a4e40",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "no statement is in two conflicts"
+    },
+    {
+      "name": "a key_set record with a conflict whose space is 31 bytes",
+      "address": "000000000000000000000000000000000c3aac8648952681c1c72e6b485a703fb7",
+      "record": "011a4e0689ad4f351cf48ef3a82d7a55d695543a0c8d1c41937ace668164f975b6087ecaff3edead3883497a8e7baf7631f94eea84a3f821f1abdc858c43ec5684eda26dc43c4d59334db718987aee3264009f9da8130d0bf4edd4231262625e6443c67bb4c6862197802bd67d23a40992f9feb927fed27ef82179af1ab763b1343f32a82c5f0b0ef44746f1bdd2f440e25dc21a25be0505ac39bd4fc09e4f53916a0c87b61e41194a23b75fe27d40da92f95f9ccad4b8c3b02b79eae5bc75f905c2fee41fe27f46282c471c2740c2803e472d92944d54aa1031cbc480",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "a conflict's space ID is 32 bytes"
+    },
+    {
+      "name": "a key_set record whose item is 31 bytes",
+      "address": "000000000000000000000000000000000c5ca8dce8c3c38ed7b056d31479184256",
+      "record": "01c192c9d719a5c083fc75f45a3c540f42a7d5552face76f428be66ffce2828249c70b2105cefebb5f5811374b50935b62400693f737c7ec9ff222383ebf55eb6793ef61ff4d2bc6085a2ee48665e4120c4b3c8141522624df9bc7751a47779bfcd2c8ab8c6bf4ed4ee0ae2f00562e092aa82bd084fd3bbdb9ac3a6a419e2d507b2ab993a6861cc31839c952ef93a8cc6ef053f6fc",
+      "log": null,
+      "log_key": null,
+      "error": "Malformed",
+      "reason": "the item is a device ID, 32 bytes"
     }
   ],
   "mark": {

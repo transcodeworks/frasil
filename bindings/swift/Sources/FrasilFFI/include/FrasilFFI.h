@@ -300,6 +300,13 @@ typedef void (*UniffiCallbackInterfaceDurableListenerMethod1)(uint64_t, RustBuff
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_KEY_SET_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_KEY_SET_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceKeySetListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_LOSS_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_LOSS_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceLossListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
@@ -417,6 +424,15 @@ typedef struct UniffiVTableCallbackInterfaceDurableListener {
     UniffiCallbackInterfaceDurableListenerMethod0 _Nonnull durable;
     UniffiCallbackInterfaceDurableListenerMethod1 _Nonnull failed;
 } UniffiVTableCallbackInterfaceDurableListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_KEY_SET_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_KEY_SET_LISTENER
+typedef struct UniffiVTableCallbackInterfaceKeySetListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceKeySetListenerMethod0 _Nonnull reported;
+} UniffiVTableCallbackInterfaceKeySetListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_LOSS_LISTENER
@@ -765,6 +781,16 @@ RustBuffer uniffi_frasil_uniffi_fn_method_device_id(uint64_t ptr, RustCallStatus
 uint64_t uniffi_frasil_uniffi_fn_method_device_ignore_welcome(uint64_t ptr, RustBuffer id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_KEY_SET_CONFLICTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_KEY_SET_CONFLICTS
+uint64_t uniffi_frasil_uniffi_fn_method_device_key_set_conflicts(uint64_t ptr, RustBuffer member
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_KEY_SET_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_KEY_SET_REPORTS
+uint64_t uniffi_frasil_uniffi_fn_method_device_key_set_reports(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_LIST_CHECKPOINTS
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_LIST_CHECKPOINTS
 uint64_t uniffi_frasil_uniffi_fn_method_device_list_checkpoints(uint64_t ptr
@@ -868,6 +894,26 @@ void uniffi_frasil_uniffi_fn_method_durablelistener_durable(uint64_t ptr, int8_t
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DURABLELISTENER_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DURABLELISTENER_FAILED
 void uniffi_frasil_uniffi_fn_method_durablelistener_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_KEYSETLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_KEYSETLISTENER
+uint64_t uniffi_frasil_uniffi_fn_clone_keysetlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_KEYSETLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_KEYSETLISTENER
+void uniffi_frasil_uniffi_fn_free_keysetlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_KEYSETLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_KEYSETLISTENER
+void uniffi_frasil_uniffi_fn_init_callback_vtable_keysetlistener(const UniffiVTableCallbackInterfaceKeySetListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_KEYSETLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_KEYSETLISTENER_REPORTED
+void uniffi_frasil_uniffi_fn_method_keysetlistener_reported(uint64_t ptr, RustBuffer report, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_LOSSLISTENER
@@ -1746,6 +1792,18 @@ uint16_t uniffi_frasil_uniffi_checksum_method_device_ignore_welcome(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_KEY_SET_CONFLICTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_KEY_SET_CONFLICTS
+uint16_t uniffi_frasil_uniffi_checksum_method_device_key_set_conflicts(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_KEY_SET_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_KEY_SET_REPORTS
+uint16_t uniffi_frasil_uniffi_checksum_method_device_key_set_reports(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_LIST_CHECKPOINTS
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_LIST_CHECKPOINTS
 uint16_t uniffi_frasil_uniffi_checksum_method_device_list_checkpoints(void
@@ -1851,6 +1909,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_durablelistener_durable(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DURABLELISTENER_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DURABLELISTENER_FAILED
 uint16_t uniffi_frasil_uniffi_checksum_method_durablelistener_failed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_KEYSETLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_KEYSETLISTENER_REPORTED
+uint16_t uniffi_frasil_uniffi_checksum_method_keysetlistener_reported(void
 
 );
 #endif

@@ -673,8 +673,16 @@ async fn a_snapshot_in_use_whose_unit_turns_refused_is_dropped() {
 
     // Dave holds none of the cover and has not learned the removal: he
     // uses the snapshot.
+    // The snapshot is Carol's first unit, which comes with her key-set
+    // statement, a unit just before it (crypto.md, 2.7 Key sets).
+    let statement = carol
+        .read(&space, |r| r.log().unwrap().event(snapshot).unwrap().prev())
+        .await
+        .unwrap()
+        .expect("the snapshot's prev");
+    assert!(!cover.contains(&statement));
     let mut first = except(before, &cover);
-    first.extend(only(carol.events(&space).await, &[snapshot]));
+    first.extend(only(carol.events(&space).await, &[statement, snapshot]));
     dave.receive_object(space, &locator, &stored).await.unwrap();
     dave.ingest(space, first).await.unwrap();
     let used = dave

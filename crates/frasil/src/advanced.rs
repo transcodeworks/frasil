@@ -63,6 +63,7 @@ pub use crate::client::KeepKeys;
 pub use crate::client::peers::Connect;
 pub use crate::device::{Engine, Ingested, Notice};
 pub use crate::fetch::{Cancel, Fetch, FetchEnd, FetchPriority};
+pub use crate::key_sets::{KeySetNews, PinConflict};
 pub use crate::outbox::{Acknowledger, Outbox};
 pub use crate::platform::{Clock, ManualClock, OsRandom, Platform, Random, SystemClock};
 pub use crate::received::TakingUp;

@@ -12,6 +12,8 @@ import frasil.DeviceOptions
 import frasil.DurableListener
 import frasil.FrasilException
 import frasil.HeldWelcome
+import frasil.KeySetListener
+import frasil.KeySetReport
 import frasil.WelcomeListener
 import frasil.WelcomePolicy
 import frasil.ReadOptions
@@ -136,6 +138,10 @@ class SmokeTest {
         val following = device.checkpointReports(object : CheckpointListener {
             override fun reported(report: CheckpointReport) { reports.add(report) }
         })
+        val keySets = CopyOnWriteArrayList<KeySetReport>()
+        val keySetReports = device.keySetReports(object : KeySetListener {
+            override fun reported(report: KeySetReport) { keySets.add(report) }
+        })
         val space = device.createSpace()
         // The space's creator holds the top rank.
         assertEquals(255.toUByte(), space.myRank())
@@ -159,7 +165,14 @@ class SmokeTest {
         assertTrue(list.pending.isEmpty())
         assertFailsWith<FrasilException> { device.proposeListCheckpoint() }
 
+        // The checkpoint was its first write after the genesis, so its
+        // key-set statement went first: a device's own statement conflicts
+        // with nothing.
+        assertTrue(keySets.isEmpty())
+        assertTrue(device.keySetConflicts(device.id()).isEmpty())
+
         following.cancel()
+        keySetReports.cancel()
         device.shutdown()
         device.close()
     }

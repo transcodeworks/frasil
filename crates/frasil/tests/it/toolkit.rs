@@ -661,11 +661,17 @@ async fn a_review_whose_base_is_missing_says_so() {
         .await
         .unwrap();
     carry(alice.engine(), bob.engine(), id).await;
-    let bobs = space_of(&bob, &space)
-        .await
-        .document(document.id())
+    let bobs_space = space_of(&bob, &space).await;
+    // A first unit elsewhere: a new device derives and checks its
+    // continuity key for its first key-set statement (crypto.md, 2.7 Key
+    // sets), and a write waits for that, which may outlast the window
+    // that the suggestion below must beat.
+    let first = bobs_space.create_document().unwrap();
+    first
+        .edit(|doc| doc.get_text("body").insert(0, "first"))
         .await
         .unwrap();
+    let bobs = bobs_space.document(document.id()).await.unwrap();
     let lent = bobs.lend().await.unwrap();
     lent.doc().get_text("body").insert(5, " unseen").unwrap();
     lent.doc().commit();

@@ -440,6 +440,7 @@ impl Engine {
             })
         });
         let device_vote = if waits {
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             let (seq, prev) = Self::next(state, &space, &me);
             let parents = replica.parents(prev);
             let cuts = replica.cuts_for(&parents)?;
@@ -502,7 +503,7 @@ impl Engine {
     }
 
     async fn resubmit(&self, space: EventId, refused: bool) -> Result<Vec<EventId>> {
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         if Self::check_may_sign(&state, &space).is_err() {
             return Ok(Vec::new());
         }
@@ -511,7 +512,6 @@ impl Engine {
         if replica.level_of(&me) < Some(Level::Write) {
             return Ok(Vec::new());
         }
-        #[cfg_attr(not(feature = "adapter-loro"), allow(unused_mut))]
         let mut again = if refused {
             replica.refused_units_to_resubmit(&me)
         } else {
@@ -525,6 +525,9 @@ impl Engine {
         again.retain(|late| {
             !crate::documents::expressed_again(&state, space, late.stream, &late.inner)
         });
+        // A statement unit is read whatever its verdict, and is written once
+        // per space (crypto.md, 2.7, "How often"): it is not re-submitted.
+        again.retain(|late| late.inner.type_ != frasil_units::types::KEY_SET);
         let mut out = Vec::new();
         for late in again {
             let (key_reference, key) = self.sealing(&state, &space)?;
@@ -532,6 +535,31 @@ impl Engine {
             let (seq, prev) = Self::next(&state, &space, &me);
             let parents = replica.parents(prev);
             let cuts = replica.cuts_for(&parents)?;
+            // Its key-set statement just before it, in the same commit, when
+            // due; never before a list copy (crypto.md, 2.7, "When it is
+            // written").
+            let statement = if late.inner.type_ == frasil_units::types::LIST {
+                None
+            } else {
+                self.key_set_unit(
+                    &mut state,
+                    &space,
+                    &key_reference,
+                    &key,
+                    seq,
+                    prev,
+                    &parents,
+                    &cuts,
+                )
+                .await?
+            };
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            let (seq, prev, parents) =
+                crate::device::after_statement(replica, statement.as_ref(), seq, prev, parents);
+            let stream_prev = match &statement {
+                Some(unit) if replica.system_stream() == Some(late.stream) => Some(unit.id),
+                _ => replica.last_unit_in(&late.stream, &me),
+            };
             let mut objects = late.objects.clone();
             objects.sort_unstable();
             objects.dedup();
@@ -543,7 +571,7 @@ impl Engine {
                 scheme: Scheme::Ed25519,
                 stream: late.stream,
                 key_reference,
-                stream_prev: replica.last_unit_in(&late.stream, &me),
+                stream_prev,
                 objects,
                 compacts: None,
                 supersedes: Vec::new(),
@@ -557,7 +585,17 @@ impl Engine {
                     &cuts,
                 )
                 .signed;
-            out.push(self.commit_own(&mut state, space, &signed, None).await?);
+            out.push(
+                self.commit_unit(
+                    &mut state,
+                    space,
+                    statement,
+                    &signed,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await?,
+            );
         }
         Ok(out)
     }

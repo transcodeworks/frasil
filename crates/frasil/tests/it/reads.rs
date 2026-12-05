@@ -40,6 +40,17 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 async fn a_records_feed_names_the_rows_a_write_touched() {
     let device = Device::open(Storage::Memory, &[1; 32]).await.unwrap();
     let space = device.create_space().await.unwrap();
+    // The device's first unit in the space comes with its key-set
+    // statement (crypto.md, 2.7 Key sets), a unit of the system stream,
+    // after which every stream is read again: it comes first.
+    space
+        .create_records()
+        .unwrap()
+        .write(|tx| {
+            tx.insert("first", b"f");
+        })
+        .await
+        .unwrap();
     let records = space.create_records().unwrap();
     let mut changes = records.changes();
     let mut space_changes = space.changes();

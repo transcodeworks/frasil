@@ -10,6 +10,16 @@ async fn two_offline_writes_and_partial_acknowledgement() {
     let mut events = device.events();
     let space = device.create_space().await.unwrap();
     let id = frasil_events::EventId(*space.id().as_bytes());
+    let records = space.create_records().unwrap();
+    // The device's first unit in the space comes with its key-set
+    // statement, a unit just before it (crypto.md, 2.7 Key sets): from then
+    // on each write adds one change.
+    records
+        .write(|tx| {
+            tx.insert("rows", b"zero");
+        })
+        .await
+        .unwrap();
     let initial = space.pending_authored_changes().await;
     async fn count_event(events: &mut frasil::Events, expected: u64) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -24,7 +34,6 @@ async fn two_offline_writes_and_partial_acknowledgement() {
         .unwrap();
     }
     count_event(&mut events, initial).await;
-    let records = space.create_records().unwrap();
     records
         .write(|tx| {
             tx.insert("rows", b"one");

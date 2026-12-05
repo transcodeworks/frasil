@@ -50,7 +50,7 @@ impl Engine {
     /// state a compaction would sign under this device's name (units.md,
     /// "The space snapshot", "Using it"); as [`Engine::write_unit`].
     pub async fn compact(&self, space: EventId, stream: StreamId) -> Result<EventId> {
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let (reference, key) = self.sealing(&state, &space)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.snapshot_unconfirmed() {

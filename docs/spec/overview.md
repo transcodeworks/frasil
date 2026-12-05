@@ -60,10 +60,14 @@ network and peers may withhold (section 3).
   ID**, a hash of its identity key and of a commitment to the other two, so
   its name commits to every key it signs or receives under
   ([crypto.md](crypto.md)). A verifier takes those keys from anywhere and
-  accepts them by their hash. A device that needs new keys returns as a new
-  device, with a new device ID. Everything the client
-  keeps is sealed under keys only its unlock key reaches
-  ([at-rest.md](at-rest.md)).
+  accepts them by their hash. A device that needs other such keys returns
+  as a new device, with a new device ID. A device also derives a
+  **continuity key** (SLH-DSA-SHA2-192s) from its identity seed, and binds
+  it beside its other keys to its unchanged device ID in a **key-set
+  statement**, carried by a unit of the system stream, which replicas
+  pin; in protocol 1 a key that only a statement binds gives no authority
+  ([crypto.md](crypto.md), "Key sets"). Everything the client keeps is
+  sealed under keys only its unlock key reaches ([at-rest.md](at-rest.md)).
 - A **person** is the keys of one **device list**, a log of signed `add`,
   `revoke` and `confirm` events ([identity.md](identity.md)). The **person
   ID** is the event ID of the list's first event and never changes. The list
@@ -743,7 +747,7 @@ reading order; [rationale.md](rationale.md), informative, the reasons.
 | Document | Specifies |
 |---|---|
 | **Core** | |
-| [crypto.md](crypto.md) | Primitives, a device's keys and device ID, key validation, X-Wing wraps, signature schemes 0 and 2, anchors and coverage, the label registry |
+| [crypto.md](crypto.md) | Primitives, a device's keys and device ID, key validation, X-Wing wraps, signature schemes 0 and 2, anchors and coverage, the label registry, key sets and their pins |
 | [events.md](events.md) | The envelope, event IDs, per-device chains, causal and canonical order, heads, placement, fork evidence, limits |
 | [identity.md](identity.md) | Device keys, the person ID, the device list and its merge, recovery keys, passkey members, possession proofs, fingerprints, pins, sealed list copies, account links |
 | [roster.md](roster.md) | The genesis, members and levels, capabilities, labels, history modes, changes, authority, resolution, frontiers and the write rule, checks across logs, grants of spaces, `replace`, refused units, the invite hook |
@@ -818,6 +822,7 @@ defining document.
 | content key | the key a state's units and objects derive from | keys |
 | content refusal | an adapter's refusal of a valid unit's content, which then has no effect | units |
 | contested | of a log's roster or list events: those other than the genesis that pass the event-alone checks, and for a roster event, whose author has standing in its past | roster, identity |
+| continuity key | a device's SLH-DSA-SHA2-192s key, derived from its identity seed, which a key-set statement binds and which protocol 1 signs nothing under | crypto |
 | cover | the units a snapshot unit replaces | units |
 | covered | named by hash, through `prev` and parents, from an accepted scheme-2 event | crypto |
 | delivery | in a key event, a map that names a state and carries its wraps | keys |
@@ -867,6 +872,7 @@ defining document.
 | key event | a space event with no membership change | roster |
 | key name; self reference | how a wrap, link or delivery names a state; the name of the carrying event's own rotation | keys |
 | key reference | how a unit names the state it is sealed under | keys |
+| key set; key-set statement | the keys a device vouches for, by algorithm; the statement, signed under scheme 2 and carried by a `frasil:key-set` unit of the system stream, that binds them to the device ID | crypto |
 | known past | the heads of a person's or space's log that a grant carries in its refs | roster |
 | label | a string that separates one use of a primitive from every other | crypto |
 | late write | a unit of a moved document's original stream, a move unit aside, that is in the past of no accepted move unit | ext-restricted-spaces |
@@ -898,7 +904,7 @@ defining document.
 | person mailbox; device mailbox | a peer's mailbox for a person's prompts; one for a device's sealed items | transport |
 | person; person ID | the keys of one device list; the event ID of its first event | identity |
 | personal space; recovery sheet | the space that holds a person's list; the printed recovery-key secret, with the person ID and personal space ID | identity |
-| pin | a client's kept list events, which reveal a list rolled back | identity |
+| pin; key-set pin | a client's kept list events, which reveal a list rolled back; a client's kept key-set statement of a device, which reveals a key set rolled back | identity; crypto |
 | place | the valid roster events, or list events, in an event's past, with the genesis | roster, identity |
 | possession proof | a key's scheme-2 signature over the statement that binds it to a person and an adder | identity |
 | probation | a bounded time in which a verifier serves a device that proved a state its view does not name | transport |

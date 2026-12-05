@@ -95,15 +95,16 @@ TYPE_LIST = "frasil:list"
 TYPE_BODY_KEYS = "frasil:body-keys"
 TYPE_RECOVERY_ENTRY = "frasil:recovery-entry"
 TYPE_WELCOME_DECLINED = "frasil:welcome-declined"
+TYPE_KEY_SET = "frasil:key-set"
 TYPE_SYSTEM = "frasil:system"
 TYPE_MOVE = "frasil:move"
 TYPE_LORO = "frasil:loro"
 TYPE_RECORDS = "frasil:records"
 TYPE_BLOBS = "frasil:blobs"
 FRASIL_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS, TYPE_BLOBS)
+                TYPE_KEY_SET, TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS, TYPE_BLOBS)
 SYSTEM_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_SYSTEM)
+                TYPE_KEY_SET, TYPE_SYSTEM)
 
 # A read-only person's list events (units.md, "Frasil's own units").
 LIST_EVENTS_CONTENT_NAME = "frasil/list-events"
@@ -1659,6 +1660,20 @@ def unit_vectors(gid: bytes, key_ref: bytes, k: bytes, person) -> tuple[list, di
         personal_system_stream=h(personal_system), entry=h(entry),
         recovery_key={"device_id": h(rk["device_id"]), "fetch_key": h(rk["fetch_key"])})
 
+    # A key-set statement unit (crypto.md, "Key sets"): A's statement at
+    # seq 1, written in the system stream just before A's next unit.
+    import crypto
+    seed = example("units/device/A")
+    statement = crypto.key_set_statement(
+        a.device_id, 1, None, crypto.key_set_entries(a, crypto.continuity_public(seed)))
+    signed_statement = crypto.sign_key_set(a, statement)
+    inner = encode_inner(TYPE_KEY_SET, signed_statement)
+    u11 = make_unit(a, gid, 6, u7["id"], [u7["id"]], SYSTEM, key_ref, k, inner, nonce("u11"),
+                    stream_prev=u4["id"])
+    pin = crypto.check_key_set(signed_statement, a.ed_public, a.kc, [a.keys])
+    add("key_set", "a key-set statement unit", u11, inner, key_ref, k,
+        statement_id=h(pin["id"]), statement_seq=pin["seq"])
+
     for case in cases:
         system, key_ = systems[case["name"]]
         signed = bytes.fromhex(case["signed"])
@@ -1666,8 +1681,30 @@ def unit_vectors(gid: bytes, key_ref: bytes, k: bytes, person) -> tuple[list, di
         stream = read_body(events.decode_event(signed).body)[B_STREAM]
         case["content_check"] = content_check(stream, system, opened)
         assert case["content_check"] == "accepted", case["name"]
-    assert len(cases) == 9
+    assert len(cases) == 10
     return cases, built
+
+
+def key_set_unit_sizes() -> list:
+    """The bytes of a signed `frasil:key-set` unit carrying a statement at
+    seq 1 (crypto.md, "Key sets", "The statement unit"), under each scheme:
+    at its writer's seq 2 with one parent, its prev, no cuts, no
+    stream_prev, no padding, sealed under a state of one rotation."""
+    import crypto
+    a = signer("A")
+    seed = example("units/device/A")
+    statement = crypto.key_set_statement(
+        a.device_id, 1, None, crypto.key_set_entries(a, crypto.continuity_public(seed)))
+    inner = encode_inner(TYPE_KEY_SET, crypto.sign_key_set(a, statement))
+    ref = keygraph.encode_set([ROT["A"]])
+    k = state_key([ROT["A"]])
+    parent = example("units/key-set/parent")
+    out = []
+    for scheme in (events.SCHEME_ED25519, events.SCHEME_HYBRID):
+        u = make_unit(a, SPACE, 2, parent, [parent], SYSTEM, ref, k, inner,
+                      nonce("key-set/" + str(scheme)), scheme=scheme)
+        out.append(len(u["signed"]))
+    return out
 
 
 def list_events_vectors(person) -> dict:
@@ -2477,6 +2514,8 @@ def units_vectors() -> dict:
 
 
 def self_test() -> None:
+    # crypto.md, "Key sets", "The statement unit": the sizes it states.
+    assert key_set_unit_sizes() == [3982, 7294], key_set_unit_sizes()
     assert len(set(NEW_LABELS)) == len(NEW_LABELS)
     for i, x in enumerate(NEW_LABELS):
         for j, y in enumerate(NEW_LABELS):
