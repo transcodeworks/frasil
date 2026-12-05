@@ -2044,6 +2044,7 @@ dependencies = [
  "ml-dsa",
  "serde",
  "serde_json",
+ "slh-dsa",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",

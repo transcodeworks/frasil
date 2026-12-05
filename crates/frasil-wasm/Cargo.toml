@@ -49,6 +49,7 @@ frasil-keys = { path = "../frasil-keys" }
 ml-dsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+slh-dsa.workspace = true
 # Named `testkit`: tests/vectors.rs answers to `frasil_testkit` itself,
 # reading the vector files compiled in rather than from disk.
 testkit = { package = "frasil-testkit", path = "../frasil-testkit" }

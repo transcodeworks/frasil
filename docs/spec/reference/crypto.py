@@ -1,7 +1,8 @@
 """Cryptography (crypto.md): the label registry, sizes, suites and schemes,
 the checks of Ed25519, X25519 and X-Wing public keys with Wycheproof, the
-test fixtures, the X-Wing wrap, and signature schemes 0 and 2 with anchors
-and coverage (history_sigs.py), written from the specification, independently of any
+test fixtures, the X-Wing wrap, signature schemes 0 and 2 with anchors
+and coverage (history_sigs.py), and the derivation of a continuity key and
+its check, written from the specification, independently of any
 implementation.
 
 The Wycheproof files are fetched once from a pinned commit into `.cache/`
@@ -19,10 +20,11 @@ import history_sigs as hs
 import identity
 import keygraph
 import mldsa
+import slhdsa
 import wraps
 import xwing
 from formats import example, xwing_valid
-from primitives import field
+from primitives import field, hkdf_expand, hkdf_extract
 from primitives import (
     BASE, L, P, SpecError, ed25519_checks, ed25519_public, ed25519_valid, point_add,
     point_decode_lenient, point_encode, point_mul, sha256, small_order_points, small_order_u,
@@ -569,6 +571,127 @@ def wrap_families() -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# The continuity key ("Key sets", "The continuity key").
+
+CONTINUITY_KEY_LABEL = b"frasil/continuity-key/v1"
+PASSKEY_CONTINUITY_LABEL = identity.PASSKEY_CONTINUITY_LABEL
+CONTINUITY_BYTES = 3 * slhdsa.N  # 72: SK.seed, SK.prf, PK.seed
+
+
+def continuity_bytes(identity_seed: bytes) -> tuple[bytes, bytes]:
+    """`prk = HKDF-Extract(none, identity seed)` and
+    `c = HKDF-Expand(prk, "frasil/continuity-key/v1", 72)`."""
+    assert len(identity_seed) == 32
+    prk = hkdf_extract(bytes(32), identity_seed)
+    return prk, hkdf_expand(prk, CONTINUITY_KEY_LABEL, CONTINUITY_BYTES)
+
+
+def passkey_continuity_bytes(person_id: bytes, prf_output: bytes) -> tuple[bytes, bytes]:
+    """identity.md, "Passkey members": `prk` from the PRF output, then
+    `continuity = HKDF-Expand(prk, "frasil/passkey/continuity/v1" ||
+    field(person_id), 72)`."""
+    member = identity.passkey_keys(person_id, prf_output)
+    assert member["prk"] == hkdf_extract(identity.PASSKEY_EXTRACT_SALT, prf_output)
+    assert member["continuity_info"] == PASSKEY_CONTINUITY_LABEL + field(person_id)
+    assert len(member["continuity"]) == CONTINUITY_BYTES
+    return member["prk"], member["continuity"]
+
+
+def continuity_key(c: bytes) -> tuple[bytes, bytes]:
+    """`(SK, PK) = slh_keygen_internal(c[0..24], c[24..48], c[48..72])`."""
+    assert len(c) == CONTINUITY_BYTES
+    n = slhdsa.N
+    return slhdsa.slh_keygen_internal(c[:n], c[n : 2 * n], c[2 * n :])
+
+
+def check_derivation(sk: bytes, pk: bytes) -> bytes:
+    """"Checking the derivation": the empty message signed with
+    deterministic `slh_sign_internal`, verified with `slh_verify_internal`
+    under `pk`. Returns the signature."""
+    signature = slhdsa.slh_sign_internal(b"", sk)
+    assert slhdsa.slh_verify_internal(b"", signature, pk), "the derivation does not check"
+    return signature
+
+
+def _continuity_steps(prk: bytes, info: bytes, c: bytes) -> dict:
+    sk, pk = continuity_key(c)
+    n = slhdsa.N
+    assert sk[2 * n :] == pk and pk[:n] == c[2 * n :]
+    signature = check_derivation(sk, pk)
+    return {"prk": prk.hex(), "info": info.hex(), "continuity_bytes": c.hex(),
+            "sk_seed": c[:n].hex(), "sk_prf": c[n : 2 * n].hex(), "pk_seed": c[2 * n :].hex(),
+            "public_key": pk.hex(), "entry_hash": sha256(pk).hex(),
+            "empty_message_signature_sha256": sha256(signature).hex()}
+
+
+CONTINUITY_DEVICE_SEEDS = [
+    ("the all-zero identity seed", bytes(32)),
+    ("the identity seed 0x01 to 0x20", bytes(range(1, 33))),
+    ("the identity seed of example('continuity-device')", example("continuity-device")),
+]
+CONTINUITY_PASSKEY_OUTPUTS = [
+    ("the all-zero PRF output and person ID", bytes(32), bytes(32)),
+    ("the PRF output 0x01 to 0x20, person ID 0x21 to 0x40", bytes(range(1, 33)),
+     bytes(range(33, 65))),
+    ("example('continuity-prf-output'), person ID example('continuity-person')",
+     example("continuity-prf-output"), example("continuity-person")),
+]
+
+
+def continuity_keys() -> dict:
+    """crypto.json's continuity_keys: NIST's ACVP answers for
+    SLH-DSA-SHA2-192s, vendored in kats/slhdsa-sha2-192s.json, with this
+    script's verdict on each; the fixed empty-message answer; and each
+    step of a device's and a passkey member's derivation, from the
+    secret to the hash in entry 4 and the check's signature."""
+    kats = json.loads(slhdsa.KATS.read_text())
+    x = bytes.fromhex
+    key_gen = []
+    for case in kats["keyGen"]:
+        sk, pk = slhdsa.slh_keygen_internal(x(case["skSeed"]), x(case["skPrf"]), x(case["pkSeed"]))
+        same = sk.hex() == case["sk"] and pk.hex() == case["pk"]
+        key_gen.append({**case, "frasil": "keys match" if same else "keys differ"})
+    sig_gen = []
+    for case in kats["sigGen"]:
+        m = x(case["message"])
+        if case["signatureInterface"] == "external":
+            m = slhdsa.message_prime(m, x(case["context"]))
+        same = slhdsa.slh_sign_internal(m, x(case["sk"])).hex() == case["signature"]
+        sig_gen.append({**case, "frasil": "signature matches" if same else "signature differs"})
+    sig_ver = []
+    for case in kats["sigVer"]:
+        ok = slhdsa.slh_verify_internal(x(case["message"]), x(case["signature"]), x(case["pk"]))
+        sig_ver.append({**case, "frasil": "valid" if ok else "invalid"})
+    c = slhdsa.EMPTY_MESSAGE_COMPONENTS
+    sk, pk = continuity_key(c)
+    empty = {"components": c.hex(), "public_key": pk.hex(),
+             "signature_sha256": sha256(check_derivation(sk, pk)).hex()}
+    assert empty["public_key"] == slhdsa.EMPTY_MESSAGE_PUBLIC_KEY
+    assert empty["signature_sha256"] == slhdsa.EMPTY_MESSAGE_SIGNATURE_SHA256
+    devices = []
+    for name, seed in CONTINUITY_DEVICE_SEEDS:
+        prk, c = continuity_bytes(seed)
+        devices.append({"name": name, "identity_seed": seed.hex(),
+                        **_continuity_steps(prk, CONTINUITY_KEY_LABEL, c)})
+    passkeys = []
+    for name, output, person in CONTINUITY_PASSKEY_OUTPUTS:
+        prk, c = passkey_continuity_bytes(person, output)
+        passkeys.append({"name": name, "prf_output": output.hex(), "person_id": person.hex(),
+                         **_continuity_steps(prk, PASSKEY_CONTINUITY_LABEL + field(person), c)})
+    return {
+        "sizes": {"components": CONTINUITY_BYTES, "public_key": slhdsa.PUBLIC_KEY_BYTES,
+                  "secret_key": slhdsa.SECRET_KEY_BYTES, "signature": slhdsa.SIGNATURE_BYTES},
+        "source": kats["source"],
+        "keyGen": key_gen,
+        "sigGen": sig_gen,
+        "sigVer": sig_ver,
+        "empty_message": empty,
+        "devices": devices,
+        "passkey_members": passkeys,
+    }
+
+
 def crypto_vectors() -> dict:
     clashes = check_registry()
     assert not clashes, clashes
@@ -629,6 +752,7 @@ def crypto_vectors() -> dict:
         "signature_refusals": sig["signature_refusals"],
         "coverage": sig["coverage"],
         "mldsa65_known_answers": hs.mldsa65_known_answers(),
+        "continuity_keys": continuity_keys(),
     }
 
 

@@ -14,8 +14,9 @@ no `addrnd`) over the empty message and `slh_verify_internal` (Algorithm
 Nothing here comes from any implementation. `self_test` checks the code
 against the known answers vendored in `kats/slhdsa-sha2-192s.json`: a subset
 of NIST's ACVP-Server vectors for SLH-DSA-SHA2-192s; the file's "source" key
-says which. It also checks the fixed answer below, over the empty message,
-which `frasil-crypto`'s tests check too.
+says which. It also checks the fixed answer below, over the empty message.
+crypto.py writes both into crypto.json's `continuity_keys`, which
+`frasil-crypto`'s tests check.
 
 Only the standard library (SHA-256, SHA-512, HMAC) is used. It is slow (a
 signature takes some seconds), and it is not constant time: it is for test
@@ -394,7 +395,7 @@ KATS = Path(__file__).resolve().parent / "kats" / "slhdsa-sha2-192s.json"
 # public key, and the SHA-256 of the deterministic signature
 # slh_sign_internal gives over the empty message, as a device's check of its
 # derivation signs it (crypto.md, section 2.7, "Checking the derivation").
-# frasil-crypto's tests (tests/it/slhdsa_known_answers.rs) check the same two values.
+# frasil-crypto's tests (tests/it/continuity_keys.rs) check the same two values.
 EMPTY_MESSAGE_COMPONENTS = bytes(range(3 * N))
 EMPTY_MESSAGE_PUBLIC_KEY = (
     "303132333435363738393a3b3c3d3e3f4041424344454647"

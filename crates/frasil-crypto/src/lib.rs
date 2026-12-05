@@ -2,7 +2,8 @@
 //! crate, not this one. Its interface follows the specification and changes
 //! with it.
 //!
-//! Frasil's primitives, key checks, the X-Wing wrap and signature schemes.
+//! Frasil's primitives, key checks, the X-Wing wrap, signature schemes and
+//! a device's continuity key.
 //!
 //! Specified by `docs/spec/crypto.md`, sections 2 (Formats) and
 //! 3 (Procedures). Its vectors are `docs/spec/vectors/crypto.json`, all but
@@ -12,6 +13,9 @@
 //!   and Ed25519 signing.
 //! - [`mldsa65`]: ML-DSA-65 keys from a seed, pure signing with an empty
 //!   context, and verifying.
+//! - [`continuity`]: a device's or a passkey member's SLH-DSA-SHA2-192s
+//!   continuity key, derived from its identity seed or PRF output, its hash,
+//!   and the check of its derivation.
 //! - [`device`]: a device's keys commitment and device ID, and the types
 //!   that keep an Ed25519 key, a keys commitment and a device ID apart.
 //! - [`keys`]: the checks every public key passes where it enters.
@@ -26,8 +30,10 @@
 //! function that needs random bytes takes them as an argument (a `_with`
 //! form), so that vectors can drive it. A caller draws them with
 //! [`random_bytes`], which refuses when the platform has no working source.
-//! Errors are the shared error classes of `frasil-base`.
+//! Errors are the shared error classes of `frasil-base`, and
+//! [`CryptoClass`] for crypto.md's own.
 
+pub mod continuity;
 #[doc(hidden)]
 pub mod counts;
 pub mod device;
@@ -40,6 +46,17 @@ pub mod schemes;
 pub mod wrap;
 
 pub use frasil_base::ErrorClass;
+
+frasil_base::error_classes! {
+    /// The classes crypto.md defines (crypto.md, "Error classes"), besides
+    /// the shared ones.
+    pub enum CryptoClass {
+        /// A device's or passkey member's check of its own continuity key's
+        /// derivation fails: its signature of the empty message does not
+        /// verify. It writes no key-set statement.
+        BadDerivation = "bad_derivation", Report;
+    }
+}
 
 /// The sizes of keys, signatures and AEAD parts, in bytes (crypto.md,
 /// "Sizes").
@@ -68,6 +85,17 @@ pub mod sizes {
     pub const MLDSA65_SIGNATURE: usize = 3309;
     /// A scheme-2 signature: the Ed25519 half then the ML-DSA-65 half.
     pub const SCHEME2_SIGNATURE: usize = ED25519_SIGNATURE + MLDSA65_SIGNATURE;
+    /// The bytes a continuity key derives from: `SK.seed`, `SK.prf` and
+    /// `PK.seed`, 24 each.
+    pub const CONTINUITY_COMPONENTS: usize = 72;
+    /// An SLH-DSA-SHA2-192s public key, a continuity key: `PK.seed` then
+    /// `PK.root`.
+    pub const SLHDSA_PUBLIC: usize = 48;
+    /// An SLH-DSA-SHA2-192s secret key: `SK.seed`, `SK.prf`, `PK.seed`,
+    /// `PK.root`.
+    pub const SLHDSA_SECRET: usize = 96;
+    /// An SLH-DSA-SHA2-192s signature.
+    pub const SLHDSA_SIGNATURE: usize = 16_224;
     /// An XChaCha20-Poly1305 nonce.
     pub const XCHACHA20POLY1305_NONCE: usize = 24;
     /// An XChaCha20-Poly1305 tag.

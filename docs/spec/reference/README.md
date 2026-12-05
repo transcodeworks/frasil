@@ -16,7 +16,7 @@ text or here.
 | [`mldsa.py`](mldsa.py) | ML-DSA-65 (FIPS 204), written out and checked against Wycheproof's ML-DSA-65 vectors, a subset vendored in [`kats/mldsa65.json`](kats/mldsa65.json) |
 | [`slhdsa.py`](slhdsa.py) | SLH-DSA-SHA2-192s (FIPS 205): key generation from the three components, deterministic signing and verification, written out and checked against NIST's ACVP known answers, a subset vendored in [`kats/slhdsa-sha2-192s.json`](kats/slhdsa-sha2-192s.json) |
 | [`formats.py`](formats.py) | Deterministic CBOR, fixed example inputs, the identifier rule and the X-Wing key check |
-| [`crypto.py`](crypto.py) | [crypto.md](../crypto.md): the label registry, key checks with Wycheproof, test fixtures |
+| [`crypto.py`](crypto.py) | [crypto.md](../crypto.md): the label registry, key checks with Wycheproof, test fixtures, a device's and a passkey member's continuity key and the check of its derivation, with NIST's SLH-DSA-SHA2-192s answers |
 | [`wraps.py`](wraps.py) | crypto.md's X-Wing wrap and its opening |
 | [`history_sigs.py`](history_sigs.py) | crypto.md's keys commitment and device ID, keys by their hash, signature schemes 0 and 2, anchors and coverage |
 | [`clocks.py`](clocks.py) | [overview.md](../overview.md)'s time: the timeline, the estimates, every timer, `check_expiry` and `check_policy`, and each timed rule as a decision from its inputs |
@@ -51,8 +51,9 @@ text or here.
 The `cryptography` package provides Ed25519, X25519, ChaCha20-Poly1305 and an
 HKDF to check against, and OpenSSL's ML-DSA through the same package as a
 second check of `mldsa.py`. The pinned `cryptography` has no SLH-DSA, so
-`slhdsa.py` is checked against NIST's answers, and its one answer of its
-own, over the empty message, is checked again by `frasil-crypto`'s tests.
+`slhdsa.py` is checked against NIST's answers. Its answers of its own, over
+the empty message and for each continuity key in crypto.json's
+`continuity_keys`, are checked again by `frasil-crypto`'s tests.
 The standard library provides SHA-256, SHA-512 and HMAC. Everything else is
 written here.
 

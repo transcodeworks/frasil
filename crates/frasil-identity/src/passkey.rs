@@ -15,13 +15,17 @@
 //!      X-Wing seed    = HKDF-Expand(prk, "frasil/passkey/hybrid/v1" || field(person_id), 32)
 //!      ML-DSA-65 seed = HKDF-Expand(prk, "frasil/passkey/mldsa/v1" || field(person_id), 32)
 //!      fetch seed     = HKDF-Expand(prk, "frasil/passkey/fetch/v1" || field(person_id), 32)
+//!      continuity     = HKDF-Expand(prk, "frasil/passkey/continuity/v1" || field(person_id), 72)
 //!      unlock key     = HKDF-Expand(prk, "frasil/passkey-unlock/v1" || field("device-keys")
 //!                                        || field(person_id), 32)
 //! ```
 //!
 //! The output is taken as its own type, every key is derived from it at
 //! once, `prk` is never exposed, and the output and every derived secret are
-//! zeroised when dropped. No error carries any of them.
+//! zeroised when dropped. No error carries any of them. `continuity` is the
+//! one derivation not made here: `frasil_crypto::continuity` makes it, from
+//! the same output and person ID, into the member's continuity key
+//! (crypto.md, "Key sets").
 
 use crate::IdentityClass;
 use crate::keys::{FetchKey, MemberKeys};

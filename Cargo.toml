@@ -58,7 +58,7 @@ ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "z
 # checks its derivation (crypto.md, sections 2.1 and 2.7). The three are
 # public but hidden from the crate's documentation, as meant for known-answer
 # tests; frasil-crypto's tests run NIST's known answers through each of them
-# (tests/it/slhdsa_known_answers.rs). The `zeroize` feature clears SK.seed
+# (tests/it/continuity_keys.rs). The `zeroize` feature clears SK.seed
 # and SK.prf when a signing key drops; none of the crate's pkcs8 encoding
 # is used.
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }

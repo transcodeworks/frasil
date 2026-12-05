@@ -42,6 +42,7 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "signature_refusals",
             "coverage",
             "mldsa65_known_answers",
+            "continuity_keys",
         ],
     ),
     (
