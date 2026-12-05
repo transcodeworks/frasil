@@ -562,6 +562,11 @@ dependencies = [
  "frasil-base",
  "frasil-crypto",
  "loro",
+ "loro-common",
+ "loro-delta",
+ "loro-internal",
+ "loro-kv-store",
+ "loro_fractional_index",
 ]
 
 [[package]]
