@@ -42,6 +42,7 @@ PASSKEY_UNLOCK_LABEL = b"frasil/passkey-unlock/v1"
 PASSKEY_HYBRID_LABEL = b"frasil/passkey/hybrid/v1"
 PASSKEY_MLDSA_LABEL = hs.PASSKEY_MLDSA_LABEL           # frasil/passkey/mldsa/v1
 PASSKEY_FETCH_LABEL = b"frasil/passkey/fetch/v1"
+PASSKEY_CONTINUITY_LABEL = b"frasil/passkey/continuity/v1"
 # Invite keys are ext-invite-links.md's; their derivation is kept here beside
 # the other keys derived from a secret a person holds.
 INVITE_SALT = hs.INVITE_SALT                           # frasil/invite/v1
@@ -49,7 +50,8 @@ INVITE_HYBRID_LABEL = b"frasil/invite/hybrid/v1"
 INVITE_MLDSA_LABEL = hs.INVITE_MLDSA_LABEL             # frasil/invite/mldsa/v1
 WEBAUTHN_PRF_CONTEXT = b"WebAuthn PRF\x00"
 NEW_LABELS = [POSSESSION_LABEL, LIST_SENIORITY_LABEL, ACCOUNT_LINK_LABEL,
-              ACCOUNT_UNLINK_LABEL, RECOVERY_FETCH_LABEL, PASSKEY_FETCH_LABEL]
+              ACCOUNT_UNLINK_LABEL, RECOVERY_FETCH_LABEL, PASSKEY_FETCH_LABEL,
+              PASSKEY_CONTINUITY_LABEL]
 
 ENTRY_VERSION = 3
 ADD, REVOKE, CONFIRM, LIST_CHECKPOINT, ACK = 0, 1, 2, 3, 4
@@ -874,8 +876,11 @@ def passkey_prf_input() -> bytes:
 
 
 def passkey_keys(person_id: bytes, output: bytes) -> dict:
-    """One extract from the PRF output, then five
-    expands whose infos each end with field(person_id)."""
+    """One extract from the PRF output, then six
+    expands whose infos each end with field(person_id). `continuity`, the
+    72 bytes of the passkey member's continuity key (crypto.md, "Key sets"),
+    and its info are returned beside `infos`, whose five entries
+    identity.json records."""
     if len(person_id) != 32:
         raise SpecError("InvalidPersonId")
     if len(output) != 32:
@@ -891,8 +896,11 @@ def passkey_keys(person_id: bytes, output: bytes) -> dict:
     prk = hkdf_extract(PASSKEY_EXTRACT_SALT, output)
     seeds = {f"{k}_seed": hkdf_expand(prk, v, 32) for k, v in infos.items() if k != "unlock"}
     assert seeds["mldsa_seed"] == hs.passkey_mldsa_seed(output, person_id)
+    continuity_info = PASSKEY_CONTINUITY_LABEL + pid
     return {"person_id": person_id, "prk": prk, "infos": infos, **_keys_from(seeds),
-            "unlock_key": hkdf_expand(prk, infos["unlock"], 32)}
+            "unlock_key": hkdf_expand(prk, infos["unlock"], 32),
+            "continuity_info": continuity_info,
+            "continuity": hkdf_expand(prk, continuity_info, 72)}
 
 
 def enrol_passkey(person_id: bytes, first: bytes, second: bytes) -> dict:

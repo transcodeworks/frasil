@@ -22,6 +22,11 @@ const SOURCES: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     (
+        "crypto_continuity_keys",
+        "frasil-crypto/tests/it/continuity_keys.rs",
+        None,
+    ),
+    (
         "crypto_mldsa65_known_answers",
         "frasil-crypto/tests/it/mldsa65_known_answers.rs",
         None,
