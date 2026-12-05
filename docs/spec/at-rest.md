@@ -96,6 +96,9 @@ plaintext   = 0x01 (layout version) || identity seed (32) || X-Wing seed (32)
   device exists.
 - Re-sealing, under a new passkey or kind 2 key, makes a new blob with a
   new nonce; the keys inside never change.
+- The device's continuity key derives from its identity seed
+  ([crypto.md](crypto.md), "Key sets"), so the plaintext holds nothing for
+  it, and every blob of this layout gives one.
 
 ### 2.3 Keys, addresses and records
 
@@ -145,6 +148,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x09` | `expected` | device | space ID (32) | `{1: since}`: a space the application expects, whose welcome this device keeps rather than holds ([admission.md](admission.md), "A welcome held for the application"): the timeline's `T` at which the application last named it |
 | `0x0a` | `declined` | device | space ID (32) | `{1: requests, 2: grants, 3: devices, 4: since, 5: settled, 6: peers}`, keys 1, 2 and 4 present, key 3 present exactly when key 5 is absent, and key 6 only when key 5 is absent: a held space this device declined ([admission.md](admission.md), "A declined welcome"): the leave requests it signed, 1 or 2 entries `[request ID (16), member, items]`, strictly ascending by request ID, no member twice, each member `[type, ID]` as a `leave` record's key 4 names it and its items 0 to 64 entries `[device ID (32), item]` as a `leave` record's key 1 holds them, each device among key 3's; a request whose acknowledgement was taken keeps no item, and while key 5 is absent at least one request keeps items, and once it is present none; the grants the requests named, 1 to 64 event IDs (32), strictly ascending; the administering devices the items are sealed to, 1 to 64 entries `[device ID (32), Ed25519 key (32), ML-DSA-65 key (1,952), X-Wing key (1,216)]`, strictly ascending by device ID ([crypto.md](crypto.md), "A device's keys"); the timeline's `T` at which it declined; once the decline settled, `[outcome, T]`: outcome 1, confirmed, or 2, unconfirmed, and the timeline's `T` at which it settled; the peers it keeps deposits at and collects its device mailbox at while the decline is pending, 1 to 8 texts of 1 to 512 bytes each, as a `peers` record's key 1 holds them, absent when it keeps a deposit at no peer |
 | `0x0b` | `notice` | device | notice ID (16) | `{1: space, 2: grants, 3: since, 4: expires_at, 5: did}`, keys 1 to 4 present: a decline notice this device took ([admission.md](admission.md), "The person's other devices"): the space ID (32) it names; the grants of the person it names, its key 3, 1 to 64 event IDs (32), strictly ascending; the timeline's `T` at which the device took it; its `expires_at`, a wall-clock instant in whole seconds; what taking it did, `1` when it forgot the held space and `2` when it put the space on the forgotten list, absent when it did nothing |
+| `0x0c` | `key_set` | device | device ID (32) | `{1: seq, 2: statement, 3: prev, 4: continuity key, 5: conflicts}`, keys 1, 2 and 4 present, key 3 exactly when key 1 is above 1: this device's pin of that device's key-set statements, its own included ([crypto.md](crypto.md), "Key-set pins"): the pinned statement's `seq`, at least 1; its statement ID (32); its `prev` (32); the 32 bytes of its entry of code 4, the SHA-256 of the continuity key it binds; and, when present, the first valid statements of that device that contradicted the pin, in the order found: an array of 1 to 8 entries, each `[seq, statement ID (32), space ID (32)]` with `seq` at least 1, no statement ID twice |
 | `0x10` | `event` | log | event ID (32) | section 2.5 |
 | `0x11` | `object` | log | object ID (32) `\|\| u32be(part)` | part 0: the object's header; part `i` ≥ 1: chunk `i − 1`, as received, at most 1,048,576 bytes ([units.md](units.md)) |
 | `0x12` | `key` | log | `u8(key kind) \|\| name` | section 2.5 |
@@ -167,6 +171,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x23` | `welcome` | log | the newcomer's device ID (32) | `{1: event, 2: welcome, 3: since, 4: deposited}`, keys 1 to 3 present: a welcome this device signed that waits to be handed over a member connection or deposited at a peer ([admission.md](admission.md), "Welcomes", "A welcome that waits"): the ID (32) of the event the entry waits on, the event the welcome names or the unit that publishes the snapshot of a welcome that answers a welcome request; the sealed welcome, 1 to 262,144 bytes, as a device mailbox item carries it ([admission.md](admission.md), "The welcome"); the timeline's `T` at which the device kept it; the peers it was deposited at in the newcomer's device mailbox, 1 to 64 entries `[origin, deposited, count]`, each an array of the peer's origin, 1 to 512 bytes of text as a `deposit` record names its peer, the timeline's `T` of the latest deposit there, and the number of deposits made there, 1 to 4, a deposit the peer refused for good included, strictly ascending by the origins' bytes, absent when there are none |
 | `0x24` | `hold` | log | empty | `{1: since, 2: 1, 3: space}`, key 1 present, keys 2 and 3 never together: what this device keeps of a log of kind 4 ([admission.md](admission.md), "A welcome held for the application"): the timeline's `T` at which it held the space; `1` when the space was on the forgotten list as it was held; for a log along the grant path that a held space's snapshot carried, held with that space, the space's ID (32), not this log's |
 | `0x25` | `leave` | log | a request ID (16) | `{1: items, 2: since, 3: 1, 4: member}`, keys 2 and 4 present and exactly one of keys 1 and 3: a leave request this device sent in the space ([admission.md](admission.md), 3.17 Leave requests, "How the leaver sends"): the items it keeps to hand over member connections, 1 to 64 entries `[device ID (32), item]`, strictly ascending by device ID, each an administering device and the request sealed to its device mailbox ([transport.md](transport.md), "The item seal"), 1,139 to 8,192 bytes; the timeline's `T` at which it kept them; `1` once the request is acted on ("When the items end"), when it keeps no item; the member the request names, `[type, ID]`, type 0 for this device's own device member or 1 for its person, with a 32-byte ID ([roster.md](roster.md)) |
+| `0x26` | `key_set_written` | log | empty | `{1: seq}`: the `seq`, at least 1, of the latest key-set statement of this device that a unit it wrote in the log carries, so that it writes that statement there once ([crypto.md](crypto.md), 2.7 Key sets, "How often") |
 
 - Every other code is `Malformed`. Device-wide tables appear only under 16
   zero bytes, and log tables only under a log's scope tag. An
@@ -178,6 +183,46 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
   the device dialed by an endpoint key it took from no discovery, that
   endpoint key ([transport.md](transport.md), section 3.12); and for a
   member, its device ID.
+- A `key_set` record names a device by its device ID, under the store
+  secret, as a `log` record names a log. The device puts it when a
+  statement becomes that device's pin, and puts it again when another
+  replaces it ([crypto.md](crypto.md), "Key-set pins"): in the commit that
+  keeps the unit that carries the statement, or, when the statement's
+  check waited on keys or the unit could not be opened yet, in the first
+  commit after it passes; for its own statement, in the commit that holds
+  the unit it writes. A statement
+  that conflicts with the pin puts the record again with the conflict
+  added to key 5, unless key 5 holds 8 conflicts or names that statement
+  already. A pin or conflict found in a memory-only log (section 3.7, "A
+  memory-only log") puts nothing: the record names no memory-only log's
+  space, and the device puts the pin once a statement of the device
+  reaches it in a log kept at rest, in that log's commit. The statement
+  units a log holds that no record accounts for, as when the device kept
+  them with no `key_set` record, are checked at the log's
+  first need ([crypto.md](crypto.md), 3.11), and the records they call
+  for are put in the commit that keeps that need's events, or in a commit
+  of their own when the need is a question about a pin. No put deletes
+  another record. A device pins only devices
+  whose events it keeps, one record per device ID, so the table grows only
+  with the devices that the logs it holds name ([roster.md](roster.md),
+  "Strangers' events"), and it has no bound of its own. A record is
+  deleted only when no log the device holds keeps an event of that device
+  or a record naming it: after the device forgets a log (section 3.4), it
+  deletes, in a commit of its own, each `key_set` record of which that is
+  then true, and it deletes none at any other time. A restart between the two commits leaves records that the next
+  forgetting deletes. A client that does not know the table leaves its
+  records where they are: a client reads a table's records only by
+  addresses that carry the table's code (section 2.3), so it opens no
+  record of a table it does not know, and section 3.2 never runs on one.
+- A `key_set_written` record is put in the commit that holds the unit
+  that carries the statement, and again, with a higher `seq`, in the
+  commit of a later statement's unit. Forgetting before a checkpoint
+  (section 3.4) keeps it. It goes with the log's other records when the
+  device forgets the log or drops it for its own erasure (section 3.4),
+  so a device that holds the space again later writes its statement there
+  once more. A memory-only log has none (section 3.7). A client that does
+  not know the table never reads it, as for `key_set`, and deletes it with
+  the rest of the log's scope when it forgets the log.
 - An `invite` or `claim` record's space ID is the log's. A `pseudonym`
   record's token is kept from the grant until the enrolment is durable;
   its seeds are committed with the enrolment that names them.
@@ -837,9 +882,11 @@ except the next one's seed ([ext-next-endpoints.md](ext-next-endpoints.md));
 ephemeral messages, ephemeral slot values and receiver nonces; a deposit
 grant, and a batch's nonces, blinds and inputs before it is finished
 ([ext-deposit-tokens.md](ext-deposit-tokens.md)); derived keys, which are
-recomputed from the `key` table; verdicts, except as the `event`
-table's cache; and other holders' public keys as such: no table holds
-them, and a device finds them again by their hash in the records it holds
+recomputed from the `key` table; a continuity key's secret key, which is
+recomputed from the identity seed ([crypto.md](crypto.md), "Key sets");
+verdicts, except as the `event` table's cache; and other holders' public
+keys as such: no table holds them, and a device finds them again by their
+hash in the records it holds
 ([crypto.md](crypto.md), "Keys by their hash"), so keys it learned only
 from an admission exchange are gone after a restart, as the exchange is.
 
@@ -1227,6 +1274,7 @@ finds it held or not held; neither fails.
   | `declined` | A decline's items again after an acknowledgement ended them or the decline settled: the device hands them over again, collects its device mailbox again at the peers key 6 names, and keeps no deposit of them, an administering device answers them or refuses them as any request, and the decline is pending again until an acknowledgement or its 30 days settle it once more, which may tell the application again. A record deleted alone: the device hands the items over no more and lists no decline of the space, while the deposits kept go on until a peer takes them or their 30 days pass. A pending record put back over the settled one, beside a log of kind 4 of its space held since, leaves that log held, its `hold` record's key 1 being after key 4, but for a space held again in the second the decline was made and reaching the device by no grant in force key 2 does not name: the device forgets that one as it opens, with the application's answer still to come. A `timeline` record put back changes neither: a `hold` record keeps the `T` it was put with, and one put while the record was pending has a key 1 after its key 4 whatever the timeline read. | Nothing |
   | `notice` | A record put back after it was deleted, its notice's `expires_at` not passed: the notice is `Replayed` as before. Deleted alone before it is spent, as by putting back an older store: the device takes the notice again when it next reads it, as it opens, and forgets a space held only under grants of the person it names, which a hold made since the record was taken, as after the application took the space off the forgotten list, would otherwise have kept. A `timeline` record put back leaves `hold` records as they were put. | Nothing |
   | `ack` | The device remembers less of what that peer or member acknowledged: a party that then serves less than it last acknowledged, but no less than the record put back says, is not reported `RolledBack` ([units.md](units.md), section 3.13). Which events are durable comes from the `outbox` records, not from `ack`. | Nothing |
+  | `key_set_written` | An older `seq`, or none: the device writes its statement in the space again with its next unit there, the same statement in a second unit, which every pin finds unchanged ([crypto.md](crypto.md), "Key-set pins"). | Nothing |
   | `retention` | The object's older state. A record of state 2 put back over one of state 1 lets the device drop an object the application asked to keep; the object was cached before, so another party served it or took it. A record of state 3 put back over one of state 1 or 2 keeps an object that a peer holds until that peer answers for it again, and then makes it kept or cached as its key 3 says. A record of state 3 without key 3 put back over one with it forgets that the application asked to keep the object, which is cached once a peer holds it. No record of state 2 is older than one of state 3 for the same put, so none is put back over it. A record put back for an object dropped since has no part: state 1 or 3 fetches the object again, state 2 is deleted. A record deleted alone leaves its object kept. | Nothing |
 
   Other rolled-back or deleted records lose data in the same way, never
@@ -1315,15 +1363,19 @@ finds it held or not held; neither fails.
   the held space and one whose taking put the space on the forgotten
   list; and `forgotten` records naming the grants of a device and of its
   person, one that remembers the events of two welcomes, and one a notice
-  made.
-  `record_refusals`: one hundred and fourteen
+  made; `key_set` records of a statement at seq 1, of one at seq 2,
+  with its `prev`, and of one with two conflicts; and a `key_set_written`
+  record.
+  `record_refusals`: one hundred and thirty-eight
   records refused by section 3.2, each with the log key it is opened
   under, among them a moved record, another log's key or scope, an item
   that is not the address's, a claim naming another space, `dropped`
   records with a height beside origin 2 and of height 0, `state`
   records whose key 8 is empty or out of order, and `event` records with
   both keys 7 and 8, an attribution out of order, and an empty label,
-  a `state` record whose key 9 is not alone, a `log` record of kind 5,
+  a `state` record whose key 9 is not alone, a `state` record with a key
+  11, `key_set_written` records with no key 1, a key 1 of 0, a key 1
+  that is a byte string and an unknown key, a `log` record of kind 5,
   `hold` records with keys 2 and 3 together, a key 2 of 2, a key 3
   that is not 32 bytes, no key 1, an unknown key and an item, `expected`
   records with no key 1, an unknown key and an item that is not a space
@@ -1354,7 +1406,13 @@ finds it held or not held; neither fails.
   no grant, 65 grants, grants out of order, a grant twice, a grant of 31
   bytes, no key 3, no key 4, a key 4 that is not an unsigned integer, a
   key 5 of 0 and of 3, an unknown key, an item that is not a notice ID,
-  and one of 32 bytes.
+  and one of 32 bytes, and `key_set` records with no key 1, a key 1 of 0,
+  a key 1 that is a byte string, no key 2, a key 2 of 31 bytes, a key 3
+  at seq 1, no key 3 at seq 2, a key 3 of 31 bytes, no key 4, a key 4 of
+  48 bytes, an unknown key, an empty key 5, nine conflicts, a key 5 that
+  is not an array, a conflict at seq 0, a conflict of two items, one
+  statement in two conflicts, a conflict's space of 31 bytes, and an
+  item of 31 bytes.
 - `mark`: a mark, and four refusals, each with the mark and the device ID
   it is opened with.
 - `continuity`: section 3.5's nine outcomes, from agreeing head and mark to

@@ -951,6 +951,26 @@ peer needs to store, index and serve units it cannot read.
   Lenient decoders and cofactored verification disagree on small-order and
   mixed-order Ed25519 keys, and verifiers that disagree on a key diverge on
   every event it signs.
+- **Key sets record, they do not authorise.** A device ID commits to
+  exactly three keys, so a device cannot change an algorithm without
+  becoming a new device. A key-set statement names every key a device
+  vouches for by an algorithm code, binds a hash-based continuity key
+  beside them, and is pinned by replicas while Ed25519 and ML-DSA-65 are
+  still sound. Its entries are what a revision of the protocol would need
+  to let a device move to other algorithms under its continuity key's
+  authority, and to let a replica that pinned the statement tell that
+  move from a forger's; protocol 1 gives them no such meaning. The
+  continuity key is SLH-DSA because its security rests on hash functions
+  alone, derived from the identity seed so that every device has one
+  without new secrets, and carried in a unit of a system type of its own,
+  so that a replica that does not read it keeps, forwards and serves it as
+  any unit of the system stream and refuses only its content. A unit, and
+  not an event of an ignorable kind, because replicas that predate key
+  sets already carry every unit of the system stream wherever a space
+  goes, in space files and to a newcomer, and place an event that names
+  one as a parent. Written only with a unit, and once per space, the
+  statement never stands before an admission or a removal, and costs a
+  space one unit per writing device.
 
 ## 9. Time
 

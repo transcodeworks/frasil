@@ -33,6 +33,18 @@ pub const DEVICE_KEYS_COMMITMENT: &[u8] = b"frasil/device-keys-commitment/v1";
 /// keys").
 pub const DEVICE_ID: &[u8] = b"frasil/device-id/v1";
 
+/// `frasil/continuity-key/v1`: HKDF info of a device's continuity key
+/// (crypto.md, "Key sets").
+pub const CONTINUITY_KEY: &[u8] = b"frasil/continuity-key/v1";
+
+/// `frasil/key-set/v1`: first bytes of what a key-set statement's signature
+/// signs (crypto.md, "Key sets").
+pub const KEY_SET: &[u8] = b"frasil/key-set/v1";
+
+/// `frasil/key-set-id/v1`: hash prefix of a key-set statement's ID
+/// (crypto.md, "Key sets").
+pub const KEY_SET_ID: &[u8] = b"frasil/key-set-id/v1";
+
 // events.md
 
 /// `frasil/event/v1`: first bytes of what an event signs.
@@ -98,6 +110,10 @@ pub const PASSKEY_MLDSA: &[u8] = b"frasil/passkey/mldsa/v1";
 /// `frasil/passkey/fetch/v1`: first bytes of the HKDF info of a passkey
 /// member's fetch seed.
 pub const PASSKEY_FETCH: &[u8] = b"frasil/passkey/fetch/v1";
+
+/// `frasil/passkey/continuity/v1`: first bytes of the HKDF info of a passkey
+/// member's continuity key.
+pub const PASSKEY_CONTINUITY: &[u8] = b"frasil/passkey/continuity/v1";
 
 // roster.md
 
@@ -487,6 +503,21 @@ pub const REGISTRY: &[Label] = &[
         document: "crypto.md",
     },
     Label {
+        bytes: CONTINUITY_KEY,
+        used_as: "HKDF info of a device's continuity key",
+        document: "crypto.md",
+    },
+    Label {
+        bytes: KEY_SET,
+        used_as: "first bytes of what a key-set statement's signature signs",
+        document: "crypto.md",
+    },
+    Label {
+        bytes: KEY_SET_ID,
+        used_as: "hash prefix of a key-set statement's ID",
+        document: "crypto.md",
+    },
+    Label {
         bytes: EVENT,
         used_as: "first bytes of what an event signs",
         document: "events.md",
@@ -574,6 +605,11 @@ pub const REGISTRY: &[Label] = &[
     Label {
         bytes: PASSKEY_FETCH,
         used_as: "first bytes of the HKDF info of a passkey member's fetch seed",
+        document: "identity.md",
+    },
+    Label {
+        bytes: PASSKEY_CONTINUITY,
+        used_as: "first bytes of the HKDF info of a passkey member's continuity key",
         document: "identity.md",
     },
     Label {
