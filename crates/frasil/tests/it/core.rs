@@ -743,3 +743,131 @@ async fn a_peer_missing_stated_heads_is_withheld_only_after_the_grace_or_its_ack
     assert_eq!((loss.class, loss.by), (LossClass::Withheld, peer));
     assert!(heads.iter().all(|h| loss.events.contains(h)));
 }
+
+#[tokio::test]
+async fn under_catch_up_a_session_serves_by_id_only_the_parents_of_what_it_served() {
+    use frasil::advanced::Acknowledger;
+    use frasil::advanced::sync::SyncSession;
+    use frasil_transport::roster::Serving;
+    use frasil_units::messages::{Message, SyncMessage};
+    let alice = device().await;
+    let bob = device().await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    let edit = async |text: &str| {
+        alice
+            .edit_document(space, &doc, |d| {
+                d.get_text("body").insert(0, text).unwrap();
+            })
+            .await
+            .unwrap()
+    };
+    // Three units in a chain, then an admission and a unit after it.
+    let first = edit("one").await;
+    let second = edit("two").await;
+    let third = edit("three").await;
+    let grant = alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let later = edit("later").await;
+    let parents = async |id: EventId| {
+        alice
+            .read(&space, move |r| r.event(id).map(|e| e.parents().to_vec()))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    // Each names the one before it as a parent.
+    assert!(parents(second).await.contains(&first));
+    assert!(parents(third).await.contains(&second));
+    assert!(parents(grant).await.contains(&third));
+    assert!(parents(later).await.contains(&grant));
+
+    let by = Acknowledger::Member(bob.device_id().0);
+    let mut session = SyncSession::new(space);
+    session.set_serving(Serving::CatchUp);
+    // Whether the session serves this ID when asked for it: `true` for an
+    // `Events` answer, `false` for `Missing`.
+    let serves = async |session: &mut SyncSession, id: EventId| {
+        let answer = alice
+            .sync_receive(
+                session,
+                by,
+                SyncMessage {
+                    space,
+                    message: Message::Want {
+                        ids: vec![id],
+                        ranges: Vec::new(),
+                        kinds: Vec::new(),
+                        streams: Vec::new(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let served: usize = answer
+            .iter()
+            .map(|m| match &m.message {
+                Message::Events { events } => events.len(),
+                _ => 0,
+            })
+            .sum();
+        let missing: usize = answer
+            .iter()
+            .map(|m| match &m.message {
+                Message::Missing { ids, .. } => ids.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(served + missing, 1, "one answer: {answer:?}");
+        served == 1
+    };
+
+    assert!(
+        !serves(&mut session, third).await,
+        "a unit before anything was served"
+    );
+    assert!(
+        !serves(&mut session, later).await,
+        "a unit whose parent was not served"
+    );
+    assert!(
+        !serves(&mut session, EventId([0xEE; 32])).await,
+        "an unknown ID"
+    );
+    assert!(serves(&mut session, grant).await, "a space event");
+    assert!(
+        !serves(&mut session, later).await,
+        "a child of a served event"
+    );
+    assert!(
+        !serves(&mut session, second).await,
+        "a grandparent before its child was served"
+    );
+    assert!(
+        serves(&mut session, third).await,
+        "the parent of a served event"
+    );
+    assert!(serves(&mut session, second).await, "then the grandparent");
+    assert!(
+        serves(&mut session, first).await,
+        "then the great-grandparent"
+    );
+
+    session.set_serving(Serving::Nothing);
+    assert!(
+        !serves(&mut session, first).await,
+        "a recorded parent once serving stops"
+    );
+    assert!(
+        !serves(&mut session, grant).await,
+        "a space event once serving stops"
+    );
+}
