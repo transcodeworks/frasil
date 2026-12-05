@@ -215,6 +215,7 @@ peer never learns which application a space belongs to.
 | `frasil:body-keys` | space events' body keys | system | section 2.12 |
 | `frasil:recovery-entry` | a recovery entry | system | section 2.12; [identity.md](identity.md) |
 | `frasil:welcome-declined` | a decline notice | system | section 2.12; [admission.md](admission.md) |
+| `frasil:key-set` | a device's key-set statement | system | section 2.12; [crypto.md](crypto.md) |
 | `frasil:system` | the system stream's snapshot units | system | section 2.12 |
 | `frasil:move` | a move record | a document stream | [ext-restricted-spaces.md](ext-restricted-spaces.md) |
 | `frasil:loro`, `frasil:records`, `frasil:blobs` | the built-in adapters' content | a document stream | the adapter documents |
@@ -222,7 +223,7 @@ peer never learns which application a space belongs to.
 - Types that begin `frasil:` are Frasil's. A third-party adapter chooses a
   type that does not, such as a reversed domain name
   (`com.example.timesheet`).
-- A unit of one of the five system types outside the system stream, or of
+- A unit of one of the six system types outside the system stream, or of
   any other type inside it, is refused as content (`WrongStream`).
 - A replica that does not implement a system type reads it as any other
   type: its unit in the system stream stays valid, as every unit whose
@@ -406,6 +407,7 @@ Each is a unit of the system stream whose content is deterministic CBOR:
 | `frasil:body-keys` | an array of 1 to 1,024 pairs `[event ID, body key]`, bytes(32) each, strictly ascending by event ID; an event ID may name a space event or a unit, of any log |
 | `frasil:recovery-entry` | one recovery entry, the map of [identity.md](identity.md)'s "Fetch keys and recovery entries" |
 | `frasil:welcome-declined` | one signed decline notice, the map of [admission.md](admission.md)'s 2.13 |
+| `frasil:key-set` | one signed key-set statement, `signed` of [crypto.md](crypto.md)'s "Key sets", at most 4,083 bytes |
 
 A `frasil:system` unit is a snapshot unit of the system stream. Its
 snapshot state is a deterministic CBOR map: key 1, every device-list event
@@ -428,7 +430,10 @@ list member is active ([identity.md](identity.md)). A state carries no
 decline notice: a notice is news for the person's devices of the time,
 taken once and good for 30 days ([admission.md](admission.md), 3.10
 Welcomes, "The person's other devices"), so a device that takes the
-stream from a snapshot that covers a notice does not take that notice.
+stream from a snapshot that covers a notice does not take that notice. Nor
+does a state carry a key-set statement: a member that takes the stream
+from a snapshot that covers a statement unit reads no statement from it
+([crypto.md](crypto.md), "Who is not pinned yet").
 
 ### 2.13 Head statements
 
@@ -1051,6 +1056,18 @@ a unit's against its seal's (section 2.4). A newcomer handed two different
 keys for one space event holds it `Sealed`; a unit's key that misses the
 commitment is ignored.
 
+**Key-set statements.** A device writes its key-set statement in a
+`frasil:key-set` unit of the system stream of a space, in the commit of
+its next unit there other than a list copy and just before it, once per
+statement and space, as
+[crypto.md](crypto.md) says when ("Key sets", "When it is written" and
+"How often"). A replica that implements key sets checks and pins the
+statement of each such unit that it keeps and opens, valid, late or
+refused ([crypto.md](crypto.md), 3.11 and 3.12); a statement that fails,
+content of more than 4,083 bytes among them, is ignored, and the unit's
+verdict does not change. A replica that does not open the unit reads no
+statement from it.
+
 **The system stream** is compacted like any stream, by `frasil:system`
 snapshot units (section 2.12).
 
@@ -1059,7 +1076,10 @@ snapshot units (section 2.12).
 response, and those refused as `NotAWriter` that events void, never one
 that none voids): for each, in canonical order, a new
 unit after its current heads, with the same type and content, whose
-`resubmits` names the refused unit; a late unit counts as refused here.
+`resubmits` names the refused unit; a late unit counts as refused here. A
+statement unit is never re-submitted: its statement is read whatever the
+unit's verdict, and written once per space ([crypto.md](crypto.md), "Key
+sets", "How often").
 It is judged as any unit, but an adapter's check that refuses content an
 earlier unit already holds does not count the units it re-submits
 ([adapter-loro.md](adapter-loro.md), section 3.2, step 6). If the refusal
@@ -1770,11 +1790,13 @@ gives every intermediate value:
 
 - `parameters`: section 2.1's limits, the `frasil:` types and the system
   stream's types.
-- `units`: nine units byte for byte, from the content key through the
+- `units`: ten units byte for byte, from the content key through the
   body key and its commitment to the event ID: a plain unit, one naming two objects, a list copy carrying a device-list
   genesis, a body-keys unit, a move unit with padding, a re-submission with
-  refs, a unit under a merged state, a unit of a restricted space, and a
-  recovery-entry unit of a personal space.
+  refs, a unit under a merged state, a unit of a restricted space, a
+  recovery-entry unit of a personal space, and a key-set statement unit
+  whose statement passes [crypto.md](crypto.md)'s 3.11, with its ID and
+  `seq`.
 - `list_events`: a `frasil/list-events` body and its `ListEvents` message,
   and a body with an event the writer drops.
 - `unit_refusals`: thirty units refused by sections 3.1 and 3.2 with

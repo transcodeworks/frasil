@@ -39,6 +39,24 @@
         "in": "crypto.md"
       },
       {
+        "label": "frasil/continuity-key/v1",
+        "hex": "66726173696c2f636f6e74696e756974792d6b65792f7631",
+        "used_as": "HKDF info of a device's continuity key",
+        "in": "crypto.md"
+      },
+      {
+        "label": "frasil/key-set/v1",
+        "hex": "66726173696c2f6b65792d7365742f7631",
+        "used_as": "first bytes of what a key-set statement's signature signs",
+        "in": "crypto.md"
+      },
+      {
+        "label": "frasil/key-set-id/v1",
+        "hex": "66726173696c2f6b65792d7365742d69642f7631",
+        "used_as": "hash prefix of a key-set statement's ID",
+        "in": "crypto.md"
+      },
+      {
         "label": "frasil/event/v1",
         "hex": "66726173696c2f6576656e742f7631",
         "used_as": "first bytes of what an event signs",
@@ -144,6 +162,12 @@
         "label": "frasil/passkey/fetch/v1",
         "hex": "66726173696c2f706173736b65792f66657463682f7631",
         "used_as": "first bytes of the HKDF info of a passkey member's fetch seed",
+        "in": "identity.md"
+      },
+      {
+        "label": "frasil/passkey/continuity/v1",
+        "hex": "66726173696c2f706173736b65792f636f6e74696e756974792f7631",
+        "used_as": "first bytes of the HKDF info of a passkey member's continuity key",
         "in": "identity.md"
       },
       {
