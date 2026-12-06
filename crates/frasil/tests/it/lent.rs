@@ -67,13 +67,21 @@ fn body(doc: &LoroDoc) -> String {
     doc.get_text("body").to_string()
 }
 
-/// How many units of the space `engine` holds.
+/// How many units of the space `engine` holds outside the system stream,
+/// which also carries the key-set statement each writer's first unit comes
+/// with (crypto.md, 2.7 Key sets).
 async fn units(engine: &Engine, space: EventId) -> usize {
+    let system = engine.read(&space, |r| r.system_stream()).await.unwrap();
     engine
         .events(&space)
         .await
         .iter()
-        .filter(|signed| frasil_events::decode(signed).is_ok_and(|e| e.kind() == kind::UNIT))
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .filter(|e| {
+            e.kind() == kind::UNIT
+                && frasil_units::Unit::from_event(e.clone())
+                    .is_ok_and(|u| Some(u.body.stream) != system)
+        })
         .count()
 }
 
@@ -368,6 +376,15 @@ fn a_crash_between_a_commit_and_the_store_leaves_nothing_to_re_express() {
         runtime.block_on(async {
             let bob = open().await;
             let space = bob.create_space().await.unwrap();
+            // A first unit elsewhere: a new device derives and checks its
+            // continuity key for its first key-set statement (crypto.md,
+            // 2.7 Key sets), and a write waits for that, which may outlast
+            // the window that the flush below must beat.
+            let first = space.create_document().unwrap();
+            first
+                .edit(|doc| doc.get_text("body").insert(0, "first"))
+                .await
+                .unwrap();
             let document = space.create_document().unwrap();
             let lent = document.lend().await.unwrap();
             lent.doc().get_text("body").insert(0, "saved").unwrap();

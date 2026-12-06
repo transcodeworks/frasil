@@ -154,7 +154,7 @@ fn signers() -> BTreeMap<DeviceId, Signer> {
 fn units() {
     let cases = family("units");
     let cases = cases.as_array().unwrap();
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 10);
     let signers = signers();
     let person = family("fixtures")["person"].clone();
     let plain_id = id(&cases[0]["id"]);
@@ -265,6 +265,25 @@ fn units() {
                 let ids: Vec<EventId> = events.iter().map(|e| e.id()).collect();
                 assert_eq!(ids, vec![id(&case["list_event_id"])]);
                 assert_eq!(ids, vec![id(&person["id"])]);
+            }
+            "a key-set statement unit" => {
+                // Its content passes crypto.md's check_key_set with the
+                // unit's writer, `ed` and `kc`.
+                assert_eq!(inner.type_, types::KEY_SET);
+                assert_eq!(unit.body.stream, system);
+                let carrier = frasil_crypto::key_set::Carrier {
+                    content: &inner.content,
+                    author: event.author(),
+                    ed: event.ed(),
+                    kc: event.kc(),
+                };
+                let (_, pin) = frasil_crypto::key_set::check_key_set(
+                    &carrier,
+                    Some(signers[event.author()].keys()),
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(pin.id, array::<32>(&case["statement_id"]));
+                assert_eq!(pin.seq, case["statement_seq"].as_u64().unwrap());
             }
             "a body-keys unit" => {
                 assert_eq!(read_body_keys(&inner.content).unwrap().len(), 2);

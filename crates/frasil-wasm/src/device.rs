@@ -278,6 +278,24 @@ impl Device {
         }))
     }
 
+    /// The key-set statements of the device `member` that contradicted this
+    /// device's pin of it, in the order found (crypto.md, 3.12 Key-set
+    /// pins): each `{ space, seq }`, the first 8 at most.
+    #[wasm_bindgen(js_name = keySetConflicts)]
+    pub fn key_set_conflicts(&self, member: String) -> Result<Promise, JsValue> {
+        let member = id::<frasil::MemberId>(&member)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            let conflicts = device.key_set_conflicts(member).await.js()?;
+            Ok(array(conflicts, |conflict| {
+                Obj::new()
+                    .set("space", conflict.space.to_string())
+                    .set("seq", JsValue::from(conflict.seq))
+                    .build()
+            }))
+        }))
+    }
+
     /// The spaces this device holds for the application, the one held
     /// longest ago first (admission.md, 3.10 Welcomes, "A welcome held for
     /// the application"): each `{ space, grant, granter, granterPerson,

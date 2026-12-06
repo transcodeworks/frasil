@@ -189,6 +189,9 @@ T_DEPOSIT_KEYS, T_TOKEN, T_DEPOSIT, T_FORGOTTEN = 0x05, 0x06, 0x07, 0x08
 T_EXPECTED = 0x09
 T_DECLINED = 0x0A
 T_NOTICE = 0x0B
+T_KEY_SET = 0x0C
+# The most conflicts a key_set record keeps, its key 5.
+MAX_KEY_SET_CONFLICTS = 8
 T_EVENT, T_OBJECT, T_KEY, T_OUTBOX = 0x10, 0x11, 0x12, 0x13
 T_ACK, T_LISTING, T_STATE, T_PSEUDONYM = 0x14, 0x15, 0x16, 0x17
 T_INVITE, T_CLAIM, T_REPLAY, T_VOUCHED, T_ENDPOINT, T_HOST = 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20
@@ -198,13 +201,14 @@ T_RETENTION = 0x22
 T_WELCOME = 0x23
 T_HOLD = 0x24
 T_LEAVE = 0x25
+T_KEY_SET_WRITTEN = 0x26
 TABLES = {
     T_HEAD: ("head", DEVICE), T_LOG: ("log", DEVICE), T_TIMELINE: ("timeline", DEVICE),
     T_EPOCH: ("epoch", DEVICE), T_NEXT_ENDPOINT: ("next_endpoint", DEVICE),
     T_DEPOSIT_KEYS: ("deposit_keys", DEVICE), T_TOKEN: ("token", DEVICE),
     T_DEPOSIT: ("deposit", DEVICE), T_FORGOTTEN: ("forgotten", DEVICE),
     T_EXPECTED: ("expected", DEVICE), T_DECLINED: ("declined", DEVICE),
-    T_NOTICE: ("notice", DEVICE),
+    T_NOTICE: ("notice", DEVICE), T_KEY_SET: ("key_set", DEVICE),
     T_EVENT: ("event", LOG), T_OBJECT: ("object", LOG), T_KEY: ("key", LOG),
     T_OUTBOX: ("outbox", LOG), T_ACK: ("ack", LOG), T_LISTING: ("listing", LOG),
     T_STATE: ("state", LOG), T_PSEUDONYM: ("pseudonym", LOG), T_INVITE: ("invite", LOG),
@@ -213,7 +217,7 @@ TABLES = {
     T_ANNOUNCED: ("announced", LOG),
     T_HOST: ("host", LOG), T_DROPPED: ("dropped", LOG),
     T_RETENTION: ("retention", LOG), T_WELCOME: ("welcome", LOG), T_HOLD: ("hold", LOG),
-    T_LEAVE: ("leave", LOG),
+    T_LEAVE: ("leave", LOG), T_KEY_SET_WRITTEN: ("key_set_written", LOG),
 }
 # Log kinds: a space, a person's device list, a space the device follows
 # only to check a welcome (admission.md, "Taking a welcome"), and a space
@@ -372,11 +376,12 @@ def slot_reference(commitment: bytes, index: int, maker: bytes) -> bytes:
 
 
 def item_ok(table: int, item: bytes) -> bool:
-    if table in (T_HEAD, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT, T_STATE, T_PEERS, T_HOLD):
+    if table in (T_HEAD, T_TIMELINE, T_EPOCH, T_NEXT_ENDPOINT, T_STATE, T_PEERS, T_HOLD,
+                 T_KEY_SET_WRITTEN):
         return item == b""
     if table in (T_LOG, T_EVENT, T_ACK, T_LISTING, T_REPLAY, T_INVITE, T_CLAIM, T_VOUCHED,
                  T_ENDPOINT, T_HELD, T_ANNOUNCED, T_DEPOSIT_KEYS, T_DROPPED,
-                 T_RETENTION, T_WELCOME, T_FORGOTTEN, T_EXPECTED, T_DECLINED):
+                 T_RETENTION, T_WELCOME, T_FORGOTTEN, T_EXPECTED, T_DECLINED, T_KEY_SET):
         return len(item) == 32
     if table == T_TOKEN:
         return len(item) == 64
@@ -793,6 +798,32 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
                 and 1 <= len(m[2]) <= MAX_NOTICE_GRANTS
                 and is_uint(m[3]) and is_uint(m[4])
                 and (5 not in m or m[5] in (NOTICE_FORGOT, NOTICE_LISTED))):
+            raise SpecError("Malformed")
+        return m
+    if table == T_KEY_SET:
+        # The device's pin of a device's key-set statements, its own included
+        # (crypto.md, "Key-set pins"), the item that device's ID: key 1, the
+        # pinned statement's seq, at least 1; key 2, its statement ID; key 3,
+        # its prev, exactly when key 1 is above 1; key 4, its entry of code 4;
+        # key 5, when present, the first conflicts found, 1 to 8, each
+        # [seq, statement ID, space ID], no statement twice.
+        m = _map(value, {1, 2, 3, 4, 5}, {1, 2, 4})
+        if not (is_uint(m[1]) and m[1] >= 1 and is_bytes(m[2], 32) and is_bytes(m[4], 32)
+                and (3 in m) == (m[1] > 1) and (3 not in m or is_bytes(m[3], 32))):
+            raise SpecError("Malformed")
+        if 5 in m:
+            conflicts = m[5]
+            if not (isinstance(conflicts, list) and 1 <= len(conflicts) <= MAX_KEY_SET_CONFLICTS
+                    and all(isinstance(c, list) and len(c) == 3 and is_uint(c[0]) and c[0] >= 1
+                            and is_bytes(c[1], 32) and is_bytes(c[2], 32) for c in conflicts)
+                    and len({bytes(c[1]) for c in conflicts}) == len(conflicts)):
+                raise SpecError("Malformed")
+        return m
+    if table == T_KEY_SET_WRITTEN:
+        # Key 1, the seq of the latest statement of this device that a unit
+        # it wrote in the log carries.
+        m = _map(value, {1}, {1})
+        if not (is_uint(m[1]) and m[1] >= 1):
             raise SpecError("Malformed")
         return m
     if table == T_EXPECTED:
@@ -1663,6 +1694,11 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         cbor({10: 1}), space, label="state/fetches",
         note="ext-unhosted-spaces.md, \"Before the genesis\": the device presents the space to "
              "the peers it fetches it from again after a restart, until it reads the mark")
+    add("the key-set statement this device wrote in the space", T_KEY_SET_WRITTEN, b"",
+        cbor({1: 1}), space, label="key-set-written",
+        note="crypto.md, 2.7 Key sets, \"How often\": the seq of the latest statement of "
+             "this device that a unit of its carries in the space; a table of its own, which "
+             "a reader that does not know it never scans")
     add("the log's state: the kept checkpoint of a log that forgot", T_STATE, b"",
         cbor({3: reading, 7: kept}), space, label="state/kept",
         note="roster.md, section 3.15.6: the event ID of the kept checkpoint")
@@ -1817,6 +1853,28 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         label="forgotten/noticed",
         note="admission.md, \"The forgotten list\": key 5, an entry a notice made that no "
              "welcome has confirmed, with the notice's key 4 as its one grant")
+    key_set_device = example("at-rest/key-set/device")
+    key_set_first = {1: 1, 2: example("at-rest/key-set/statement/1"),
+                     4: example("at-rest/key-set/continuity")}
+    add("a pin of another device's key-set statement at seq 1", T_KEY_SET, key_set_device,
+        cbor(key_set_first), label="key-set/first",
+        note="crypto.md, \"Key-set pins\": the item is the device ID; key 1 the pinned "
+             "statement's seq, key 2 its statement ID, key 4 the SHA-256 of the continuity key "
+             "its entry of code 4 binds; no key 3 at seq 1")
+    add("a pin at seq 2, with the statement's prev", T_KEY_SET,
+        example("at-rest/key-set/device/2"),
+        cbor({1: 2, 2: example("at-rest/key-set/statement/2"),
+              3: example("at-rest/key-set/statement/1"),
+              4: example("at-rest/key-set/continuity")}),
+        label="key-set/second", note="key 3, the statement's prev, exactly when key 1 is above 1")
+    key_set_conflicts = [
+        [1, example("at-rest/key-set/conflict/1"), example("at-rest/key-set/conflict/space/1")],
+        [2, example("at-rest/key-set/conflict/2"), example("at-rest/key-set/conflict/space/2")]]
+    add("a pin with the two conflicts found since", T_KEY_SET,
+        example("at-rest/key-set/device/3"), cbor({**key_set_first, 5: key_set_conflicts}),
+        label="key-set/conflicts",
+        note="key 5, the first valid statements of the device that contradicted the pin, in the "
+             "order found, each its seq, its statement ID and the space whose event carried it")
 
     # Refusals (at-rest.md, "Opening a record").
     addr_u, rec_u = unit_rec["address"], unit_rec["record"]
@@ -1886,6 +1944,16 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              "key 9 is a residue's, alone"),
             ("a state whose route from peers is not 1", T_STATE,
              cbor({10: 0}), "fetches-not-one", "key 10, when present, is the unsigned integer 1"),
+            ("a state with a key 11", T_STATE, cbor({3: {1: 1, 2: 1}, 11: 1}),
+             "state-key-11", "keys 1 to 10 only"),
+            ("a key_set_written record at seq 0", T_KEY_SET_WRITTEN, cbor({1: 0}),
+             "key-set-written-zero", "key 1 is a seq, at least 1"),
+            ("a key_set_written record whose seq is a byte string", T_KEY_SET_WRITTEN,
+             cbor({1: b"\x01"}), "key-set-written-bytes", "key 1 is an unsigned integer"),
+            ("a key_set_written record with no seq", T_KEY_SET_WRITTEN, cbor({}),
+             "key-set-written-empty", "key 1 is present"),
+            ("a key_set_written record with an unknown key", T_KEY_SET_WRITTEN,
+             cbor({1: 1, 2: 1}), "key-set-written-unknown-key", "key 1 only"),
             ("a dropped record of origin 2 with a height", T_DROPPED,
              cbor({1: D_MISSING, 3: 41}), "missing-height",
              "key 3 is a dropped parent's height, from 1, and only with origin 1"),
@@ -1954,7 +2022,7 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              cbor({1: example("at-rest/welcome/event"), 2: b"a sealed welcome", 3: 86400,
                    4: [[b"https://peer.example", 86400, 1]]}),
              "welcome-peer-bytes", "an origin is text")):
-        item = b"" if table == T_STATE else unit_id if table == T_EVENT \
+        item = b"" if table in (T_STATE, T_KEY_SET_WRITTEN) else unit_id if table == T_EVENT \
             else example(f"at-rest/space/dropped/{label}")
         bad = store.seal(table, item, value, space, f"refused/{label}")
         refuse(name, bad["address"], bad["record"], space, reason)
@@ -2225,6 +2293,68 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
             ("a notice record whose item is 32 bytes", notice_space, noticed(),
              "notice-item-32", "the item is a notice ID, 16 bytes")):
         bad = store.seal(T_NOTICE, item if item is not None else notice_id, value, None,
+                         f"refused/{label}")
+        refuse(name, bad["address"], bad["record"], None, reason)
+
+    def pinned(**changes):
+        value = dict(key_set_first)
+        for key, val in changes.items():
+            k = int(key[1:])
+            if val is None:
+                value.pop(k, None)
+            else:
+                value[k] = val
+        return cbor(value)
+    pin_prev = example("at-rest/key-set/statement/0")
+    for name, item, value, label, reason in (
+            ("a key_set record with no seq", None, pinned(k1=None), "key-set-no-seq",
+             "keys 1, 2 and 4 are present"),
+            ("a key_set record at seq 0", None, pinned(k1=0), "key-set-seq-0",
+             "key 1 is at least 1"),
+            ("a key_set record whose seq is a byte string", None, pinned(k1=b"\x01"),
+             "key-set-seq-bytes", "key 1 is an unsigned integer"),
+            ("a key_set record with no statement ID", None, pinned(k2=None),
+             "key-set-no-id", "keys 1, 2 and 4 are present"),
+            ("a key_set record whose statement ID is 31 bytes", None,
+             pinned(k2=key_set_first[2][:31]), "key-set-short-id",
+             "key 2 is a statement ID, 32 bytes"),
+            ("a key_set record with a prev at seq 1", None, pinned(k3=pin_prev),
+             "key-set-prev-at-1", "key 3 is present exactly when key 1 is above 1"),
+            ("a key_set record with no prev at seq 2", None, pinned(k1=2),
+             "key-set-no-prev", "key 3 is present exactly when key 1 is above 1"),
+            ("a key_set record whose prev is 31 bytes", None, pinned(k1=2, k3=pin_prev[:31]),
+             "key-set-short-prev", "key 3 is a statement ID, 32 bytes"),
+            ("a key_set record with no continuity key", None, pinned(k4=None),
+             "key-set-no-continuity", "keys 1, 2 and 4 are present"),
+            ("a key_set record whose continuity key's hash is 48 bytes", None,
+             pinned(k4=key_set_first[4] + bytes(16)), "key-set-long-continuity",
+             "key 4 is the SHA-256 of the continuity key, 32 bytes"),
+            ("a key_set record with an unknown key", None, cbor({**key_set_first, 6: 1}),
+             "key-set-unknown-key", "keys 1 to 5 only"),
+            ("a key_set record whose key 5 is empty", None, pinned(k5=[]),
+             "key-set-no-conflict", "key 5 holds 1 to 8 conflicts"),
+            ("a key_set record with nine conflicts", None,
+             pinned(k5=[[1, example(f"at-rest/key-set/conflict/many/{i}"), key_set_device]
+                        for i in range(9)]),
+             "key-set-nine-conflicts", "key 5 holds 1 to 8 conflicts"),
+            ("a key_set record whose key 5 is not an array", None, pinned(k5=1),
+             "key-set-conflicts-uint", "key 5 is an array of conflicts"),
+            ("a key_set record with a conflict at seq 0", None,
+             pinned(k5=[[0, key_set_conflicts[0][1], key_set_conflicts[0][2]]]),
+             "key-set-conflict-seq-0", "a conflict's seq is at least 1"),
+            ("a key_set record with a conflict of two items", None,
+             pinned(k5=[key_set_conflicts[0][:2]]),
+             "key-set-conflict-short", "a conflict is its seq, statement ID and space ID"),
+            ("a key_set record with one statement in two conflicts", None,
+             pinned(k5=[key_set_conflicts[0], [2, key_set_conflicts[0][1],
+                                               key_set_conflicts[1][2]]]),
+             "key-set-conflict-twice", "no statement is in two conflicts"),
+            ("a key_set record with a conflict whose space is 31 bytes", None,
+             pinned(k5=[[1, key_set_conflicts[0][1], key_set_conflicts[0][2][:31]]]),
+             "key-set-conflict-short-space", "a conflict's space ID is 32 bytes"),
+            ("a key_set record whose item is 31 bytes", key_set_device[:31], pinned(),
+             "key-set-item", "the item is a device ID, 32 bytes")):
+        bad = store.seal(T_KEY_SET, item if item is not None else key_set_device, value, None,
                          f"refused/{label}")
         refuse(name, bad["address"], bad["record"], None, reason)
 
@@ -2633,6 +2763,11 @@ def self_test() -> None:
         "a frozen attribution with an empty label": "Malformed",
         "an erasing state beside another key": "Malformed",
         "a state whose route from peers is not 1": "Malformed",
+        "a state with a key 11": "Malformed",
+        "a key_set_written record at seq 0": "Malformed",
+        "a key_set_written record whose seq is a byte string": "Malformed",
+        "a key_set_written record with no seq": "Malformed",
+        "a key_set_written record with an unknown key": "Malformed",
         "a log record of an unknown kind": "Malformed",
         "a dropped record of origin 2 with a height": "Malformed",
         "a dropped record with height 0": "Malformed",
@@ -2730,7 +2865,29 @@ def self_test() -> None:
         "a notice record with an unknown key": "Malformed",
         "a notice record whose item is not a notice ID": "Malformed",
         "a notice record whose item is 32 bytes": "Malformed",
+        "a key_set record with no seq": "Malformed",
+        "a key_set record at seq 0": "Malformed",
+        "a key_set record whose seq is a byte string": "Malformed",
+        "a key_set record with no statement ID": "Malformed",
+        "a key_set record whose statement ID is 31 bytes": "Malformed",
+        "a key_set record with a prev at seq 1": "Malformed",
+        "a key_set record with no prev at seq 2": "Malformed",
+        "a key_set record whose prev is 31 bytes": "Malformed",
+        "a key_set record with no continuity key": "Malformed",
+        "a key_set record whose continuity key's hash is 48 bytes": "Malformed",
+        "a key_set record with an unknown key": "Malformed",
+        "a key_set record whose key 5 is empty": "Malformed",
+        "a key_set record with nine conflicts": "Malformed",
+        "a key_set record whose key 5 is not an array": "Malformed",
+        "a key_set record with a conflict at seq 0": "Malformed",
+        "a key_set record with a conflict of two items": "Malformed",
+        "a key_set record with one statement in two conflicts": "Malformed",
+        "a key_set record with a conflict whose space is 31 bytes": "Malformed",
+        "a key_set record whose item is 31 bytes": "Malformed",
     }, errors
+    pins = [r["opened"] for r in a["records"] if r["table"] == T_KEY_SET]
+    assert [(o["1"], "3" in o, len(o.get("5", []))) for o in pins] == [
+        (1, False, 0), (2, True, 0), (1, False, 2)], pins
     notices = [r["opened"] for r in a["records"] if r["table"] == T_NOTICE]
     assert [len(o["2"]) for o in notices] == [1, 2, 1, 1], notices
     assert [o.get("5") for o in notices] == [None, None, NOTICE_FORGOT, NOTICE_LISTED], notices

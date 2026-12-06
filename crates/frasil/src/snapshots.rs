@@ -309,7 +309,7 @@ impl Engine {
             return Err(Error::NotAllowed("the snapshot carries no body key"));
         }
         let admission = RotationSet::single(admitting);
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
         if let Some((recipient, under)) = recipient
             && (replica.level_of(&recipient).is_none()

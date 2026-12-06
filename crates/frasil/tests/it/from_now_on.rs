@@ -742,6 +742,20 @@ async fn a_writer_tops_up_a_unit_concurrent_with_a_break() {
         .ingest(space, alice.events(&space).await)
         .await
         .unwrap();
+    // Carol's first unit, in another document, carries her key-set
+    // statement before it (crypto.md, 2.7 Key sets); Alice holds both
+    // before the break, so only Carol's edit below is concurrent with it.
+    let other = carol.new_document().unwrap();
+    carol
+        .edit_document(space, &other, |d| {
+            d.get_text("body").insert(0, "first").unwrap();
+        })
+        .await
+        .unwrap();
+    alice
+        .ingest(space, carol.events(&space).await)
+        .await
+        .unwrap();
     carol
         .edit_document(space, &doc, |d| {
             d.get_text("body").insert(0, "carol ").unwrap();
@@ -778,10 +792,13 @@ async fn a_writer_tops_up_a_unit_concurrent_with_a_break() {
         })
         .await
         .unwrap();
+    // Carol's unit in the document, the last of her own: her key-set
+    // statement's unit is the one before it (crypto.md, 2.7 Key sets).
     let carols_unit = edit
         .iter()
         .filter_map(|signed| frasil_events::decode(signed).ok())
-        .find(|e| e.kind() == kind::UNIT && *e.author() == carol.device_id())
+        .filter(|e| e.kind() == kind::UNIT && *e.author() == carol.device_id())
+        .max_by_key(frasil_events::Event::seq)
         .map(|e| e.id())
         .expect("Carol's unit");
     bob.ingest(space, alice.events(&space).await).await.unwrap();

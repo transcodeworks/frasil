@@ -22,3 +22,9 @@ crypto.json signatures
 crypto.json signature_refusals
 # crypto.md, "Test vectors", Wycheproof's ML-DSA-65 tests: tests/it/mldsa65_known_answers.rs
 crypto.json mldsa65_known_answers
+# crypto.md, sections 2.1 and 2.7, "Checking the derivation", and "Test vectors": tests/it/continuity_keys.rs
+crypto.json continuity_keys
+# crypto.md, sections 2.7, 3.11 and 3.12: tests/it/key_sets.rs
+crypto.json key_set_statements
+crypto.json key_set_checks
+crypto.json key_set_pins
