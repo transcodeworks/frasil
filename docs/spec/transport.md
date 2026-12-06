@@ -545,7 +545,8 @@ current view** of the space:
   carries does not offer it again, and detaches the refused attach with
   `done`.
 - Each attach is detached on its own. When the last one is, the connection
-  closes with `done`.
+  closes with `done`, once the other end has acknowledged what was sent
+  on the control stream (section 3.16).
 - A member admitted from now on, and a guest, hold the states from their
   break on, and complete the handshake with any member that holds one of
   them. Two members that share no state cannot complete it. They reach each
@@ -1011,6 +1012,18 @@ over the minute for the time they take to arrive: the items the other side
 counts in any minute, wherever that minute starts, went in the 70 seconds
 that end with it.
 
+An acknowledgement whose send fails, as on a connection that closed, is
+kept as one that waits. A device whose send fails on a connection the
+other end closed with `done` still takes the items other than welcomes
+that arrived on the control stream before the close, as it would have
+taken them, with the other end's `Identify` first if it is still among
+them; an acknowledgement a request makes then is kept for a later
+connection. It does not take a welcome among them, whose check attaches
+its space on the connection: the welcome's approver hands it over again
+on the next one. After a close with any other code, by either end, or once
+a check this device made of what the other end sent failed, it takes
+nothing more of the connection.
+
 A device mailbox also carries [admission.md](admission.md)'s welcomes and
 Joins. Welcomes, Joins and device-mailbox items share one wrap layout and
 are told apart only by their `info`, so a device tries the item seal, then
@@ -1220,6 +1233,18 @@ The end that opens the control stream MUST write on it first, since QUIC
 shows the other end a stream only once its opener writes. On
 `frasil/p1/peer` the peer opens it and sends `PeerHello` on it (section
 3.10), and the device accepts it.
+
+A QUIC close drops what an end wrote and the other end has not
+acknowledged yet: nothing of it is sent again. An end that closes a member
+connection with `done` therefore first finishes its side of the control
+stream, and closes once the other end has acknowledged all it sent there,
+once the connection fails, or 3 seconds after it finished the stream,
+whichever comes first: the `Detach` and the items it handed over just
+before (section 3.14, "Over a member connection") reach an other end that
+is still there, and one that is gone, or does not acknowledge, holds the
+connection no longer than that. Three seconds cover a round trip and the
+first retransmission of a lost packet, which QUIC sends after about a
+second on a path whose round trip it has not measured yet (RFC 9002).
 
 A receiver MUST accept a second ephemeral stream from the same direction,
 and reads its frames as it reads the first's. Each frame is checked alone, and

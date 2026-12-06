@@ -431,6 +431,17 @@ const LEAVING_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
 /// "Leaving").
 const LEAVING_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a close with `done` waits at most for the other end to
+/// acknowledge what this side sent on the control stream (transport.md,
+/// 3.16 The iroh binding). An end that is there acknowledges within a round
+/// trip, and a lost packet is sent again after QUIC's first probe timeout,
+/// about a second on a path with no round trip measured yet (three times
+/// the 333 ms initial estimate, RFC 9002): 3 seconds cover both on any path
+/// a member connection serves, while an end that vanished, or does not
+/// acknowledge, keeps the connection, its node entry and its driver no
+/// longer than that, instead of until the idle timeout or for ever.
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
 /// One attach of the connection.
 struct Attach {
     space: EventId,
@@ -532,6 +543,10 @@ struct Driver {
     /// detached still waits for what its sync stream may carry, or while
     /// this side lingers: made once neither holds.
     close_after: Option<Code>,
+    /// This side closed the connection for a failure of the other side's,
+    /// or a reader of it did: nothing more the other side sent is taken
+    /// ([`Self::take_items_left`]).
+    faulted: bool,
     session: MemberSession<Attached>,
     control: FrameSender,
     attaches: BTreeMap<u32, Attach>,
@@ -660,6 +675,29 @@ pub(crate) mod hooks {
     /// they settled their space, for the device to leave this set before
     /// the connection hears that the check is over.
     pub(crate) static PAUSE_AFTER_SETTLE: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose side of a member connection, once the other side's
+    /// `Identify` has verified, hands its items over only after the
+    /// connection closed, as on one the other side closes at once: the
+    /// hand-over finds it closed.
+    pub(crate) static HAND_OVER_AFTER_CLOSE: Mutex<BTreeSet<DeviceId>> =
+        Mutex::new(BTreeSet::new());
+
+    /// Devices that close a member connection, where they would close it
+    /// with `done`, with `malformed` instead, as for a failure of the other
+    /// side's.
+    pub(crate) static CLOSE_FAILED: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose side of a member connection, once it sent its own
+    /// `Identify`, sends nothing more until the connection closed, and then
+    /// sends it again: the send finds the connection closed with the other
+    /// side's `Identify` still unread.
+    pub(crate) static SEND_AFTER_CLOSE: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices that close a member connection with `done` just before they
+    /// send back the answer to a leave request handed over it: the send
+    /// fails.
+    pub(crate) static CLOSE_BEFORE_ANSWER: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// The `Ack`s a device sent on member connections: by whom, in which
     /// space.
@@ -862,6 +900,7 @@ pub(crate) async fn run_member_led(
         connection,
         linger: None,
         close_after: None,
+        faulted: false,
         session,
         control,
         attaches: BTreeMap::new(),
@@ -889,6 +928,9 @@ pub(crate) async fn run_member_led(
         after_settle: Vec::new(),
     };
     let ended = drive(&mut driver, &mut inbox, &mut outgoing, &mut further).await;
+    if ended.is_err() {
+        driver.take_items_left(&mut inbox).await;
+    }
     // The ephemeral slot values this connection delivered go with it
     // (ext-ephemeral.md, "Relaying").
     #[cfg(feature = "ephemeral")]
@@ -1155,7 +1197,7 @@ impl Driver {
             Incoming::Control(Ok(Some(message))) => match self.session.receive(&message) {
                 Ok(events) => self.handle(events).await,
                 Err(closed) => {
-                    self.connection.close(closed.code);
+                    self.fail(closed.code);
                     Ok(false)
                 }
             },
@@ -1166,7 +1208,7 @@ impl Driver {
                 receiver,
             })) => {
                 let Ok(attach) = u32::try_from(attach) else {
-                    self.connection.close(Code::Malformed);
+                    self.fail(Code::Malformed);
                     return Ok(false);
                 };
                 spawn_sync(attach, receiver, self.incoming.clone());
@@ -1187,7 +1229,7 @@ impl Driver {
                 receiver,
             })) => {
                 let Ok(attach) = u32::try_from(attach) else {
-                    self.connection.close(Code::Malformed);
+                    self.fail(Code::Malformed);
                     return Ok(false);
                 };
                 spawn_sync(attach, receiver, self.incoming.clone());
@@ -1198,14 +1240,21 @@ impl Driver {
                 self.on_ephemeral(&message).await;
                 Ok(true)
             }
-            Incoming::Stream(Err(_)) => Ok(true),
+            Incoming::Stream(Err(error)) => {
+                self.reader_failed(&error);
+                Ok(true)
+            }
             Incoming::Sync(attach, Ok(Some(message))) => {
                 self.on_sync(attach, &message).await?;
                 #[cfg(test)]
                 self.deferred_check(attach).await?;
                 Ok(true)
             }
-            Incoming::Sync(_, _) => Ok(true),
+            Incoming::Sync(_, Err(error)) => {
+                self.reader_failed(&error);
+                Ok(true)
+            }
+            Incoming::Sync(_, Ok(None)) => Ok(true),
             Incoming::Checked(space) => {
                 self.on_checked(space).await?;
                 Ok(true)
@@ -1223,6 +1272,24 @@ impl Driver {
                             .send(&message)
                             .await
                             .map_err(connection_error)?;
+                        #[cfg(test)]
+                        if hooks::has(&hooks::SEND_AFTER_CLOSE, &self.device.device_id())
+                            && frasil_transport::frame::read_message(
+                                &message,
+                                frasil_transport::frame::StreamClass::Control,
+                                ConnectionKind::Member,
+                                frasil_transport::frame::Extensions::NONE,
+                            )
+                            .is_ok_and(|read| {
+                                read.is_some_and(|read| read.kind == MessageType::Identify)
+                            })
+                        {
+                            let _ = self.connection.closed().await;
+                            self.control
+                                .send(&message)
+                                .await
+                                .map_err(connection_error)?;
+                        }
                     }
                     Event::OfferReceived { attach } => {
                         // A space is attached once on a connection.
@@ -1273,7 +1340,7 @@ impl Driver {
                                 if code == Code::NoCommonState {
                                     self.refused_lead = space;
                                 }
-                                self.connection.close(Code::Done);
+                                self.close_done(Code::Done).await;
                                 return Ok(false);
                             }
                             // The next space in turn.
@@ -1285,6 +1352,10 @@ impl Driver {
                         }
                     }
                     Event::Identified { .. } => {
+                        #[cfg(test)]
+                        if hooks::has(&hooks::HAND_OVER_AFTER_CLOSE, &self.device.device_id()) {
+                            let _ = self.connection.closed().await;
+                        }
                         self.hand_welcomes().await?;
                         self.hand_leaves().await?;
                         // The dialer offers the spaces it shares with the
@@ -1349,7 +1420,7 @@ impl Driver {
                         self.close_after = Some(code);
                     }
                     Event::Close(code) => {
-                        self.connection.close(code);
+                        self.close_done(code).await;
                         return Ok(false);
                     }
                     Event::Other(message) if message.kind == MessageType::MailboxPut => {
@@ -1780,7 +1851,7 @@ impl Driver {
         let addresses = match Addresses::read(message) {
             Ok(addresses) => addresses,
             Err(class) => {
-                self.connection.close(Closed::of(class).code);
+                self.fail(Closed::of(class).code);
                 return Ok(false);
             }
         };
@@ -1860,7 +1931,7 @@ impl Driver {
         let announced = match NextEndpoint::read(message, ConnectionKind::Member) {
             Ok(announced) => announced,
             Err(class) => {
-                self.connection.close(Closed::of(class).code);
+                self.fail(Closed::of(class).code);
                 return Ok(false);
             }
         };
@@ -1967,12 +2038,51 @@ impl Driver {
             }
         }
         let left = room - items.len();
-        items.extend(self.device.answers_for(&remote, left).await);
         for item in items {
             self.items_sent.admit(now);
             self.put_item(&remote, item).await?;
         }
+        // Taken out of those kept: one the connection could not send is
+        // kept again, with those after it.
+        let mut answers = self.device.answers_for(&remote, left).await.into_iter();
+        while let Some(answer) = answers.next() {
+            self.items_sent.admit(now);
+            if let Err(error) = self.put_item(&remote, answer.clone()).await {
+                for kept in std::iter::once(answer).chain(answers) {
+                    self.device.keep_answer(remote, kept).await;
+                }
+                return Err(error);
+            }
+        }
         Ok(())
+    }
+
+    /// The other device and the item of a `MailboxPut` it handed over for
+    /// this device's own mailbox, once its `Identify` has verified; `None`
+    /// for a put of another kind or address, or one that does not read
+    /// (transport.md, 3.14 Mailboxes, "Over a member connection").
+    fn own_item(&self, message: &Message) -> Option<(DeviceId, Vec<u8>)> {
+        let remote = self.session.remote_device().copied()?;
+        let me = self.device.device_id();
+        let put = MailboxPut::read(message, self.connection.extensions())
+            .ok()
+            .flatten()?;
+        (put.kind == MailboxKind::Device
+            && put.address == mailbox::address(MailboxKind::Device, &me.0))
+        .then_some((remote, put.item))
+    }
+
+    /// Takes an item other than a welcome that `remote` handed over, within
+    /// [`ITEM_PUTS`] in a minute, and gives the answer to send back, if any.
+    async fn take_item(&mut self, remote: &DeviceId, item: &[u8]) -> Option<Vec<u8>> {
+        if !self.item_puts.admit(Instant::now()) {
+            return None;
+        }
+        self.device
+            .take_handed_item(remote, item)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Hands `remote` an item of its device mailbox.
@@ -1995,37 +2105,35 @@ impl Driver {
     /// connection, to be checked (admission.md, 3.10 Welcomes, "Taking a
     /// welcome"). A leave request its signer hands over is taken as one
     /// from the mailbox, and its answer, if any, goes back on this
-    /// connection; so is a leave acknowledgement its signer hands over
-    /// (admission.md, 3.17 Leave requests). Each put is tried as a welcome
-    /// first; past [`ITEM_PUTS`] other puts in a minute, the others of that
-    /// minute are dropped before they are opened as items, so each costs
-    /// at most two opens. Anything else is dropped, and so is a welcome
-    /// past the bounds of the line.
+    /// connection, or is kept for a later one when the span's room is
+    /// used or the send fails; so is a leave acknowledgement its signer
+    /// hands over (admission.md, 3.17 Leave requests). Each put is tried as
+    /// a welcome first; past [`ITEM_PUTS`] other puts in a minute, the
+    /// others of that minute are dropped before they are opened as items,
+    /// so each costs at most two opens. Anything else is dropped, and so is
+    /// a welcome past the bounds of the line.
     async fn on_mailbox_put(&mut self, message: &Message) -> Result<()> {
-        let Some(remote) = self.session.remote_device().copied() else {
+        let Some((remote, item)) = self.own_item(message) else {
             return Ok(());
         };
         let me = self.device.device_id();
-        let Ok(Some(put)) = MailboxPut::read(message, self.connection.extensions()) else {
-            return Ok(());
-        };
-        if put.kind != MailboxKind::Device
-            || put.address != mailbox::address(MailboxKind::Device, &me.0)
-        {
-            return Ok(());
-        }
-        let Ok(welcome) = Welcome::open(&put.item, &me, self.device.xwing_seed()) else {
-            if !self.item_puts.admit(Instant::now()) {
+        let Ok(welcome) = Welcome::open(&item, &me, self.device.xwing_seed()) else {
+            let Some(answer) = self.take_item(&remote, &item).await else {
+                return Ok(());
+            };
+            // Within the span it goes back at once; otherwise it waits to
+            // be handed over later.
+            if !self.items_sent.admit(Instant::now()) {
+                self.device.keep_answer(remote, answer).await;
                 return Ok(());
             }
-            if let Ok(Some(answer)) = self.device.take_handed_item(&remote, &put.item).await {
-                // Within the span it goes back at once; otherwise it waits
-                // to be handed over later.
-                if self.items_sent.admit(Instant::now()) {
-                    self.put_item(&remote, answer).await?;
-                } else {
-                    self.device.keep_answer(remote, answer).await;
-                }
+            #[cfg(test)]
+            if hooks::has(&hooks::CLOSE_BEFORE_ANSWER, &me) {
+                self.connection.close(Code::Done);
+            }
+            if let Err(error) = self.put_item(&remote, answer.clone()).await {
+                self.device.keep_answer(remote, answer).await;
+                return Err(error);
             }
             return Ok(());
         };
@@ -2036,7 +2144,7 @@ impl Driver {
             .welcome_counts()
             .received
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if !self.welcomes.put(welcome, put.item.len()) {
+        if !self.welcomes.put(welcome, item.len()) {
             return Ok(());
         }
         self.take_welcomes().await
@@ -2253,11 +2361,11 @@ impl Driver {
             return Ok(());
         }
         let Ok(sync) = Sync::read(message, ConnectionKind::Member) else {
-            self.connection.close(Code::Malformed);
+            self.fail(Code::Malformed);
             return Ok(());
         };
         if sync.scope != Scope::Attach(attach.into()) {
-            self.connection.close(Code::Malformed);
+            self.fail(Code::Malformed);
             return Ok(());
         }
         let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
@@ -2295,7 +2403,7 @@ impl Driver {
         // The space a message names is the attach's (transport.md, "Sync,
         // head statements, list events and adapter sync").
         if units_message.space != state.space {
-            self.connection.close(Code::Malformed);
+            self.fail(Code::Malformed);
             return Ok(());
         }
         if let frasil_units::messages::Message::Statement { statements } = &units_message.message {
@@ -2766,6 +2874,112 @@ impl Driver {
             || waited >= LEAVING_LINGER
     }
 
+    /// After this side failed on a connection the other end closed with
+    /// `done`, as a send that found it closed: takes the leave requests and
+    /// acknowledgements the other side handed over before it closed, which
+    /// the control stream still gives (transport.md, 3.14 Mailboxes, "Over
+    /// a member connection"), such as the acknowledgement an administering
+    /// device hands over just before it closes a connection on which it has
+    /// nothing left to attach (admission.md, 3.17 Leave requests, "The
+    /// answer"). Nothing is taken after a close with another code, or once
+    /// this side closed the connection or a reader of it failed.
+    ///
+    /// The session reads each control message as it would have: the other
+    /// side's `Identify`, which may still wait there when this side failed
+    /// first, verifies before the items after it are taken, and a message
+    /// that fails the session's checks ends the taking. A welcome is not
+    /// taken: its check attaches its space on the connection (admission.md,
+    /// 3.10 Welcomes, "Taking a welcome"), and its signer hands it over
+    /// again on the next one. An answer a request makes is kept for a later
+    /// connection. Nothing else is done and nothing is sent.
+    async fn take_items_left(&mut self, inbox: &mut mpsc::UnboundedReceiver<Incoming>) {
+        if self.faulted {
+            return;
+        }
+        let closed = tokio::select! {
+            biased;
+            closed = self.connection.closed() => closed,
+            () = std::future::ready(()) => return,
+        };
+        let frasil_iroh::Error::ClosedByPeer(code) = closed else {
+            return;
+        };
+        if Code::from_number(code) != Some(Code::Done) {
+            return;
+        }
+        while let Some(incoming) = inbox.recv().await {
+            match incoming {
+                Incoming::Control(Ok(Some(message))) => {
+                    let Ok(events) = self.session.receive(&message) else {
+                        return;
+                    };
+                    for event in events {
+                        if let Event::Other(message) = event
+                            && message.kind == MessageType::MailboxPut
+                        {
+                            self.take_put_left(&message).await;
+                        }
+                    }
+                }
+                // The control stream ended: nothing more is left.
+                Incoming::Control(_) => return,
+                Incoming::Stream(Err(frasil_iroh::Error::Protocol(_)))
+                | Incoming::Sync(_, Err(frasil_iroh::Error::Protocol(_))) => return,
+                _ => {}
+            }
+        }
+    }
+
+    /// A `MailboxPut` left on the control stream of a connection the other
+    /// end closed with `done` ([`Self::take_items_left`]): an item other
+    /// than a welcome is taken as over a live connection, and its answer
+    /// kept for a later one.
+    async fn take_put_left(&mut self, message: &Message) {
+        let Some((remote, item)) = self.own_item(message) else {
+            return;
+        };
+        let me = self.device.device_id();
+        if Welcome::open(&item, &me, self.device.xwing_seed()).is_ok() {
+            return;
+        }
+        if let Some(answer) = self.take_item(&remote, &item).await {
+            self.device.keep_answer(remote, answer).await;
+        }
+    }
+
+    /// Closes the connection for a failure of the other side's, with its
+    /// `code`.
+    fn fail(&mut self, code: Code) {
+        self.faulted = true;
+        self.connection.close(code);
+    }
+
+    /// A reader of the connection ended with `error`: one that failed a
+    /// check closed the connection, as [`Self::fail`] does.
+    fn reader_failed(&mut self, error: &frasil_iroh::Error) {
+        if matches!(error, frasil_iroh::Error::Protocol(_)) {
+            self.faulted = true;
+        }
+    }
+
+    /// Closes the connection with a normal close's `code` once the other
+    /// side has acknowledged everything sent on the control stream, the
+    /// connection is lost, or [`CLOSE_WAIT`] passed (transport.md, 3.16 The
+    /// iroh binding): a QUIC close drops what was sent and not yet
+    /// acknowledged, such as the leave acknowledgement or request handed
+    /// over just before the last attach was detached (admission.md, 3.17
+    /// Leave requests, "The answer").
+    async fn close_done(&mut self, code: Code) {
+        let _ = tokio::time::timeout(CLOSE_WAIT, self.control.end()).await;
+        #[cfg(test)]
+        let code = if hooks::has(&hooks::CLOSE_FAILED, &self.device.device_id()) {
+            Code::Malformed
+        } else {
+            code
+        };
+        self.connection.close(code);
+    }
+
     /// Whether this side detached a device from an unhosted space for a
     /// membership that ended less than [`LEAVING_LINGER`] ago, so that a
     /// close waits for the other side.
@@ -2820,7 +3034,7 @@ impl Driver {
     /// connection is over.
     async fn on_tick(&mut self) -> Result<bool> {
         if let Some(closed) = self.session.deadline(self.started.elapsed().as_secs()) {
-            self.connection.close(closed.code);
+            self.fail(closed.code);
             return Ok(false);
         }
         let draining: Vec<EventId> = self.draining.keys().copied().collect();
@@ -2860,7 +3074,7 @@ impl Driver {
         }
         if let Some(code) = self.close_after {
             if !self.attaches.values().any(|a| a.remote_detached) && !self.lingers() {
-                self.connection.close(code);
+                self.close_done(code).await;
                 return Ok(false);
             }
             // The session closed: nothing more is offered.

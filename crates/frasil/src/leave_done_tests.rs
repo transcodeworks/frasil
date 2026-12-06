@@ -1090,3 +1090,196 @@ fn the_answers_kept_stay_within_their_bounds() {
     assert_eq!(queued.to_hand.len(), ANSWERS);
     assert_eq!(queued.to_hand.front().unwrap().to, device(1));
 }
+
+/// Over a live member connection, Alice takes Bob's request as he hands it
+/// over and signs his removal, which detaches the connection's last attach
+/// and so closes it; the acknowledgement she hands him just before goes
+/// out before the close. On a runtime of one thread nothing sends what she
+/// wrote unless the close waits for it (transport.md, 3.16 The iroh
+/// binding).
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_handed_over_as_the_connection_closes_arrives() {
+    use crate::advanced::node::Node;
+    use frasil_transport::ticket::TicketKind;
+    use std::time::Duration;
+
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let alice = device(1, &clock).await;
+    let bob = device(2, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    admit(&alice, space, &bob).await;
+    let mut acted = bob.leave_acted();
+    bob.leave(space).await.unwrap();
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    let bob_node = Node::loopback(bob.clone()).await.unwrap();
+    alice_node
+        .dial(&bob_node.ticket(TicketKind::Member), vec![space])
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while alice.leave_requests_waiting(space).await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Bob's request at Alice");
+    assert!(alice.act_on_leave_requests(space).await.unwrap().is_some());
+    let told = tokio::time::timeout(Duration::from_secs(20), acted.recv())
+        .await
+        .expect("the acknowledgement at Bob");
+    assert_eq!(told.unwrap(), space);
+    assert!(bob.leave_acted_on(space).await);
+}
+
+/// Alice holds Bob out and took his request from the mailbox already, so
+/// the acknowledgement waits for the next member connection with his
+/// device. She dials him, hands it over once his `Identify` verifies,
+/// detaches the attach as soon as she checks him, and closes the
+/// connection. `hooks` are set on Bob, with `alice_hooks` on Alice, before
+/// the dial. Whether Bob was told of the space, once his side of the
+/// connection ended.
+#[cfg(feature = "iroh")]
+async fn acknowledged_on_a_connection_closed_at_once(
+    keys: (u8, u8),
+    alice_hooks: &[&std::sync::Mutex<std::collections::BTreeSet<DeviceId>>],
+    hooks: &[&std::sync::Mutex<std::collections::BTreeSet<DeviceId>>],
+) -> bool {
+    use crate::advanced::node::Node;
+    use frasil_transport::ticket::TicketKind;
+    use std::time::Duration;
+
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let alice = device(keys.0, &clock).await;
+    let bob = device(keys.1, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    admit(&alice, space, &bob).await;
+    let mut acted = bob.leave_acted();
+    let leaving = bob.leave(space).await.unwrap();
+    let (_, item) = &leaving.deposits[0];
+    alice
+        .remove(space, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.take_mailbox_item(item).await.unwrap_err(),
+        Error::Class("NoSuchMember")
+    );
+    for hook in alice_hooks {
+        crate::member::hooks::add(hook, alice.device_id());
+    }
+    for hook in hooks {
+        crate::member::hooks::add(hook, bob.device_id());
+    }
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    let bob_node = Node::loopback(bob.clone()).await.unwrap();
+    alice_node
+        .dial(&bob_node.ticket(TicketKind::Member), vec![space])
+        .await
+        .unwrap();
+    // Bob's side of the connection ends once it took what was left.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while bob_node.served() == 0 || bob_node.connected_to(&alice_node.key()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the connection ends at Bob");
+    let told = acted.try_recv().ok();
+    assert_eq!(told.is_some(), bob.leave_acted_on(space).await);
+    told.is_some_and(|told| told == space)
+}
+
+/// Bob's own hand-over of his request finds the connection Alice closed
+/// with `done`. He takes the acknowledgement all the same (transport.md,
+/// 3.14 Mailboxes, "Over a member connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_on_a_connection_closed_at_once_is_taken() {
+    use crate::member::hooks;
+    assert!(
+        acknowledged_on_a_connection_closed_at_once(
+            (91, 92),
+            &[],
+            &[&hooks::HAND_OVER_AFTER_CLOSE]
+        )
+        .await
+    );
+}
+
+/// As [`an_acknowledgement_on_a_connection_closed_at_once_is_taken`], but
+/// Alice closes with `malformed`, as for a failure of Bob's: Bob takes
+/// nothing more of what she sent.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_on_a_connection_closed_with_an_error_is_not_taken() {
+    use crate::member::hooks;
+    assert!(
+        !acknowledged_on_a_connection_closed_at_once(
+            (93, 94),
+            &[&hooks::CLOSE_FAILED],
+            &[&hooks::HAND_OVER_AFTER_CLOSE]
+        )
+        .await
+    );
+}
+
+/// Bob sends nothing after his own `Identify` until Alice closed the
+/// connection with `done`, so that his next send fails with her `Identify`
+/// still unread before her acknowledgement: it verifies first, and he takes
+/// the acknowledgement.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_behind_an_identify_left_unread_is_taken() {
+    use crate::member::hooks;
+    assert!(
+        acknowledged_on_a_connection_closed_at_once((95, 96), &[], &[&hooks::SEND_AFTER_CLOSE])
+            .await
+    );
+}
+
+/// Alice and Bob share two spaces; she removed him from one, and he hands
+/// her his request to leave it over the connection of the other. She
+/// answers it, but the connection is closed before her answer goes: she
+/// keeps the answer, to hand over on the next connection with his device
+/// (admission.md, 3.17 Leave requests, "The answer").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_the_connection_could_not_send_is_kept() {
+    use crate::advanced::node::Node;
+    use crate::member::hooks;
+    use frasil_transport::ticket::TicketKind;
+    use std::time::Duration;
+
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let alice = device(97, &clock).await;
+    let bob = device(98, &clock).await;
+    let left = alice.create_space().await.unwrap();
+    let kept = alice.create_space().await.unwrap();
+    admit(&alice, left, &bob).await;
+    admit(&alice, kept, &bob).await;
+    bob.leave(left).await.unwrap();
+    alice
+        .remove(left, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    hooks::add(&hooks::CLOSE_BEFORE_ANSWER, alice.device_id());
+    let alice_node = Node::loopback(alice.clone()).await.unwrap();
+    let bob_node = Node::loopback(bob.clone()).await.unwrap();
+    alice_node
+        .dial(&bob_node.ticket(TicketKind::Member), vec![kept])
+        .await
+        .unwrap();
+    let answers = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let answers = alice.answers_for(&bob.device_id(), 8).await;
+            if !answers.is_empty() {
+                return answers;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the answer kept at Alice");
+    assert_eq!(answers.len(), 1);
+}

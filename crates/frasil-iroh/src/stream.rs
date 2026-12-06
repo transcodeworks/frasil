@@ -84,6 +84,24 @@ impl FrameSender {
     pub fn finish(&mut self) -> Result<(), Error> {
         self.stream.finish().map_err(Error::io)
     }
+
+    /// Ends the stream after what was written, then waits until the other
+    /// end's transport has acknowledged all of it, or the other end stopped
+    /// the stream, or the connection is lost: what a normal close waits
+    /// for, since a QUIC close drops what was sent and not yet
+    /// acknowledged (transport.md, 3.16 The iroh binding). The wait has no
+    /// bound of its own: an other end that is gone, or withholds its
+    /// acknowledgements, holds it until the connection's idle timeout or
+    /// for ever, so the caller bounds it.
+    ///
+    /// # Errors
+    ///
+    /// `Io` if the stream was already finished or reset, or the connection
+    /// was lost first.
+    pub async fn end(&mut self) -> Result<(), Error> {
+        self.finish()?;
+        self.stream.stopped().await.map(drop).map_err(Error::io)
+    }
 }
 
 /// The receiving half of a stream of one class, on one kind of connection.
