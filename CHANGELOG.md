@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.1](https://github.com/transcodeworks/frasil/compare/v0.2.0...v0.2.1) (2026-12-06)
+
+
+### Bug fixes
+
+* **deps:** the crates that use loro hold loro's own crates at the versions loro 1.17.0 builds with ([#86](https://github.com/transcodeworks/frasil/issues/86)) ([a6a3d9f](https://github.com/transcodeworks/frasil/commit/a6a3d9f1c050cc258c47f2ce9bbf6111e4767288))
+* **peers:** once a peer stores an event it refused for now, the events it held pending on it go again ([#88](https://github.com/transcodeworks/frasil/issues/88)) ([ae31a26](https://github.com/transcodeworks/frasil/commit/ae31a26510327a7b51892a9139ae442d6c73f1e2))
+* **transport:** a member serving catch-up serves by ID any parent of an event it served on the session ([#87](https://github.com/transcodeworks/frasil/issues/87)) ([96e7002](https://github.com/transcodeworks/frasil/commit/96e7002c74512a8e6f52373d130f3691001cbb0b))
+* **transport:** an item handed over a member connection just before it closes reaches the other device ([#91](https://github.com/transcodeworks/frasil/issues/91)) ([dd8d294](https://github.com/transcodeworks/frasil/commit/dd8d294386eb4e6742d7cc44fb8bca5dd36f3488))
+
 ## [0.2.0](https://github.com/transcodeworks/frasil/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 
