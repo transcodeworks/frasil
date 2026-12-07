@@ -335,16 +335,14 @@ async fn a_late_close_of_the_end_detached_ends_its_side_at_once() {
 /// In an unhosted space, Alice removes Bob and detaches him with
 /// `membership_ended`, and Bob takes the removal she sent just before it
 /// on the attach's sync stream before he reads her `Detach`: he detaches
-/// himself, and his `Detach` crosses hers. Each side's close, asked for by
-/// its own `Detach`, waits after it (ext-unhosted-spaces.md, 3.6 Leaving),
-/// and each reads the other's `Detach` meanwhile: when a close begins, it
-/// does not wait for a `Detach` of the other's, and the connection ends at
-/// both well before [`CLOSE_WAIT`] has passed since the first close began.
-/// The side whose close begins second may find the other side's end of
-/// the control stream first, and end without a close of its own. When a
-/// re-check of Alice's detaches Bob without the removal, as in
-/// [`a_late_close_of_the_end_detached_ends_its_side_at_once`], no
-/// `Detach` crosses, and only the bound of each side is checked.
+/// himself, and his `Detach` crosses hers. Her close, asked for by her own
+/// `Detach`, waits for him (ext-unhosted-spaces.md, 3.6 Leaving); his,
+/// asked for by his, begins at once, reads her `Detach` and ends his side
+/// of the control stream, and she ends on reading that end. The
+/// connection ends at both well before [`CLOSE_WAIT`] has passed since the
+/// first close began. When a re-check of Alice's detaches Bob without the
+/// removal, as in [`a_late_close_of_the_end_detached_ends_its_side_at_once`],
+/// no `Detach` crosses, and only the bound of each side is checked.
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_close_after_crossed_detaches_ends_before_its_bound() {
@@ -372,6 +370,128 @@ async fn a_late_close_after_crossed_detaches_ends_before_its_bound() {
         let took = ended.saturating_duration_since(first);
         assert!(took < PROMPT, "{took:?}");
     }
+}
+
+/// In an unhosted space Carol founded, Alice and Bob, administrators of
+/// one rank, each remove the other at the same moment, and neither takes
+/// the other's removal of itself. Each detaches the other for a membership
+/// that ended and waits for it to close the connection
+/// (ext-unhosted-spaces.md, 3.6 Leaving), and each reads the other's
+/// `Detach`, which crossed its own, while it waits. Once a wait is over,
+/// that side's close does not wait for a `Detach` of the other's: the
+/// connection ends at both well before [`CLOSE_WAIT`] has passed since the
+/// first close began. The side whose wait ends second may find the other
+/// side's end of the control stream first, and end without a close of its
+/// own.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_after_mutual_removals_crossed_ends_before_its_bound() {
+    let carol = engine(123).await;
+    let space = unhosted(&carol).await;
+    let (alice, bob) = (engine(124).await, engine(125).await);
+    for member in [&alice, &bob] {
+        carol
+            .grant_device_at(
+                space,
+                member.public_keys().clone(),
+                Level::Administer,
+                Some(10),
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    for member in [&alice, &bob] {
+        member.follow(space).await;
+        member
+            .ingest(space, carol.events(&space).await)
+            .await
+            .unwrap();
+    }
+    for (one, other) in [(&alice, &bob), (&bob, &alice)] {
+        hooks::add(&hooks::DROP_EVENTS, (one.device_id(), other.device_id()));
+        hooks::add(&hooks::DETACH_AFTER_REMOVAL, one.device_id());
+    }
+    let bob_endpoint = Endpoint::bind(Config::new([125; 32], &[Alpn::Member]).loopback())
+        .await
+        .unwrap();
+    let alice_endpoint = Endpoint::bind(Config::new([124; 32], &[Alpn::Member]).loopback())
+        .await
+        .unwrap();
+    let (key, addresses) = (bob_endpoint.key(), bob_endpoint.local_addresses());
+    let (accepted, dialed) = tokio::join!(
+        bob_endpoint.accept(),
+        alice_endpoint.connect(&key, &addresses, &[], Alpn::Member)
+    );
+    let mut bobs = tokio::spawn(run_member(
+        bob.clone(),
+        accepted.unwrap().unwrap(),
+        Vec::new(),
+    ));
+    let mut alices = tokio::spawn(run_member(alice.clone(), dialed.unwrap(), vec![space]));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while alice.attaches_with(&space, &bob.device_id()) == 0
+            || bob.attaches_with(&space, &alice.device_id()) == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the space attached on both sides");
+    let started = Instant::now();
+    let (removed, also) = tokio::join!(
+        alice.remove(space, frasil_space::MemberRef::device(bob.device_id())),
+        bob.remove(space, frasil_space::MemberRef::device(alice.device_id()))
+    );
+    removed.unwrap();
+    also.unwrap();
+    let bound = Duration::from_secs(5) + CLOSE_WAIT + Duration::from_secs(2);
+    runs_on(&mut alices, started, bound).await;
+    runs_on(&mut bobs, started, bound).await;
+    let ended = Instant::now();
+    let (first, closer) = [&alice, &bob]
+        .into_iter()
+        .filter_map(|engine| hooks::closed_at(&engine.device_id()).map(|at| (at, engine)))
+        .min_by_key(|(at, _)| *at)
+        .expect("a close with done");
+    // Each waited for the other.
+    let waited = first.saturating_duration_since(started);
+    assert!(waited >= Duration::from_secs(4), "{waited:?}");
+    assert!(hooks::has(&hooks::CLOSED_CROSSED, &closer.device_id()));
+    let took = ended.saturating_duration_since(first);
+    assert!(took < PROMPT, "{took:?}");
+    drop((alice_endpoint, bob_endpoint));
+}
+
+/// In an unhosted space, Alice removes Bob and detaches him with
+/// `membership_ended`, and Bob takes the removal she sent just before it
+/// before he reads her `Detach`: he detaches himself. Only the member that
+/// removed him waits for the other side to close the connection
+/// (ext-unhosted-spaces.md, 3.6 Leaving): his side closes at once, and
+/// hers once his has, both well before her wait of 5 seconds is over, and
+/// neither close waits for [`CLOSE_WAIT`].
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_that_detaches_itself_on_its_removal_closes_at_once() {
+    let alice = engine(121).await;
+    let space = unhosted(&alice).await;
+    let (alice, bob, space, mut alices, mut bobs, _endpoints) =
+        attached_in(alice, space, (121, 122)).await;
+    hooks::add(&hooks::DETACH_AFTER_REMOVAL, bob.device_id());
+    // What the attach's start placed has been noticed.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    alice
+        .remove(space, frasil_space::MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let bound = Duration::from_secs(5) + CLOSE_WAIT + Duration::from_secs(2);
+    let bob_took = runs_on(&mut bobs, started, bound).await;
+    let alice_took = runs_on(&mut alices, started, bound).await;
+    assert!(holds_removal(&bob, &space).await);
+    assert!(bob_took < PROMPT, "{bob_took:?}");
+    assert!(alice_took < PROMPT, "{alice_took:?}");
 }
 
 /// In an unhosted space, Alice removes Bob and detaches him with
