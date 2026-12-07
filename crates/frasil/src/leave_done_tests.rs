@@ -1283,3 +1283,586 @@ async fn an_answer_the_connection_could_not_send_is_kept() {
     .expect("the answer kept at Alice");
     assert_eq!(answers.len(), 1);
 }
+
+/// Hooks a test sets on one device.
+#[cfg(feature = "iroh")]
+type Hooks<'a> = &'a [&'a std::sync::Mutex<std::collections::BTreeSet<DeviceId>>];
+
+/// Alice signed Bob's removal at his request and restarted, keeping no
+/// answer; then, with `hooks` set on Bob, Bob dials her and the connection
+/// hands his request over again. Gives Alice, Bob, the space and their
+/// nodes, once the dial is made.
+#[cfg(feature = "iroh")]
+async fn handed_over_again(
+    keys: (u8, u8),
+    hooks: Hooks<'_>,
+) -> (
+    Engine,
+    Engine,
+    EventId,
+    crate::advanced::node::Node,
+    crate::advanced::node::Node,
+) {
+    let (alice, bob, space, ()) = removed_at_request(keys, async |_, _, _| {}).await;
+    set(&bob, hooks);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    (alice, bob, space, alice_node, bob_node)
+}
+
+/// `admin` signed the removal of `leaver` from a space at its request, and
+/// then restarted before it handed its acknowledgement over: it keeps
+/// none, and `leaver` does not hold its removal. `prepare` runs on both
+/// and the space once `leaver` is a member, before it leaves. Gives the admin as it
+/// opened again, the leaver, the space, and what `prepare` gave.
+#[cfg(feature = "iroh")]
+async fn removed_at_request<T>(
+    keys: (u8, u8),
+    prepare: impl AsyncFnOnce(&Engine, &Engine, EventId) -> T,
+) -> (Engine, Engine, EventId, T) {
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let (admin, reopen) = reopenable(keys.0, &clock).await;
+    let leaver = device(keys.1, &clock).await;
+    let space = admin.create_space().await.unwrap();
+    admit(&admin, space, &leaver).await;
+    carry(&admin, &leaver, space).await;
+    let prepared = prepare(&admin, &leaver, space).await;
+    leaver.leave(space).await.unwrap();
+    let items = leaver.leave_items_for(&admin.device_id()).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        admin
+            .take_handed_item(&leaver.device_id(), &items[0].item)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(admin.act_on_leave_requests(space).await.unwrap().is_some());
+    assert!(!member(&admin, space, &leaver).await);
+    drop(admin);
+    let admin = reopen().await;
+    assert!(
+        admin
+            .answers_for(&leaver.device_id(), usize::MAX)
+            .await
+            .is_empty()
+    );
+    assert!(!leaver.leave_acted_on(space).await);
+    (admin, leaver, space, prepared)
+}
+
+/// Sets `hooks` on `device`'s member connections.
+#[cfg(feature = "iroh")]
+fn set(device: &Engine, hooks: Hooks<'_>) {
+    for hook in hooks {
+        crate::member::hooks::add(hook, device.device_id());
+    }
+}
+
+/// The nodes of `dialer` and `listener`, once `dialer` dialed `listener`
+/// leading with `space`.
+#[cfg(feature = "iroh")]
+async fn dialed(
+    dialer: &Engine,
+    listener: &Engine,
+    space: EventId,
+) -> (crate::advanced::node::Node, crate::advanced::node::Node) {
+    use crate::advanced::node::Node;
+    use frasil_transport::ticket::TicketKind;
+
+    let dialing = Node::loopback(dialer.clone()).await.unwrap();
+    let listening = Node::loopback(listener.clone()).await.unwrap();
+    dialing
+        .dial(&listening.ticket(TicketKind::Member), vec![space])
+        .await
+        .unwrap();
+    (dialing, listening)
+}
+
+/// Waits until `done` holds, for at most 20 seconds.
+#[cfg(feature = "iroh")]
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !done().await {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "not within 20 seconds: {what}");
+}
+
+/// Whether the member connection `node` made or took with `other` ended
+/// at `node`.
+#[cfg(feature = "iroh")]
+fn ended(node: &crate::advanced::node::Node, other: &crate::advanced::node::Node) -> bool {
+    node.served() > 0 && !node.connected_to(&other.key())
+}
+
+/// Waits until the connection between two nodes ended at both, and checks
+/// that each ended well within the close's bound of `closer`'s last close
+/// with `done`: no step of it waited for the bound.
+#[cfg(feature = "iroh")]
+async fn ends_at_once(
+    closer: &Engine,
+    nodes: (&crate::advanced::node::Node, &crate::advanced::node::Node),
+) {
+    let (one, two) = nodes;
+    let mut ends = Vec::new();
+    for (node, other) in [(one, two), (two, one)] {
+        until("the connection ended", async || ended(node, other)).await;
+        ends.push(std::time::Instant::now());
+    }
+    let started = crate::member::hooks::closed_at(&closer.device_id()).expect("a close");
+    for end in ends {
+        let took = end.saturating_duration_since(started);
+        assert!(took < crate::member::CLOSE_WAIT / 3, "{took:?}");
+    }
+}
+
+/// Alice signed Bob's removal at his request, and then restarted before
+/// she handed her acknowledgement over: she keeps none. Bob, who does not
+/// hold his removal yet, dials her again and hands the same request over.
+/// Her roster check holds him out, so she detaches the connection's only
+/// attach and closes it; the request he handed over just after his
+/// `Identify` is read before the close all the same, and her answer
+/// reaches him on that connection (admission.md, 3.17 Leave requests,
+/// "The answer").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_handed_over_again_after_the_removal_is_answered() {
+    let (alice, bob, space, alice_node, bob_node) = handed_over_again((111, 112), &[]).await;
+    until("the acknowledgement at Bob", async || {
+        bob.leave_acted_on(space).await
+    })
+    .await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    // One connection carried it.
+    assert_eq!(bob_node.served(), 1);
+    assert!(
+        alice
+            .answers_for(&bob.device_id(), usize::MAX)
+            .await
+            .is_empty()
+    );
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// Bob sends Alice, just before his request, a message her check refuses:
+/// she closes the connection with `malformed`, and takes nothing he sent
+/// after it.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_after_a_failed_check_is_taken_as_the_connection_closes() {
+    use crate::member::hooks;
+
+    let (alice, bob, space, alice_node, bob_node) =
+        handed_over_again((113, 114), &[&hooks::MALFORMED_BEFORE_ITEMS]).await;
+    until("the connection ends at Bob", async || {
+        ended(&bob_node, &alice_node)
+    })
+    .await;
+    assert!(!bob.leave_acted_on(space).await);
+    assert!(
+        alice
+            .answers_for(&bob.device_id(), usize::MAX)
+            .await
+            .is_empty(),
+        "Alice took no request"
+    );
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// Alice and Bob share a second space, which Bob offers just after he
+/// hands his request over: his `Offer` crosses Alice's `Detach` of the
+/// connection's only attach. Her close reads it with her side of the
+/// control stream still open, and answers it as on a live connection: the
+/// second space attaches, the close is called off, and the connection
+/// carries on, and Alice's node serves it again (transport.md, 3.16 The
+/// iroh binding).
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_that_crosses_the_close_attaches_its_space() {
+    let (alice, bob, space, other) = removed_at_request((161, 162), async |alice, bob, _| {
+        let other = alice.create_space().await.unwrap();
+        admit(alice, other, bob).await;
+        other
+    })
+    .await;
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    until("the acknowledgement at Bob", async || {
+        bob.leave_acted_on(space).await
+    })
+    .await;
+    until("the second space attached at both", async || {
+        alice.attaches_with(&other, &bob.device_id()) > 0
+            && bob.attaches_with(&other, &alice.device_id()) > 0
+    })
+    .await;
+    let started = crate::member::hooks::closed_at(&alice.device_id()).expect("Alice's close");
+    let took = started.elapsed();
+    assert!(took < crate::member::CLOSE_WAIT / 3, "{took:?}");
+    // The one connection carries on.
+    assert_eq!(bob_node.served(), 1);
+    assert!(bob_node.connected_to(&alice_node.key()));
+    assert!(alice_node.serving(&bob_node.key()));
+    assert!(
+        alice
+            .answers_for(&bob.device_id(), usize::MAX)
+            .await
+            .is_empty()
+    );
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`an_offer_that_crosses_the_close_attaches_its_space`], but Alice
+/// also removed Bob from the second space: his offer of it is proved in
+/// her close, and her roster check then detaches it. Her close carries on
+/// as the one close it was, and ends at once.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_detached_in_the_close_leaves_it_one_close() {
+    let (alice, bob, space, other) = removed_at_request((194, 195), async |alice, bob, _| {
+        let other = alice.create_space().await.unwrap();
+        admit(alice, other, bob).await;
+        other
+    })
+    .await;
+    alice
+        .remove(other, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert!(bob.leave_acted_on(space).await);
+    assert_eq!(bob.attaches_with(&other, &alice.device_id()), 0);
+    let me = alice.device_id();
+    let closes = crate::member::hooks::CLOSES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(device, _)| *device == me)
+        .count();
+    assert_eq!(closes, 1);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`an_offer_that_crosses_the_close_attaches_its_space`], but Alice
+/// forgot the second space before her restart: she refuses each of Bob's
+/// offers of it. Once she refused his last, Bob has nothing attached or
+/// offered on the connection, and closes it as the end her `Detach`
+/// detached: both ends close at once, not at the close's bound.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_refused_in_the_close_ends_it_at_once() {
+    let (alice, bob, space, other) = removed_at_request((163, 164), async |alice, bob, _| {
+        let other = alice.create_space().await.unwrap();
+        admit(alice, other, bob).await;
+        alice.forget_space(&other).await.unwrap();
+        other
+    })
+    .await;
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert!(bob.leave_acted_on(space).await);
+    assert_eq!(bob.attaches_with(&other, &alice.device_id()), 0);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// Bob also admitted Alice to a space of his own, and hands her its
+/// welcome just before his request. Alice reads it in her close and does
+/// not take it, while she answers the request behind it: its check would
+/// attach the space on a connection that closes (transport.md, 3.14
+/// Mailboxes, "Over a member connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_welcome_read_in_a_close_is_not_taken() {
+    let (alice, bob, space, ()) = removed_at_request((165, 166), async |_, _, _| {}).await;
+    let welcomed = bob.create_space().await.unwrap();
+    bob.admit_member(welcomed, space, alice.device_id(), Level::Read, None)
+        .await
+        .unwrap();
+    assert!(!bob.links().welcomes_for(&alice.device_id()).is_empty());
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert!(
+        bob.leave_acted_on(space).await,
+        "the request behind it read"
+    );
+    assert!(!alice.spaces().await.contains(&welcomed));
+    assert!(!alice.is_checking(&welcomed).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// Bob signed Alice's removal at her request and restarted, keeping no
+/// answer; she also admitted him to a space of her own. She dials him and
+/// detaches the connection's only attach before she hands him her request
+/// again and the space's welcome, so that he reads both after her
+/// `Detach`, in his close as the end it detached: he takes the request and
+/// keeps his answer for a later connection, since his side of the control
+/// stream is already finished, and does not take the welcome.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_detached_keeps_its_answers_and_takes_no_welcome() {
+    use crate::member::hooks;
+
+    let (bob, alice, space, welcomed) =
+        removed_at_request((167, 168), async |bob, alice, space| {
+            let welcomed = alice.create_space().await.unwrap();
+            alice
+                .admit_member(welcomed, space, bob.device_id(), Level::Read, None)
+                .await
+                .unwrap();
+            welcomed
+        })
+        .await;
+    assert!(!alice.links().welcomes_for(&bob.device_id()).is_empty());
+    // Bob's roster check waits for heads Alice never sends: he does not
+    // detach the attach himself.
+    set(&bob, &[&hooks::CHECK_AFTER_HEADS]);
+    set(&alice, &[&hooks::ITEMS_AFTER_DETACH]);
+    let (alice_node, bob_node) = dialed(&alice, &bob, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert_eq!(
+        bob.answers_for(&alice.device_id(), usize::MAX).await.len(),
+        1
+    );
+    assert!(!alice.leave_acted_on(space).await);
+    assert!(!bob.spaces().await.contains(&welcomed));
+    assert!(!bob.is_checking(&welcomed).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// as her close begins Alice's side of the connection has sent as many
+/// items as the span allows: her answer is kept for a later connection
+/// (transport.md, 3.14 Mailboxes, "Over a member connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_past_the_span_in_a_close_is_kept() {
+    use crate::member::hooks;
+
+    let (alice, bob, space, ()) = removed_at_request((169, 170), async |_, _, _| {}).await;
+    set(&alice, &[&hooks::FULL_SEND_WINDOW]);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert_eq!(
+        alice.answers_for(&bob.device_id(), usize::MAX).await.len(),
+        1
+    );
+    assert!(!bob.leave_acted_on(space).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// the send of Alice's answer in her close fails: she keeps the answer
+/// for a later connection, and closes at once.
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_whose_send_fails_in_a_close_is_kept() {
+    use crate::member::hooks;
+
+    let (alice, bob, space, ()) = removed_at_request((171, 172), async |_, _, _| {}).await;
+    set(&alice, &[&hooks::CLOSE_BEFORE_ANSWER]);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    ends_at_once(&alice, (&alice_node, &bob_node)).await;
+    assert_eq!(
+        alice.answers_for(&bob.device_id(), usize::MAX).await.len(),
+        1
+    );
+    assert!(!bob.leave_acted_on(space).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// the send of Alice's answer in her close never ends, as when Bob leaves
+/// no room on the control stream: it fails when the close's time runs out,
+/// she keeps the answer for a later connection, and the close ends then
+/// (transport.md, 3.16 The iroh binding).
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_never_ends_holds_a_close_no_longer_than_its_bound() {
+    use crate::member::{CLOSE_WAIT, hooks};
+
+    let (alice, bob, space, ()) = removed_at_request((190, 191), async |_, _, _| {}).await;
+    set(&alice, &[&hooks::SEND_STALLS]);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    until("the connection ended at both", async || {
+        ended(&bob_node, &alice_node) && ended(&alice_node, &bob_node)
+    })
+    .await;
+    let began = hooks::closed_at(&alice.device_id()).expect("Alice's close");
+    let took = began.elapsed();
+    assert!(took >= CLOSE_WAIT, "{took:?}");
+    assert!(took < CLOSE_WAIT * 2, "{took:?}");
+    assert_eq!(
+        alice.answers_for(&bob.device_id(), usize::MAX).await.len(),
+        1
+    );
+    assert!(!bob.leave_acted_on(space).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but a
+/// check Alice makes of what Bob sent fails just as her close begins, once
+/// his request arrived: the connection closes with `malformed`, and she
+/// takes nothing more of it (transport.md, 3.14 Mailboxes, "Over a member
+/// connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_taken_in_a_close_once_a_check_failed() {
+    use crate::member::hooks;
+
+    let (alice, bob, space, ()) = removed_at_request((173, 174), async |_, _, _| {}).await;
+    set(&alice, &[&hooks::FAILED_AT_CLOSE]);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    until("the connection ended at both", async || {
+        ended(&bob_node, &alice_node) && ended(&alice_node, &bob_node)
+    })
+    .await;
+    assert!(
+        alice
+            .answers_for(&bob.device_id(), usize::MAX)
+            .await
+            .is_empty()
+    );
+    assert!(!bob.leave_acted_on(space).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// As [`a_request_handed_over_again_after_the_removal_is_answered`], but
+/// Alice begins to read what Bob sent only once her close's time has run
+/// out, with his request received by then: she takes nothing more, and
+/// keeps no answer (transport.md, 3.16 The iroh binding).
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_taken_in_a_close_once_its_time_ran_out() {
+    use crate::member::hooks;
+
+    let (alice, bob, space, ()) = removed_at_request((196, 197), async |_, _, _| {}).await;
+    set(&alice, &[&hooks::READ_LATE]);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    until("the connection ended at both", async || {
+        ended(&bob_node, &alice_node) && ended(&alice_node, &bob_node)
+    })
+    .await;
+    assert!(
+        alice
+            .answers_for(&bob.device_id(), usize::MAX)
+            .await
+            .is_empty()
+    );
+    assert!(!bob.leave_acted_on(space).await);
+    alice_node.close().await;
+    bob_node.close().await;
+}
+
+/// Bob hands his request over again, and then closes the connection with
+/// `code`, while Alice, who detached its only attach, reads what he sent
+/// only once it is closed. Whether she took his request: its answer, which
+/// the closed connection cannot carry, is kept.
+#[cfg(feature = "iroh")]
+async fn taken_in_a_close_after_the_other_end_closed(keys: (u8, u8), bob_hooks: Hooks<'_>) -> bool {
+    use crate::member::hooks;
+
+    let (alice, bob, space, ()) = removed_at_request(keys, async |_, _, _| {}).await;
+    set(&alice, &[&hooks::READ_AFTER_CLOSE]);
+    set(&bob, bob_hooks);
+    let (bob_node, alice_node) = dialed(&bob, &alice, space).await;
+    until("the connection ended at both", async || {
+        ended(&bob_node, &alice_node) && ended(&alice_node, &bob_node)
+    })
+    .await;
+    assert!(!bob.leave_acted_on(space).await);
+    let kept = alice.answers_for(&bob.device_id(), usize::MAX).await.len();
+    alice_node.close().await;
+    bob_node.close().await;
+    kept == 1
+}
+
+/// What Bob handed over before he closed with `done` is taken in Alice's
+/// close (transport.md, 3.14 Mailboxes, "Over a member connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_takes_what_the_other_end_left_before_its_done() {
+    use crate::member::hooks;
+    assert!(
+        taken_in_a_close_after_the_other_end_closed((175, 176), &[&hooks::DONE_AFTER_ITEMS]).await
+    );
+}
+
+/// What Bob handed over before he closed with `malformed` is not taken in
+/// Alice's close (transport.md, 3.14 Mailboxes, "Over a member
+/// connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_takes_nothing_the_other_end_left_before_an_error() {
+    use crate::member::hooks;
+    assert!(
+        !taken_in_a_close_after_the_other_end_closed((177, 178), &[&hooks::FAILED_AFTER_ITEMS])
+            .await
+    );
+}
+
+/// Bob, a member, hands Alice his request over a live connection and then
+/// closes it with `code`; Alice, whose roster check of him waits for heads
+/// that never come, takes what he sent only once the connection is
+/// closed. Whether she took his request.
+#[cfg(feature = "iroh")]
+async fn taken_live_after_the_other_end_closed(keys: (u8, u8), bob_hooks: Hooks<'_>) -> bool {
+    use crate::member::hooks;
+
+    let clock = Arc::new(ManualClock::new(0, Some(NOW)));
+    let alice = device(keys.0, &clock).await;
+    let bob = device(keys.1, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    admit(&alice, space, &bob).await;
+    bob.leave(space).await.unwrap();
+    set(
+        &alice,
+        &[&hooks::TAKE_AFTER_CLOSE, &hooks::CHECK_AFTER_HEADS],
+    );
+    set(&bob, bob_hooks);
+    let (alice_node, bob_node) = dialed(&alice, &bob, space).await;
+    until("the connection ended at both", async || {
+        ended(&bob_node, &alice_node) && ended(&alice_node, &bob_node)
+    })
+    .await;
+    let waiting = alice.leave_requests_waiting(space).await;
+    alice_node.close().await;
+    bob_node.close().await;
+    waiting == 1
+}
+
+/// What Bob handed over a live connection before he closed it with `done`
+/// is taken (transport.md, 3.14 Mailboxes, "Over a member connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_connection_takes_what_the_other_end_left_before_its_done() {
+    use crate::member::hooks;
+    assert!(taken_live_after_the_other_end_closed((179, 180), &[&hooks::DONE_AFTER_ITEMS]).await);
+}
+
+/// What Bob handed over a live connection before he closed it with
+/// `malformed` is not taken (transport.md, 3.14 Mailboxes, "Over a member
+/// connection").
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_connection_takes_nothing_the_other_end_left_before_an_error() {
+    use crate::member::hooks;
+    assert!(
+        !taken_live_after_the_other_end_closed((181, 182), &[&hooks::FAILED_AFTER_ITEMS]).await
+    );
+}

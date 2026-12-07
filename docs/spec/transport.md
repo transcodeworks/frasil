@@ -545,8 +545,13 @@ current view** of the space:
   carries does not offer it again, and detaches the refused attach with
   `done`.
 - Each attach is detached on its own. When the last one is, the connection
-  closes with `done`, once the other end has acknowledged what was sent
-  on the control stream (section 3.16).
+  closes with `done`, in the steps of section 3.16: each end reads what the
+  other handed over on the control stream, and the other end acknowledges
+  what it sent there. An `Offer` that crossed the last `Detach` is
+  answered in them; when it attaches its space, the connection carries an
+  attach again and does not close. An initiator left with nothing attached
+  or offered once its last offer is refused closes the connection with
+  `done` too, as the end that the last `Detach` detached.
 - A member admitted from now on, and a guest, hold the states from their
   break on, and complete the handshake with any member that holds one of
   them. Two members that share no state cannot complete it. They reach each
@@ -1024,6 +1029,20 @@ on the next one. After a close with any other code, by either end, or once
 a check this device made of what the other end sent failed, it takes
 nothing more of the connection.
 
+A device that closes a member connection with `done` once the other
+end's `Identify` has verified reads the other end's side of the control
+stream, as section 3.16 says, and takes the items other than welcomes it
+reads there as it would have taken them. The end that detached the last
+attach reads before it finishes its own side, and sends the
+acknowledgements they make back on the connection, as on a live one, so a
+leave request handed over just as an administering device that holds its
+member out detaches the attach is answered on that connection; an
+acknowledgement past the 64 of the last 70 seconds, or whose send fails or
+has not ended when the close's time runs out, is kept as one that waits.
+The other end has finished its own side by then, and keeps the
+acknowledgements they make for a later connection. Neither takes a welcome
+it reads then: its approver hands it over again on the next connection.
+
 A device mailbox also carries [admission.md](admission.md)'s welcomes and
 Joins. Welcomes, Joins and device-mailbox items share one wrap layout and
 are told apart only by their `info`, so a device tries the item seal, then
@@ -1235,16 +1254,59 @@ shows the other end a stream only once its opener writes. On
 3.10), and the device accepts it.
 
 A QUIC close drops what an end wrote and the other end has not
-acknowledged yet: nothing of it is sent again. An end that closes a member
-connection with `done` therefore first finishes its side of the control
-stream, and closes once the other end has acknowledged all it sent there,
-once the connection fails, or 3 seconds after it finished the stream,
-whichever comes first: the `Detach` and the items it handed over just
-before (section 3.14, "Over a member connection") reach an other end that
-is still there, and one that is gone, or does not acknowledge, holds the
-connection no longer than that. Three seconds cover a round trip and the
-first retransmission of a lost packet, which QUIC sends after about a
-second on a path whose round trip it has not measured yet (RFC 9002).
+acknowledged yet, and what an end received and has not read: nothing of
+it is sent again. An end therefore closes a member connection with `done`
+in these steps, which end within 3 seconds of the moment it starts them,
+save for local work under way at that moment: taking an item it read, or
+answering an `Offer` it read, with the candidate states, the roster check
+and the start of the attach's sync that this takes:
+
+- An end that closes before the other end's `Identify` has verified, which
+  hands nothing over that it could take, finishes its side of the control
+  stream and waits until the other end has acknowledged all it sent there.
+- Otherwise, the end that detached the last attach (section 3.6) first
+  reads the other end's side of the control stream, and takes what it
+  reads there (section 3.14, "Over a member connection"), until the other
+  end finishes that side or sends a `Detach`. Its own side is still open
+  meanwhile, and it answers an `Offer` it reads there as on a live
+  connection: when that attaches a space, the connection carries an attach
+  again and does not close; a refusal goes back, and the reading goes on.
+  When its close waited after its `Detach`
+  ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6 Leaving), and it
+  read meanwhile a `Detach` of the other end's that crossed its own, this
+  first step is over when the close begins. It then finishes its own side,
+  and waits until the other end has acknowledged all it sent there. After
+  a `Detach` of the other end's, it then reads the other end's side, and
+  takes what it reads there, until the other end finishes it.
+- The end whose last attach the other end's `Detach` detached, and an
+  initiator left with nothing attached or offered once its last offer is
+  refused, finishes its side of the control stream at once, then reads the
+  other end's side, and takes what it reads there, until the other end
+  finishes it.
+
+Each step also ends when the connection fails, or when the 3 seconds have
+passed, and the end then closes. A send in these steps that has not ended
+when the 3 seconds have passed fails, as on a connection that closed. An
+item the end is taking then (section 3.14), or an `Offer` it is answering,
+is carried to its end, and nothing it reads after it is taken. A check of
+what an end reads that fails closes the connection with that check's code
+instead (section 3.13), and the end takes nothing more of it, nor of a
+connection the other end closed with a code other than `done` (section
+3.14). So the `Detach` and the items each end handed over just before
+reach an other end that is still there, the acknowledgements of the leave
+requests among them come back on the same connection, an offer that
+crossed the last `Detach` is answered, and an other end that is gone, does
+not acknowledge, never finishes its side, or leaves no room to send holds
+the connection no longer than 3 seconds. Since an end reads the other
+end's side until the other end finishes it, a close waits, within the same
+3 seconds, for the other end's application to read and answer, not only
+for its transport. An end attaches no further space on a connection once
+its close has begun: a space it comes to attach after that goes on another
+connection, and one it meant to attach on the connection before then, and
+had not offered yet, is offered there only if the close is called off.
+Three seconds cover a few round trips and the first retransmission of a
+lost packet, which QUIC sends after about a second on a path whose round
+trip it has not measured yet (RFC 9002).
 
 A receiver MUST accept a second ephemeral stream from the same direction,
 and reads its frames as it reads the first's. Each frame is checked alone, and
