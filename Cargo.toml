@@ -21,7 +21,7 @@ categories = ["cryptography", "network-programming"]
 # The testkit's vector loader.
 hex = "=0.4.3"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # 1. The crypto generation: the RustCrypto stack hpke 0.14.1 brings, and
 # nothing older (crypto.md, section 2.1). hpke has only the X-Wing KEM
