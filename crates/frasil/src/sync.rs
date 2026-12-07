@@ -1263,6 +1263,28 @@ impl SyncSession {
         self.events(replica, ids, false)
     }
 
+    /// The space events the other side lacks, as far as this side knows:
+    /// each outside the past of the heads it last sent, that this side has
+    /// neither sent nor taken on this session, space events first in
+    /// canonical order. A member hands them over before a re-check detaches
+    /// a device from an unhosted space, so that one whose membership they
+    /// end, as by its removal, receives them before the `Detach`, whatever
+    /// order the events came to be placed and noticed in
+    /// (ext-unhosted-spaces.md, 3.6 Leaving).
+    pub fn offer_space_events(&mut self, replica: &Replica) -> Vec<Action> {
+        let theirs = self.theirs.clone().unwrap_or_default();
+        let ids: Vec<EventId> = after(replica, &theirs)
+            .into_iter()
+            .filter(|id| !self.known.contains(id))
+            .filter(|id| {
+                replica
+                    .event(*id)
+                    .is_some_and(|event| event.kind() == kind::SPACE)
+            })
+            .collect();
+        self.events(replica, ids, false)
+    }
+
     /// Of these events, those the other side's `Heads` ask for: at a
     /// partial replica's, units of the streams it named only (units.md,
     /// "Sync", the exchange, step 1).

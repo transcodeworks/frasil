@@ -290,17 +290,20 @@ other side closes it, so that what it sent reaches the other side; when
 the other side has not closed it by then, and nothing is attached or
 offered on it, it closes it with `done`, which takes at most 3 seconds
 more ([transport.md](transport.md), 3.16 The iroh binding): an attach
-made meanwhile keeps the connection open. A device that the other side
-detaches with `membership_ended` from an unhosted space whose removal it
-does not yet hold keeps taking `Events` and `Ack` from that attach's sync
-stream, for at most 5 seconds, until it holds the removal; it judges them
-as any. When nothing else is attached or offered on the connection then,
-it closes the connection with `done` as the end that the other side's
-`Detach` detached. A member that a device whose membership ended attaches
-to later, on a fresh attach, holds it in probation
-([transport.md](transport.md), "The roster check") for at most 5 seconds
-instead of detaching it at once: it serves it the space events that
-probation serves, its removal among them, and detaches it with
+made meanwhile keeps the connection open. Whenever a member's re-check
+detaches a device for a membership that ended, the member first sends on
+that attach, for at most 5 seconds, each space event it holds that the
+device lacks as far as the head exchange there shows. A device that the
+other side detaches with `membership_ended` from an unhosted space whose
+removal it does not yet hold keeps taking `Events` and `Ack` from that
+attach's sync stream, for at most 5 seconds, until it holds the removal;
+it judges them as any. When nothing else is attached or offered on the
+connection then, it closes the connection with `done` as the end that
+the other side's `Detach` detached. A member that a device whose
+membership ended attaches to later, on a fresh attach, holds it in
+probation ([transport.md](transport.md), "The roster check") for at most
+5 seconds instead of detaching it at once: it serves it the space events
+that probation serves, its removal among them, and detaches it with
 `membership_ended` once the time has passed, unless the device detached
 itself first on reading its removal. A removed device that meets no member
 again keeps the space as it was, and learns nothing.

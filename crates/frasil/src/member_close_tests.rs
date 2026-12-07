@@ -301,11 +301,6 @@ async fn holds_removal(bob: &Engine, space: &EventId) -> bool {
 /// detached: he ends his side of the control stream at once, and the
 /// connection ends at both well before her wait of 5 seconds is over, and
 /// without his close waiting for [`CLOSE_WAIT`].
-///
-/// Alice's side sends the removal on the attach with the notice that
-/// placed it. When a re-check of hers runs first, on a notice handled
-/// late, it detaches Bob without the removal, and he waits his 5 seconds
-/// for it: only his close, which is as prompt, is checked then.
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_close_of_the_end_detached_ends_its_side_at_once() {
@@ -327,9 +322,8 @@ async fn a_late_close_of_the_end_detached_ends_its_side_at_once() {
     runs_on(&mut alices, started, CLOSE_WAIT + Duration::from_secs(5)).await;
     let took = started.elapsed();
     assert!(bob_took < PROMPT, "{bob_took:?}");
-    if holds_removal(&bob, &space).await {
-        assert!(took < Duration::from_secs(4), "{took:?}");
-    }
+    assert!(holds_removal(&bob, &space).await);
+    assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
 /// In an unhosted space, Alice removes Bob and detaches him with
@@ -361,15 +355,156 @@ async fn a_late_close_after_crossed_detaches_ends_before_its_bound() {
     runs_on(&mut bobs, started, bound).await;
     runs_on(&mut alices, started, bound).await;
     let ended = Instant::now();
-    if holds_removal(&bob, &space).await {
-        let first = [&alice, &bob]
-            .into_iter()
-            .filter_map(|engine| hooks::closed_at(&engine.device_id()))
-            .min()
-            .expect("a close with done");
-        let took = ended.saturating_duration_since(first);
-        assert!(took < PROMPT, "{took:?}");
-    }
+    assert!(holds_removal(&bob, &space).await);
+    let first = [&alice, &bob]
+        .into_iter()
+        .filter_map(|engine| hooks::closed_at(&engine.device_id()))
+        .min()
+        .expect("a close with done");
+    let took = ended.saturating_duration_since(first);
+    assert!(took < PROMPT, "{took:?}");
+}
+
+/// In an unhosted space, Alice removes Bob, and her side of the connection
+/// takes a notice queued before the removal only after the removal is
+/// placed, and before the removal's own notice: its re-check finds Bob out
+/// first. She still hands him the removal on the attach before her
+/// `Detach` (ext-unhosted-spaces.md, 3.6 Leaving), and his side ends with
+/// it held, the connection carrying nothing else.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_noticed_after_an_earlier_notice_reaches_the_device_removed() {
+    let alice = engine(119).await;
+    let space = unhosted(&alice).await;
+    let (alice, bob, space, mut alices, mut bobs, _endpoints) =
+        attached_in(alice, space, (119, 120)).await;
+    hooks::add(&hooks::NOTICE_BEFORE_REMOVAL, alice.device_id());
+    let started = Instant::now();
+    alice
+        .remove(space, frasil_space::MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let bound = Duration::from_secs(5) + CLOSE_WAIT + Duration::from_secs(2);
+    runs_on(&mut bobs, started, bound).await;
+    assert!(holds_removal(&bob, &space).await);
+    runs_on(&mut alices, started, bound).await;
+}
+
+/// In an unhosted space Alice made, Bob and Carol members too, Alice is
+/// connected to Bob alone, and Bob to Carol, when Alice removes Bob. Bob
+/// takes the removal from Alice, and passes it on to Carol on their
+/// attach before his re-check detaches him from it: a device that stores a
+/// removal sends its space events on each attach of the space before its
+/// re-check (ext-unhosted-spaces.md, 3.6 Leaving), its own removal among
+/// them.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_removed_passes_its_removal_on_before_it_detaches_itself() {
+    let alice = engine(126).await;
+    let space = unhosted(&alice).await;
+    let carol = engine(128).await;
+    alice
+        .grant_device(
+            space,
+            carol.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carol.follow(space).await;
+    let (alice, bob, space, _alices, _bobs, _endpoints) =
+        attached_in(alice, space, (126, 127)).await;
+    carol
+        .ingest(space, alice.events(&space).await)
+        .await
+        .unwrap();
+    let carol_endpoint = Endpoint::bind(Config::new([128; 32], &[Alpn::Member]).loopback())
+        .await
+        .unwrap();
+    let bob_endpoint = Endpoint::bind(Config::new([129; 32], &[Alpn::Member]).loopback())
+        .await
+        .unwrap();
+    let (key, addresses) = (carol_endpoint.key(), carol_endpoint.local_addresses());
+    let (accepted, dialed) = tokio::join!(
+        carol_endpoint.accept(),
+        bob_endpoint.connect(&key, &addresses, &[], Alpn::Member)
+    );
+    let _carols = tokio::spawn(run_member(
+        carol.clone(),
+        accepted.unwrap().unwrap(),
+        Vec::new(),
+    ));
+    let _bobs_to_carol = tokio::spawn(run_member(bob.clone(), dialed.unwrap(), vec![space]));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while bob.attaches_with(&space, &carol.device_id()) == 0
+            || carol.attaches_with(&space, &bob.device_id()) == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Bob and Carol attached the space");
+    // What the attaches' start placed has been noticed.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    alice
+        .remove(space, frasil_space::MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let learned = tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            carol.standing(&space, &bob.device_id()).await,
+            frasil_transport::roster::Standing::Ended(_)
+        ) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(holds_removal(&bob, &space).await);
+    assert!(learned.is_ok(), "Carol never came to hold Bob's removal");
+    drop((carol_endpoint, bob_endpoint));
+}
+
+/// In an unhosted space, Alice removes Bob, and her re-check finds him out
+/// on a notice taken before the removal's own, as in
+/// [`a_removal_noticed_after_an_earlier_notice_reaches_the_device_removed`];
+/// the space events she sends him before her `Detach` never leave, as
+/// toward a device that stopped reading, and she answers nothing he sends
+/// on the attach once she holds his removal, so that no other send of hers
+/// carries it. She drops them once 5 seconds have passed and detaches him,
+/// and the connection ends at both within its bounds.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_a_device_does_not_read_holds_its_detach_no_longer_than_its_bound() {
+    let alice = engine(130).await;
+    let space = unhosted(&alice).await;
+    let (alice, bob, space, mut alices, mut bobs, _endpoints) =
+        attached_in(alice, space, (130, 131)).await;
+    hooks::add(&hooks::NOTICE_BEFORE_REMOVAL, alice.device_id());
+    hooks::add(&hooks::SYNC_SEND_STALLS, alice.device_id());
+    hooks::add(&hooks::SYNC_AFTER_REMOVAL, alice.device_id());
+    let started = Instant::now();
+    alice
+        .remove(space, frasil_space::MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let detached = tokio::time::timeout(Duration::from_secs(8), async {
+        while alice.attaches_with(&space, &bob.device_id()) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let took = started.elapsed();
+    assert!(
+        detached.is_ok(),
+        "Alice has not detached Bob after {took:?}"
+    );
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    // Her wait after the `Detach`, his for the removal, and a close.
+    let bound = Duration::from_secs(5 + 5 + 5) + CLOSE_WAIT;
+    runs_on(&mut bobs, started, bound).await;
+    runs_on(&mut alices, started, bound).await;
 }
 
 /// In an unhosted space Carol founded, Alice and Bob, administrators of
