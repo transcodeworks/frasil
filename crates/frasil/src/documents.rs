@@ -508,7 +508,7 @@ impl Engine {
         let version = base.oplog_frontiers();
         base.set_record_timestamp(true);
         let author = self.device_id().0;
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let mut moved = false;
         let mut contents: Vec<Vec<u8>> = Vec::with_capacity(units);
         let mut first = 0;
@@ -838,7 +838,7 @@ impl Engine {
             #[cfg(target_arch = "wasm32")]
             carry();
         }
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         let Some(entry) = state.lent.get(&(space, stream)).cloned() else {
             return Ok(None);
         };

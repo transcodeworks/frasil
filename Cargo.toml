@@ -51,6 +51,17 @@ voprf = { version = "=0.6.0-pre.2", default-features = false, features = ["alloc
 # 2. ML-DSA-65 (FIPS 204): keys from a 32-byte seed, pure signing with an
 # empty context and a caller-supplied `rnd` (crypto.md, section 2.1).
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+# SLH-DSA-SHA2-192s (FIPS 205): a device's continuity key from three
+# 24-byte components through `slh_keygen_internal` (Algorithm 18), and the
+# one deterministic signature over the empty message, with
+# `slh_sign_internal` and `slh_verify_internal` (Algorithms 19 and 20), that
+# checks its derivation (crypto.md, sections 2.1 and 2.7). The three are
+# public but hidden from the crate's documentation, as meant for known-answer
+# tests; frasil-crypto's tests run NIST's known answers through each of them
+# (tests/it/continuity_keys.rs). The `zeroize` feature clears SK.seed
+# and SK.prf when a signing key drops; none of the crate's pkcs8 encoding
+# is used.
+slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
 
 # 3. iroh and the native network clients (transport.md, sections 3.15 and
 # 3.16). ring is the only TLS provider.

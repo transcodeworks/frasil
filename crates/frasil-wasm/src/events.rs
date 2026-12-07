@@ -287,6 +287,13 @@ fn event_out(event: &Event) -> JsValue {
             .set("kind", "listCheckpointRival")
             .set("checkpoint", checkpoint.to_string())
             .build(),
+        Event::KeySetConflict { space, member, seq } => Obj::new()
+            .set("kind", "keySetConflict")
+            .set("space", space.to_string())
+            .set("member", member.to_string())
+            .set("seq", JsValue::from(*seq))
+            .build(),
+        Event::BadDerivation => Obj::new().set("kind", "badDerivation").build(),
         _ => Obj::new().set("kind", "other").build(),
     }
 }

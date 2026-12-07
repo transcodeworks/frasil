@@ -15,18 +15,25 @@
 //!      X-Wing seed    = HKDF-Expand(prk, "frasil/passkey/hybrid/v1" || field(person_id), 32)
 //!      ML-DSA-65 seed = HKDF-Expand(prk, "frasil/passkey/mldsa/v1" || field(person_id), 32)
 //!      fetch seed     = HKDF-Expand(prk, "frasil/passkey/fetch/v1" || field(person_id), 32)
+//!      continuity     = HKDF-Expand(prk, "frasil/passkey/continuity/v1" || field(person_id), 72)
 //!      unlock key     = HKDF-Expand(prk, "frasil/passkey-unlock/v1" || field("device-keys")
 //!                                        || field(person_id), 32)
 //! ```
 //!
 //! The output is taken as its own type, every key is derived from it at
 //! once, `prk` is never exposed, and the output and every derived secret are
-//! zeroised when dropped. No error carries any of them.
+//! zeroised when dropped. No error carries any of them. `continuity` is
+//! derived apart, by [`continuity_key`], since it costs some 20 ms that
+//! deriving the member does not need: it calls
+//! `frasil_crypto::continuity::ContinuityKey::from_passkey` on the same
+//! output and person ID, which makes the 72 bytes into the member's
+//! continuity key (crypto.md, "Key sets").
 
 use crate::IdentityClass;
 use crate::keys::{FetchKey, MemberKeys};
 use frasil_base::ErrorClass;
 use frasil_base::notation::push_field;
+use frasil_crypto::continuity::ContinuityKey;
 use frasil_crypto::labels::{
     PASSKEY_EXTRACT, PASSKEY_FETCH, PASSKEY_HYBRID, PASSKEY_MEMBER, PASSKEY_MLDSA,
     PASSKEY_PRF_INPUT, PASSKEY_UNLOCK,
@@ -192,6 +199,13 @@ impl PasskeyMember {
     pub fn unlock_key(&self) -> &[u8; 32] {
         &self.unlock
     }
+}
+
+/// A passkey member's continuity key: `continuity` of `passkey_keys`, made
+/// into an SLH-DSA-SHA2-192s key pair (crypto.md, 2.7 "Key sets"). Its
+/// statement binds it in entry 4.
+pub fn continuity_key(person_id: &[u8; 32], output: &PrfOutput) -> ContinuityKey {
+    ContinuityKey::from_passkey(person_id, &output.0)
 }
 
 impl core::fmt::Debug for PasskeyMember {

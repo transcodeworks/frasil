@@ -155,6 +155,27 @@ fn passkey_derivations() {
     }
 }
 
+/// `crypto.json`'s passkey members' continuity keys, derived through the
+/// passkey module from the same output and person ID.
+#[test]
+fn a_passkey_member_derives_its_continuity_key() {
+    let members: Json = frasil_testkit::vectors::family("crypto.json", "continuity_keys");
+    let members = members["passkey_members"].as_array().unwrap();
+    assert!(members.len() >= 3);
+    for row in members {
+        let name = text(row, "name");
+        let person: [u8; 32] = array(row, "person_id");
+        let output = passkey::PrfOutput::from_slice(&bytes(row, "prf_output")).unwrap();
+        let key = passkey::continuity_key(&person, &output);
+        assert_eq!(
+            key.public().as_bytes()[..],
+            bytes(row, "public_key")[..],
+            "{name}"
+        );
+        assert_eq!(key.public().hash(), array(row, "entry_hash"), "{name}");
+    }
+}
+
 #[test]
 fn passkey_refusals() {
     let rows = family("passkey_refusals");

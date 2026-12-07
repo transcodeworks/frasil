@@ -550,6 +550,27 @@ pub enum Event {
         /// The devices it waits for.
         waiting_for: Vec<super::MemberId>,
     },
+    /// A valid key-set statement of a member device contradicts the one
+    /// this device pinned for it (`KeySetConflict`, crypto.md, 3.12 Key-set
+    /// pins): that device signed two key sets, or both its Ed25519 and
+    /// ML-DSA-65 keys are in other hands. The pin stays and nothing else
+    /// changes: no verdict reads a pin, and it is no evidence of a fork.
+    /// Reported once per statement the device keeps with the pin, and of
+    /// the others once while it runs;
+    /// [`Device::key_set_conflicts`](super::Device::key_set_conflicts)
+    /// gives those it keeps again.
+    KeySetConflict {
+        /// The space whose unit carried the statement.
+        space: SpaceId,
+        /// The device whose statement it is.
+        member: super::MemberId,
+        /// The statement's `seq`.
+        seq: u64,
+    },
+    /// This device's check of its continuity key's derivation failed
+    /// (`BadDerivation`, crypto.md, 2.7 Key sets): it writes no key-set
+    /// statement while it is open. Reported once.
+    BadDerivation,
 }
 
 /// The spaces a device reported moved and no peer has granted since.
@@ -672,6 +693,33 @@ async fn next_acted(acted: &mut Option<broadcast::Receiver<frasil_events::EventI
     }
 }
 
+/// The next key-set report, as an event; pending forever once the device
+/// stopped sending them. A holder that fell behind skips the oldest.
+async fn next_key_set(
+    news: &mut Option<broadcast::Receiver<crate::key_sets::KeySetNews>>,
+) -> Event {
+    use crate::key_sets::KeySetNews;
+    loop {
+        let Some(receiver) = news.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(KeySetNews::Conflict {
+                space, device, seq, ..
+            }) => {
+                return Event::KeySetConflict {
+                    space: SpaceId::of(space),
+                    member: super::MemberId::from_bytes(device.0),
+                    seq,
+                };
+            }
+            Ok(KeySetNews::BadDerivation) => return Event::BadDerivation,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => *news = None,
+        }
+    }
+}
+
 /// What became of the next welcome the device took.
 async fn next_welcome(
     welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
@@ -710,6 +758,8 @@ pub struct Events {
     acted: Option<broadcast::Receiver<frasil_events::EventId>>,
     /// What became of the welcomes the device took, while it sends it.
     welcomes: Option<broadcast::Receiver<crate::device::WelcomeNews>>,
+    /// What the device finds of key sets, while it sends it.
+    key_sets: Option<broadcast::Receiver<crate::key_sets::KeySetNews>>,
     /// The spaces the device reported moved, read once `moved` fell behind.
     reported: Reported,
     /// Those spaces, to give again.
@@ -737,11 +787,13 @@ impl Events {
         let ready = Some(engine.write_ready());
         let acted = Some(engine.leave_acted());
         let welcomes = Some(engine.subscribe_welcomes());
+        let key_sets = Some(engine.key_set_news());
         Self {
             losses,
             ready,
             acted,
             welcomes,
+            key_sets,
             engine,
             counts: BTreeMap::new(),
             queued: VecDeque::new(),
@@ -775,6 +827,7 @@ impl Events {
                 report = next_report(&mut self.reports) => return Some(report),
                 loss = next_loss(&mut self.losses) => return Some(loss),
                 ready = next_ready(&mut self.ready) => return Some(ready),
+                news = next_key_set(&mut self.key_sets) => return Some(news),
                 acted = next_acted(&mut self.acted) => {
                     // An acknowledgement taken just before the removal
                     // may arrive here after it: once this holder reported

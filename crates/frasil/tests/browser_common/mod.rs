@@ -78,7 +78,9 @@ pub async fn a_device_opens_in_memory() {
             .await
             .unwrap();
     }
-    assert_eq!(space.pending_authored_changes().await, before + 2);
+    // The two writes, and the key-set statement the device's first unit in
+    // the space comes with (crypto.md, 2.7 Key sets).
+    assert_eq!(space.pending_authored_changes().await, before + 3);
     assert!(!space.is_durable().await);
     // Connecting by URL goes through the browser's WebSocket: a URL that
     // is not HTTPS is refused before any socket opens.

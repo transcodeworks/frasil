@@ -264,7 +264,9 @@ impl Space {
 
     /// Number of locally authored events not yet acknowledged at the same
     /// durability boundary as [`Space::flush`]. This includes roster, key
-    /// and storage events as well as data units, not application operations.
+    /// and storage events as well as units, those of the system stream
+    /// such as the device's key-set statement among them, not application
+    /// operations.
     /// An always-on peer's acknowledgement counts; in a space without an
     /// always-on peer, another member's acknowledgement counts instead, as
     /// it always does in an unhosted space.

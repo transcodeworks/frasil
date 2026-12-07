@@ -1,7 +1,8 @@
 """Cryptography (crypto.md): the label registry, sizes, suites and schemes,
 the checks of Ed25519, X25519 and X-Wing public keys with Wycheproof, the
-test fixtures, the X-Wing wrap, and signature schemes 0 and 2 with anchors
-and coverage (history_sigs.py), written from the specification, independently of any
+test fixtures, the X-Wing wrap, signature schemes 0 and 2 with anchors
+and coverage (history_sigs.py), and the derivation of a continuity key and
+its check, written from the specification, independently of any
 implementation.
 
 The Wycheproof files are fetched once from a pinned commit into `.cache/`
@@ -19,10 +20,11 @@ import history_sigs as hs
 import identity
 import keygraph
 import mldsa
+import slhdsa
 import wraps
 import xwing
 from formats import example, xwing_valid
-from primitives import field
+from primitives import field, hkdf_expand, hkdf_extract
 from primitives import (
     BASE, L, P, SpecError, ed25519_checks, ed25519_public, ed25519_valid, point_add,
     point_decode_lenient, point_encode, point_mul, sha256, small_order_points, small_order_u,
@@ -41,6 +43,9 @@ REGISTRY = [
     ("frasil/device-mldsa-seed/v1", "hash prefix of a test fixture's ML-DSA-65 seed", "crypto"),
     ("frasil/device-keys-commitment/v1", "hash prefix of a keys commitment, `kc`", "crypto"),
     ("frasil/device-id/v1", "hash prefix of a device ID", "crypto"),
+    ("frasil/continuity-key/v1", "HKDF info of a device's continuity key", "crypto"),
+    ("frasil/key-set/v1", "first bytes of what a key-set statement's signature signs", "crypto"),
+    ("frasil/key-set-id/v1", "hash prefix of a key-set statement's ID", "crypto"),
     ("frasil/event/v1", "first bytes of what an event signs", "events"),
     ("frasil/event-id/v1", "hash prefix of an event ID", "events"),
     ("frasil/device-list/possession/v3", "first bytes of the possession statement", "identity"),
@@ -59,6 +64,7 @@ REGISTRY = [
     ("frasil/passkey/hybrid/v1", "first bytes of the HKDF info of a passkey member's X-Wing seed", "identity"),
     ("frasil/passkey/mldsa/v1", "first bytes of the HKDF info of a passkey member's ML-DSA-65 seed", "identity"),
     ("frasil/passkey/fetch/v1", "first bytes of the HKDF info of a passkey member's fetch seed", "identity"),
+    ("frasil/passkey/continuity/v1", "first bytes of the HKDF info of a passkey member's continuity key", "identity"),
     ("frasil/roster/seniority/v1", "hash prefix that orders grants by seniority", "roster"),
     ("frasil/checkpoint-record/v1", "hash prefix of a checkpoint record's digest", "roster"),
     ("frasil/merge-key/v1", "info prefix of a merged content key", "keys"),
@@ -565,6 +571,569 @@ def wrap_families() -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# The continuity key ("Key sets", "The continuity key").
+
+CONTINUITY_KEY_LABEL = b"frasil/continuity-key/v1"
+PASSKEY_CONTINUITY_LABEL = identity.PASSKEY_CONTINUITY_LABEL
+CONTINUITY_BYTES = 3 * slhdsa.N  # 72: SK.seed, SK.prf, PK.seed
+
+
+def continuity_bytes(identity_seed: bytes) -> tuple[bytes, bytes]:
+    """`prk = HKDF-Extract(none, identity seed)` and
+    `c = HKDF-Expand(prk, "frasil/continuity-key/v1", 72)`."""
+    assert len(identity_seed) == 32
+    prk = hkdf_extract(bytes(32), identity_seed)
+    return prk, hkdf_expand(prk, CONTINUITY_KEY_LABEL, CONTINUITY_BYTES)
+
+
+def passkey_continuity_bytes(person_id: bytes, prf_output: bytes) -> tuple[bytes, bytes]:
+    """identity.md, "Passkey members": `prk` from the PRF output, then
+    `continuity = HKDF-Expand(prk, "frasil/passkey/continuity/v1" ||
+    field(person_id), 72)`."""
+    member = identity.passkey_keys(person_id, prf_output)
+    assert member["prk"] == hkdf_extract(identity.PASSKEY_EXTRACT_SALT, prf_output)
+    assert member["continuity_info"] == PASSKEY_CONTINUITY_LABEL + field(person_id)
+    assert len(member["continuity"]) == CONTINUITY_BYTES
+    return member["prk"], member["continuity"]
+
+
+def continuity_key(c: bytes) -> tuple[bytes, bytes]:
+    """`(SK, PK) = slh_keygen_internal(c[0..24], c[24..48], c[48..72])`."""
+    assert len(c) == CONTINUITY_BYTES
+    n = slhdsa.N
+    return slhdsa.slh_keygen_internal(c[:n], c[n : 2 * n], c[2 * n :])
+
+
+def check_derivation(sk: bytes, pk: bytes) -> bytes:
+    """"Checking the derivation": the empty message signed with
+    deterministic `slh_sign_internal`, verified with `slh_verify_internal`
+    under `pk`. Returns the signature."""
+    signature = slhdsa.slh_sign_internal(b"", sk)
+    assert slhdsa.slh_verify_internal(b"", signature, pk), "the derivation does not check"
+    return signature
+
+
+def _continuity_steps(prk: bytes, info: bytes, c: bytes) -> dict:
+    sk, pk = continuity_key(c)
+    n = slhdsa.N
+    assert sk[2 * n :] == pk and pk[:n] == c[2 * n :]
+    signature = check_derivation(sk, pk)
+    return {"prk": prk.hex(), "info": info.hex(), "continuity_bytes": c.hex(),
+            "sk_seed": c[:n].hex(), "sk_prf": c[n : 2 * n].hex(), "pk_seed": c[2 * n :].hex(),
+            "public_key": pk.hex(), "entry_hash": sha256(pk).hex(),
+            "empty_message_signature_sha256": sha256(signature).hex()}
+
+
+CONTINUITY_DEVICE_SEEDS = [
+    ("the all-zero identity seed", bytes(32)),
+    ("the identity seed 0x01 to 0x20", bytes(range(1, 33))),
+    ("the identity seed of example('continuity-device')", example("continuity-device")),
+]
+CONTINUITY_PASSKEY_OUTPUTS = [
+    ("the all-zero PRF output and person ID", bytes(32), bytes(32)),
+    ("the PRF output 0x01 to 0x20, person ID 0x21 to 0x40", bytes(range(1, 33)),
+     bytes(range(33, 65))),
+    ("example('continuity-prf-output'), person ID example('continuity-person')",
+     example("continuity-prf-output"), example("continuity-person")),
+]
+
+
+def continuity_keys() -> dict:
+    """crypto.json's continuity_keys: NIST's ACVP answers for
+    SLH-DSA-SHA2-192s, vendored in kats/slhdsa-sha2-192s.json, with this
+    script's verdict on each; the fixed empty-message answer; and each
+    step of a device's and a passkey member's derivation, from the
+    secret to the hash in entry 4 and the check's signature."""
+    kats = json.loads(slhdsa.KATS.read_text())
+    x = bytes.fromhex
+    key_gen = []
+    for case in kats["keyGen"]:
+        sk, pk = slhdsa.slh_keygen_internal(x(case["skSeed"]), x(case["skPrf"]), x(case["pkSeed"]))
+        same = sk.hex() == case["sk"] and pk.hex() == case["pk"]
+        key_gen.append({**case, "frasil": "keys match" if same else "keys differ"})
+    sig_gen = []
+    for case in kats["sigGen"]:
+        m = x(case["message"])
+        if case["signatureInterface"] == "external":
+            m = slhdsa.message_prime(m, x(case["context"]))
+        same = slhdsa.slh_sign_internal(m, x(case["sk"])).hex() == case["signature"]
+        sig_gen.append({**case, "frasil": "signature matches" if same else "signature differs"})
+    sig_ver = []
+    for case in kats["sigVer"]:
+        ok = slhdsa.slh_verify_internal(x(case["message"]), x(case["signature"]), x(case["pk"]))
+        sig_ver.append({**case, "frasil": "valid" if ok else "invalid"})
+    c = slhdsa.EMPTY_MESSAGE_COMPONENTS
+    sk, pk = continuity_key(c)
+    empty = {"components": c.hex(), "public_key": pk.hex(),
+             "signature_sha256": sha256(check_derivation(sk, pk)).hex()}
+    assert empty["public_key"] == slhdsa.EMPTY_MESSAGE_PUBLIC_KEY
+    assert empty["signature_sha256"] == slhdsa.EMPTY_MESSAGE_SIGNATURE_SHA256
+    devices = []
+    for name, seed in CONTINUITY_DEVICE_SEEDS:
+        prk, c = continuity_bytes(seed)
+        devices.append({"name": name, "identity_seed": seed.hex(),
+                        **_continuity_steps(prk, CONTINUITY_KEY_LABEL, c)})
+    passkeys = []
+    for name, output, person in CONTINUITY_PASSKEY_OUTPUTS:
+        prk, c = passkey_continuity_bytes(person, output)
+        passkeys.append({"name": name, "prf_output": output.hex(), "person_id": person.hex(),
+                         **_continuity_steps(prk, PASSKEY_CONTINUITY_LABEL + field(person), c)})
+    return {
+        "sizes": {"components": CONTINUITY_BYTES, "public_key": slhdsa.PUBLIC_KEY_BYTES,
+                  "secret_key": slhdsa.SECRET_KEY_BYTES, "signature": slhdsa.SIGNATURE_BYTES},
+        "source": kats["source"],
+        "keyGen": key_gen,
+        "sigGen": sig_gen,
+        "sigVer": sig_ver,
+        "empty_message": empty,
+        "devices": devices,
+        "passkey_members": passkeys,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Key sets ("Key sets", "Checking a key-set statement", "Key-set pins").
+
+KEY_SET_LABEL = b"frasil/key-set/v1"
+KEY_SET_ID_LABEL = b"frasil/key-set-id/v1"
+KEY_SET_VERSION = 1
+TYPE_KEY_SET = "frasil:key-set"  # units.md: the system type that carries a statement
+CODE_ED25519, CODE_MLDSA65, CODE_XWING, CODE_SLHDSA = 1, 2, 3, 4
+KNOWN_CODES = (CODE_ED25519, CODE_MLDSA65, CODE_XWING, CODE_SLHDSA)
+LAST_CODE = 65535
+BOUND, RETIRED = 0, 1
+MAX_ENTRIES = 16
+MAX_SIGNED_BYTES = 4083  # the largest signed statement: 16 entries, seq 2^64 - 1, prev
+ALGORITHM_CODES = [
+    {"code": 0, "algorithm": "never assigned", "state": "Malformed"},
+    {"code": CODE_ED25519, "algorithm": "Ed25519", "role": "signing", "public_key_bytes": 32},
+    {"code": CODE_MLDSA65, "algorithm": "ML-DSA-65", "role": "signing",
+     "public_key_bytes": mldsa.PUBLIC_KEY_BYTES},
+    {"code": CODE_XWING, "algorithm": "X-Wing", "role": "wrapping",
+     "public_key_bytes": xwing.XWING_PK_SIZE},
+    {"code": CODE_SLHDSA, "algorithm": "SLH-DSA-SHA2-192s", "role": "continuity",
+     "public_key_bytes": slhdsa.PUBLIC_KEY_BYTES},
+    {"code": "5 to 65,535", "algorithm": "unassigned",
+     "state": "carried and hashed, never used"},
+]
+
+
+def _ev():
+    import events
+
+    return events
+
+
+def key_set_entries(signer: hs.Signer, continuity_public: bytes) -> list:
+    """A protocol 1 device's entries: its three committed keys and its
+    continuity key, each bound, by code."""
+    assert signer.xwing_public is not None and len(continuity_public) == slhdsa.PUBLIC_KEY_BYTES
+    return [[CODE_ED25519, BOUND, sha256(signer.ed_public)],
+            [CODE_MLDSA65, BOUND, sha256(signer.mldsa_public)],
+            [CODE_XWING, BOUND, sha256(signer.xwing_public)],
+            [CODE_SLHDSA, BOUND, sha256(continuity_public)]]
+
+
+def key_set_statement(device_id: bytes, seq: int, prev: bytes | None, entries: list) -> bytes:
+    """`statement`, the deterministic CBOR map; `prev` exactly when
+    seq > 1. Writes what it is given, checking nothing."""
+    value = {0: KEY_SET_VERSION, 1: device_id, 2: seq, 4: entries}
+    if prev is not None:
+        value[3] = prev
+    return _ev().cbor(value)
+
+
+def key_set_id(statement: bytes) -> bytes:
+    return sha256(KEY_SET_ID_LABEL + statement)
+
+
+def key_set_tbs(statement: bytes) -> bytes:
+    """What the statement's scheme-2 signature signs; the scheme ends it."""
+    return KEY_SET_LABEL + field(statement) + field(bytes([hs.SCHEME_HYBRID]))
+
+
+def sign_key_set(signer: hs.Signer, statement: bytes) -> bytes:
+    """`signed`: the statement and the device's scheme-2 signature of tbs."""
+    signature = hs.sign(signer, hs.SCHEME_HYBRID, key_set_tbs(statement))
+    return _ev().cbor({1: statement, 2: signature})
+
+
+def check_key_set(content: bytes, ed: bytes, kc: bytes, keys) -> dict:
+    """check_key_set(unit), in order ("Checking a key-set statement"):
+    `content` is the content of a `frasil:key-set` unit, `ed` and `kc` its
+    writer's, from the unit's envelope; `keys` the (ML-DSA-65 key, X-Wing
+    key or None) pairs the replica holds. Returns the statement's pin
+    fields, or raises SpecError with the class."""
+    ev = _ev()
+    author = hs.device_id(ed, kc)
+    # 1. At most 4,083 bytes, before anything is decoded; keys 1 and 2
+    #    only, a byte string and a 3,373-byte one.
+    if len(content) > MAX_SIGNED_BYTES:
+        raise SpecError("Malformed")
+    body = ev.uncbor(content)
+    if not (isinstance(body, dict) and set(body) == {1, 2} and ev.is_bytes(body[1])
+            and ev.is_bytes(body[2], hs.HYBRID_SIGNATURE_BYTES)):
+        raise SpecError("Malformed")
+    statement, signature = body[1], body[2]
+    # 2. The statement: a deterministic CBOR map whose key 0 is unsigned.
+    value = ev.uncbor(statement)
+    if not (isinstance(value, dict) and ev.is_uint(value.get(0))):
+        raise SpecError("Malformed")
+    # 3. Version 1.
+    if value[0] != KEY_SET_VERSION:
+        raise SpecError("UnsupportedVersion")
+    # 4. Keys, device, seq, prev, entries.
+    if not set(value) <= {0, 1, 2, 3, 4} or not all(k in value for k in (1, 2, 4)):
+        raise SpecError("Malformed")
+    device, seq, entries = value[1], value[2], value[4]
+    if not ev.is_bytes(device, 32) or not ev.is_uint(seq) or seq < 1:
+        raise SpecError("Malformed")
+    if (3 in value) != (seq > 1) or (3 in value and not ev.is_bytes(value[3], 32)):
+        raise SpecError("Malformed")
+    if not (isinstance(entries, list) and 1 <= len(entries) <= MAX_ENTRIES):
+        raise SpecError("Malformed")
+    for entry in entries:
+        if not (isinstance(entry, list) and len(entry) == 3 and ev.is_uint(entry[0])
+                and 1 <= entry[0] <= LAST_CODE and ev.is_uint(entry[1])
+                and entry[1] in (BOUND, RETIRED) and ev.is_bytes(entry[2], 32)):
+            raise SpecError("Malformed")
+    if any(a[0] >= b[0] for a, b in zip(entries, entries[1:])):
+        raise SpecError("Malformed")
+    # 5. Codes 1 to 4, each bound.
+    by_code = {entry[0]: entry for entry in entries}
+    if any(code not in by_code or by_code[code][1] != BOUND for code in KNOWN_CODES):
+        raise SpecError("Malformed")
+    # 6. The unit's writer.
+    if device != author:
+        raise SpecError("Malformed")
+    tbs = key_set_tbs(statement)
+    # 7. The Ed25519 half, strictly, under the unit's ed.
+    if not hs.verify_ed25519_half(ed, tbs, signature):
+        raise SpecError("BadSignature")
+    # 8. Keys that hash to the unit's kc.
+    held = hs.keys_for(kc, keys)
+    if held is None:
+        raise SpecError("NoHybridKey")
+    mldsa_public, xwing_public = held
+    # 9. Entries 1 to 3 name the keys the device ID commits to; a holder
+    #    with no X-Wing key has none for entry 3 to name.
+    if (by_code[CODE_ED25519][2] != sha256(ed)
+            or by_code[CODE_MLDSA65][2] != sha256(mldsa_public)
+            or xwing_public is None or by_code[CODE_XWING][2] != sha256(xwing_public)):
+        raise SpecError("NotCommitted")
+    # 10. The ML-DSA-65 half under that key.
+    if not hs.verify_mldsa_half(ed, mldsa_public, tbs, signature):
+        raise SpecError("BadSignature")
+    return {"device": device, "seq": seq, "id": key_set_id(statement), "prev": value.get(3),
+            "continuity": by_code[CODE_SLHDSA][2]}
+
+
+def pin_key_set(s: dict, p: dict | None) -> tuple[dict | None, str]:
+    """pin_key_set(s, p), in order ("Key-set pins"): the pin after, and
+    what happened: "pinned", "unchanged" or "KeySetConflict"."""
+    # 1. No pin.
+    if p is None:
+        return s, "pinned"
+    # 2. The continuity key, at any seq.
+    if s["continuity"] != p["continuity"]:
+        return p, "KeySetConflict"
+    # 3. The pin's seq.
+    if s["seq"] == p["seq"]:
+        return p, "unchanged" if s["id"] == p["id"] else "KeySetConflict"
+    # 4. The seq before.
+    if s["seq"] == p["seq"] - 1:
+        return p, "unchanged" if s["id"] == p["prev"] else "KeySetConflict"
+    # 5. The seq after.
+    if s["seq"] == p["seq"] + 1:
+        return (s, "pinned") if s["prev"] == p["id"] else (p, "KeySetConflict")
+    # 6. Any other seq.
+    return p, "unchanged"
+
+
+class KeySetPins:
+    """A replica's pins, one per device, with the valid statements it keeps:
+    when a statement becomes a pin, each kept statement of that device one
+    `seq` above it is run again."""
+
+    def __init__(self) -> None:
+        self.pins: dict[bytes, dict] = {}
+        self.kept: dict[bytes, list[dict]] = {}
+
+    def offer(self, s: dict) -> list[tuple[dict, str]]:
+        """Pins a valid statement; returns each (statement, outcome) run."""
+        device = s["device"]
+        self.kept.setdefault(device, []).append(s)
+        out = []
+        queue = [s]
+        while queue:
+            current = queue.pop(0)
+            before = self.pins.get(device)
+            after, outcome = pin_key_set(current, before)
+            out.append((current, outcome))
+            if outcome == "pinned":
+                self.pins[device] = after
+                queue.extend(k for k in self.kept[device] if k["seq"] == after["seq"] + 1)
+        return out
+
+
+_CONTINUITY_PUBLIC: dict[bytes, bytes] = {}
+
+
+def continuity_public(identity_seed: bytes) -> bytes:
+    """A device's continuity key, `PK`, from its identity seed."""
+    if identity_seed not in _CONTINUITY_PUBLIC:
+        _, c = continuity_bytes(identity_seed)
+        _CONTINUITY_PUBLIC[identity_seed] = continuity_key(c)[1]
+    return _CONTINUITY_PUBLIC[identity_seed]
+
+
+def _key_set_device(name: str) -> tuple[hs.Signer, bytes]:
+    seed = example(f"crypto/{name}/ed25519")
+    return hs.fixture_signer(seed, name), continuity_public(seed)
+
+
+def _pin_json(s: dict | None) -> dict | None:
+    if s is None:
+        return None
+    return {"seq": s["seq"], "id": s["id"].hex(),
+            "prev": None if s["prev"] is None else s["prev"].hex(),
+            "continuity": s["continuity"].hex()}
+
+
+def _entries_json(entries: list) -> list:
+    return [{"code": c, "state": s, "hash": h.hex()} for c, s, h in entries]
+
+
+def key_set_statements() -> dict:
+    """crypto.json's key_set_statements: the algorithm codes; a device's
+    statement at seq 1 and its successor at seq 2, and the largest, each
+    with its entries, statement, ID, tbs and signed form and their sizes;
+    and the most bytes a signed statement can be."""
+    laptop, pk = _key_set_device("laptop")
+    entries = key_set_entries(laptop, pk)
+    cases = []
+
+    def case(name, seq, prev, entries):
+        statement = key_set_statement(laptop.device_id, seq, prev, entries)
+        signed = sign_key_set(laptop, statement)
+        cases.append({"name": name, "device_id": laptop.device_id.hex(), "seq": seq,
+                      "prev": None if prev is None else prev.hex(),
+                      "entries": _entries_json(entries), "statement": statement.hex(),
+                      "statement_bytes": len(statement), "statement_id": key_set_id(statement).hex(),
+                      "tbs": key_set_tbs(statement).hex(), "signed": signed.hex(),
+                      "signed_bytes": len(signed)})
+        return statement, signed
+
+    first, first_signed = case("a device's statement at seq 1", 1, None, entries)
+    case("its successor at seq 2, the same key set", 2, key_set_id(first), entries)
+    largest = entries + [[code, RETIRED if code % 2 else BOUND,
+                          sha256(b"an unassigned key " + code.to_bytes(2, "big"))]
+                         for code in range(LAST_CODE - 11, LAST_CODE + 1)]
+    case("the largest: 16 entries, codes 65,524 to 65,535 beside 1 to 4, at seq 2^64 - 1",
+         2**64 - 1, example("crypto/key-set/prev"), largest)
+    assert [c["statement_bytes"] for c in cases] == [190, 225, 701], \
+        [c["statement_bytes"] for c in cases]
+    assert [c["signed_bytes"] for c in cases] == [3571, 3606, 4083]
+    assert cases[2]["signed_bytes"] == MAX_SIGNED_BYTES
+    return {
+        "algorithm_codes": ALGORITHM_CODES,
+        "device": {"identity_seed": example("crypto/laptop/ed25519").hex(),
+                   "device_id": laptop.device_id.hex(), "ed25519": laptop.ed_public.hex(),
+                   "mldsa65_sha256": sha256(laptop.mldsa_public).hex(),
+                   "xwing_sha256": sha256(laptop.xwing_public).hex(),
+                   "continuity_key": pk.hex(), "continuity_sha256": sha256(pk).hex()},
+        "statements": cases,
+        "max_signed_bytes": MAX_SIGNED_BYTES,
+    }
+
+
+def _check_case(name: str, unit: tuple, keys, *, held_name: str) -> dict:
+    content, writer = unit
+    try:
+        result = {"result": "accepted",
+                  "pin": _pin_json(check_key_set(content, writer.ed_public, writer.kc, keys))}
+    except SpecError as error:
+        result = {"result": error.error}
+    return {"name": name, "content": content.hex(), "ed": writer.ed_public.hex(),
+            "kc": writer.kc.hex(), "keys_held": held_name, **result}
+
+
+def key_set_checks() -> list:
+    """crypto.json's key_set_checks: check_key_set on the content of
+    `frasil:key-set` units, each with its writer's `ed` and `kc`, one
+    accepted and at least one refusal at each step, in order."""
+    ev = _ev()
+    laptop, pk = _key_set_device("laptop")
+    phone, phone_pk = _key_set_device("phone")
+    entries = key_set_entries(laptop, pk)
+    keys = [laptop.keys, phone.keys]
+    out = []
+
+    def signed_event(statement_value=None, *, statement=None, body=None, signer=laptop,
+                     author=laptop):
+        """A unit's content and its writer."""
+        if body is None:
+            if statement is None:
+                statement = ev.cbor(statement_value)
+            body = sign_key_set(signer, statement)
+        return body, author
+
+    base = {0: 1, 1: laptop.device_id, 2: 1, 4: entries}
+
+    def add(name, event, held=keys, held_name="the device's keys"):
+        out.append(_check_case(name, event, held, held_name=held_name))
+
+    def with_(**changes):
+        value = dict(base)
+        for k, v in changes.items():
+            key = int(k[1:])
+            if v is None:
+                value.pop(key, None)
+            else:
+                value[key] = v
+        return value
+
+    good = sign_key_set(laptop, ev.cbor(base))
+    add("accepted: a device's statement at seq 1", signed_event(base))
+    add("accepted: at seq 2, with prev",
+        signed_event(with_(k2=2, k3=example("crypto/key-set/prev"))))
+    add("accepted: an unassigned code 5, retired, is carried",
+        signed_event(with_(k4=entries + [[5, RETIRED, sha256(b"unassigned")]])))
+    # 1.
+    signature = good[-hs.HYBRID_SIGNATURE_BYTES:]
+    largest = entries + [[code, BOUND, sha256(bytes([code % 256]))]
+                         for code in range(LAST_CODE - 11, LAST_CODE + 1)]
+    largest_signed = sign_key_set(laptop, ev.cbor(with_(k2=2**64 - 1, k3=example(
+        "crypto/key-set/prev"), k4=largest)))
+    assert len(largest_signed) == MAX_SIGNED_BYTES
+    add("accepted: the largest, 4,083 bytes", signed_event(body=largest_signed))
+    add("1: 4,084 bytes, the largest with a byte after it",
+        signed_event(body=largest_signed + b"\x00"))
+    add("1: the content is an array", signed_event(body=ev.cbor([ev.cbor(base), signature])))
+    add("1: the content has a key 3",
+        signed_event(body=ev.cbor({1: ev.cbor(base), 2: signature, 3: b""})))
+    add("1: key 2 is 3,372 bytes",
+        signed_event(body=ev.cbor({1: ev.cbor(base), 2: signature[:-1]})))
+    add("1: a byte after the map", signed_event(body=good + b"\x00"))
+    add("1: the content is not deterministic CBOR: key 1 as a two-byte integer",
+        signed_event(body=b"\xa2\x18\x01" + good[2:]))
+    # 2.
+    add("2: the statement is an array", signed_event(statement=ev.cbor([1])))
+    add("2: the statement has no key 0", signed_event(with_(k0=None)))
+    add("2: the statement's key 0 is a byte string", signed_event(with_(k0=b"\x01")))
+    # 3.
+    add("3: version 2", signed_event(with_(k0=2)))
+    # 4.
+    add("4: a key 5", signed_event(with_(k5=0)))
+    add("4: no key 2", signed_event(with_(k2=None)))
+    add("4: device of 31 bytes", signed_event(with_(k1=laptop.device_id[:31])))
+    add("4: seq 0", signed_event(with_(k2=0)))
+    add("4: prev at seq 1", signed_event(with_(k3=example("crypto/key-set/prev"))))
+    add("4: no prev at seq 2", signed_event(with_(k2=2)))
+    add("4: no entries", signed_event(with_(k4=[])))
+    add("4: 17 entries", signed_event(with_(k4=entries + [[c, BOUND, sha256(bytes([c]))]
+                                                          for c in range(5, 18)])))
+    add("4: an entry of two elements", signed_event(with_(k4=entries[:3] + [entries[3][:2]])))
+    add("4: state 2", signed_event(with_(k4=entries[:3] + [[CODE_SLHDSA, 2, entries[3][2]]])))
+    add("4: code 0", signed_event(with_(k4=[[0, BOUND, sha256(b"zero")]] + entries)))
+    add("4: code 65,536", signed_event(with_(k4=entries + [[LAST_CODE + 1, BOUND, bytes(32)]])))
+    add("4: codes out of order", signed_event(with_(k4=[entries[1], entries[0]] + entries[2:])))
+    add("4: a code twice", signed_event(with_(k4=entries + [entries[3]])))
+    add("4: a hash of 31 bytes",
+        signed_event(with_(k4=entries[:3] + [[CODE_SLHDSA, BOUND, entries[3][2][:31]]])))
+    # 5.
+    add("5: no entry of code 4", signed_event(with_(k4=entries[:3])))
+    add("5: entry 3 retired",
+        signed_event(with_(k4=entries[:2] + [[CODE_XWING, RETIRED, entries[2][2]]] + entries[3:])))
+    # 6.
+    add("6: another device's ID, signed by it, in this device's unit",
+        signed_event(with_(k1=phone.device_id), signer=phone))
+    # 7.
+    bad_ed = bytearray(good)
+    bad_ed[-hs.HYBRID_SIGNATURE_BYTES] ^= 1
+    add("7: the Ed25519 half altered", signed_event(body=bytes(bad_ed)))
+    add("7: signed by another device", signed_event(base, signer=phone))
+    # 8.
+    add("8: no keys held that hash to kc", signed_event(base), held=[phone.keys],
+        held_name="another device's keys only")
+    # 9.
+    other = hs.fixture_signer(example("crypto/key-set/other-mldsa"))
+    add("9: entry 2 names another ML-DSA-65 key",
+        signed_event(with_(k4=[entries[0], [CODE_MLDSA65, BOUND, sha256(other.mldsa_public)]]
+                           + entries[2:])))
+    add("9: entry 1 names another Ed25519 key",
+        signed_event(with_(k4=[[CODE_ED25519, BOUND, sha256(phone.ed_public)]] + entries[1:])))
+    # 10.
+    bad_ml = bytearray(good)
+    bad_ml[-1] ^= 1
+    add("10: the ML-DSA-65 half altered", signed_event(body=bytes(bad_ml)))
+    return out
+
+
+def key_set_pins() -> list:
+    """crypto.json's key_set_pins: pin_key_set on valid statements of one
+    device, each case a sequence of statements offered in order, with the
+    outcome of each run and the pin after it; one case per step and per
+    conflict, and the run again of a statement that waited."""
+    laptop, pk = _key_set_device("laptop")
+    phone, phone_pk = _key_set_device("phone")
+    entries = key_set_entries(laptop, pk)
+    unassigned = entries + [[5, BOUND, sha256(b"an unassigned key")]]
+    other_continuity = entries[:3] + [[CODE_SLHDSA, BOUND, sha256(phone_pk)]]
+
+    def chain(length, ent=entries, first_prev=None):
+        out, prev = [], first_prev
+        for seq in range(1, length + 1):
+            statement = key_set_statement(laptop.device_id, seq, prev, ent)
+            out.append({"device": laptop.device_id, "seq": seq, "id": key_set_id(statement),
+                        "prev": prev, "continuity": ent[3][2], "statement": statement})
+            prev = out[-1]["id"]
+        return out
+
+    a = chain(4)
+    b = chain(4, unassigned)  # another key set, the same continuity key
+    c = chain(4, other_continuity)  # another continuity key
+    cases = [
+        ("1: no pin: the first statement becomes the pin", [a[0]]),
+        ("2: another continuity key at the pin's seq", [a[0], c[0]]),
+        ("2: another continuity key at seq 4, before any other step", [a[0], c[3]]),
+        ("3: the pin again", [a[0], a[0]]),
+        ("3: another statement at the pin's seq", [a[0], b[0]]),
+        ("4: the statement before, whose ID is the pin's prev", [a[0], a[1], a[0]]),
+        ("4: another statement at the seq before", [a[0], a[1], b[0]]),
+        ("5: the successor by prev becomes the pin", [a[0], a[1]]),
+        ("5: a statement at the seq after whose prev is not the pin", [a[0], b[1]]),
+        ("6: two above the pin: nothing", [a[0], a[2]]),
+        ("6: two below the pin: nothing", [a[0], a[1], a[2], a[0]]),
+        ("a statement past a gap waits, and is run again once the one between is pinned",
+         [a[0], a[2], a[1]]),
+        ("waiting statements run again in turn", [a[0], a[3], a[2], a[1]]),
+    ]
+    out = []
+    for name, offered in cases:
+        pins = KeySetPins()
+        steps = []
+        for s in offered:
+            for ran, outcome in pins.offer({k: v for k, v in s.items() if k != "statement"}):
+                steps.append({"statement": _pin_json(ran), "outcome": outcome,
+                              "pin_after": _pin_json(pins.pins.get(laptop.device_id))})
+        out.append({"name": name, "device_id": laptop.device_id.hex(),
+                    "offered": [_pin_json(s) for s in offered], "runs": steps,
+                    "pin": _pin_json(pins.pins.get(laptop.device_id))})
+    return out
+
+
+def key_set_self_test() -> None:
+    laptop, pk = _key_set_device("laptop")
+    statement = key_set_statement(laptop.device_id, 1, None, key_set_entries(laptop, pk))
+    pin = check_key_set(sign_key_set(laptop, statement), laptop.ed_public, laptop.kc,
+                        [laptop.keys])
+    assert pin["id"] == key_set_id(statement) and pin["prev"] is None
+    assert pin_key_set(pin, None) == (pin, "pinned")
+    assert pin_key_set(pin, pin) == (pin, "unchanged")
+
+
 def crypto_vectors() -> dict:
     clashes = check_registry()
     assert not clashes, clashes
@@ -625,6 +1194,10 @@ def crypto_vectors() -> dict:
         "signature_refusals": sig["signature_refusals"],
         "coverage": sig["coverage"],
         "mldsa65_known_answers": hs.mldsa65_known_answers(),
+        "continuity_keys": continuity_keys(),
+        "key_set_statements": key_set_statements(),
+        "key_set_checks": key_set_checks(),
+        "key_set_pins": key_set_pins(),
     }
 
 
@@ -645,6 +1218,7 @@ def self_test() -> None:
     assert errors["opened in another space"] == "Decrypt"
     k = key_families()
     assert [c["result"] for c in k["x25519_keys"][:5]] == ["accept"] * 5
+    key_set_self_test()
 
 
 if __name__ == "__main__":

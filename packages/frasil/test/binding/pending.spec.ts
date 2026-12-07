@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { devicePage, uniqueName } from "./harness.js";
 
-test("two offline writes have two more pending authored events", async ({ browser }) => {
+test("two offline writes, the first with its key-set statement, are three pending events", async ({
+  browser,
+}) => {
   const alice = await devicePage(browser);
   await alice.page.evaluate((name) => window.agent.create(name), uniqueName("pending"));
   const counts = await alice.page.evaluate(async () => {
@@ -16,17 +18,19 @@ test("two offline writes have two more pending authored events", async ({ browse
         tx.insert("rows", row);
       });
     }
+    // The device's first write in the space comes with its key-set statement, a unit written
+    // just before it: two writes are three events.
     for (;;) {
       const event = await events.next();
       if (event?.kind === "pendingChanges") {
-        if (event.count !== before + 2n) throw new Error("wrong event count");
+        if (event.count !== before + 3n) throw new Error("wrong event count");
         break;
       }
     }
     events.close();
     return [String(before), String(await space.pendingAuthoredChanges())];
   });
-  expect(BigInt(counts[1]) - BigInt(counts[0])).toBe(2n);
+  expect(BigInt(counts[1]) - BigInt(counts[0])).toBe(3n);
   await alice.page.evaluate(() => window.agent.close());
   await alice.page.context().close();
 });

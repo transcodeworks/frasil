@@ -149,10 +149,10 @@ pub(crate) struct State {
     pub(crate) vault: Vault,
     timeline: Timeline,
     last_kept: u64,
-    /// The `event` record an own event was committed with, as its verdict
-    /// was foreseen: the settle after it writes the record again only if
-    /// the verdict differs.
-    foreseen: Option<(EventId, EventRecord)>,
+    /// The `event` records the own events of the last own commit were
+    /// committed with, as their verdicts were foreseen: the settle after
+    /// it writes a record again only if the verdict differs.
+    pub(crate) foreseen: Vec<(EventId, EventRecord)>,
     pub(crate) replicas: BTreeMap<EventId, Replica>,
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
@@ -252,6 +252,9 @@ pub(crate) struct State {
     /// The held spaces this device declined (admission.md, 3.10 Welcomes,
     /// "A declined welcome").
     pub(crate) declines: crate::declines::Declines,
+    /// This device's key-set statement, and the pins of other devices'
+    /// (crypto.md, 2.7 and 3.12).
+    pub(crate) key_sets: crate::key_sets::KeySets,
     /// The objects the application holds through its providers
     /// (at-rest.md, "Held objects").
     pub(crate) held: crate::held::HeldObjects,
@@ -436,6 +439,11 @@ struct Shared {
     /// requests, as an acknowledgement says so (admission.md, 3.17 Leave
     /// requests, "An acknowledgement at the leaver").
     leave_acted: broadcast::Sender<EventId>,
+    /// What the device finds of key sets (crypto.md, 2.7 and 3.12).
+    key_set_news: broadcast::Sender<crate::key_sets::KeySetNews>,
+    /// This device's key-set statement, once derived off the engine's
+    /// lock (crypto.md, 2.7 Key sets, "Checking the derivation").
+    own_key_set: Arc<tokio::sync::OnceCell<crate::key_sets::Derived>>,
     /// Every loss reported while the device runs: by whom, in which space,
     /// of which class.
     lost: std::sync::Mutex<BTreeSet<(Acknowledger, EventId, LossClass)>>,
@@ -473,6 +481,18 @@ struct Shared {
 #[derive(Clone)]
 pub struct Engine {
     shared: Arc<Shared>,
+}
+
+/// An engine held without keeping it open: for background work that ends
+/// once the device is dropped.
+#[derive(Clone)]
+pub(crate) struct WeakEngine(std::sync::Weak<Shared>);
+
+impl WeakEngine {
+    /// The engine, while it is open.
+    pub(crate) fn upgrade(&self) -> Option<Engine> {
+        self.0.upgrade().map(|shared| Engine { shared })
+    }
 }
 
 impl core::fmt::Debug for Engine {
@@ -525,6 +545,7 @@ impl Engine {
         .map_err(Error::class)?;
         let vault = Vault::create(platform.clone(), &keys.store_secret, public.device_id()).await?;
         let device = Self::assemble(platform, &keys, public, vault, None, registry).await?;
+        device.start_key_set().await?;
         Ok((device, sealed))
     }
 
@@ -586,6 +607,7 @@ impl Engine {
         device.load_welcomes().await?;
         device.find_personal_space().await;
         device.take_notices().await?;
+        device.start_key_set().await?;
         Ok(device)
     }
 
@@ -654,7 +676,7 @@ impl Engine {
                     vault,
                     timeline,
                     last_kept: mono,
-                    foreseen: None,
+                    foreseen: Vec::new(),
                     replicas: BTreeMap::new(),
                     outboxes: BTreeMap::new(),
                     pseudonyms: BTreeMap::new(),
@@ -692,6 +714,7 @@ impl Engine {
                     guests: crate::guests::GuestState::default(),
                     leaves: crate::leave_requests::LeaveState::default(),
                     declines: crate::declines::Declines::default(),
+                    key_sets: crate::key_sets::KeySets::default(),
                     held: crate::held::HeldObjects::default(),
                     retained: crate::retention::Retained::default(),
                     readers,
@@ -703,6 +726,8 @@ impl Engine {
                 losses: broadcast::channel(256).0,
                 write_ready: broadcast::channel(256).0,
                 leave_acted: broadcast::channel(256).0,
+                key_set_news: broadcast::channel(256).0,
+                own_key_set: Arc::default(),
                 lost: std::sync::Mutex::new(BTreeSet::new()),
                 links: std::sync::Mutex::new(crate::links::Links::default()),
             }),
@@ -1424,6 +1449,28 @@ impl Engine {
     /// Tells every holder of [`Engine::leave_acted`] of a space.
     pub(crate) fn report_leave_acted(&self, space: EventId) {
         let _ = self.shared.leave_acted.send(space);
+    }
+
+    /// What the device finds of key sets, from now on: each statement that
+    /// contradicts a pin, once, and a failed check of this device's own
+    /// derivation (crypto.md, 2.7 and 3.12).
+    pub fn key_set_news(&self) -> broadcast::Receiver<crate::key_sets::KeySetNews> {
+        self.shared.key_set_news.subscribe()
+    }
+
+    /// Tells every holder of [`Engine::key_set_news`].
+    pub(crate) fn report_key_set(&self, news: crate::key_sets::KeySetNews) {
+        let _ = self.shared.key_set_news.send(news);
+    }
+
+    /// This device's key-set statement, once derived.
+    pub(crate) fn own_key_set_cell(&self) -> &Arc<tokio::sync::OnceCell<crate::key_sets::Derived>> {
+        &self.shared.own_key_set
+    }
+
+    /// This engine, held without keeping it open.
+    pub(crate) fn downgrade(&self) -> WeakEngine {
+        WeakEngine(Arc::downgrade(&self.shared))
     }
 
     /// Reports a loss: kept, and sent to every holder of [`Engine::losses`].
@@ -2715,6 +2762,9 @@ impl Engine {
             Box::pin(self.forget_in(state, log)).await?;
         }
         state.vault.forget(&space.0).await?;
+        // The records the last own commit foresaw may have gone with the
+        // log: an event of it that comes back is written again.
+        state.foreseen.clear();
         state.checking.remove(space);
         state.holding.remove(space);
         state.replicas.remove(space);
@@ -2736,7 +2786,10 @@ impl Engine {
         }
         #[cfg(feature = "ext-invite-links")]
         state.invites.claimed.retain(|_, kept| kept.space != *space);
-        Ok(())
+        // The pins of devices no log it holds names go, in a commit of
+        // their own (at-rest.md, "Tables", `key_set`).
+        state.key_sets.forget_space(space);
+        self.prune_key_sets(state).await
     }
 
     /// Whether this device may drop a space for its own erasure now: it
@@ -3170,6 +3223,14 @@ impl Engine {
         // only (ext-guests.md, "Nothing at rest").
         #[cfg(feature = "ext-guests")]
         Self::keep_guest_in_memory(state, &space).await?;
+        // Key-set statements, checked and pinned in the commit that keeps
+        // the events that carry them (crypto.md, 3.11 and 3.12), once the
+        // space is known to be kept at rest or not.
+        let pins = {
+            let mut ids: BTreeSet<EventId> = refreshed.changed.iter().copied().collect();
+            ids.extend(new.iter().copied());
+            self.take_key_sets(state, &space, &ids).await?
+        };
         let State {
             vault,
             replicas,
@@ -3293,8 +3354,8 @@ impl Engine {
             }
             let record = event_record(replica, event, id);
             if foreseen
-                .as_ref()
-                .is_some_and(|(seen, written)| *seen == id && *written == record)
+                .iter()
+                .any(|(seen, written)| *seen == id && *written == record)
             {
                 continue;
             }
@@ -3308,6 +3369,14 @@ impl Engine {
         }
         for id in replica.take_dropped_pending() {
             vault.delete(&mut batch, &space.0, Table::Event, &id.0);
+        }
+        for (device, pin) in pins {
+            vault.put_device(
+                &mut batch,
+                Table::KeySet,
+                &device.0,
+                &TableValue::KeySet(pin),
+            )?;
         }
         let forgotten = replica.take_forgotten_objects();
         for (locator, stored) in &forgotten {
@@ -4954,7 +5023,32 @@ impl Engine {
         records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
-        let event = frasil_events::decode(signed).map_err(Error::class)?;
+        self.commit_own_events(state, space, &[signed], rotation, records, stored)
+            .await
+    }
+
+    /// [`commit_own_with`](Self::commit_own_with) for own events that go in
+    /// one commit, each the next of this device's chain after the one
+    /// before, such as a key-set statement unit and the unit it goes with
+    /// (crypto.md, "Key sets", "When it is written"). The rotation's
+    /// secrets are the last event's, and its ID is returned.
+    pub(crate) async fn commit_own_events(
+        &self,
+        state: &mut State,
+        space: EventId,
+        signed: &[&[u8]],
+        rotation: Option<RotationSecrets>,
+        records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
+        stored: Vec<crate::snapshots::ObjectPart>,
+    ) -> Result<EventId> {
+        let events = signed
+            .iter()
+            .map(|signed| frasil_events::decode(signed))
+            .collect::<std::result::Result<Vec<Event>, _>>()
+            .map_err(Error::class)?;
+        let Some(event) = events.last() else {
+            return Err(Error::NotAllowed("no event to commit"));
+        };
         // A space that needs a later version, this device signs nothing in
         // (roster.md, "The space descriptor", 2.8 and 3.16).
         if state
@@ -4970,16 +5064,23 @@ impl Engine {
         // record it has not agreed with (roster.md, section 4; 3.15.7).
         if let Some(replica) = state.replicas.get(&space)
             && let Some(log) = replica.log()
-            && crate::checkpoints::reaches_avoided(
-                log,
-                &replica.checkpoint_facts().avoided(),
-                event.parents(),
-            )
-            .is_some()
         {
-            return Err(Error::NotAllowed(
-                "the event would build on a checkpoint this device does not accept",
-            ));
+            let avoided = replica.checkpoint_facts().avoided();
+            let ours: BTreeSet<EventId> = events.iter().map(Event::id).collect();
+            for event in &events {
+                // An earlier event of this commit is not in the log yet.
+                let parents: Vec<EventId> = event
+                    .parents()
+                    .iter()
+                    .filter(|parent| !ours.contains(*parent))
+                    .copied()
+                    .collect();
+                if crate::checkpoints::reaches_avoided(log, &avoided, &parents).is_some() {
+                    return Err(Error::NotAllowed(
+                        "the event would build on a checkpoint this device does not accept",
+                    ));
+                }
+            }
         }
         let id = event.id();
         let mut batch = Batch {
@@ -4994,18 +5095,25 @@ impl Engine {
         // An own event signed by this device's key verifies, and a member's
         // event is valid in the common case: its record is written so, and
         // written again by the settle only if the verdict differs.
-        let foreseen = EventRecord {
-            signed: event.signed(),
-            state: frasil_store::tables::EventState::Valid,
-            flags: FLAG_VERIFIED,
-            class: None,
-            first_sight: Some(reading),
-            frozen: None,
-        };
-        put_own(state, &mut batch, &space, &event, &foreseen)?;
+        let mut foreseen = Vec::with_capacity(events.len());
+        for event in &events {
+            let record = EventRecord {
+                signed: event.signed(),
+                state: frasil_store::tables::EventState::Valid,
+                flags: FLAG_VERIFIED,
+                class: None,
+                first_sight: Some(reading),
+                frozen: None,
+            };
+            put_own(state, &mut batch, &space, event, &record)?;
+            foreseen.push((event.id(), record));
+        }
         for (table, item, value) in &records {
+            let device = table.scope() == frasil_store::tables::Scope::Device;
             match value {
+                Some(value) if device => state.vault.put_device(&mut batch, *table, item, value)?,
                 Some(value) => state.vault.put(&mut batch, &space.0, *table, item, value)?,
+                None if device => state.vault.delete_device(&mut batch, *table, item),
                 None => state.vault.delete(&mut batch, &space.0, *table, item),
             }
         }
@@ -5018,7 +5126,7 @@ impl Engine {
         if due {
             state.last_kept = self.shared.platform.clock.monotonic();
         }
-        state.foreseen = Some((id, foreseen));
+        state.foreseen = foreseen;
         let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
         if let Some(secrets) = rotation {
             replica.keep_secrets(id, secrets);
@@ -5034,13 +5142,13 @@ impl Engine {
             }
             replica.take_snapshots();
         }
-        let (placed, _) = replica.place(vec![event.clone()]);
-        state
-            .outboxes
-            .entry(space)
-            .or_default()
-            .add(*event.author(), event.seq(), id);
-        self.settle(state, space, vec![id], reading).await?;
+        let ids: Vec<EventId> = events.iter().map(Event::id).collect();
+        let (placed, _) = replica.place(events.clone());
+        let outbox = state.outboxes.entry(space).or_default();
+        for event in &events {
+            outbox.add(*event.author(), event.seq(), event.id());
+        }
+        self.settle(state, space, ids, reading).await?;
         let _ = self.shared.notices.send(Notice {
             space,
             placed,
@@ -6243,7 +6351,7 @@ impl Engine {
         adapter_type: &str,
         content: impl FnOnce(&Replica, u64) -> Result<Vec<u8>>,
     ) -> Result<EventId> {
-        let mut state = self.lock().await;
+        let mut state = self.lock_to_write().await;
         self.write_parts(
             &mut state,
             space,
@@ -6402,6 +6510,27 @@ impl Engine {
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let (seq, prev) = Self::next(state, &space, &self.device_id());
         let parents = replica.parents(prev);
+        let cuts = replica.cuts_for(&parents)?;
+        // Its key-set statement just before it, in the same commit, when due;
+        // never before a list copy, whose device-list events may be what
+        // makes this device a member (crypto.md, 2.7, "When it is written").
+        let statement = if adapter_type == frasil_units::types::LIST {
+            None
+        } else {
+            self.key_set_unit(
+                state,
+                &space,
+                &key_reference,
+                &key,
+                seq,
+                prev,
+                &parents,
+                &cuts,
+            )
+            .await?
+        };
+        let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+        let (seq, prev, parents) = after_statement(replica, statement.as_ref(), seq, prev, parents);
         let parts = parts(replica, seq, &parents)?;
         let mut inner = frasil_units::Inner::new(adapter_type, parts.content);
         inner.excluded = parts.excluded;
@@ -6415,6 +6544,10 @@ impl Engine {
         let mut objects = parts.objects;
         objects.sort_unstable();
         objects.dedup();
+        let stream_prev = match &statement {
+            Some(unit) if replica.system_stream() == Some(stream) => Some(unit.id),
+            _ => replica.last_unit_in(&stream, &self.device_id()),
+        };
         let draft = Draft {
             log: space,
             seq,
@@ -6423,12 +6556,11 @@ impl Engine {
             scheme: Scheme::Ed25519,
             stream,
             key_reference,
-            stream_prev: replica.last_unit_in(&stream, &self.device_id()),
+            stream_prev,
             objects,
             compacts: parts.compacts,
             supersedes: parts.supersedes,
         };
-        let cuts = replica.cuts_for(&draft.parents)?;
         let signed = draft
             .write_with_cuts(
                 &self.shared.keys.signer,
@@ -6438,8 +6570,53 @@ impl Engine {
                 &cuts,
             )
             .signed;
-        self.commit_own_with(state, space, &signed, None, parts.records, parts.stored)
-            .await
+        self.commit_unit(
+            state,
+            space,
+            statement,
+            &signed,
+            parts.records,
+            parts.stored,
+        )
+        .await
+    }
+
+    /// Commits an own unit, and the unit that carries this device's
+    /// key-set statement just before it when one is due, with its records:
+    /// those of the statement, and its `key_set_written` record, go in the
+    /// same commit (crypto.md, 2.7, "When it is written", "How often").
+    pub(crate) async fn commit_unit(
+        &self,
+        state: &mut State,
+        space: EventId,
+        statement: Option<crate::key_sets::StatementUnit>,
+        signed: &[u8],
+        mut records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
+        stored: Vec<crate::snapshots::ObjectPart>,
+    ) -> Result<EventId> {
+        let Some(mut statement) = statement else {
+            return self
+                .commit_own_with(state, space, signed, None, records, stored)
+                .await;
+        };
+        records.push((
+            Table::KeySetWritten,
+            Vec::new(),
+            Some(TableValue::KeySetWritten(statement.statement_seq())),
+        ));
+        records.append(&mut statement.records);
+        let id = self
+            .commit_own_events(
+                state,
+                space,
+                &[&statement.signed, signed],
+                None,
+                records,
+                stored,
+            )
+            .await?;
+        self.key_set_written(state, &space, &statement).await?;
+        Ok(id)
     }
 
     /// The device's own events of a space in canonical order: for tests
@@ -6848,6 +7025,52 @@ pub(crate) fn put_rotation(
         &item,
         &TableValue::Key(KeyValue::Bundle(bundle)),
     )
+}
+
+/// The `seq`, `prev` and parents of an own unit that follows, in the same
+/// commit, the unit that carries this device's key-set statement, if one
+/// is due (crypto.md, 2.7 Key sets, "Its place in the chain"). `parents`
+/// are the statement unit's. That unit is the next one's `prev` and joins
+/// its parents; the old `prev` leaves them unless it is a space event, so
+/// every space event the statement unit cites stays (units.md, 3.4 What a
+/// writer does, item 3). Past [`frasil_events::kind::MAX_PARENTS`]
+/// parents, the lowest of them that is not a space event leaves (events.md,
+/// "Limits"), or the lowest space event when every one is: the statement
+/// unit cites it, and the write goes on.
+pub(crate) fn after_statement(
+    replica: &Replica,
+    statement: Option<&crate::key_sets::StatementUnit>,
+    seq: u64,
+    prev: Option<EventId>,
+    mut parents: Vec<EventId>,
+) -> (u64, Option<EventId>, Vec<EventId>) {
+    let Some(unit) = statement else {
+        return (seq, prev, parents);
+    };
+    let log = replica.log();
+    let space = |id: &EventId| {
+        log.and_then(|log| log.event(*id))
+            .is_some_and(|e| e.kind() == kind::SPACE)
+    };
+    if let Some(prev) = prev
+        && !space(&prev)
+    {
+        parents.retain(|parent| *parent != prev);
+    }
+    while parents.len() >= frasil_events::kind::MAX_PARENTS {
+        let height = |id: &EventId| log.and_then(|log| log.height(*id));
+        let lowest = parents
+            .iter()
+            .filter(|id| !space(id))
+            .min_by_key(|id| (height(id), **id))
+            .or_else(|| parents.iter().min_by_key(|id| (height(id), **id)))
+            .copied();
+        parents.retain(|parent| Some(*parent) != lowest);
+    }
+    parents.push(unit.id);
+    parents.sort_unstable();
+    parents.dedup();
+    (seq.saturating_add(1), Some(unit.id), parents)
 }
 
 /// Puts an event a signing key of this device signed: its `event` record,

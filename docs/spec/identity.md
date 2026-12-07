@@ -18,7 +18,9 @@ procedure and person grants, [keys.md](keys.md)'s wraps and
   signs; an **X-Wing key**, to which keys are wrapped; and an **ML-DSA-65
   key**, which signs authority events beside the identity key. It is named
   by its **device ID**, which commits to all three ([crypto.md](crypto.md),
-  "A device's keys").
+  "A device's keys"). It also has a **continuity key**, derived from its
+  identity seed, which it binds beside the other three in a key-set
+  statement ([crypto.md](crypto.md), "Key sets").
 - A **person** is the keys of one **device list**, a log of `add`, `revoke`
   and `confirm` events. The **person ID** is the ID of its first event. A
   list member is a device, a **passkey member**, a **recovery key** or a
@@ -52,11 +54,16 @@ of 32 bytes and each independently from its random source, and keeps them
 sealed ([crypto.md](crypto.md), "A device's keys"; [at-rest.md](at-rest.md)).
 
 - A device is named by its device ID ([crypto.md](crypto.md), "A device's
-  keys"). Its keys never change: a device that needs new keys returns as a
-  new device, with a new device ID.
+  keys"). The keys its device ID commits to never change: a device that
+  needs other such keys returns as a new device, with a new device ID. A
+  device may bind further keys to its unchanged device ID by a key-set
+  statement ([crypto.md](crypto.md), "Key sets"); in protocol 1 they give
+  no authority.
 - A passkey member (section 2.7) and a recovery key (section 2.6) have the
   same three key pairs, derived from a secret the person holds, and a
-  device ID from them. A recovery agent has an Ed25519 key and an ML-DSA-65
+  device ID from them. A passkey member also has a continuity key, derived
+  with them; a recovery key has none ([crypto.md](crypto.md), "Key
+  sets"). A recovery agent has an Ed25519 key and an ML-DSA-65
   key and no X-Wing key, and its `kc` hashes an empty X-Wing key
   ([ext-recovery-agent.md](ext-recovery-agent.md)).
 - A client MUST NOT offer keys derived from a passkey or a sheet as a
@@ -236,6 +243,7 @@ passkey_keys(person_id, prf_output), in order:
      X-Wing seed    = HKDF-Expand(prk, "frasil/passkey/hybrid/v1" || field(person_id), 32)
      ML-DSA-65 seed = HKDF-Expand(prk, "frasil/passkey/mldsa/v1" || field(person_id), 32)
      fetch seed     = HKDF-Expand(prk, "frasil/passkey/fetch/v1" || field(person_id), 32)
+     continuity     = HKDF-Expand(prk, "frasil/passkey/continuity/v1" || field(person_id), 72)
      unlock key     = HKDF-Expand(prk, "frasil/passkey-unlock/v1" || field("device-keys")
                                        || field(person_id), 32)
 ```
@@ -245,6 +253,10 @@ passkey_keys(person_id, prf_output), in order:
   The person ID in every info separates persons.
 - The **unlock key** seals the browser's own device keys at rest, as sealing
   key kind 1 ([at-rest.md](at-rest.md)), and nothing else.
+- `continuity` gives the passkey member's continuity key as a device's 72
+  derived bytes give a device's ([crypto.md](crypto.md), "Key sets"): its
+  bytes 0 to 24, 24 to 48 and 48 to 72 are `SK.seed`, `SK.prf` and
+  `PK.seed`.
 - The **user handle** is 64 bytes, the person ID then the personal space ID:
 
   ```text
@@ -881,6 +893,12 @@ applied. It only grows. When a peer offers a state of the list:
   person equivocated, and the person can revoke it;
 - otherwise the state **advances**.
 
+A client also pins, per device, one key-set statement, the latest it has
+verified in order of `seq`, and reports a valid statement that contradicts
+it as `KeySetConflict` ([crypto.md](crypto.md), "Key-set pins"). That
+report voids nothing: two statements of a device at one `seq` are not
+evidence of a fork.
+
 ### 3.15 The passkey ceremony
 
 Frasil never sees the WebAuthn ceremony, so it cannot check these; an
@@ -1212,6 +1230,12 @@ fit proposes no checkpoint.
   scheme 2 under the keys the list member's device ID commits to, so nobody
   is framed, even by an adversary that forges Ed25519
   ([events.md](events.md), "Chains and evidence of a fork").
+- **Key-set pins.** A list pin shows a list rolled back; a key-set pin
+  shows a device's key set rolled back or forked, and keeps the continuity
+  key the device bound before any break of its signature keys
+  ([crypto.md](crypto.md), "Security considerations"). Both are a client's
+  own: they decide no verdict, and replicas that pinned differently agree
+  on every event.
 - **A list cannot lend a key to another device.** A list that names
   another person's device's Ed25519 key beside an ML-DSA-65 key of its own
   names a device ID of its own: no space takes that key for the device, and

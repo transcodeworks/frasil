@@ -52,6 +52,11 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
     func reported(report: CheckpointReport) { heard.add(report) }
 }
 
+private final class KeySets: KeySetListener, @unchecked Sendable {
+    let heard = Heard<KeySetReport>()
+    func reported(report: KeySetReport) { heard.add(report) }
+}
+
 @Test func aDeviceHoldsASpaceAndItsBlobs() async throws {
     let device = try await Device.openInMemory(
         unlockKey: Data(repeating: 1, count: 32), options: DeviceOptions(blobCache: 1 << 20))
@@ -139,6 +144,8 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
     )
     let reports = Checkpoints()
     let following = device.checkpointReports(listener: reports)
+    let keySets = KeySets()
+    let keySetReports = device.keySetReports(listener: keySets)
     let space = try await device.createSpace()
     // The space's creator holds the top rank.
     #expect(try await space.myRank() == 255)
@@ -163,7 +170,13 @@ private final class Checkpoints: CheckpointListener, @unchecked Sendable {
         _ = try await device.proposeListCheckpoint()
     }
 
+    // The checkpoint was its first write after the genesis, so its key-set
+    // statement went first: a device's own statement conflicts with nothing.
+    #expect(keySets.heard.all().isEmpty)
+    #expect(try await device.keySetConflicts(member: device.id()).isEmpty)
+
     following.cancel()
+    keySetReports.cancel()
     try await device.shutdown()
 }
 

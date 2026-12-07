@@ -183,6 +183,27 @@ pub fn opened_json(value: &TableValue) -> Json {
             }
             out
         }
+        TableValue::KeySet(pin) => {
+            let mut out = json!({
+                "1": pin.seq,
+                "2": hex(pin.statement),
+                "4": hex(pin.continuity),
+            });
+            if let Some(prev) = pin.prev {
+                out["3"] = json!(hex(prev));
+            }
+            if !pin.conflicts.is_empty() {
+                out["5"] = Json::Array(
+                    pin.conflicts
+                        .iter()
+                        .map(|conflict| {
+                            json!([conflict.seq, hex(conflict.statement), hex(conflict.space)])
+                        })
+                        .collect(),
+                );
+            }
+            out
+        }
         TableValue::Declined(declined) => {
             let items = |items: &[([u8; 32], Vec<u8>)]| {
                 Json::Array(
@@ -413,5 +434,7 @@ pub fn opened_json(value: &TableValue) -> Json {
             "window": window.window,
         }),
         TableValue::Vouched(person) => json!({ "person": hex(person) }),
+        TableValue::KeySetWritten(seq) => json!({ "1": seq }),
+        other => panic!("no vector shows {other:?}"),
     }
 }
