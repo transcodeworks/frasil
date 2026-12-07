@@ -179,9 +179,10 @@ struct AwaitingSetup {
     done: tokio::sync::oneshot::Sender<Result<crate::pairing::Provisioned>>,
 }
 
-/// A running member connection: the other side's endpoint key, and where
-/// further spaces to attach on it go.
-type Running = ([u8; 32], mpsc::UnboundedSender<EventId>);
+/// A running member connection: the other side's endpoint key, where
+/// further spaces to attach on it go, and whether it is closing with
+/// `done`, when it takes none.
+type Running = ([u8; 32], mpsc::UnboundedSender<EventId>, Arc<AtomicBool>);
 
 /// A dial: an endpoint key, and the addresses and relays it is dialed at.
 type Dial = ([u8; 32], Vec<SocketAddr>, Vec<String>);
@@ -297,7 +298,7 @@ impl Node {
                 continue;
             }
             let (addresses, relays) = dial_paths(&ticket);
-            if self.key() > key && !self.connected_to(&key) {
+            if self.key() > key && !self.serving(&key) {
                 let node = self.clone();
                 self.spawn(async move {
                     tokio::time::sleep(Duration::from_secs(CROSS_DIAL_WAIT_SECONDS)).await;
@@ -419,16 +420,18 @@ impl Node {
         let peer = connection.peer();
         let number = self.shared.next_connection.fetch_add(1, Ordering::Relaxed);
         let (further, receiver) = mpsc::unbounded_channel();
+        let closing = Arc::new(AtomicBool::new(false));
         self.shared
             .connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(number, (peer, further));
+            .insert(number, (peer, further, closing.clone()));
         let ended = run_member_led(
             self.shared.device.clone(),
             connection,
             spaces,
             Some(receiver),
+            Some(closing),
         )
         .await;
         self.shared
@@ -439,8 +442,8 @@ impl Node {
         ended.ok().flatten()
     }
 
-    /// Attaches a space on every member connection with an endpoint key.
-    /// `false` when the node holds none.
+    /// Attaches a space on every member connection with an endpoint key
+    /// that is not closing. `false` when the node holds none.
     fn attach_on(&self, key: &[u8; 32], space: EventId) -> bool {
         let connections = self
             .shared
@@ -448,13 +451,26 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut any = false;
-        for (peer, further) in connections.values() {
-            if peer == key {
+        for (peer, further, closing) in connections.values() {
+            if peer == key && !closing.load(Ordering::Relaxed) {
                 any = true;
                 let _ = further.send(space);
             }
         }
         any
+    }
+
+    /// Whether the node holds a member connection with an endpoint key
+    /// that is not closing with `done`: one that is attaches nothing more,
+    /// and a dial serves the spaces it would have (transport.md, 3.16 The
+    /// iroh binding).
+    pub(crate) fn serving(&self, key: &[u8; 32]) -> bool {
+        self.shared
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|(peer, _, closing)| peer == key && !closing.load(Ordering::Relaxed))
     }
 
     /// Dials an endpoint key in the background, once at a time at the same
@@ -477,7 +493,7 @@ impl Node {
         if key == self.key() {
             return;
         }
-        if self.connected_to(&key) {
+        if self.serving(&key) {
             for space in spaces {
                 self.attach_on(&key, space);
             }
@@ -855,7 +871,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|(peer, _)| peer == key)
+            .any(|(peer, _, _)| peer == key)
     }
 
     /// Dials each member the device keeps a ticket of and is not connected
@@ -1244,6 +1260,110 @@ async fn within_pairing_deadline<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection that closes with `done` takes no further space: the
+    /// node holds it still, but a dial serves the spaces it would have
+    /// (transport.md, 3.16 The iroh binding). Once its close is called off,
+    /// it takes them again.
+    #[tokio::test]
+    async fn a_closing_connection_takes_no_further_space() {
+        let engine = Engine::create(
+            crate::advanced::Platform::memory(),
+            &[187; 32],
+            crate::advanced::AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap()
+        .0;
+        let node = Node::loopback(engine).await.unwrap();
+        let key = [188; 32];
+        let space = EventId([189; 32]);
+        let (further, mut receiver) = mpsc::unbounded_channel();
+        let closing = Arc::new(AtomicBool::new(true));
+        node.shared
+            .connections
+            .lock()
+            .unwrap()
+            .insert(u64::MAX, (key, further, closing.clone()));
+        assert!(node.connected_to(&key));
+        assert!(!node.serving(&key));
+        assert!(!node.attach_on(&key, space));
+        assert!(receiver.try_recv().is_err());
+        closing.store(false, Ordering::Relaxed);
+        assert!(node.serving(&key));
+        assert!(node.attach_on(&key, space));
+        assert_eq!(receiver.try_recv().unwrap(), space);
+    }
+
+    /// Alice detaches the last attach of the member connection she dialed,
+    /// and Bob never ends his side of the control stream, so that her close
+    /// goes on: as it begins, her node holds the connection still but no
+    /// longer serves it, and a dial of Bob for a further space, made while
+    /// it closes, goes afresh and attaches the space on a second connection
+    /// (transport.md, 3.16 The iroh binding).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_while_a_connection_closes_goes_afresh() {
+        use crate::member::hooks;
+        use frasil_space::{HistoryMode, Level, Via};
+
+        async fn engine(key: u8) -> Engine {
+            let platform = crate::advanced::Platform::memory();
+            let registry = crate::advanced::AdapterRegistry::with_builtins();
+            Engine::create(platform, &[key; 32], registry)
+                .await
+                .unwrap()
+                .0
+        }
+        async fn share(alice: &Engine, space: EventId, bob: &Engine) {
+            let (level, history) = (Level::Write, HistoryMode::WithHistory);
+            let keys = bob.public_keys().clone();
+            alice
+                .grant_device(space, keys, level, history, Via::Code)
+                .await
+                .unwrap();
+            bob.follow(space).await;
+            bob.ingest(space, alice.events(&space).await).await.unwrap();
+        }
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let waited = tokio::time::timeout(Duration::from_secs(20), async {
+                while !done() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            assert!(waited.is_ok(), "not within 20 seconds: {what}");
+        }
+
+        let (alice, bob) = (engine(192).await, engine(193).await);
+        let first = alice.create_space().await.unwrap();
+        share(&alice, first, &bob).await;
+        hooks::add(&hooks::NEVER_END, bob.device_id());
+        let alice_node = Node::loopback(alice.clone()).await.unwrap();
+        let bob_node = Node::loopback(bob.clone()).await.unwrap();
+        let (key, ticket) = (bob_node.key(), bob_node.ticket(TicketKind::Member));
+        alice_node.dial(&ticket, vec![first]).await.unwrap();
+        let attached = |space| {
+            alice.attaches_with(&space, &bob.device_id()) > 0
+                && bob.attaches_with(&space, &alice.device_id()) > 0
+        };
+        until("the first space attached", || attached(first)).await;
+        assert!(alice_node.serving(&key));
+        alice.forget_space(&first).await.unwrap();
+        until("Alice's close began", || {
+            hooks::closed_at(&alice.device_id()).is_some()
+        })
+        .await;
+        assert!(alice_node.connected_to(&key));
+        assert!(!alice_node.serving(&key));
+        let second = alice.create_space().await.unwrap();
+        share(&alice, second, &bob).await;
+        let (addresses, relays) = dial_paths(&ticket);
+        alice_node.dial_once(key, addresses, relays, vec![second]);
+        until("the second space attached", || attached(second)).await;
+        assert_eq!(alice_node.served(), 2);
+        alice_node.close().await;
+        bob_node.close().await;
+    }
 
     fn standing() -> Arc<watch::Sender<HostStage>> {
         Arc::new(watch::Sender::new(HostStage::Open))

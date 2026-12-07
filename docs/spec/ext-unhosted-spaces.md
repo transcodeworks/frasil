@@ -286,18 +286,24 @@ space a member that signs or stores the removal sends its space events on
 each attach of the space, before its re-check, so that a device whose
 membership they end receives them before its `Detach`; after that
 `Detach` it keeps the connection open for at most 5 seconds, until the
-other side closes it, so that what it sent reaches the other side. A
-device that the other side detaches with `membership_ended` from an
-unhosted space whose removal it does not yet hold keeps taking `Events`
-and `Ack` from that attach's sync stream, for at most 5 seconds, until it
-holds the removal; it judges them as any. A member that a device whose
-membership ended attaches to later, on a fresh attach, holds it in
-probation ([transport.md](transport.md), "The roster check") for at most 5
-seconds instead of detaching it at once: it serves it the space events
-that probation serves, its removal among them, and detaches it with
+other side closes it, so that what it sent reaches the other side; when
+the other side has not closed it by then, and nothing is attached or
+offered on it, it closes it with `done`, which takes at most 3 seconds
+more ([transport.md](transport.md), 3.16 The iroh binding): an attach
+made meanwhile keeps the connection open. A device that the other side
+detaches with `membership_ended` from an unhosted space whose removal it
+does not yet hold keeps taking `Events` and `Ack` from that attach's sync
+stream, for at most 5 seconds, until it holds the removal; it judges them
+as any. When nothing else is attached or offered on the connection then,
+it closes the connection with `done` as the end that the other side's
+`Detach` detached. A member that a device whose membership ended attaches
+to later, on a fresh attach, holds it in probation
+([transport.md](transport.md), "The roster check") for at most 5 seconds
+instead of detaching it at once: it serves it the space events that
+probation serves, its removal among them, and detaches it with
 `membership_ended` once the time has passed, unless the device detached
-itself first on reading its removal. A removed device that meets no
-member again keeps the space as it was, and learns nothing.
+itself first on reading its removal. A removed device that meets no member
+again keeps the space as it was, and learns nothing.
 
 **An administrator** leaves by its own removal, as in any space. In an
 unhosted space only a member can hold that removal, so transport.md's
