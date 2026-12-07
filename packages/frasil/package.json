@@ -113,20 +113,20 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.9",
     "@playwright/test": "1.65.1",
-    "@types/node": "24.19.2",
-    "@types/react": "19.3.0",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "fake-indexeddb": "6.2.8",
     "jsdom": "31.0.1",
-    "knip": "6.45.1",
+    "knip": "6.49.0",
     "publint": "0.3.25",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "solid-js": "1.9.19",
-    "svelte": "5.57.3",
+    "svelte": "5.59.2",
     "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   }
 }
