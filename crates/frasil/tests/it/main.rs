@@ -67,6 +67,7 @@ mod restricted;
 mod rewrite_measure;
 mod root_adapters;
 mod set_text;
+mod snapshot_streams;
 mod space_file_vectors;
 mod space_files;
 mod stack;

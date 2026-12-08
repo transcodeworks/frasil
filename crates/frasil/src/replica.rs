@@ -736,6 +736,10 @@ pub struct Replica {
     /// from a kept resolution, for tests.
     #[cfg(test)]
     full_resolutions: usize,
+    /// How many units handed before were opened whole again for a stream
+    /// about to load from a space snapshot's entry, for tests.
+    #[cfg(test)]
+    reloaded: std::sync::atomic::AtomicUsize,
     /// Effective membership of the merged view: each device that reaches
     /// the space, with its highest level over every path and its highest
     /// over the paths that propagate, if any does.
@@ -1094,6 +1098,13 @@ impl HeldObject {
                 .is_some_and(|count| (0..count).all(|i| self.has_chunk(i)))
     }
 
+    /// Whether the header and every chunk are held in memory, as
+    /// [`bytes`](Self::bytes) reads them, without copying them.
+    fn in_memory(&self) -> bool {
+        self.chunk_count()
+            .is_some_and(|count| (0..count).all(|i| self.chunks.contains_key(&i)))
+    }
+
     /// The object's stored bytes, once the header and every chunk are held
     /// in memory; `None` for an object the application holds, or whose
     /// chunks are in the store.
@@ -1205,6 +1216,8 @@ impl Replica {
             base_discarded: false,
             #[cfg(test)]
             full_resolutions: 0,
+            #[cfg(test)]
+            reloaded: std::sync::atomic::AtomicUsize::new(0),
             effective: BTreeMap::new(),
             facts: None,
             list_copies: BTreeSet::new(),
@@ -2339,6 +2352,15 @@ impl Replica {
         (frasil_crypto::primitives::sha256(&[&bytes])[..] == locator[32..]).then_some(bytes)
     }
 
+    /// Whether [`object`](Self::object) reads an object's bytes, without
+    /// copying those of an object held under its locator.
+    fn object_in_memory(&self, locator: &Locator) -> bool {
+        match self.objects.get(locator) {
+            Some(object) => object.in_memory(),
+            None => self.object(locator).is_some(),
+        }
+    }
+
     /// [`object`](Self::object), for a refresh: an object whole in the
     /// store is noted, for the device to read back.
     fn object_or_want(&mut self, locator: &Locator) -> Option<Vec<u8>> {
@@ -3040,6 +3062,17 @@ impl Replica {
         self.wants_snapshot = false;
     }
 
+    /// Whether a pending stream entry may load in this refresh: a partial
+    /// replica holds its stream, and its object's bytes are here in memory
+    /// ([`load_streams`](Self::load_streams)). Its key is not asked for: a
+    /// refresh takes keys as it resolves, before the entries load.
+    fn entry_loads_now(&self, entry: &StreamEntry) -> bool {
+        self.partial
+            .as_ref()
+            .is_none_or(|held| held.contains(&entry.stream))
+            && self.object_in_memory(&entry.object)
+    }
+
     /// Loads each pending stream entry whose object and key are held
     /// (units.md, "The space snapshot", "Using it", step 6).
     fn load_streams(&mut self, registry: &AdapterRegistry) {
@@ -3574,6 +3607,20 @@ impl Replica {
                 Some(world) => !world_resumable || facts.last() != Some(world.checkpoint),
                 None => facts.active || self.checkpoints.propose.is_some(),
             })
+        {
+            self.appendable = None;
+        }
+        // A stream about to load from a space snapshot's entry takes the
+        // history-free state, then every unit of it held after the covers
+        // (units.md, 3.10 The space snapshot, "Using it", step 6): the units
+        // handed to it before it loads are handed again, which only a
+        // resolution of the whole view reads. Placed units alone hand only
+        // themselves. An entry that cannot load in this refresh, its object
+        // not here or its stream not held, leaves the stream as it is.
+        if self
+            .pending_streams
+            .iter()
+            .any(|entry| self.entry_loads_now(entry))
         {
             self.appendable = None;
         }
@@ -4877,6 +4924,14 @@ impl Replica {
         let Some(system) = self.system_stream else {
             return Vec::new();
         };
+        // The streams about to load from a space snapshot's entry in this
+        // refresh.
+        let loading: BTreeSet<StreamId> = self
+            .pending_streams
+            .iter()
+            .filter(|entry| self.entry_loads_now(entry))
+            .map(|entry| entry.stream)
+            .collect();
         let mut out = Vec::new();
         // List copies belong to each unit's own past, so context is
         // cached per unit, even when units share a roster place.
@@ -4914,15 +4969,19 @@ impl Replica {
                 continue;
             }
             // A unit not yet handed to its stream needs its content, and so
-            // does one of a stream about to load from a snapshot, which is
-            // handed again after the cover.
-            let reloads = |unit: &Unit| {
-                self.pending_streams
-                    .iter()
-                    .any(|entry| entry.stream == unit.body.stream)
-            };
-            let handed = self.handed.contains_key(&id)
-                && !self.unit_reads.unit(event).is_ok_and(|unit| reloads(&unit));
+            // does one of a stream about to load from a snapshot in this
+            // refresh, which is handed again after the cover.
+            let reloads = self.handed.contains_key(&id)
+                && self
+                    .unit_reads
+                    .unit(event)
+                    .is_ok_and(|unit| loading.contains(&unit.body.stream));
+            #[cfg(test)]
+            if reloads {
+                self.reloaded
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let handed = self.handed.contains_key(&id) && !reloads;
             let opened = if handed {
                 self.unit_reads.read_open(event, keys, Some(&system))
             } else {
@@ -5702,6 +5761,13 @@ impl Replica {
     #[cfg(all(test, feature = "adapter-loro"))]
     pub(crate) fn full_resolutions(&self) -> usize {
         self.full_resolutions
+    }
+
+    /// How many units handed before were opened whole again for a stream
+    /// about to load from a space snapshot's entry, for tests.
+    #[cfg(all(test, feature = "adapter-loro"))]
+    pub(crate) fn reloaded(&self) -> usize {
+        self.reloaded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether an event of the view waits for keys that hash to its `kc`.
@@ -8324,6 +8390,9 @@ mod base_tests;
 
 #[cfg(test)]
 mod held_ack_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod snapshot_stream_tests;
 
 #[cfg(test)]
 mod mark_tests;
