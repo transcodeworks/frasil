@@ -7,7 +7,8 @@
 //!   classes"). For the client's own failures it is the variant's name in
 //!   snake case: `store`, `conflict`, `no_randomness`, `unknown_space`,
 //!   `unknown_stream`, `not_allowed`, `sync_before_writing`,
-//!   `rotation_due`, `adapter`, `connection`, `timeout`, `limit_passed`,
+//!   `rotation_due`, `adapter`, `operation_too_large`, `connection`,
+//!   `timeout`, `limit_passed`,
 //!   `unsupported`, `released`, `incompatible_data`, `other_revision`,
 //!   `needs_later_version`, `unhosted`; and
 //!   `invalid_input` for an argument that does not read, and `cancelled`
@@ -39,6 +40,7 @@ pub fn code(error: &Error) -> String {
         Error::SyncBeforeWriting => "sync_before_writing".into(),
         Error::RotationDue => "rotation_due".into(),
         Error::Adapter(_) => "adapter".into(),
+        Error::OperationTooLarge(_) => "operation_too_large".into(),
         Error::Connection(_) => "connection".into(),
         Error::Timeout => "timeout".into(),
         Error::Delayed(_) => "delayed".into(),

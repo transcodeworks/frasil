@@ -9,7 +9,7 @@ use crate::device::Engine;
 use crate::error::{Error, Result};
 use crate::replica::Replica;
 use crate::text::{Comparison, TextSplice, divide};
-use frasil_adapter_loro::write::{Writer, export_unit};
+use frasil_adapter_loro::write::{WriteError, Writer, export_unit};
 use frasil_adapter_loro::{Counter, Incarnation, Loro, State};
 use frasil_crypto::device::DeviceId;
 use frasil_events::EventId;
@@ -38,6 +38,56 @@ const TEXT_PER_UNIT: usize = 64 * 1024;
 /// The most a unit's content may be: below the limit on a signed unit by
 /// more than its other fields take.
 const MOST_CONTENT: usize = MAX_UNIT_BYTES - 16 * 1024;
+
+/// What a unit of an edit in several leaves free below the limit on a
+/// signed unit, beside what the first unit's other fields take: the
+/// length of a content's byte strings, and a later unit's `stream_prev`
+/// and its parent in place of the first one's `prev`.
+const CHAIN_SLACK: usize = 1024;
+
+/// The contents of the units that carry an edit's operations, from
+/// `writer`'s last unit on (adapter-loro.md, 3.1 Writing): one unit when
+/// they pass step 4 and it signs within the limit on a signed unit
+/// (units.md, "Limits"), as `measure` signs it in the first unit's place;
+/// else as many as they need, in the order of their counters, each ending
+/// where one of Loro's changes ends and within that limit. The operations
+/// are exported whole once; a content already past the limit is not
+/// signed, and the division exports runs of one or two units each.
+fn edit_contents(
+    doc: &LoroDoc,
+    writer: &mut Writer,
+    measure: &dyn Fn(&[u8]) -> Result<usize>,
+) -> Result<Vec<Vec<u8>>> {
+    let too_large = |error: WriteError| match error {
+        WriteError::OverLimit { .. } => Error::OperationTooLarge(error.to_string()),
+        WriteError::Encode(_) => Error::Adapter(error.to_string()),
+    };
+    let mut whole = *writer;
+    match whole.edit(doc) {
+        Ok(None) => return Err(Error::Adapter("the edit made no operation".into())),
+        Ok(Some(content)) => {
+            let content = content.encode();
+            if content.len() <= MAX_UNIT_BYTES && measure(&content)? <= MAX_UNIT_BYTES {
+                *writer = whole;
+                return Ok(vec![content]);
+            }
+        }
+        // Past a limit of step 4 as one unit: divided below.
+        Err(WriteError::OverLimit { .. }) => {}
+        Err(error) => return Err(too_large(error)),
+    }
+    // Every field but the content, as the first unit signs them, and the
+    // longest lengths of its two byte strings.
+    let around = measure(&[])?.saturating_add(16);
+    let most = MAX_UNIT_BYTES.saturating_sub(around.saturating_add(CHAIN_SLACK));
+    let contents = writer
+        .edits_fitting(doc, |content| content.encode().len() <= most)
+        .map_err(too_large)?;
+    Ok(contents
+        .into_iter()
+        .map(|content| content.encode())
+        .collect())
+}
 
 /// How a change of a text ended, from [`Engine::write_document_text`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,12 +427,14 @@ impl Engine {
     }
 
     /// Edits a Loro document: `edit` changes a fork of its current state,
-    /// and the operations it makes are written as one unit.
+    /// and the operations it makes are written: as one unit when they fit
+    /// one, else in several (adapter-loro.md, 3.1 Writing). Returns the ID
+    /// of the last unit written.
     ///
     /// # Errors
     ///
     /// [`Error::Adapter`] when the edit makes no operation or Loro fails;
-    /// as [`Engine::write_unit`].
+    /// [`Error::OperationTooLarge`]; as [`Engine::write_unit`].
     pub async fn edit_document(
         &self,
         space: EventId,
@@ -399,10 +451,31 @@ impl Engine {
     /// [`Engine::edit_document`] with an edit that may fail: when it does,
     /// nothing is written.
     ///
+    /// **An edit too large for one unit**, past the limit on a signed unit
+    /// (units.md, "Limits") or a limit of step 4 of adapter-loro.md's
+    /// checks, is written in several units, each ending where one of
+    /// Loro's changes ends, under one incarnation, in the order of their
+    /// counters: the first unit holds the first operations. The
+    /// incarnation begins at the first unit's `seq`, unless operations of
+    /// that one's peer are awaited, from a change of a text whose writer
+    /// stopped part way. The units are signed as one chain and kept in one
+    /// commit, so a failure here, such as a full disk, leaves none of them
+    /// written.
+    ///
+    /// Each unit is about a megabyte, a sync message carries at most one,
+    /// and a replica places a writer's units in the order of its chain as
+    /// they arrive (events.md, "Placement and order"). So another replica
+    /// routinely holds, and shows, the start of such an edit before the
+    /// rest. If this device is lost after only the first units reached
+    /// anyone, the other replicas keep that start for good. An application
+    /// whose edit must land whole or not at all keeps it within one unit.
+    ///
     /// # Errors
     ///
-    /// [`Error::Adapter`] with the edit's failure; as
-    /// [`Engine::edit_document`].
+    /// [`Error::Adapter`] with the edit's failure; [`Error::OperationTooLarge`]
+    /// when one of Loro's changes alone is past those limits, such as one
+    /// operation that inserts or sets a long string, with nothing written;
+    /// as [`Engine::edit_document`].
     pub async fn try_edit_document<E: core::fmt::Display>(
         &self,
         space: EventId,
@@ -410,34 +483,51 @@ impl Engine {
         edit: impl FnOnce(&LoroDoc) -> core::result::Result<(), E>,
     ) -> Result<EventId> {
         let author = self.device_id().0;
-        self.write_unit(space, document, |replica, seq| {
-            let loro = loro_state(replica, &document.stream());
-            let doc = loro.map_or_else(LoroDoc::new, |state| state.doc().fork());
-            let mut incarnation = Incarnation {
-                space: space.0,
-                stream: document.stream(),
-                author,
-                incarnation: seq,
-            };
-            // A unit waits on this peer's operations, from a change of a
-            // text whose writer stopped part way: new ones would stand in
-            // for them.
-            if loro.is_some_and(|state| state.awaited_peers().contains(&incarnation.peer())) {
-                incarnation = text_incarnations(loro, space, document.stream(), author, seq, 1)?
-                    .pop()
-                    .ok_or(Error::Invalid("an edit has an incarnation"))?;
-            }
-            doc.set_record_timestamp(true);
-            let mut writer =
-                Writer::new(&doc, incarnation).map_err(|e| Error::Adapter(e.to_string()))?;
-            edit(&doc).map_err(|e| Error::Adapter(e.to_string()))?;
-            let content = writer
-                .edit(&doc)
-                .map_err(|e| Error::Adapter(e.to_string()))?
-                .ok_or_else(|| Error::Adapter("the edit made no operation".into()))?;
-            Ok(content.encode())
-        })
-        .await
+        let stream = document.stream();
+        let mut state = self.lock_to_write().await;
+        let units = self
+            .write_chain(
+                &mut state,
+                space,
+                stream,
+                Some(document.clone()),
+                &document.type_,
+                |replica, seq, _, measure| {
+                    let loro = loro_state(replica, &stream);
+                    let doc = loro.map_or_else(LoroDoc::new, |state| state.doc().fork());
+                    let mut incarnation = Incarnation {
+                        space: space.0,
+                        stream,
+                        author,
+                        incarnation: seq,
+                    };
+                    // A unit waits on this peer's operations, from a change of a
+                    // text whose writer stopped part way: new ones would stand in
+                    // for them.
+                    if loro.is_some_and(|state| state.awaited_peers().contains(&incarnation.peer()))
+                    {
+                        incarnation = text_incarnations(loro, space, stream, author, seq, 1)?
+                            .pop()
+                            .ok_or(Error::Invalid("an edit has an incarnation"))?;
+                    }
+                    doc.set_record_timestamp(true);
+                    let mut writer = Writer::new(&doc, incarnation)
+                        .map_err(|e| Error::Adapter(e.to_string()))?;
+                    edit(&doc).map_err(|e| Error::Adapter(e.to_string()))?;
+                    Ok(edit_contents(&doc, &mut writer, measure)?
+                        .into_iter()
+                        .map(|content| crate::device::UnitParts {
+                            content,
+                            ..crate::device::UnitParts::default()
+                        })
+                        .collect())
+                },
+            )
+            .await?;
+        units
+            .last()
+            .copied()
+            .ok_or(Error::Invalid("an edit has a unit"))
     }
 
     /// Sets a text container of a Loro document, by its root name or its

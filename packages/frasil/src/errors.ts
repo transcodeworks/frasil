@@ -15,10 +15,13 @@
  *   `unknown_space`, `unknown_stream`, `not_allowed` (the device may not act so in the space;
  *   nothing was signed), `sync_before_writing` (the store was restored: sync the space before
  *   writing there), `rotation_due` (the space must rotate first), `adapter` (the adapter refused
- *   the change), `connection` (a connection failed), `timeout`, `delayed` (a deposit in a device
- *   mailbox, such as a welcome, was kept to be sent again by itself), `limit_passed` (a comparison's time
- *   limit passed under `stopAtLimit`; nothing was written), `unsupported` (not in this build),
- *   `released` (the stream is released), `invalid_input` (an argument that does not read).
+ *   the change), `operation_too_large` (an edit holds one operation that no unit can carry, such as
+ *   a long string inserted or set at once; nothing was written: write a long text with `setText`,
+ *   and put large opaque data in a blob), `connection` (a connection failed), `timeout`, `delayed`
+ *   (a deposit in a device mailbox, such as a welcome, was kept to be sent again by itself),
+ *   `limit_passed` (a comparison's time limit passed under `stopAtLimit`; nothing was written),
+ *   `unsupported` (not in this build), `released` (the stream is released), `invalid_input` (an
+ *   argument that does not read).
  * - Another protocol revision: `incompatible_data` (this device's store, or a space
  *   file, was written by another revision; nothing of it was read or changed: delete the store and
  *   make a new device, which gets everything shared back by sync), `other_revision` (the peer or
@@ -45,6 +48,7 @@ export type KnownErrorCode =
   | "sync_before_writing"
   | "rotation_due"
   | "adapter"
+  | "operation_too_large"
   | "connection"
   | "timeout"
   | "delayed"

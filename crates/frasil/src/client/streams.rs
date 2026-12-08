@@ -154,15 +154,34 @@ mod document {
         }
 
         /// Edits the document: `edit` changes a copy of its current state,
-        /// and the operations it makes are written as one change. Nothing
-        /// is written when `edit` fails or makes no operation.
+        /// and the operations it makes are written. Nothing is written when
+        /// `edit` fails or makes no operation.
+        ///
+        /// An edit that fits one unit, about a megabyte of Loro's bytes, is
+        /// one change. A larger one goes out as several changes of about a
+        /// megabyte each, consecutive in this device's chain and in the
+        /// order of its operations, all kept in one commit: a failure here
+        /// leaves none of them written, and [`Document::history`] lists
+        /// each change.
+        ///
+        /// Another replica does not take such an edit at once. A sync
+        /// message carries at most one of its units, and each replica
+        /// applies a unit as it arrives, so another replica routinely
+        /// holds, and shows, the start of the edit before the rest. If this
+        /// device is lost after only the first units reached anyone, the
+        /// other replicas keep that start for good. An application whose
+        /// edit must land whole or not at all keeps it within one unit.
         ///
         /// # Errors
         ///
         /// [`Error::Adapter`] with the edit's failure, or when it made no
-        /// operation; [`Error::NotAllowed`] unless this device writes in
+        /// operation; [`Error::OperationTooLarge`] when one operation is
+        /// more than a unit carries, such as a long string inserted into
+        /// a text or set as a value at once, with nothing written: write a
+        /// long text with [`Document::set_text`], and put large opaque data
+        /// in an object; [`Error::NotAllowed`] unless this device writes in
         /// the space; [`Error::SyncBeforeWriting`];
-        /// [`Error::RotationDue`].
+        /// [`Error::RotationDue`]; [`Error::Store`], with nothing written.
         pub async fn edit<E: core::fmt::Display>(
             &self,
             edit: impl FnOnce(&loro::LoroDoc) -> core::result::Result<(), E>,

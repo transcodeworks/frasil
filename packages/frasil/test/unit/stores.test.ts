@@ -149,6 +149,16 @@ describe("a device in memory", () => {
     const changed = await events.next();
     expect(changed).toMatchObject({ kind: "changed", space: space.id });
     await expect(note.edit(() => {})).rejects.toMatchObject({ code: "adapter" });
+    // One value more than a unit carries: refused, with nothing written.
+    await expect(
+      note.edit((doc) => {
+        doc.map("meta").set("long", "x".repeat(1_200_000));
+      }),
+    ).rejects.toMatchObject({ code: "operation_too_large", whatToDo: expect.any(String) });
+    expect(await note.read()).toEqual({
+      body: "héllo 👋",
+      meta: { pinned: true, tags: ["a", 2] },
+    });
 
     const table = space.createRecords();
     await table.write((tx) =>

@@ -202,7 +202,9 @@ mod document {
         }
 
         /// Edits the document as [`Document::edit`] does, and returns a
-        /// [`Receipt`] for the change.
+        /// [`Receipt`] for the change. For an edit written as several
+        /// changes, the receipt is for the last of them, whose past holds
+        /// the others: it is durable once all of them are.
         ///
         /// # Errors
         ///

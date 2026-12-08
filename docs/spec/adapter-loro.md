@@ -93,14 +93,33 @@ is a deterministic CBOR map:
 - A writer commits before it exports, so a unit's blob ends where a
   commit ends, unless the writer divides its operations as the next point
   says.
-- A writer runs step 4 on each blob before it signs the unit. When its
-  operations break a limit, it writes them in more than one unit, one
-  after another, each ending where one of Loro's changes ends
-  (`LoroDoc::get_change`) and passing step 4; Loro stores a large commit
-  as several changes of a few kilobytes, so such a unit may hold part of
-  a commit. Operations that no such division passes, as a change that
-  alone breaks a limit, or a suggestion, which is one unit, are not
-  written, and the application learns why.
+- A writer runs step 4 on each blob before it signs the unit, and keeps
+  each signed unit within its limit ([units.md](units.md), section 2.1).
+  When its operations break a limit of step 4, or would make a unit
+  larger than that, it writes them in more than one unit of the same
+  incarnation, one after another in its chain and in the order of their
+  counters, each ending where one of Loro's changes ends
+  (`LoroDoc::get_change`), passing step 4 and within the limit on a unit;
+  Loro stores a large commit as several changes of a few kilobytes, so
+  such a unit may hold part of a commit. Operations that no such division
+  passes, as a change that alone breaks a limit, such as one operation
+  that inserts or sets a long string, or a suggestion, which is one unit,
+  are not written, and the application learns why.
+- A replica places a writer's units in the order of its chain
+  ([events.md](events.md), "Placement and order"), so one that holds the
+  first units of such a division and not the rest applies their
+  operations, the start of what the writer wrote, and the rest as they
+  arrive; a unit of the division that arrives before the ones it follows
+  waits unplaced. A writer that keeps the units of one division in one
+  commit ([at-rest.md](at-rest.md), "Committing") leaves all of them or
+  none after a failure.
+- A division's units are close to the limit on a signed unit, and a sync
+  message carries at most one of them ([units.md](units.md), section
+  2.1), so another replica routinely holds, and shows, the start of a
+  division before the rest. When the writer's device is lost after only
+  the first units reached another replica, the replicas keep that start
+  for good. An application whose change must land whole or not at all
+  keeps it within one unit.
 - A compactor runs the checks of section 3.5, "Loading a state", on the
   state it would write. A state they refuse is not written: the stream
   goes on growing by units, and the compactor reports it.

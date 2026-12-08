@@ -179,7 +179,8 @@ Every asynchronous call returns a promise; a stream made with `create…` exists
 in its space from its first write.
 
 ```ts
-// A document: each edit is one change.
+// A document: each edit is one change, or several in order when it is too
+// large for one unit (about a megabyte).
 await note.edit((doc) => {
   doc.text("body").insert(5, ", world"); // positions count UTF-16 units
   doc.map("meta").set("pinned", true);

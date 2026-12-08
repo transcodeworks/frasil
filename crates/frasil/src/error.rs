@@ -45,6 +45,18 @@ pub enum Error {
     RotationDue,
     /// An adapter refused the change before it was written.
     Adapter(String),
+    /// An edit holds an operation that no unit can carry, and nothing of
+    /// the edit was written. An edit of any size is written in as many
+    /// units as it needs, each ending where one of Loro's changes ends
+    /// (adapter-loro.md, 3.1 Writing); this is one change that alone is
+    /// more bytes than a signed unit carries (units.md, "Limits") or breaks
+    /// a limit of adapter-loro.md's step 4, such as a long string inserted
+    /// into a text or set as a map's value in one operation, or a large
+    /// binary value. The message names its counters. A long text belongs in
+    /// a text container, written with `Document::set_text`, which divides
+    /// it; large opaque data belongs in an object, put with `Blobs::put`,
+    /// whose ID the document then holds.
+    OperationTooLarge(String),
     /// A connection failed.
     Connection(String),
     /// A deadline passed.
@@ -171,6 +183,9 @@ impl Error {
                 "stay connected: the space rotates its keys by itself, then writes go through"
             }
             Self::Adapter(_) => "change the edit so that it makes a valid change, then write again",
+            Self::OperationTooLarge(_) => {
+                "write a long text with Document::set_text, which divides it, and put large opaque data in an object with Blobs::put, keeping its ID in the document; or make the operation smaller"
+            }
             Self::Connection(_) => "check the address and the network, then connect again",
             Self::Timeout => "try again, or check the connection",
             Self::Delayed(_) => {
@@ -211,6 +226,9 @@ impl core::fmt::Display for Error {
             }
             Self::RotationDue => f.write_str("the space must rotate before this device writes"),
             Self::Adapter(message) => write!(f, "the adapter refused the change: {message}"),
+            Self::OperationTooLarge(message) => {
+                write!(f, "an operation is too large for any unit: {message}")
+            }
             Self::Connection(message) => write!(f, "the connection failed: {message}"),
             Self::Timeout => f.write_str("a deadline passed"),
             Self::Delayed(why) => write!(f, "delivery delayed: {why}"),

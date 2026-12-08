@@ -93,6 +93,9 @@ For a Loro document, `Detail::Document(Some(change))` carries:
 
 - `span`: the operations, as one peer's counter range. The peer is an
   incarnation of the writer; several units of one device share a peer.
+  An edit too large for one unit (`Document::edit`) is several changes,
+  consecutive in its writer's `seq`, under one peer, each `span`
+  beginning where the one before ended, with the same `time`.
 - `before` and `after`: the version just before the change (what it
   depends on) and the version with it and its causal past. Both are Loro
   frontiers.
