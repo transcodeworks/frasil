@@ -332,9 +332,15 @@ person ([roster.md](roster.md), "The event alone").
   and then keeps the connection open for at most 5 seconds, as above; the
   leaving device takes that `Ack` from the attach's sync stream even when
   it reads the member's `Detach`, on the control stream, first. The `Ack`
-  travels only once both sides have sent `Admit` for the attach
-  ([transport.md](transport.md), "Sync, head statements, list events and
-  adapter sync").
+  travels only once the member has read the device's `Admit` for the
+  attach ([transport.md](transport.md), "Sync, head statements, list
+  events and adapter sync"). So that it goes, a member whose check finds
+  the device out by a removal the device signed itself holds it in
+  probation instead of detaching it, for at most 5 seconds from the check
+  that first found it out: as when the device's `Admit` arrives after its
+  removal, and on an attach the device makes after the member came to
+  hold the removal. The `Ack` goes in probation too, once the member has
+  read the device's `Admit`.
 - The leaving device forgets the space once a holder's acknowledgement
   covers its last event in the space, its removal. An acknowledgement of
   a device that is no holder does not count, though it makes the removal

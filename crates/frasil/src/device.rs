@@ -2476,6 +2476,28 @@ impl Engine {
             )
     }
 
+    /// Whether `device`'s membership of `space` ended by a removal it
+    /// signed itself, as an administrator's leave: the roster holds it out,
+    /// removed by an event of its own (ext-unhosted-spaces.md, 3.6
+    /// Leaving).
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
+    pub(crate) async fn left_by_itself(&self, space: &EventId, device: &DeviceId) -> bool {
+        let state = self.lock().await;
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        let Some(log) = replica.log() else {
+            return false;
+        };
+        matches!(
+            replica.roster().standing(&MemberRef::device(*device)),
+            Some(frasil_space::Standing::Out { removed_by })
+                if removed_by
+                    .iter()
+                    .any(|id| log.event(*id).is_some_and(|event| event.author() == device))
+        )
+    }
+
     /// Whether a device that the space still grants, other than this one,
     /// has acknowledged this device's removal of itself: in an unhosted
     /// space only such a member holds it (ext-unhosted-spaces.md,
