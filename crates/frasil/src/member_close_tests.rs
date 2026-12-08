@@ -375,11 +375,12 @@ async fn a_late_close_after_crossed_detaches_ends_before_its_bound() {
 }
 
 /// In an unhosted space, Alice removes Bob and detaches him with
-/// `membership_ended`, and Bob does not hold his removal: each waits on the
-/// connection, she for 5 seconds and he for his removal at most as long
-/// (ext-unhosted-spaces.md, 3.6 Leaving). Meanwhile she attaches a space
-/// he is still a member of: once both waits are over, the connection
-/// carries it on, and neither closes it.
+/// `membership_ended`, and Bob reads her `Detach` before the removal she
+/// sent just before it, and drops the removal: he does not hold it, and
+/// each waits on the connection, she for 5 seconds and he for his removal
+/// at most as long (ext-unhosted-spaces.md, 3.6 Leaving). Meanwhile she
+/// attaches a space he is still a member of: once both waits are over, the
+/// connection carries it on, and neither closes it.
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attach_made_while_a_close_waits_keeps_the_connection() {
@@ -389,6 +390,10 @@ async fn an_attach_made_while_a_close_waits_keeps_the_connection() {
     let (alice, bob, unhosted, mut alices, mut bobs, _endpoints) =
         attached_with(alice, unhosted, (198, 199), Some(spaces)).await;
     hooks::add(&hooks::DROP_EVENTS, (bob.device_id(), alice.device_id()));
+    hooks::add(
+        &hooks::EVENTS_AFTER_DETACH,
+        (bob.device_id(), alice.device_id()),
+    );
     let started = Instant::now();
     alice
         .remove(unhosted, frasil_space::MemberRef::device(bob.device_id()))
@@ -428,6 +433,7 @@ async fn an_attach_made_while_a_close_waits_keeps_the_connection() {
     .expect("the space attached on both sides");
     // Past both waits.
     tokio::time::sleep_until((started + Duration::from_secs(7)).into()).await;
+    assert!(!holds_removal(&bob, &unhosted).await);
     assert!(hooks::closed_at(&alice.device_id()).is_none());
     assert!(hooks::closed_at(&bob.device_id()).is_none());
     assert!(!alices.is_finished() && !bobs.is_finished());

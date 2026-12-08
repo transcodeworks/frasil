@@ -691,7 +691,8 @@ pub(crate) mod hooks {
     pub(crate) static CHECK_AFTER_HEADS: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// Pairs of a device and another whose `Events` it drops on member
-    /// connections, so that what it holds of the other's comes by another
+    /// connections, those it takes on an attach the other side detached
+    /// among them, so that what it holds of the other's comes by another
     /// route.
     pub(crate) static DROP_EVENTS: Mutex<BTreeSet<(DeviceId, DeviceId)>> =
         Mutex::new(BTreeSet::new());
@@ -2841,15 +2842,15 @@ impl Driver {
         let me = self.device.device_id();
         #[cfg(test)]
         if matches!(units_message.message, UnitMessage::Events { .. })
-            && hooks::has(&hooks::DROP_EVENTS, &(me, remote))
+            && hooks::has(&hooks::EVENTS_AFTER_DETACH, &(me, remote))
         {
+            self.held_events.push((attach, message.clone()));
             return Ok(());
         }
         #[cfg(test)]
         if matches!(units_message.message, UnitMessage::Events { .. })
-            && hooks::has(&hooks::EVENTS_AFTER_DETACH, &(me, remote))
+            && hooks::has(&hooks::DROP_EVENTS, &(me, remote))
         {
-            self.held_events.push((attach, message.clone()));
             return Ok(());
         }
         #[cfg(test)]
@@ -3263,6 +3264,10 @@ impl Driver {
                     .await
             }
             frasil_units::messages::Message::Events { events } => {
+                #[cfg(test)]
+                if hooks::has(&hooks::DROP_EVENTS, &(self.device.device_id(), remote)) {
+                    return Ok(());
+                }
                 self.device.ingest(space, events).await.map(|_| ())
             }
             _ => Ok(()),
