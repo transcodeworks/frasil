@@ -1233,8 +1233,10 @@ each writer's stream frontier. A peer that serves a state lacking any of
 these is withholding or rolling back: the client reports `Withheld` or
 `RolledBack` for that peer and repairs from other replicas. A peer's state
 is what its `Heads` show: the past of its heads, once the client holds
-them all, and, per author, the first `seq` events its vector names. It
-lacks an event:
+them all, and, per author, the first `seq` events its vector names. What
+it acknowledged is judged against the `Heads` that arrive after the
+acknowledgement: an `Ack` that arrives after its `Heads` is of a later
+state than they show. It lacks an event:
 
 - that it acknowledged: `RolledBack`;
 - of a state it served the client before, or a writer's units its

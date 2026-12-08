@@ -3828,10 +3828,12 @@ impl Engine {
     }
 
     /// Judges the state the other side's `Heads` show (units.md, 3.13
-    /// "Detected loss"): events it acknowledged and lacks are `RolledBack`,
-    /// and a peer that lacks events of a state it served before withholds
+    /// "Detected loss"): events it had acknowledged when they arrived, and
+    /// still counts as acknowledged, and lacks are `RolledBack`, and a peer
+    /// that lacks events of a state it served before withholds
     /// (`Withheld`). Judged once the device holds every head the other sent;
-    /// until then, by its vector.
+    /// until then, by its vector. What the other side acknowledges after
+    /// its `Heads` is of a later state than they show.
     async fn judge_served(
         &self,
         session: &mut SyncSession,
@@ -3853,7 +3855,12 @@ impl Engine {
             let whole = served.whole(log);
             let lost = match outbox {
                 Some(outbox) if counts => {
-                    served.lacking(log, &judged(log, outbox.acknowledged_past(log, &by)))
+                    let before = past_of(log, session.acknowledged_at_heads());
+                    let acknowledged = outbox
+                        .acknowledged_past(log, &by)
+                        .into_iter()
+                        .filter(|id| before.contains(id));
+                    served.lacking(log, &judged(log, acknowledged))
                 }
                 _ => BTreeSet::new(),
             };
@@ -4304,7 +4311,24 @@ impl Engine {
             {
                 return Ok(Vec::new());
             }
-            session.receive(replica, message)
+            let heads = matches!(
+                message.message,
+                frasil_units::messages::Message::Heads { .. }
+            );
+            let actions = session.receive(replica, message);
+            // The state these `Heads` show is judged against what the
+            // other side had acknowledged as they arrived (units.md, 3.13
+            // "Detected loss").
+            if heads {
+                let acknowledged = state
+                    .outboxes
+                    .get(&space)
+                    .and_then(|outbox| outbox.acknowledged(&by))
+                    .map(<[EventId]>::to_vec)
+                    .unwrap_or_default();
+                session.keep_acknowledged_at_heads(acknowledged);
+            }
+            actions
         };
         let mut out = Vec::new();
         // Whether what arrived may name objects the other side announced.
