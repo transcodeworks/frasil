@@ -279,8 +279,10 @@ impl Live {
     /// # Errors
     ///
     /// [`Error::Adapter`] when Loro does not read `update`, or it changes
-    /// nothing; [`Error::NotAllowed`] unless this device writes or suggests
-    /// in the space; [`Error::SyncBeforeWriting`]; [`Error::RotationDue`].
+    /// nothing; `TooLarge` when the suggestion is more than one unit
+    /// carries, with nothing written; [`Error::NotAllowed`] unless this
+    /// device writes or suggests in the space; [`Error::SyncBeforeWriting`];
+    /// [`Error::RotationDue`].
     pub async fn suggest(&self, update: &[u8]) -> Result<()> {
         self.shared.document.suggest(update).await.map(drop)
     }

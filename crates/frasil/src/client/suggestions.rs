@@ -108,8 +108,10 @@ mod document {
         /// # Errors
         ///
         /// [`Error::Adapter`](crate::Error::Adapter) when Loro does not read `update`, or it
-        /// changes nothing; [`Error::NotAllowed`](crate::Error::NotAllowed) unless this device writes
-        /// or suggests in the space; [`Error::SyncBeforeWriting`](crate::Error::SyncBeforeWriting);
+        /// changes nothing; `TooLarge` when the suggestion is more than one unit carries (units.md,
+        /// "Limits"), since a suggestion is one unit, with nothing written;
+        /// [`Error::NotAllowed`](crate::Error::NotAllowed) unless this device writes or suggests in
+        /// the space; [`Error::SyncBeforeWriting`](crate::Error::SyncBeforeWriting);
         /// [`Error::RotationDue`](crate::Error::RotationDue).
         pub async fn suggest(&self, update: &[u8]) -> Result<SuggestionId> {
             self.space

@@ -381,8 +381,10 @@ impl Document {
         self.inner.id().to_string()
     }
 
-    /// Edits the document: the operations `ops` lists, as one change.
-    /// Nothing is written when one fails or there is none.
+    /// Edits the document: the operations `ops` lists, as one change, or as
+    /// several in order when they do not fit one unit (`frasil::Document::edit`).
+    /// Nothing is written when one fails or there is none, or when one
+    /// operation alone is more than a unit carries (`operation_too_large`).
     pub fn edit(&self, ops: JsValue) -> Result<Promise, JsValue> {
         let edits = items(&ops, "the edits")?
             .iter()

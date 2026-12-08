@@ -384,8 +384,20 @@ export class LoroDocument extends Handle<raw.Document> {
   }
 
   /**
-   * Edits the document: what `edit` does to its containers is written as one change. Nothing is
-   * written when `edit` throws, makes no operation, or an operation fails.
+   * Edits the document: what `edit` does to its containers is written. Nothing is written when
+   * `edit` throws, makes no operation, or an operation fails.
+   *
+   * An edit that fits one unit, about a megabyte, is one change. A larger one is written as several
+   * changes of about a megabyte each, in the order of its operations and all at once. Another
+   * replica does not take it at once: a sync message carries at most one of its units, and a replica
+   * applies each as it arrives, so another replica routinely holds, and shows, the start of the edit
+   * before the rest. If this device is lost after only the first units reached anyone, the other
+   * replicas keep that start for good. An application whose edit must land whole or not at all keeps
+   * it within one unit.
+   *
+   * One operation that alone is more than a unit carries, such as a long string inserted at once,
+   * fails with `operation_too_large` and nothing written: write a long text with
+   * {@link LoroDocument.setText}, and put large opaque data in a blob.
    *
    * ```ts
    * await note.edit((doc) => doc.text("body").insert(0, "Hello"));

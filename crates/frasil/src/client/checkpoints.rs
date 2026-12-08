@@ -554,8 +554,13 @@ impl Engine {
                 .await?
             };
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            let (seq, prev, parents) =
-                crate::device::after_statement(replica, statement.as_ref(), seq, prev, parents);
+            let (seq, prev, parents) = crate::device::after_statement(
+                replica,
+                statement.as_ref().map(|unit| unit.id),
+                seq,
+                prev,
+                parents,
+            );
             let stream_prev = match &statement {
                 Some(unit) if replica.system_stream() == Some(late.stream) => Some(unit.id),
                 _ => replica.last_unit_in(&late.stream, &me),

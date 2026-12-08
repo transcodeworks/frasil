@@ -6478,6 +6478,70 @@ impl Engine {
         adapter_type: &str,
         parts: impl FnOnce(&Replica, u64, &[EventId]) -> Result<UnitParts>,
     ) -> Result<EventId> {
+        let units = self
+            .write_chain_now(
+                state,
+                space,
+                stream,
+                opening,
+                adapter_type,
+                |replica, seq, parents, _| Ok(vec![parts(replica, seq, parents)?]),
+            )
+            .await?;
+        units
+            .last()
+            .copied()
+            .ok_or(Error::NotAllowed("no unit to write"))
+    }
+
+    /// [`write_chain_now`](Self::write_chain_now), after what
+    /// [`write_parts`](Self::write_parts) writes before its unit.
+    #[cfg(feature = "adapter-loro")]
+    pub(crate) async fn write_chain(
+        &self,
+        state: &mut State,
+        space: EventId,
+        stream: StreamId,
+        opening: Option<Opening>,
+        adapter_type: &str,
+        parts: impl FnOnce(
+            &Replica,
+            u64,
+            &[EventId],
+            &dyn Fn(&[u8]) -> Result<usize>,
+        ) -> Result<Vec<UnitParts>>,
+    ) -> Result<Vec<EventId>> {
+        self.publish_own_lists(state, space).await?;
+        #[cfg(feature = "ext-recovery-agent")]
+        self.relay_owed(state, space).await?;
+        self.write_chain_now(state, space, stream, opening, adapter_type, parts)
+            .await
+    }
+
+    /// Writes a change as one or more units of these parts, as
+    /// [`write_parts_now`](Self::write_parts_now) writes one, and returns
+    /// their IDs in order. `parts` is given the replica, the first unit's
+    /// `seq`, its parents, and a measure: how many bytes a signed unit with
+    /// a given content would be in the first unit's place. Each unit is the
+    /// next of this device's chain and of its units in the stream after the
+    /// one before it, sealed under the same state, and all of them, with
+    /// the records of each, go in one commit: a failure leaves none written.
+    /// A unit over the limit on a signed unit (units.md, "Limits") is one:
+    /// the commit decodes each unit first, and refuses it with `TooLarge`.
+    async fn write_chain_now(
+        &self,
+        state: &mut State,
+        space: EventId,
+        stream: StreamId,
+        opening: Option<Opening>,
+        adapter_type: &str,
+        parts: impl FnOnce(
+            &Replica,
+            u64,
+            &[EventId],
+            &dyn Fn(&[u8]) -> Result<usize>,
+        ) -> Result<Vec<UnitParts>>,
+    ) -> Result<Vec<EventId>> {
         Self::check_may_sign(state, &space)?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -6530,55 +6594,107 @@ impl Engine {
             .await?
         };
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let (seq, prev, parents) = after_statement(replica, statement.as_ref(), seq, prev, parents);
-        let parts = parts(replica, seq, &parents)?;
-        let mut inner = frasil_units::Inner::new(adapter_type, parts.content);
-        inner.excluded = parts.excluded;
-        #[cfg(feature = "ext-restricted-spaces")]
-        {
-            inner.copied_from = parts.copied_from;
-        }
-        if let Some(opening) = opening {
-            inner = inner.with_opening(opening);
-        }
-        let mut objects = parts.objects;
-        objects.sort_unstable();
-        objects.dedup();
+        let (seq, prev, parents) = after_statement(
+            replica,
+            statement.as_ref().map(|unit| unit.id),
+            seq,
+            prev,
+            parents,
+        );
         let stream_prev = match &statement {
             Some(unit) if replica.system_stream() == Some(stream) => Some(unit.id),
             _ => replica.last_unit_in(&stream, &self.device_id()),
         };
-        let draft = Draft {
-            log: space,
-            seq,
-            prev,
-            parents,
-            scheme: Scheme::Ed25519,
-            stream,
-            key_reference,
-            stream_prev,
-            objects,
-            compacts: parts.compacts,
-            supersedes: parts.supersedes,
+        // One unit of these parts, at this place in the chain.
+        let sign = |parts: UnitParts,
+                    seq: u64,
+                    prev: Option<EventId>,
+                    parents: Vec<EventId>,
+                    stream_prev: Option<EventId>|
+         -> Result<Vec<u8>> {
+            let mut inner = frasil_units::Inner::new(adapter_type, parts.content);
+            inner.excluded = parts.excluded;
+            #[cfg(feature = "ext-restricted-spaces")]
+            {
+                inner.copied_from = parts.copied_from;
+            }
+            if let Some(opening) = &opening {
+                inner = inner.with_opening(opening.clone());
+            }
+            let mut objects = parts.objects;
+            objects.sort_unstable();
+            objects.dedup();
+            let draft = Draft {
+                log: space,
+                seq,
+                prev,
+                parents,
+                scheme: Scheme::Ed25519,
+                stream,
+                key_reference: key_reference.clone(),
+                stream_prev,
+                objects,
+                compacts: parts.compacts,
+                supersedes: parts.supersedes,
+            };
+            Ok(draft
+                .write_with_cuts(
+                    &self.shared.keys.signer,
+                    &key,
+                    &inner.encode(),
+                    &self.shared.platform.nonce::<24>()?,
+                    &cuts,
+                )
+                .signed)
         };
-        let signed = draft
-            .write_with_cuts(
-                &self.shared.keys.signer,
-                &key,
-                &inner.encode(),
-                &self.shared.platform.nonce::<24>()?,
-                &cuts,
-            )
-            .signed;
-        self.commit_unit(
-            state,
-            space,
-            statement,
-            &signed,
-            parts.records,
-            parts.stored,
-        )
-        .await
+        // The last unit measured, kept: an edit that fits one unit is
+        // measured with its own content, and that signed unit is the one
+        // written, so it is signed once.
+        let measured: std::sync::Mutex<Option<(Vec<u8>, Vec<u8>)>> = std::sync::Mutex::new(None);
+        let measure = |content: &[u8]| -> Result<usize> {
+            let parts = UnitParts {
+                content: content.to_vec(),
+                ..UnitParts::default()
+            };
+            let unit = sign(parts, seq, prev, parents.clone(), stream_prev)?;
+            let len = unit.len();
+            if let Ok(mut kept) = measured.lock() {
+                *kept = Some((content.to_vec(), unit));
+            }
+            Ok(len)
+        };
+        let all = parts(replica, seq, &parents, &measure)?;
+        let measured = measured.into_inner().ok().flatten();
+        let mut signed: Vec<Vec<u8>> = Vec::with_capacity(all.len());
+        // The IDs of the units before the last, which the commit returns.
+        let mut ids: Vec<EventId> = Vec::with_capacity(all.len());
+        let mut records = Vec::new();
+        let mut stored = Vec::new();
+        let (mut seq, mut prev, mut parents, mut stream_prev) = (seq, prev, parents, stream_prev);
+        for mut parts in all {
+            if let Some(before) = signed.last() {
+                // The next of the chain: after the unit before it, which is
+                // not placed yet.
+                let before = frasil_events::decode(before).map_err(Error::class)?.id();
+                ids.push(before);
+                (seq, prev, parents) = after_statement(replica, Some(before), seq, prev, parents);
+                stream_prev = Some(before);
+            }
+            records.append(&mut parts.records);
+            stored.append(&mut parts.stored);
+            let unit = match &measured {
+                Some((content, unit)) if signed.is_empty() && measured_alike(&parts, content) => {
+                    unit.clone()
+                }
+                _ => sign(parts, seq, prev, parents.clone(), stream_prev)?,
+            };
+            signed.push(unit);
+        }
+        let last = self
+            .commit_units(state, space, statement, &signed, records, stored)
+            .await?;
+        ids.push(last);
+        Ok(ids)
     }
 
     /// Commits an own unit, and the unit that carries this device's
@@ -6591,12 +6707,30 @@ impl Engine {
         space: EventId,
         statement: Option<crate::key_sets::StatementUnit>,
         signed: &[u8],
+        records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
+        stored: Vec<crate::snapshots::ObjectPart>,
+    ) -> Result<EventId> {
+        self.commit_units(state, space, statement, &[signed], records, stored)
+            .await
+    }
+
+    /// [`commit_unit`](Self::commit_unit) for own units that go in one
+    /// commit, each the next of this device's chain after the one before;
+    /// the last one's ID is returned.
+    pub(crate) async fn commit_units(
+        &self,
+        state: &mut State,
+        space: EventId,
+        statement: Option<crate::key_sets::StatementUnit>,
+        signed: &[impl AsRef<[u8]>],
         mut records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
+        let units = signed.iter().map(AsRef::as_ref);
         let Some(mut statement) = statement else {
+            let events: Vec<&[u8]> = units.collect();
             return self
-                .commit_own_with(state, space, signed, None, records, stored)
+                .commit_own_events(state, space, &events, None, records, stored)
                 .await;
         };
         records.push((
@@ -6605,15 +6739,11 @@ impl Engine {
             Some(TableValue::KeySetWritten(statement.statement_seq())),
         ));
         records.append(&mut statement.records);
+        let events: Vec<&[u8]> = core::iter::once(statement.signed.as_slice())
+            .chain(units)
+            .collect();
         let id = self
-            .commit_own_events(
-                state,
-                space,
-                &[&statement.signed, signed],
-                None,
-                records,
-                stored,
-            )
+            .commit_own_events(state, space, &events, None, records, stored)
             .await?;
         self.key_set_written(state, &space, &statement).await?;
         Ok(id)
@@ -7027,19 +7157,36 @@ pub(crate) fn put_rotation(
     )
 }
 
+/// Whether a unit of these parts is the one [`Engine::write_chain_now`]
+/// measured with this content: nothing but the content, which records and
+/// stored parts do not change.
+fn measured_alike(parts: &UnitParts, content: &[u8]) -> bool {
+    #[cfg(feature = "ext-restricted-spaces")]
+    if parts.copied_from.is_some() {
+        return false;
+    }
+    parts.content == content
+        && parts.objects.is_empty()
+        && parts.compacts.is_none()
+        && parts.supersedes.is_empty()
+        && parts.excluded.is_empty()
+}
+
 /// The `seq`, `prev` and parents of an own unit that follows, in the same
-/// commit, the unit that carries this device's key-set statement, if one
-/// is due (crypto.md, 2.7 Key sets, "Its place in the chain"). `parents`
-/// are the statement unit's. That unit is the next one's `prev` and joins
-/// its parents; the old `prev` leaves them unless it is a space event, so
-/// every space event the statement unit cites stays (units.md, 3.4 What a
-/// writer does, item 3). Past [`frasil_events::kind::MAX_PARENTS`]
-/// parents, the lowest of them that is not a space event leaves (events.md,
-/// "Limits"), or the lowest space event when every one is: the statement
-/// unit cites it, and the write goes on.
+/// commit, another own unit not placed yet: the unit that carries this
+/// device's key-set statement, if one is due (crypto.md, 2.7 Key sets, "Its
+/// place in the chain"), or the unit before it of a change written in
+/// several ([`Engine::write_chain_now`]). `parents` are the earlier unit's.
+/// That unit is the next one's `prev` and joins its parents; the old
+/// `prev` leaves them unless it is a space event, so every space event the
+/// earlier unit cites stays (units.md, 3.4 What a writer does, item 3).
+/// Past [`frasil_events::kind::MAX_PARENTS`] parents, the lowest of them
+/// that is not a space event leaves (events.md, "Limits"), or the lowest
+/// space event when every one is: the earlier unit cites it, and the write
+/// goes on.
 pub(crate) fn after_statement(
     replica: &Replica,
-    statement: Option<&crate::key_sets::StatementUnit>,
+    statement: Option<EventId>,
     seq: u64,
     prev: Option<EventId>,
     mut parents: Vec<EventId>,
@@ -7067,10 +7214,10 @@ pub(crate) fn after_statement(
             .copied();
         parents.retain(|parent| Some(*parent) != lowest);
     }
-    parents.push(unit.id);
+    parents.push(unit);
     parents.sort_unstable();
     parents.dedup();
-    (seq.saturating_add(1), Some(unit.id), parents)
+    (seq.saturating_add(1), Some(unit), parents)
 }
 
 /// Puts an event a signing key of this device signed: its `event` record,
