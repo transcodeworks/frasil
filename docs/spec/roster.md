@@ -533,9 +533,12 @@ form whatever the space's size:
 - The checkpoint binds it twice: by the locator (the object's ID, a MAC of
   the plaintext under the state's object-ID key, and the SHA-256 of its
   stored bytes), and by `digest` and `size` over the plaintext.
-- Its author uploads the object to the space's peers before it signs the
-  checkpoint, and its skeleton cut names the locator, so peers keep it
-  ([peers.md](peers.md), "Skeleton cuts").
+- Its author uploads the object to each of the space's peers before it
+  stores the checkpoint's skeleton cut there, and the cut names the
+  locator, so peers keep it ([peers.md](peers.md), "Administration
+  connections", "Skeleton cuts"). An author whose own erasure of the
+  space waits after the cut stores the cut with the erasure, whether or
+  not the peer holds the object.
 - **Reading it**, in order: units.md's "Reading an object" under the
   locator, with `k_R` or with the record's object key handed over (a
   newcomer's, [units.md](units.md), "The space snapshot"), where after

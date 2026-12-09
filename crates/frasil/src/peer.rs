@@ -1118,8 +1118,18 @@ const ADMINISTRATION_DEADLINE: Duration = Duration::from_secs(20);
 /// section 3.10; peers.md, "Administration connections"): one present, of
 /// the device's newest administrator pseudonym for the space, then only
 /// that pseudonym's skeleton events and acknowledgements, and closed once
-/// the peer has acknowledged them and its awaiting report is answered.
-/// Returns whether anything was stored.
+/// the peer has acknowledged them and its awaiting report is answered. A
+/// skeleton cut goes only once the device has seen this peer take the
+/// cut's record object, on a connection that presents the space
+/// ([`PeerHandle::upload`]); until then it waits, with the events after it,
+/// unless an erasure of the device's own is among them, which goes with
+/// the cut. That connection must know the peer by the same name: here
+/// `origin`, as `connect_server`, `connect_iroh_origin` and
+/// `socket::connect_socket` know it. `connect_server`,
+/// `connect_iroh_origin` and this function take `origin` as given, while
+/// the `socket` functions trim a trailing `/` from it first, so a
+/// connector that mixes them passes the origin in the same form, without
+/// a trailing `/`. Returns whether anything was stored.
 ///
 /// # Errors
 ///
@@ -1151,6 +1161,10 @@ pub async fn administer_server(device: &Engine, origin: &str, space: EventId) ->
 }
 
 /// [`administer_server`] over the iroh binding, from a fresh endpoint key.
+/// A skeleton cut goes once a connection that knows the peer by `peer`
+/// saw it take the cut's record object: `connect_iroh` to that key, or
+/// `connect_iroh_origin` with that key among its endpoints; or with an
+/// erasure of the device's own that waits after it.
 ///
 /// # Errors
 ///
@@ -1310,14 +1324,30 @@ async fn administer(
             })
             .collect::<Vec<_>>()
     };
+    let ids = |events: &[Vec<u8>]| -> BTreeSet<EventId> {
+        events
+            .iter()
+            .filter_map(|signed| frasil_events::decode(signed).ok())
+            .map(|event| event.id())
+            .collect()
+    };
+    // A skeleton cut goes once this peer holds its record object, which
+    // reaches it on the space's own connection (roster.md, "The record
+    // object"): until the device has seen the peer take it, the cut waits
+    // for a later connection, with the events after it. An erasure of the
+    // device's own among them lifts this: the cut goes with it, so that
+    // a record the peer refuses does not keep the erasure from it.
+    let without = device.cuts_without_record(&space, &by).await;
+    let mut pending = pending;
+    if let Some(at) = pending.iter().position(|signed| {
+        frasil_events::decode(signed).is_ok_and(|event| without.contains(&event.id()))
+    }) {
+        pending.truncate(at);
+    }
+    let sent = ids(&pending);
     let mut granted = false;
     let mut answered = false;
     let mut stored = false;
-    let sent: BTreeSet<EventId> = pending
-        .iter()
-        .filter_map(|signed| frasil_events::decode(signed).ok())
-        .map(|event| event.id())
-        .collect();
     // The whole connection ends within its deadline, whatever the peer
     // sends meanwhile: while a skeleton cut awaits votes, the peer's
     // awaiting reports would keep it open, and the device opens another
@@ -1335,7 +1365,8 @@ async fn administer(
             () = runtime.sleep(ADMINISTRATION_RECHECK) => None,
         };
         let Some(next) = next else {
-            if granted && answered && pending_ids(device, &space).await.is_empty() {
+            let left = pending_ids(device, &space).await;
+            if administered(granted, answered, &left, &sent) {
                 return Ok(stored);
             }
             continue;
@@ -1412,16 +1443,23 @@ async fn administer(
             _ => {}
         }
         let left = pending_ids(device, &space).await;
-        if granted && left.is_empty() && answered {
-            return Ok(stored);
-        }
-        // A skeleton event signed since the connection opened, such as a
-        // checkpoint's cut, goes on the next one, after what it needs
-        // (the cut's record object) reached the peer.
-        if granted && left.iter().any(|id| !sent.contains(id)) {
+        if administered(granted, answered, &left, &sent) {
             return Ok(stored);
         }
     }
+}
+
+/// Whether an administration connection is done, from the device's own
+/// skeleton events still unacknowledged (`left`) and those it sent. Once
+/// the pseudonym is granted, it ends once the peer acknowledged what it
+/// sent and its awaiting report is answered; and as soon as a skeleton
+/// event waits that it did not send, whether or not the peer sends
+/// anything more on it: one signed since it opened, such as a
+/// checkpoint's cut, or a cut it held back, goes on the next connection,
+/// after what it needs (the cut's record object) reached the peer.
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+fn administered(granted: bool, answered: bool, left: &[EventId], sent: &BTreeSet<EventId>) -> bool {
+    granted && ((answered && left.is_empty()) || left.iter().any(|id| !sent.contains(id)))
 }
 
 /// A connection of the device's own to a peer that presents nothing: a
@@ -1689,7 +1727,13 @@ pub async fn bare_iroh(
 /// `https://peer.example.org`; plain `http` only to a loopback host. The
 /// connection presents `spaces` and runs until it closes. When the peer
 /// closes it with `reconnect`, it connects again through the same origin
-/// (transport.md, "Reconnecting elsewhere").
+/// (transport.md, "Reconnecting elsewhere"). The record object of a
+/// skeleton cut uploaded on it ([`PeerHandle::upload`]) lets the cut go
+/// on an administration connection by the same origin
+/// ([`administer_server`], `socket::administer_socket`). It takes
+/// `origin` as given, while the `socket` functions trim a trailing `/`
+/// from it first, so a connector that mixes them passes the origin in the
+/// same form, without a trailing `/`.
 ///
 /// # Errors
 ///
@@ -1722,6 +1766,7 @@ pub async fn connect_server(
         opened,
         Runtime::Tokio,
         by,
+        Vec::new(),
         Some(redial),
         spaces,
     )
@@ -1735,7 +1780,9 @@ pub async fn connect_server(
 /// peer closes the connection with `reconnect`, it dials the same endpoint
 /// key again, from a fresh endpoint key (transport.md, "Reconnecting
 /// elsewhere"). Acknowledgements are kept under that key: one taken from
-/// no discovery, such as a peer ticket's (section 3.12).
+/// no discovery, such as a peer ticket's (section 3.12). The record object
+/// of a skeleton cut uploaded on it ([`PeerHandle::upload`]) lets the cut
+/// go on an administration connection to that key ([`administer_iroh`]).
 ///
 /// # Errors
 ///
@@ -1768,7 +1815,10 @@ pub async fn connect_iroh(
 /// peer, so acknowledgements are kept under the origin, whichever of its
 /// machines answers (section 3.12). The device dials the keys in turn: the
 /// first that connects; after a `reconnect` close, or an attempt that
-/// fails, the next one (transport.md, "Reconnecting elsewhere").
+/// fails, the next one (transport.md, "Reconnecting elsewhere"). The
+/// record object of a skeleton cut uploaded on it ([`PeerHandle::upload`])
+/// lets the cut go on an administration connection by the origin or by
+/// any of these keys ([`administer_iroh`]).
 ///
 /// # Errors
 ///
@@ -1846,6 +1896,13 @@ async fn connect_iroh_keys(
     spaces: Vec<EventId>,
 ) -> Result<PeerHandle> {
     let count = endpoints.len();
+    // Every key is the peer's, so an administration connection by any of
+    // them reaches the peer this connection uploads to.
+    let also = endpoints
+        .iter()
+        .map(|(key, _)| Acknowledger::Peer(*key))
+        .filter(|key| *key != by)
+        .collect();
     let (endpoints, relays, config) = (Arc::new(endpoints), relays.to_vec(), Arc::new(config));
     // Each dial takes the next key: after a `reconnect` close, or a key
     // that failed, another of the peer's machines.
@@ -1878,6 +1935,7 @@ async fn connect_iroh_keys(
         opened?,
         Runtime::Tokio,
         by,
+        also,
         Some(redial),
         spaces,
     )
@@ -2032,6 +2090,7 @@ async fn start(
     opened: Opened,
     runtime: Runtime,
     by: Acknowledger,
+    also: Vec<Acknowledger>,
     redial: Option<Redial>,
     spaces: Vec<EventId>,
 ) -> Result<PeerHandle> {
@@ -2053,6 +2112,7 @@ async fn start(
         Some(dialed) => {
             let (mut driver, rx) = Driver::new(device, dialed, runtime, by, redial, status, held);
             driver.closing = closing;
+            driver.also = also;
             spawner.spawn(driver.serve_to_end(rx, commands_rx));
         }
         None => {
@@ -2083,6 +2143,7 @@ async fn start(
                         driver.reconnected = true;
                         driver.last_bound = Some(bound);
                         driver.closing = closing;
+                        driver.also = also;
                         driver.serve_to_end(rx, commands_rx).await;
                     }
                     Err(why) => {
@@ -2123,6 +2184,9 @@ struct Driver {
     runtime: Runtime,
     side: DeviceSide,
     by: Acknowledger,
+    /// The peer's other names an administration connection to it may be
+    /// opened by: each endpoint key of an origin reached over iroh.
+    also: Vec<Acknowledger>,
     incoming: mpsc::UnboundedSender<Incoming>,
     /// Whether the transport's readers have ended.
     ended: Arc<AtomicBool>,
@@ -2216,6 +2280,7 @@ impl Driver {
             runtime,
             side,
             by,
+            also: Vec::new(),
             incoming: tx,
             ended,
             closing: Arc::new(AtomicBool::new(false)),
@@ -4652,6 +4717,13 @@ impl Driver {
         self.device
             .object_at_peer(space, self.by, &locator, after)
             .await?;
+        // A skeleton cut naming it may go on an administration connection
+        // to this peer now, by whichever of its names that connection
+        // reaches it (roster.md, "The record object").
+        let names: Vec<Acknowledger> = core::iter::once(self.by)
+            .chain(self.also.iter().copied())
+            .collect();
+        self.device.record_at_peer(space, &names, &locator).await;
         for reply in attached.upload_answers.remove(&locator).unwrap_or_default() {
             let _ = reply.send(true);
         }
@@ -6417,6 +6489,15 @@ pub mod socket {
     /// presents `spaces`. The connection runs until it closes. When the
     /// peer closes it with `reconnect`, it goes on over the socket that
     /// [`ServerSocket::reopen`] opens, where the application opens one.
+    /// The record object of a skeleton cut uploaded on it
+    /// ([`PeerHandle::upload`](super::PeerHandle::upload)) lets the cut go
+    /// on an administration connection by the same origin
+    /// ([`administer_socket`]). It trims a trailing `/` from `origin`, as
+    /// the other `socket` functions do, while
+    /// [`connect_server`](super::connect_server) and
+    /// [`administer_server`](super::administer_server) take it as given,
+    /// so a connector that mixes them passes the origin in the same form,
+    /// without a trailing `/`.
     ///
     /// # Errors
     ///
@@ -6443,7 +6524,16 @@ pub mod socket {
                 Ok(opened(socket, &origin))
             })
         });
-        start(device.clone(), first, runtime, by, Some(redial), spaces).await
+        start(
+            device.clone(),
+            first,
+            runtime,
+            by,
+            Vec::new(),
+            Some(redial),
+            spaces,
+        )
+        .await
     }
 
     /// A connection's transport over `socket`, read on its own tasks.
@@ -6481,8 +6571,15 @@ pub mod socket {
     /// for this alone: an administration connection (peers.md,
     /// "Administration connections"), as
     /// [`administer_server`](super::administer_server) opens natively. The
-    /// socket is closed once the peer has acknowledged them. Returns
-    /// whether anything was stored.
+    /// socket is closed once the peer has acknowledged them. A skeleton cut
+    /// goes once a connection that knows the peer by `origin`, such as
+    /// [`connect_socket`]'s, saw it take the cut's record object, or with
+    /// an erasure of the device's own that waits after it. It trims a
+    /// trailing `/` from `origin`, while
+    /// [`connect_server`](super::connect_server) and
+    /// [`administer_server`](super::administer_server) take it as given,
+    /// so a connector that mixes them passes the origin in the same form,
+    /// without a trailing `/`. Returns whether anything was stored.
     ///
     /// # Errors
     ///

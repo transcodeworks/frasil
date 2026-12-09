@@ -99,13 +99,7 @@ impl Space {
                         since = std::time::Duration::ZERO;
                         for peer in &peers {
                             if peer.status().connected {
-                                let administered = super::peers::administer(
-                                    engine,
-                                    self.device.inner.connect.as_ref(),
-                                    peer.url(),
-                                    space,
-                                )
-                                .await;
+                                let administered = self.device.administer_at(peer, space).await;
                                 if matches!(
                                     &administered,
                                     Err(crate::Error::Class("extension_required"))
@@ -244,13 +238,7 @@ impl super::Device {
             // device send its new erasure while those deposits finish.
             let (administered, peer_error, late) = {
                 let _one = self.inner.administering.lock().await;
-                let administered = super::peers::administer(
-                    engine,
-                    self.inner.connect.as_ref(),
-                    peer.url(),
-                    space,
-                )
-                .await;
+                let administered = self.administer_at(&peer, space).await;
                 (
                     administered,
                     engine.take_erasure_peer_error(&space).await,

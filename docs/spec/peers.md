@@ -868,6 +868,25 @@ resumption. In addition:
 - A device MUST NOT store a skeleton event of its own pseudonym on a
   space-traffic connection, because what a connection stores shows its
   writer's device. It MAY relay other devices' skeleton events there.
+- A device MUST NOT store a cut (section 3.21) on an administration
+  connection before that peer has answered the device that it holds the
+  cut's record object whole ([roster.md](roster.md), "The record
+  object"). Until then the cut waits for a later administration
+  connection, with the device's skeleton events after it. The exception
+  is a device whose skeleton events of the space that no peer has
+  acknowledged include its own erasure of the space (section 3.16): it
+  holds no cut back, and sends them all, the cut and the erasure among
+  them, so that a record object the peer refused does not keep the
+  erasure from it. An executed erasure removes the cut and its record
+  object with the space.
+- Once the pseudonym is granted, a device sends on an administration
+  connection the skeleton events of its own that waited when it presented
+  the pseudonym, up to a cut it holds back, and after them only the
+  acknowledgement that answers the peer's awaiting report there. It
+  closes the connection as soon as a skeleton event of its own waits that
+  is not among those it sent at the grant, without waiting for anything
+  more from the peer: a cut it holds back and the events after it, an
+  event signed since, and that acknowledgement alike.
 - **Between members.** Members carry skeleton events to each other as they
   carry every other event of the space, their own pseudonyms' included:
   roots, enrolments, changes, cuts and acknowledgements. This hides

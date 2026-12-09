@@ -279,6 +279,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 mod adapters;
+#[cfg(all(test, feature = "server-socket"))]
+mod administration_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod admitting;
 #[cfg(test)]
