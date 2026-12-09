@@ -1,9 +1,11 @@
 /**
  * A peer that asks a browser to connect again (transport.md, "The server binding", the `reconnect`
- * close): the test origin's proxy closes the page's WebSocket with `reconnect` at a frame boundary,
- * as a peer that moves the connection to another of its machines does. The device's `PeerStatus`
- * shows it reconnecting, which is no error, then connected again with one reconnect counted, and
- * the same `Peer` carries the space's next change to the peer on the new WebSocket.
+ * close): the test origin's proxy closes the page's space connection, the WebSocket that presented
+ * its space, with `reconnect` at a frame boundary, as a peer that moves the connection to another
+ * of its machines does. The device's `PeerStatus` shows it reconnecting, which is no error, then
+ * connected again with one reconnect counted, and the same `Peer` carries the space's next change
+ * to the peer on the new WebSocket. The device's other WebSocket to the peer, where it collects its
+ * device mailbox, opens at its upkeep and is no part of this.
  */
 import { expect, test } from "@playwright/test";
 
@@ -70,4 +72,45 @@ test("a browser connects again when the peer asks it to, and its status counts i
   await page.evaluate(() => window.agent.close());
   // Only the WebSocket the proxy closed.
   expect(errors.filter((error) => !/WebSocket/.test(error))).toEqual([]);
+});
+
+test("a browser closed while it connects again leaves no error in the page", async ({
+  browser,
+}) => {
+  const { page, errors } = await devicePage(browser);
+  const tag = uniqueName("closed-reconnecting");
+  await page.context().addCookies([{ name: "frasil-test-tag", value: tag, url: page.url() }]);
+  await page.evaluate((name) => window.agent.create(name), uniqueName("alice"));
+  const space = await page.evaluate(() => window.agent.createSpace());
+  await page.evaluate(() => window.agent.connect());
+  await page.evaluate((s) => window.agent.durable(s), space);
+  // The connection the device collects its device mailbox on, which its upkeep opens, is open
+  // first: the WebSocket the proxy then holds is the space connection's next one.
+  await expect
+    .poll(async () => (await (await page.request.get("/test/sockets")).json()).others, {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0);
+
+  // The proxy closes the space connection with `reconnect` and answers no later WebSocket of the
+  // page: the device opens a new one, which stays connecting, and the device is closed meanwhile.
+  const asked = await page.request.post("/test/reconnect?hold");
+  expect(await asked.json()).toEqual({ closed: 1 });
+  await expect
+    .poll(async () => (await (await page.request.get("/test/sockets")).json()).held, {
+      timeout: 30_000,
+    })
+    .toBe(1);
+  expect(await page.evaluate(() => window.agent.status())).toMatchObject({
+    connected: false,
+    reconnecting: true,
+    closed: null,
+  });
+  await page.evaluate(() => window.agent.close());
+
+  // A WebSocket closed while it connects fails, and the browser reports that in the console; the
+  // device gave this one up, which is no failure. The report would come on a later turn of the
+  // page's event loop.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  expect(errors).toEqual([]);
 });

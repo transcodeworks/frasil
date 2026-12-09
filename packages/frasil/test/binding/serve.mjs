@@ -3,9 +3,13 @@
 // Security Policy experiment's page (`/csp`), and a same-origin proxy to the peer for its routes
 // (`/.well-known/frasil` and `/frasil/p1/`, the WebSocket included). The proxy keeps the request's
 // `Host`, so the peer takes the origin a page connected to as the connection's origin, as one
-// behind a reverse proxy does. `POST /test/reconnect` closes the WebSockets of the page whose
-// `frasil-test-tag` cookie it carries with `reconnect`, as a peer moving them to another of its
-// machines does.
+// behind a reverse proxy does. `POST /test/reconnect` closes with `reconnect` the WebSockets that
+// presented a space for the page whose `frasil-test-tag` cookie it carries, its device's space
+// connections, as a peer moving them to another of its machines does; the device's other
+// WebSockets, such as the one it collects its device mailbox on, stay open. `?hold` has the proxy
+// then answer none of that page's WebSockets, so the next one the device opens stays connecting.
+// `GET /test/sockets` says how many of the page's WebSockets are open, those that presented a
+// space and the others, and how many were held.
 //
 // `/media-sw.js` is the package's service worker (`dist/media-sw.js`), at the root so that its scope
 // covers the runner page.
@@ -95,13 +99,24 @@ document.title = "done";
 /** `reconnect`'s WebSocket close code (transport.md, "The server binding"). */
 const RECONNECT = 4017;
 
+/** `Present`'s message type (transport.md, 3.11 Presenting credentials). */
+const PRESENT = 18;
+
 /**
  * The proxied WebSockets by the page's `frasil-test-tag` cookie, each with a call that closes it
- * with `reconnect`, as a peer moving the connection to another of its machines does.
+ * with `reconnect`, as a peer moving the connection to another of its machines does, and whether
+ * the browser presented a space on it.
  *
- * @type {Map<string, Set<() => void>>}
+ * @type {Map<string, Set<{ close: () => void, presented: boolean }>>}
  */
 const tagged = new Map();
+
+/**
+ * The pages whose WebSockets the proxy answers no more, by tag, and how many it held.
+ *
+ * @type {Map<string, number>}
+ */
+const holding = new Map();
 
 /** The `frasil-test-tag` cookie of a request, if it has one. */
 function tagOf(/** @type {import("node:http").IncomingMessage} */ incoming) {
@@ -174,6 +189,43 @@ function relayFrames(upstream, socket) {
   };
 }
 
+/**
+ * Calls `presented` once the browser sends a `Present` on its side of a WebSocket. Its frames are
+ * masked, and each message is a deterministic CBOR map, so its first key is 0, the message type.
+ *
+ * @param {import("node:stream").Duplex} socket @param {() => void} presented
+ */
+function watchPresent(socket, presented) {
+  let pending = Buffer.alloc(0);
+  const read = (/** @type {Buffer} */ chunk) => {
+    pending = Buffer.concat([pending, chunk]);
+    while (pending.length >= 2) {
+      const short = pending[1] & 0x7f;
+      const at = 2 + (short === 126 ? 2 : short === 127 ? 8 : 0);
+      if (pending.length < at + 4) return;
+      const length =
+        short === 126
+          ? pending.readUInt16BE(2)
+          : short === 127
+            ? Number(pending.readBigUInt64BE(2))
+            : short;
+      if (pending.length < at + 4 + length) return;
+      const mask = pending.subarray(at, at + 4);
+      const head = pending
+        .subarray(at + 4, at + 4 + Math.min(length, 3))
+        .map((byte, index) => byte ^ mask[index]);
+      pending = pending.subarray(at + 4 + length);
+      // A map of fewer than 24 pairs, then key 0, then the type.
+      if (head[0] >> 5 === 5 && head[1] === 0 && head[2] === PRESENT) {
+        socket.off("data", read);
+        presented();
+        return;
+      }
+    }
+  };
+  socket.on("data", read);
+}
+
 /** Whether a path is one of the peer's routes. */
 function peerRoute(/** @type {string} */ path) {
   return path === "/.well-known/frasil" || path.startsWith("/frasil/p1/");
@@ -204,10 +256,25 @@ const server = createServer(async (incoming, outgoing) => {
   }
   if (url.pathname === "/test/reconnect" && incoming.method === "POST") {
     const tag = tagOf(incoming);
-    const sockets = tag ? (tagged.get(tag) ?? new Set()) : new Set();
-    for (const close of sockets) close();
+    const sockets = tag ? [...(tagged.get(tag) ?? [])].filter((socket) => socket.presented) : [];
+    if (tag && url.searchParams.has("hold")) holding.set(tag, holding.get(tag) ?? 0);
+    for (const socket of sockets) socket.close();
     outgoing.writeHead(200, { "content-type": types[".json"] });
-    outgoing.end(JSON.stringify({ closed: sockets.size }));
+    outgoing.end(JSON.stringify({ closed: sockets.length }));
+    return;
+  }
+  if (url.pathname === "/test/sockets" && incoming.method === "GET") {
+    const tag = tagOf(incoming);
+    const sockets = tag ? [...(tagged.get(tag) ?? [])] : [];
+    const presenting = sockets.filter((socket) => socket.presented).length;
+    outgoing.writeHead(200, { "content-type": types[".json"] });
+    outgoing.end(
+      JSON.stringify({
+        presenting,
+        others: sockets.length - presenting,
+        held: tag ? (holding.get(tag) ?? 0) : 0,
+      }),
+    );
     return;
   }
   if (url.pathname === "/runner.html") {
@@ -264,6 +331,13 @@ server.on("upgrade", (incoming, socket, head) => {
     socket.destroy();
     return;
   }
+  // A held page's WebSocket gets no answer: the browser waits for one, connecting.
+  const tag = tagOf(incoming);
+  if (tag && holding.has(tag)) {
+    holding.set(tag, (holding.get(tag) ?? 0) + 1);
+    socket.on("error", () => {});
+    return;
+  }
   const proxied = forward({
     host: "127.0.0.1",
     port: peerPort,
@@ -294,15 +368,18 @@ server.on("upgrade", (incoming, socket, head) => {
     upstream.on("close", () => {
       if (!reconnecting) socket.destroy();
     });
-    const tag = tagOf(incoming);
+    const entry = { close, presented: false };
+    watchPresent(socket, () => {
+      entry.presented = true;
+    });
     if (tag) {
       const sockets = tagged.get(tag) ?? new Set();
-      sockets.add(close);
+      sockets.add(entry);
       tagged.set(tag, sockets);
     }
     socket.on("close", () => {
       upstream.destroy();
-      if (tag) tagged.get(tag)?.delete(close);
+      if (tag) tagged.get(tag)?.delete(entry);
     });
   });
   proxied.on("response", (answer) => {
