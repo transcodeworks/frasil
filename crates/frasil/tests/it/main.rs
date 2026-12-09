@@ -23,6 +23,7 @@ mod connections;
 mod core;
 #[cfg(all(feature = "ext-deposit-tokens", feature = "server-socket"))]
 mod deposit_tokens;
+mod detected_loss;
 mod divided_edits;
 mod drive;
 mod envelope_cuts;

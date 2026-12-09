@@ -131,6 +131,11 @@ pub struct SyncSession {
     /// Whether the state its last `Heads` show was judged whole for
     /// detected loss (units.md, 3.13 "Detected loss").
     judged: bool,
+    /// The heads the other side had acknowledged when its last `Heads`
+    /// arrived: that state lacks only what it acknowledged before it, and
+    /// an acknowledgement after it is of a later state (units.md, 3.13
+    /// "Detected loss").
+    acknowledged_at_heads: Vec<EventId>,
     /// Whether its `Heads` show its whole state, so that detected loss
     /// reads them: toward a peer, only under the fetch right, since one
     /// that may not fetch is listed less.
@@ -244,6 +249,7 @@ impl SyncSession {
             theirs: None,
             their_vector: None,
             judged: false,
+            acknowledged_at_heads: Vec::new(),
             judges: true,
             stated: BTreeSet::new(),
             stated_missing: false,
@@ -320,6 +326,18 @@ impl SyncSession {
     /// The state the other side's last `Heads` show was judged whole.
     pub fn mark_judged(&mut self) {
         self.judged = true;
+    }
+
+    /// Keeps the heads the other side had acknowledged as its `Heads`
+    /// arrive.
+    pub(crate) fn keep_acknowledged_at_heads(&mut self, heads: Vec<EventId>) {
+        self.acknowledged_at_heads = heads;
+    }
+
+    /// The heads the other side had acknowledged when its last `Heads`
+    /// arrived.
+    pub(crate) fn acknowledged_at_heads(&self) -> &[EventId] {
+        &self.acknowledged_at_heads
     }
 
     /// `Want` for head statements' heads not yet asked for on this
