@@ -850,7 +850,7 @@ impl SpaceSession {
                     ));
                 }
                 if !acknowledged.is_empty()
-                    && !crate::testing::acknowledgement_withheld(space.as_bytes())
+                    && !crate::testing::acknowledgement_withheld(space.as_bytes(), &acknowledged)
                 {
                     acknowledged.truncate(frasil_units::limits::MAX_MESSAGE_ITEMS);
                     out.push(Outgoing::Sync(

@@ -5319,7 +5319,10 @@ impl Engine {
         }
         // A device builds on no checkpoint that drops it as an
         // administrator while its own view says it is one, nor on one whose
-        // record it has not agreed with (roster.md, section 4; 3.15.7).
+        // record it has not agreed with, nor, as an administrator, on one
+        // whose cut a peer it reaches does not hold yet (roster.md, section
+        // 4; 3.15.7). A parent held as a stub counts by the cuts its stub
+        // carries.
         if let Some(replica) = state.replicas.get(&space)
             && let Some(log) = replica.log()
         {

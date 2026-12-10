@@ -18,6 +18,7 @@
 use crate::blobs::{Blobs, MemoryBlobs};
 use crate::clock::ManualClock;
 use crate::{IrohInfo, IrohRelay, IrohRelayConfig, Peer, PeerError, Running, Settings};
+use frasil_events::EventId;
 use frasil_store::{MemoryStore, Store};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -130,16 +131,44 @@ pub(crate) fn readings_fail(node: u64) -> bool {
 
 /// The acknowledgements of events stored in a space that a test has the
 /// peer withhold, as when the connection that stored them ends before the
-/// device reads them: the events are stored and executed as ever.
+/// device reads them: the events are stored and executed as ever. With
+/// [`AckWithholding::withhold_listings`], the peer also tells no device
+/// what else it holds of the space: it lists no heads in answer to a
+/// device's, and delivers no event stored over one connection to the
+/// others, so that a device learns from nothing that the peer holds an
+/// event it sent.
 #[derive(Debug, Default)]
 pub struct AckWithholding {
     withheld: std::sync::atomic::AtomicUsize,
+    ids: std::sync::Mutex<Vec<[u8; 32]>>,
+    listings: std::sync::atomic::AtomicBool,
+    listed: std::sync::atomic::AtomicUsize,
 }
 
 impl AckWithholding {
     /// How many acknowledgements were withheld.
     pub fn withheld(&self) -> usize {
         self.withheld.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the acknowledgement of the event `id` was withheld.
+    pub fn withheld_event(&self, id: [u8; 32]) -> bool {
+        self.ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&id)
+    }
+
+    /// Withholds the peer's listings of its heads, and its live deliveries
+    /// of events, too, from now on.
+    pub fn withhold_listings(&self) {
+        self.listings
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many listings and live deliveries were withheld.
+    pub fn listings_withheld(&self) -> usize {
+        self.listed.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -161,8 +190,18 @@ pub fn withhold_acknowledgements(space: [u8; 32]) -> Arc<AckWithholding> {
     withholding
 }
 
-/// Whether the acknowledgement of events stored in `space` is withheld.
-pub(crate) fn acknowledgement_withheld(space: &[u8; 32]) -> bool {
+/// Has every peer of the process acknowledge and list the events of
+/// `space` again, as it does when no test withholds them.
+pub fn stop_withholding(space: [u8; 32]) {
+    withholdings()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&space);
+}
+
+/// Whether the acknowledgement of events stored in `space`, `ids`, is
+/// withheld.
+pub(crate) fn acknowledgement_withheld(space: &[u8; 32], ids: &[EventId]) -> bool {
     let withholdings = withholdings()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -171,6 +210,32 @@ pub(crate) fn acknowledgement_withheld(space: &[u8; 32]) -> bool {
     };
     withholding
         .withheld
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    withholding
+        .ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extend(ids.iter().map(|id| *id.as_bytes()));
+    true
+}
+
+/// Whether the peer's listing of its heads in `space`, or a live delivery
+/// of events there, is withheld.
+pub(crate) fn listing_withheld(space: &[u8; 32]) -> bool {
+    let withholdings = withholdings()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(withholding) = withholdings.get(space) else {
+        return false;
+    };
+    if !withholding
+        .listings
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return false;
+    }
+    withholding
+        .listed
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     true
 }

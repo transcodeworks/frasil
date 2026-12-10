@@ -273,14 +273,18 @@ fn enrolled_in(
     out
 }
 
-/// The skeleton heads of a view: its maximal skeleton events, which a twin
-/// or an enrolment cites so that it holds every skeleton event the device
-/// holds.
-pub(crate) fn skeleton_heads(log: &Log, view: &BTreeSet<EventId>) -> Vec<EventId> {
+/// The skeleton heads of a view: its maximal skeleton events among those
+/// `keep` admits, which a twin or an enrolment cites so that it holds every
+/// skeleton event the device builds on.
+pub(crate) fn skeleton_heads(
+    log: &Log,
+    view: &BTreeSet<EventId>,
+    keep: impl Fn(EventId) -> bool,
+) -> Vec<EventId> {
     let skeleton: Vec<EventId> = view
         .iter()
         .copied()
-        .filter(|id| log.event(*id).is_some_and(is_skeleton))
+        .filter(|id| log.event(*id).is_some_and(is_skeleton) && keep(*id))
         .collect();
     skeleton
         .iter()

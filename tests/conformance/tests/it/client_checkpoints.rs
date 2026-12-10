@@ -770,6 +770,111 @@ async fn an_enrolment_concurrent_with_a_cut_does_not_hold_back_what_follows_it()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_after_a_checkpoint_whose_cut_no_peer_acknowledged_is_read_by_every_member() {
+    // Bob administers and enrols his pseudonym apart. Alice, connected to a
+    // peer that withholds its acknowledgements and its listings of its
+    // heads, checkpoints before she holds the enrolment: her cut leaves it
+    // out, and the peer holds the cut without her knowing. Handed the
+    // enrolment, she edits. Her edit follows her checkpoint and cites
+    // nothing concurrent with it (roster.md, 3.15.7, "Following"), so that
+    // once Bob connects and votes, the checkpoint takes effect and both
+    // read the edit.
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    let note = space.create_document().unwrap();
+    append(&note, "a").await;
+    let first = last_unit(&alice, &id).await;
+    share(&alice, &space, &bob, Level::Administer).await;
+    let _ = bob.engine().enrol(&id).await.unwrap();
+    let alices: Vec<EventId> = alice
+        .engine()
+        .events(&id)
+        .await
+        .iter()
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .map(|event| event.id())
+        .collect();
+    let enrolment = bob
+        .engine()
+        .events(&id)
+        .await
+        .iter()
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .find(|event| event.kind() == kind::STORAGE && !alices.contains(&event.id()))
+        .expect("Bob's enrolment")
+        .id();
+    // The peer acknowledges Alice's edit: she reaches it.
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async { !alice.engine().outbox(&id).await.contains(&first) }).await;
+
+    let withholding = frasil_relay::testing::withhold_acknowledgements(id.0);
+    withholding.withhold_listings();
+    let c = within(space.propose_checkpoint()).await.unwrap();
+    let c = EventId(*c.as_bytes());
+    let cut = alice
+        .engine()
+        .read(&id, |replica| {
+            replica
+                .event(c)
+                .and_then(frasil_peers::skeleton::named_twin)
+        })
+        .await
+        .unwrap()
+        .expect("a cut");
+    // The peer holds the cut and withheld its acknowledgement: the window
+    // is open, and nothing closes it until the withholding stops.
+    until(|| async { withholding.withheld_event(cut.0) }).await;
+    hand(&bob, &alice, &id).await;
+    append(&note, "b").await;
+    let edit = last_unit(&alice, &id).await;
+    assert_ne!(edit, first);
+    assert!(withholding.withheld_event(cut.0));
+    let (follows, parents, holds_enrolment, unacknowledged) = alice
+        .engine()
+        .read(&id, |replica| {
+            let log = replica.log().unwrap();
+            (
+                log.follows(edit, c) == Ok(true),
+                replica.event(edit).unwrap().parents().to_vec(),
+                log.contains(enrolment),
+                replica.unacknowledged_checkpoints(),
+            )
+        })
+        .await
+        .unwrap();
+    // Alice holds the checkpoint as one whose cut the peer she reaches has
+    // not acknowledged, and wrote after it all the same.
+    assert_eq!(unacknowledged, vec![c]);
+    assert!(follows, "the edit follows the checkpoint");
+    assert!(holds_enrolment);
+    assert!(!parents.contains(&enrolment));
+    frasil_relay::testing::stop_withholding(id.0);
+
+    let bobs_space = bob.space(space.id()).await.unwrap();
+    bob.connect(&peer.origin).await.unwrap();
+    let c = CheckpointId::from_bytes(c.0);
+    until(|| async { in_effect(&bobs_space).await == Some(c) }).await;
+    until(|| async { in_effect(&space).await == Some(c) }).await;
+    until(|| async {
+        bob.engine()
+            .read(&id, |replica| replica.status(&edit).is_some())
+            .await
+            .unwrap_or(false)
+    })
+    .await;
+    assert_eq!(class_of(&alice, &id, &edit).await, None);
+    assert_eq!(class_of(&bob, &id, &edit).await, None);
+    reads(&bobs_space, &note, "ab").await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_stable_checkpoints_settle_on_the_smaller_id() {
     // Alice founds the space at the top rank, Bob administers at rank 100,
     // and Rex is its recovery member. Apart, Alice demotes Bob, whom she

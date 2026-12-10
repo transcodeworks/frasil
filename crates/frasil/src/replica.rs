@@ -892,6 +892,10 @@ pub struct Replica {
     citable: Option<(BTreeSet<EventId>, BTreeSet<EventId>)>,
     /// The log's placed count and revision the citable events are of.
     citable_at: (usize, u64),
+    /// The walk down from the citable heads that avoids the checkpoints
+    /// the device builds on no event of, when there are any, made as the
+    /// citable events are: what [`parents`](Replica::parents) reads.
+    walked: Option<crate::checkpoints::Walked>,
     /// What the replica keeps of the space's checkpoints, and what its last
     /// judgement said of them (roster.md, 3.15 Checkpoints).
     pub(crate) checkpoints: crate::checkpoints::Held,
@@ -954,6 +958,16 @@ pub(crate) static APPENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::
 #[cfg(test)]
 pub(crate) static WORLD_RESUMED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+/// The space events among `citable`, which a device cites the maximal of
+/// (units.md, 3.4 "What a writer does", item 3).
+fn space_events(log: &Log, citable: &BTreeSet<EventId>) -> Vec<EventId> {
+    log.frame_events()
+        .filter(|e| e.kind() == kind::SPACE)
+        .map(Event::id)
+        .filter(|id| citable.contains(id))
+        .collect()
+}
 
 /// Whether an event is accepted in full: valid, or void with a final class.
 fn accepts(statuses: &BTreeMap<EventId, Status>, id: &EventId) -> bool {
@@ -1274,6 +1288,7 @@ impl Replica {
             skeleton_differs: false,
             citable: None,
             citable_at: (0, 0),
+            walked: None,
             checkpoints: crate::checkpoints::Held::default(),
         }
     }
@@ -1937,6 +1952,7 @@ impl Replica {
         // A new log: nothing kept of the old one's resolution applies.
         self.appendable = None;
         self.citable = None;
+        self.walked = None;
         self.log = Some(rebuilt);
         self.place(events);
     }
@@ -2153,7 +2169,8 @@ impl Replica {
     /// cites: among them, the checkpoint the device follows and the events
     /// after it, and `prev` whatever it is; the checkpoint itself when none
     /// reaches it (roster.md, 3.15.7, "Following"). Never a late event but
-    /// through `prev`.
+    /// through `prev`, nor an event after a checkpoint the device builds on
+    /// no event of ([`Self::skeleton_heads`]).
     pub(crate) fn skeleton_heads_after(&self, prev: Option<EventId>) -> Vec<EventId> {
         let heads = self.skeleton_heads();
         match &self.log {
@@ -2164,12 +2181,20 @@ impl Replica {
         }
     }
 
+    /// The skeleton events maximal among those the device may cite and
+    /// that reach no checkpoint it builds on no event of: a pseudonym's
+    /// event votes as its device's does (peers.md, "The administrator's
+    /// duties"), and a twin's parents hold every skeleton event of its
+    /// roster event's past (peers.md, "The twin"), which reaches none.
     pub(crate) fn skeleton_heads(&self) -> Vec<EventId> {
         let Some(log) = &self.log else {
             return Vec::new();
         };
         let citable = log.citable(|event| self.accepted(&event.id()));
-        crate::skeleton::skeleton_heads(log, &citable)
+        let avoided = self.checkpoints.facts.avoided();
+        crate::skeleton::skeleton_heads(log, &citable, |id| {
+            crate::checkpoints::reaches_avoided(log, &avoided, &[id]).is_none()
+        })
     }
 
     /// Sets the system stream from a signed source before the genesis
@@ -3411,6 +3436,28 @@ impl Replica {
                     if fresh != *citable || fresh_heads != *heads {
                         return Err("the citable events differ from scratch".into());
                     }
+                    // The walk kept beside them is made for the checkpoints
+                    // avoided now, and cites what a walk from scratch does.
+                    match (&self.walked, self.walk()) {
+                        (None, None) => {}
+                        (Some(walked), Some(fresh))
+                            if walked.avoid == fresh.avoid && walked.space == fresh.space =>
+                        {
+                            let cites =
+                                |kept| crate::checkpoints::avoiding(log, kept, &fresh.space, None);
+                            if cites(&walked.kept) != cites(&fresh.kept) {
+                                return Err(
+                                    "the walk avoiding checkpoints differs from scratch".into()
+                                );
+                            }
+                        }
+                        _ => {
+                            return Err(
+                                "the walk avoiding checkpoints is not made for those avoided now"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 if let Some(kept) = &self.facts
                     && judged.is_none()
@@ -4545,6 +4592,7 @@ impl Replica {
                 }
             }
             self.citable_at = (log.placed_count(), log.revision());
+            self.walked = self.walk();
             for id in added {
                 refreshed.changed.push(*id);
                 self.changed_log = true;
@@ -4584,6 +4632,7 @@ impl Replica {
         let heads = log.heads_in(&citable).into_iter().collect();
         self.citable = Some((citable, heads));
         self.citable_at = (log.placed_count(), log.revision());
+        self.walked = self.walk();
         self.load_streams(registry);
         self.hand_units(units, registry, false);
         refreshed
@@ -6407,6 +6456,7 @@ impl Replica {
         self.log = Some(new);
         self.appendable = None;
         self.citable = None;
+        self.walked = None;
         self.changed_log = true;
         self.changed_for_others = true;
         self.checkpoints.kept = Some(frasil_space::Kept {
@@ -7050,6 +7100,30 @@ impl Replica {
         self.statuses.remove(id);
     }
 
+    /// Holds a stub of an event the log does not hold, as a replica that
+    /// collected it does. For tests.
+    #[cfg(test)]
+    pub(crate) fn add_stub(&mut self, stub: frasil_events::Stub) {
+        if let Some(log) = self.log.as_mut() {
+            log.add_stub(stub);
+        }
+    }
+
+    /// The walk down from the citable heads that avoids the checkpoints
+    /// the device builds on no event of, when there are any
+    /// ([`crate::checkpoints::clear_below`]).
+    fn walk(&self) -> Option<crate::checkpoints::Walked> {
+        let log = self.log.as_ref()?;
+        let (citable, heads) = self.citable.as_ref()?;
+        let avoid = self.checkpoints.facts.avoided();
+        if avoid.is_empty() {
+            return None;
+        }
+        let space = crate::checkpoints::clear_space(log, &avoid, &space_events(log, citable));
+        let kept = crate::checkpoints::clear_below(log, &avoid, heads.iter().copied(), &space);
+        Some(crate::checkpoints::Walked { avoid, space, kept })
+    }
+
     /// What a device cites as parents: the heads of the view of events
     /// accepted in full, every space event maximal among the space events
     /// of that view (units.md, "What a writer does", item 3), and `prev`.
@@ -7066,39 +7140,40 @@ impl Replica {
                 (Cow::Owned(citable), heads)
             }
         };
-        let space_events: Vec<EventId> = log
-            .frame_events()
-            .filter(|e| e.kind() == kind::SPACE)
-            .map(Event::id)
-            .filter(|id| citable.contains(id))
-            .collect();
-        for id in &space_events {
-            if !space_events
-                .iter()
-                .any(|other| other != id && log.precedes(*id, *other))
-            {
-                parents.insert(*id);
+        let space_events = space_events(log, &citable);
+        // A device cites nothing after a checkpoint it builds on no event
+        // of: one that drops it as an administrator, whose record it has not
+        // agreed with, or, as an administrator, whose cut a peer it reaches
+        // does not hold yet (roster.md, 3.15.7 "Following" and "Voting",
+        // section 4). It cites what came before instead.
+        let avoided = self.checkpoints.facts.avoided();
+        let parents = if avoided.is_empty() {
+            for id in &space_events {
+                if !space_events
+                    .iter()
+                    .any(|other| other != id && log.precedes(*id, *other))
+                {
+                    parents.insert(*id);
+                }
             }
-        }
-        parents.extend(prev);
+            parents.extend(prev);
+            parents.into_iter().collect()
+        } else {
+            let space = crate::checkpoints::clear_space(log, &avoided, &space_events);
+            let kept = match &self.walked {
+                Some(walked) if current && walked.avoid == avoided && walked.space == space => {
+                    Cow::Borrowed(&walked.kept)
+                }
+                _ => Cow::Owned(crate::checkpoints::clear_below(
+                    log, &avoided, parents, &space,
+                )),
+            };
+            crate::checkpoints::avoiding(log, &kept, &space, prev)
+        };
         // A device that follows a checkpoint cites nothing concurrent with
         // it (roster.md, 3.15.7, "Following").
-        let mut parents = crate::checkpoints::fence(
-            log,
-            self.checkpoints.facts.following,
-            prev,
-            parents.into_iter().collect(),
-        );
-        // Nor anything after a checkpoint it builds on no event of: one that
-        // drops it as an administrator, or whose record it has not agreed
-        // with (roster.md, 3.15.7 "Voting", section 4).
-        let avoided = self.checkpoints.facts.avoided();
-        if !avoided.is_empty() {
-            parents.retain(|&p| {
-                Some(p) == prev
-                    || crate::checkpoints::reaches_avoided(log, &avoided, &[p]).is_none()
-            });
-        }
+        let mut parents =
+            crate::checkpoints::fence(log, self.checkpoints.facts.following, prev, parents);
         // At most 256 parents (events.md, "Limits"): keep the space events
         // and prev, then the newest heads.
         if parents.len() > frasil_events::kind::MAX_PARENTS {
