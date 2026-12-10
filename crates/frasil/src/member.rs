@@ -552,6 +552,15 @@ impl Attach {
     }
 }
 
+/// A units.md message as a `Sync` message of an attach's sync stream.
+fn sync_frame(attach: u32, message: &frasil_units::messages::SyncMessage) -> Vec<u8> {
+    Sync {
+        scope: Scope::Attach(attach.into()),
+        message: message.encode(),
+    }
+    .encode()
+}
+
 /// One side of one member connection.
 struct Driver {
     device: Engine,
@@ -882,6 +891,23 @@ pub(crate) mod hooks {
     /// Devices whose member connections take each notice as if the
     /// notice stream lagged: each attach is offered everything again.
     pub(crate) static NOTICES_LAG: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose member connections take, just before a notice that
+    /// places events of an unhosted space that end the other side's
+    /// membership, a notice of that space that places nothing, as one
+    /// queued before the removal and taken after it: its re-check finds the
+    /// other side out before the removal's own notice is taken.
+    pub(crate) static NOTICE_BEFORE_REMOVAL: Mutex<BTreeSet<DeviceId>> =
+        Mutex::new(BTreeSet::new());
+
+    /// Devices whose sends on a sync stream that must end by a deadline
+    /// never end, as toward a device that stopped reading the stream.
+    pub(crate) static SYNC_SEND_STALLS: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices that leave unread what the other side sends on an attach's
+    /// sync stream once they hold the other side's removal from its space,
+    /// so that nothing they send there answers it.
+    pub(crate) static SYNC_AFTER_REMOVAL: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// When each device began each close of a member connection with
     /// `done`, in order.
@@ -1885,17 +1911,55 @@ impl Driver {
         if verdict == Verdict::Detach(Code::MembershipEnded) && self.tells(attach, &space).await {
             return self.apply(attach, Verdict::Probation).await;
         }
-        // The member that detaches a device whose membership of an
-        // unhosted space ended waits for it to close the connection, so
-        // that what it sent just before reaches it (ext-unhosted-spaces.md,
-        // 3.6 Leaving). A device that detaches itself on learning of its
-        // own removal is no such member, and closes at once.
         if verdict == Verdict::Detach(Code::MembershipEnded)
             && self.device.is_unhosted(&space).await
         {
+            self.tell_removal(attach).await?;
+            // An attach whose space the device no longer follows ends with
+            // `done` instead ([`Self::end_failed`]).
+            if self.failed.contains(&attach) {
+                return Ok(Vec::new());
+            }
+            // The member that detaches a device whose membership of an
+            // unhosted space ended waits for it to close the connection, so
+            // that what it sent just before reaches it (ext-unhosted-spaces.md,
+            // 3.6 Leaving). A device that detaches itself on learning of its
+            // own removal is no such member, and closes at once.
             self.linger = Some(Instant::now());
         }
         self.apply(attach, verdict).await
+    }
+
+    /// Before this side detaches the other from an unhosted space for a
+    /// membership that ended: in an unhosted space only a member can tell a
+    /// device of its removal, so each space event the other side lacks as
+    /// far as the attach shows, the removal among them, goes on the attach
+    /// first, and the device receives them before the `Detach`
+    /// (ext-unhosted-spaces.md, 3.6 Leaving); those the notices sent
+    /// already are not sent again. The sends end within [`LEAVING_LINGER`]:
+    /// what a device that stopped reading has not taken by then is dropped,
+    /// and the `Detach` goes.
+    async fn tell_removal(&mut self, attach: u32) -> Result<()> {
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return Ok(());
+        };
+        if !state.started || state.remote_detached {
+            return Ok(());
+        }
+        let space = state.space;
+        let messages = match self.device.sync_offer_space_events(&mut state.sync).await {
+            Ok(messages) => messages,
+            Err(error) => return self.attach_failed(attach, &space, error).await,
+        };
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return Ok(());
+        };
+        for message in messages {
+            state.queued.push(sync_frame(attach, &message));
+        }
+        let bound = tokio::time::Instant::now() + LEAVING_LINGER;
+        let deadline = self.close_deadline.map_or(bound, |close| close.min(bound));
+        self.flush_by(attach, Some(deadline)).await.map(drop)
     }
 
     /// Whether a device whose membership of `space` ended is served, as in
@@ -2711,13 +2775,7 @@ impl Driver {
             hooks::add(&hooks::ACKS_SENT, (self.device.device_id(), state.space));
         }
         for message in messages {
-            state.queued.push(
-                Sync {
-                    scope: Scope::Attach(attach.into()),
-                    message: message.encode(),
-                }
-                .encode(),
-            );
+            state.queued.push(sync_frame(attach, &message));
         }
         self.flush(attach).await
     }
@@ -2746,25 +2804,50 @@ impl Driver {
         });
     }
 
+    /// Sends what waits on an attach's sync stream, within a close's
+    /// deadline, as on the control stream.
     async fn flush(&mut self, attach: u32) -> Result<()> {
+        if self.flush_by(attach, self.close_deadline).await? {
+            Ok(())
+        } else {
+            Err(connection_error("the close's time ran out"))
+        }
+    }
+
+    /// Sends what waits on an attach's sync stream, each send by `deadline`
+    /// when there is one: `false` when the time ran out first, and what
+    /// was not sent then is dropped.
+    async fn flush_by(
+        &mut self,
+        attach: u32,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<bool> {
+        #[cfg(test)]
+        let stalls =
+            deadline.is_some() && hooks::has(&hooks::SYNC_SEND_STALLS, &self.device.device_id());
         let Some(state) = self.attaches.get_mut(&attach) else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(sender) = state.sender.as_mut() else {
-            return Ok(());
+            return Ok(true);
         };
         for message in std::mem::take(&mut state.queued) {
-            // Within a close's deadline, as on the control stream.
-            let sent = sender.send(&message);
-            match self.close_deadline {
+            let sent = async {
+                #[cfg(test)]
+                if stalls {
+                    std::future::pending::<()>().await;
+                }
+                sender.send(&message).await
+            };
+            match deadline {
                 None => sent.await.map_err(connection_error)?,
-                Some(deadline) => tokio::time::timeout_at(deadline, sent)
-                    .await
-                    .map_err(|_| connection_error("the close's time ran out"))?
-                    .map_err(connection_error)?,
+                Some(deadline) => match tokio::time::timeout_at(deadline, sent).await {
+                    Ok(sent) => sent.map_err(connection_error)?,
+                    Err(_) => return Ok(false),
+                },
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A message of an attach's sync stream.
@@ -2809,6 +2892,15 @@ impl Driver {
         let Some(remote) = self.session.remote_device().copied() else {
             return Ok(());
         };
+        #[cfg(test)]
+        if hooks::has(&hooks::SYNC_AFTER_REMOVAL, &self.device.device_id())
+            && matches!(
+                self.device.standing(&space, &remote).await,
+                Standing::Ended(_)
+            )
+        {
+            return Ok(());
+        }
         let Ok(Some(units_message)) = crate::intake::read_sync(&sync.message) else {
             return Ok(());
         };
@@ -2937,6 +3029,16 @@ impl Driver {
     /// The device placed events: live delivery to each attach of the
     /// space, and the re-check.
     async fn on_notice(&mut self, notice: Notice) -> Result<()> {
+        #[cfg(test)]
+        if self.notice_before_removal(&notice).await {
+            let early = Notice {
+                space: notice.space,
+                placed: Vec::new(),
+                withdrawn: Vec::new(),
+                wanted: Vec::new(),
+            };
+            Box::pin(self.on_notice(early)).await?;
+        }
         self.hand_welcomes().await?;
         self.hand_leaves().await?;
         // A space held for the application, its attach ending or gone:
@@ -2960,7 +3062,9 @@ impl Driver {
         // In an unhosted space only a member can tell a device of its
         // removal: the space events placed go on each attach before the
         // re-check, so that one whose membership they end receives them
-        // before its `Detach` (ext-unhosted-spaces.md, "Leaving").
+        // before its `Detach` (ext-unhosted-spaces.md, "Leaving"). A
+        // re-check that detaches such a device sends it first what else it
+        // lacks ([`Self::tell_removal`]).
         let told = if notice.placed.is_empty() || !self.device.is_unhosted(&notice.space).await {
             Vec::new()
         } else {
@@ -3768,6 +3872,27 @@ impl Driver {
         for (_, message) in due {
             let _ = self.incoming.send(Incoming::Control(Ok(Some(message))));
         }
+    }
+
+    /// [`hooks::NOTICE_BEFORE_REMOVAL`]: whether `notice` places events of
+    /// an unhosted space the connection carries that ended the other
+    /// side's membership.
+    #[cfg(test)]
+    async fn notice_before_removal(&self, notice: &Notice) -> bool {
+        if notice.placed.is_empty()
+            || !hooks::has(&hooks::NOTICE_BEFORE_REMOVAL, &self.device.device_id())
+            || !self.carries(&notice.space)
+            || !self.device.is_unhosted(&notice.space).await
+        {
+            return false;
+        }
+        let Some(remote) = self.session.remote_device().copied() else {
+            return false;
+        };
+        matches!(
+            self.device.standing(&notice.space, &remote).await,
+            Standing::Ended(_)
+        )
     }
 
     /// [`hooks::EVENTS_AFTER_DETACH`]: the `Events` held back on `attach`

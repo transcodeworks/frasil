@@ -4551,6 +4551,25 @@ impl Engine {
         Ok(out)
     }
 
+    /// The messages that carry the space events of a session's space the
+    /// other side lacks ([`SyncSession::offer_space_events`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    #[cfg_attr(not(feature = "iroh"), allow(dead_code))]
+    pub(crate) async fn sync_offer_space_events(
+        &self,
+        session: &mut SyncSession,
+    ) -> Result<Vec<SyncMessage>> {
+        let state = self.lock().await;
+        let replica = state
+            .replicas
+            .get(&session.space())
+            .ok_or(Error::UnknownSpace)?;
+        Ok(sends(session.offer_space_events(replica)))
+    }
+
     /// The `Ack`s due on a session ([`SyncSession::acknowledge_due`]):
     /// held back until this side may send them, or of heads the other side
     /// sent that the device has come to hold (units.md, 3.14 "Sync", step
