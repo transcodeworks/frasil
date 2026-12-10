@@ -14,7 +14,11 @@
 //! - a frame is written only while `bufferedAmount` holds less than 64 KiB;
 //! - the device closes with 4000 plus `done`'s code; when the peer closes
 //!   with 4017, `reconnect`, the connection opens the same route again
-//!   (transport.md, "Reconnecting elsewhere");
+//!   (transport.md, "Reconnecting elsewhere"); a socket the device gives
+//!   up before it has opened, as when it is closed while it connects
+//!   again, is closed so once it opens, since closing a WebSocket that is
+//!   still connecting fails it, which the browser reports in the page's
+//!   console as an error;
 //! - object requests through `fetch` with `redirect: "manual"`, so no
 //!   redirect is followed: one arrives as a status the client refuses;
 //!   no request is retried;
@@ -154,8 +158,35 @@ impl Drop for BrowserSocket {
         self.socket.set_onmessage(None);
         self.socket.set_onclose(None);
         self.socket.set_onerror(None);
-        let _ = self.socket.close_with_code(close_code());
+        if self.socket.ready_state() == WebSocket::CONNECTING {
+            close_once_open(&self.socket);
+        } else {
+            let _ = self.socket.close_with_code(close_code());
+        }
     }
+}
+
+/// Closes a socket that is still connecting with the device's close once
+/// it opens. Closing it now would fail it, and the browser reports a
+/// failed WebSocket in the page's console as an error, as for one that
+/// could not reach the peer; the device gave this one up, which is no
+/// failure. One that fails to open meanwhile needs nothing more. The
+/// handler runs once, for whichever of these comes first, takes itself
+/// off the socket before it returns, and is freed after it.
+fn close_once_open(socket: &WebSocket) {
+    let target = socket.clone();
+    let settle = Closure::once_into_js(move || {
+        target.set_onopen(None);
+        target.set_onerror(None);
+        target.set_onclose(None);
+        if target.ready_state() == WebSocket::OPEN {
+            let _ = target.close_with_code(close_code());
+        }
+    });
+    let handler: &Function = settle.unchecked_ref();
+    socket.set_onopen(Some(handler));
+    socket.set_onerror(Some(handler));
+    socket.set_onclose(Some(handler));
 }
 
 /// The device's close: 4000 plus `done`'s code (transport.md, section
