@@ -556,12 +556,13 @@ impl Attach {
 struct Driver {
     device: Engine,
     connection: Arc<Connection>,
-    /// When this side last detached a device whose membership of an
-    /// unhosted space ended: a close the session asks for within
-    /// [`LEAVING_LINGER`] of it waits for the other side to close the
-    /// connection, until that much time has passed, so that what this side
-    /// sent just before, the removal or the `Ack` of it, reaches it
-    /// (ext-unhosted-spaces.md, "Leaving").
+    /// When this side last detached another device whose membership of an
+    /// unhosted space ended, on the roster check; never set when this
+    /// device detaches itself on its own removal. A close the session
+    /// asks for within [`LEAVING_LINGER`] of it waits for the other side
+    /// to close the connection, until that much time has passed, so that
+    /// what this side sent just before, the removal or the `Ack` of it,
+    /// reaches it (ext-unhosted-spaces.md, "Leaving").
     linger: Option<Instant>,
     /// The close the session asked for while an attach the other side
     /// detached still waits for what its sync stream may carry, or while
@@ -833,8 +834,15 @@ pub(crate) mod hooks {
     /// Devices that read the other side's `Detach` on a member connection
     /// only once they hold their own removal from each space it carries, as
     /// when it arrives just after the removal reached them on the attach's
-    /// sync stream.
+    /// sync stream, or once they no longer carry the space; a `Detach` held
+    /// back is read again when the device next places events, and when it
+    /// begins to close the connection.
     pub(crate) static DETACH_AFTER_REMOVAL: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose close of a member connection with `done` began after
+    /// they read the other side's `Detach` of the last attach, which
+    /// crossed their own.
+    pub(crate) static CLOSED_CROSSED: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// The other side's `Detach`es a device read on member connections: of
     /// which space, and with which code.
@@ -1877,6 +1885,16 @@ impl Driver {
         if verdict == Verdict::Detach(Code::MembershipEnded) && self.tells(attach, &space).await {
             return self.apply(attach, Verdict::Probation).await;
         }
+        // The member that detaches a device whose membership of an
+        // unhosted space ended waits for it to close the connection, so
+        // that what it sent just before reaches it (ext-unhosted-spaces.md,
+        // 3.6 Leaving). A device that detaches itself on learning of its
+        // own removal is no such member, and closes at once.
+        if verdict == Verdict::Detach(Code::MembershipEnded)
+            && self.device.is_unhosted(&space).await
+        {
+            self.linger = Some(Instant::now());
+        }
         self.apply(attach, verdict).await
     }
 
@@ -1996,10 +2014,6 @@ impl Driver {
                 }
                 #[cfg(not(feature = "ext-next-endpoints"))]
                 let _ = code;
-                let space = state.space;
-                if code == Code::MembershipEnded && self.device.is_unhosted(&space).await {
-                    self.linger = Some(Instant::now());
-                }
                 self.remove_attach(attach);
                 return Ok(events);
             }
@@ -3614,6 +3628,12 @@ impl Driver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((self.device.device_id(), Instant::now()));
+        // A device closes only once it holds its removal, or no longer
+        // waits for it: a `Detach` held back for it is read now.
+        #[cfg(test)]
+        if let Some(message) = self.held_detach.take() {
+            let _ = self.incoming.send(Incoming::Control(Ok(Some(message))));
+        }
         #[cfg(test)]
         if hooks::has(&hooks::NEVER_END, &self.device.device_id()) {
             let _ = self.connection.closed().await;
@@ -3641,6 +3661,8 @@ impl Driver {
             // The other side's `Detach` that crossed this side's was read
             // while the close waited: the first step is over.
             let left = if self.crossed {
+                #[cfg(test)]
+                hooks::add(&hooks::CLOSED_CROSSED, self.device.device_id());
                 Left::Closing
             } else {
                 #[cfg(test)]
@@ -3684,7 +3706,8 @@ impl Driver {
 
     /// [`hooks::DETACH_AFTER_REMOVAL`]: holds back a `Detach` read while
     /// the device does not hold its own removal from a space the connection
-    /// carries, until the device next places events.
+    /// carries, until the device next places events or begins to close the
+    /// connection, when it is read again.
     #[cfg(test)]
     async fn holds_detach(&mut self, message: &Message) -> bool {
         let me = self.device.device_id();
@@ -3797,9 +3820,9 @@ impl Driver {
         hooks::add(&hooks::STREAM_AT_CLOSE_SENT, (me, first && second));
     }
 
-    /// Whether this side detached a device from an unhosted space for a
-    /// membership that ended less than [`LEAVING_LINGER`] ago, so that a
-    /// close waits for the other side.
+    /// Whether this side detached another device from an unhosted space
+    /// for a membership that ended less than [`LEAVING_LINGER`] ago, so
+    /// that a close waits for the other side.
     fn lingers(&self) -> bool {
         self.linger.is_some_and(|at| at.elapsed() < LEAVING_LINGER)
     }
