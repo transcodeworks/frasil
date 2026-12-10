@@ -354,6 +354,8 @@ mod member_ack_tests;
 mod member_close_tests;
 #[cfg(all(test, feature = "iroh"))]
 mod member_forget_tests;
+#[cfg(all(test, feature = "iroh", feature = "ext-unhosted-spaces"))]
+mod member_leave_tests;
 #[cfg(feature = "ext-next-endpoints")]
 mod next_endpoints;
 #[cfg(feature = "iroh")]

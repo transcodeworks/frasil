@@ -623,7 +623,9 @@ string at key 2 of one `Sync` message:
   attach's initiator opens with `Open {1: 1, 2: attach}` once the answer
   has verified. Until a side has sent `Admit` for the attach, it sends on
   that stream only what probation allows. `Ack` travels only after both
-  sides have sent `Admit` ([units.md](units.md), section 3.14, step 5).
+  sides have sent `Admit` ([units.md](units.md), section 3.14, step 5),
+  except toward a device leaving an unhosted space
+  ([ext-unhosted-spaces.md](ext-unhosted-spaces.md), 3.6 Leaving).
   Object chunks travel after `Admit`, on object streams, one per
   transfer, opened by the sender with `Open {1: 2, 2: attach}`.
 - **On a device-to-peer connection,** on one sync stream per space, opened

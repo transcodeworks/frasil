@@ -507,6 +507,12 @@ struct Attach {
     /// the removal it lacks before it is detached (ext-unhosted-spaces.md,
     /// "Leaving").
     telling: Option<Instant>,
+    /// When this side began to hold in probation, rather than detach, a
+    /// device that removed itself from the space, an unhosted one, whose
+    /// removal this device holds, so that the `Ack` this side owes it goes
+    /// on the attach: for [`LEAVING_LINGER`] at most
+    /// (ext-unhosted-spaces.md, 3.6 Leaving).
+    acking: Option<Instant>,
 }
 
 /// What a side last listed in `Addresses` on an attach.
@@ -548,6 +554,7 @@ impl Attach {
             leaving: None,
             remote_detached: false,
             telling: None,
+            acking: None,
         }
     }
 }
@@ -683,6 +690,9 @@ struct Driver {
     /// `Admit`s held back by [`hooks::ADMIT_AFTER_HEADS`], by attach.
     #[cfg(test)]
     held_admits: Vec<(u32, Message)>,
+    /// `Admit`s held back by [`hooks::ADMIT_AFTER_REMOVAL`], by attach.
+    #[cfg(test)]
+    removal_admits: Vec<(u32, Message)>,
 }
 
 /// Hooks a test sets on a device's member connections, to fix the order
@@ -908,6 +918,11 @@ pub(crate) mod hooks {
     /// sync stream once they hold the other side's removal from its space,
     /// so that nothing they send there answers it.
     pub(crate) static SYNC_AFTER_REMOVAL: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices that read the other side's `Admit` of an attach only once
+    /// they hold the other side's removal from its space and took the
+    /// notice that placed it, as when it arrives just after the removal.
+    pub(crate) static ADMIT_AFTER_REMOVAL: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// When each device began each close of a member connection with
     /// `done`, in order.
@@ -1176,6 +1191,8 @@ pub(crate) async fn run_member_led(
         held_detach: None,
         #[cfg(test)]
         held_admits: Vec::new(),
+        #[cfg(test)]
+        removal_admits: Vec::new(),
     };
     let ended = drive(&mut driver, &mut outgoing, &mut further).await;
     if ended.is_err() {
@@ -1458,7 +1475,10 @@ impl Driver {
         match incoming {
             Incoming::Control(Ok(Some(message))) => {
                 #[cfg(test)]
-                if self.holds_detach(&message).await || self.holds_admit(&message) {
+                if self.holds_detach(&message).await
+                    || self.holds_admit(&message)
+                    || self.holds_admit_for_removal(&message).await
+                {
                     return Ok(true);
                 }
                 match self.session.receive(&message) {
@@ -1908,6 +1928,11 @@ impl Driver {
             },
             _ => check(standing),
         };
+        if verdict == Verdict::Detach(Code::MembershipEnded)
+            && self.holds_for_ack(attach, &space, device).await
+        {
+            return self.apply(attach, Verdict::Probation).await;
+        }
         if verdict == Verdict::Detach(Code::MembershipEnded) && self.tells(attach, &space).await {
             return self.apply(attach, Verdict::Probation).await;
         }
@@ -1980,6 +2005,25 @@ impl Driver {
             return false;
         };
         state.telling.get_or_insert_with(Instant::now).elapsed() < LEAVING_LINGER
+    }
+
+    /// Whether a device whose membership of `space`, an unhosted one, ended
+    /// by a removal it signed itself, as when it left, is held in probation
+    /// rather than detached, so that the member acknowledges that removal on
+    /// the attach before it detaches the device (ext-unhosted-spaces.md, 3.6
+    /// Leaving): for at most [`LEAVING_LINGER`] from the first check that
+    /// held it. Meanwhile the `Ack` goes once the device's `Admit` is read
+    /// ([`Self::note_gates`]), as when it arrives after the removal, and on
+    /// an attach the device made after this device came to hold the
+    /// removal.
+    async fn holds_for_ack(&mut self, attach: u32, space: &EventId, device: &DeviceId) -> bool {
+        if !self.device.is_unhosted(space).await || !self.device.left_by_itself(space, device).await
+        {
+            return false;
+        }
+        self.attaches.get_mut(&attach).is_some_and(|state| {
+            state.acking.get_or_insert_with(Instant::now).elapsed() < LEAVING_LINGER
+        })
     }
 
     /// Whether [`hooks::CHECK_AFTER_HEADS`] holds back the roster check of
@@ -2155,7 +2199,10 @@ impl Driver {
     /// Notes on an attach's session whether both sides have sent `Admit`
     /// for it and whether its space is not the device's own yet, followed
     /// only to check a welcome or held for the application, the gates of
-    /// its `Ack`s.
+    /// its `Ack`s. Toward a device this side holds for the `Ack` of its own
+    /// removal ([`Self::holds_for_ack`]), the `Ack` goes once the device's
+    /// `Admit` is read, though this side holds it in probation
+    /// (ext-unhosted-spaces.md, 3.6 Leaving).
     async fn note_gates(&mut self, attach: u32) {
         let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
             return;
@@ -2164,9 +2211,9 @@ impl Driver {
         let Some(state) = self.attaches.get_mut(&attach) else {
             return;
         };
-        state
-            .sync
-            .set_admitted_each_other(state.local == Local::Admitted && state.remote_admitted);
+        state.sync.set_admitted_each_other(
+            state.remote_admitted && (state.local == Local::Admitted || state.acking.is_some()),
+        );
         state.sync.set_under_check(checking);
     }
 
@@ -3142,6 +3189,8 @@ impl Driver {
         if let Some(message) = self.held_detach.take() {
             let _ = self.incoming.send(Incoming::Control(Ok(Some(message))));
         }
+        #[cfg(test)]
+        self.release_admits_for_removal().await;
         Ok(())
     }
 
@@ -3893,6 +3942,57 @@ impl Driver {
             self.device.standing(&notice.space, &remote).await,
             Standing::Ended(_)
         )
+    }
+
+    /// [`hooks::ADMIT_AFTER_REMOVAL`]: holds back the other side's `Admit`
+    /// of an attach while this device does not hold the other side's
+    /// removal from its space.
+    #[cfg(test)]
+    async fn holds_admit_for_removal(&mut self, message: &Message) -> bool {
+        if message.kind != MessageType::Admit
+            || !hooks::has(&hooks::ADMIT_AFTER_REMOVAL, &self.device.device_id())
+        {
+            return false;
+        }
+        let Some(attach) = frasil_transport::messages::Admit::read(message)
+            .ok()
+            .and_then(|admit| u32::try_from(admit.attach).ok())
+        else {
+            return false;
+        };
+        if self.removed_other(attach).await != Some(false) {
+            return false;
+        }
+        self.removal_admits.push((attach, message.clone()));
+        true
+    }
+
+    /// [`hooks::ADMIT_AFTER_REMOVAL`]: the `Admit`s held back are read
+    /// again once this device holds the other side's removal, or the
+    /// attach is gone, after a notice was taken.
+    #[cfg(test)]
+    async fn release_admits_for_removal(&mut self) {
+        let mut kept = Vec::new();
+        for (attach, message) in std::mem::take(&mut self.removal_admits) {
+            if self.removed_other(attach).await == Some(false) {
+                kept.push((attach, message));
+            } else {
+                let _ = self.incoming.send(Incoming::Control(Ok(Some(message))));
+            }
+        }
+        self.removal_admits = kept;
+    }
+
+    /// Whether this device holds the other side's removal from the space
+    /// of `attach`; `None` once the attach is gone.
+    #[cfg(test)]
+    async fn removed_other(&self, attach: u32) -> Option<bool> {
+        let space = self.attaches.get(&attach)?.space;
+        let remote = self.session.remote_device().copied()?;
+        Some(matches!(
+            self.device.standing(&space, &remote).await,
+            Standing::Ended(_)
+        ))
     }
 
     /// [`hooks::EVENTS_AFTER_DETACH`]: the `Events` held back on `attach`
