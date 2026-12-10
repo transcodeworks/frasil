@@ -572,6 +572,12 @@ struct Driver {
     /// or a reader of it did: nothing more the other side sent is taken
     /// ([`Self::take_items_left`], [`Self::read_left`]).
     faulted: bool,
+    /// The attaches whose work found that the device no longer follows
+    /// their space, as one the application forgot while the attach
+    /// started: each ends with `done` once the step under way is over
+    /// ([`Self::end_failed`]), and the connection carries its other
+    /// attaches on ([`Self::unfollowed`]).
+    failed: BTreeSet<u32>,
     /// The close the session asked for came from the other side's
     /// `Detach` of the connection's last attach: the other side closes
     /// too, and hands nothing more over ([`Self::close_done`]).
@@ -664,6 +670,9 @@ struct Driver {
     /// A `Detach` held back by [`hooks::DETACH_AFTER_REMOVAL`].
     #[cfg(test)]
     held_detach: Option<Message>,
+    /// `Admit`s held back by [`hooks::ADMIT_AFTER_HEADS`], by attach.
+    #[cfg(test)]
+    held_admits: Vec<(u32, Message)>,
 }
 
 /// Hooks a test sets on a device's member connections, to fix the order
@@ -825,6 +834,45 @@ pub(crate) mod hooks {
     /// when it arrives just after the removal reached them on the attach's
     /// sync stream.
     pub(crate) static DETACH_AFTER_REMOVAL: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// The other side's `Detach`es a device read on member connections: of
+    /// which space, and with which code.
+    pub(crate) static DETACHED: Mutex<BTreeSet<(DeviceId, EventId, frasil_transport::Code)>> =
+        Mutex::new(BTreeSet::new());
+
+    /// Devices that read the other side's `Admit` of an attach only once
+    /// an `Ack` waits on the attach for it, as after they took the other
+    /// side's `Heads`: as when it arrives just after them.
+    pub(crate) static ADMIT_AFTER_HEADS: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Triples of a device, a space and a step of an attach at which the
+    /// device forgets the space once, just after it looked whether it
+    /// follows it, as when the application forgets it at that moment:
+    /// `check` as its roster check of the other side begins, `verdict` as
+    /// its roster check's outcome starts the attach, `sync` as it takes a
+    /// message of the attach's sync stream after its roster check ran,
+    /// `statement` as it takes a head statement there, `admit` as it takes
+    /// the other side's `Admit`, `told` as it sends the space events a
+    /// notice placed in an unhosted space before its re-check, `offer` as
+    /// it sends what a notice placed after its re-check, `last_ack` as it
+    /// takes what the sync stream of an attach the other side detached
+    /// still carries, and `resync` as it offers the attach everything
+    /// after its notices lagged.
+    pub(crate) static FORGET_AT: Mutex<BTreeSet<(DeviceId, EventId, &'static str)>> =
+        Mutex::new(BTreeSet::new());
+
+    /// Devices that, where [`FORGET_AT`] has them forget a space, drop it
+    /// for their own erasure instead, keeping its residue.
+    pub(crate) static ERASES: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose work on an attach of a space they no longer follow
+    /// fails as a store failure would, rather than finding the space
+    /// unknown.
+    pub(crate) static FAILS_OTHERWISE: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+    /// Devices whose member connections take each notice as if the
+    /// notice stream lagged: each attach is offered everything again.
+    pub(crate) static NOTICES_LAG: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
     /// When each device began each close of a member connection with
     /// `done`, in order.
@@ -1055,6 +1103,7 @@ pub(crate) async fn run_member_led(
         linger: None,
         close_after: None,
         faulted: false,
+        failed: BTreeSet::new(),
         closed_by_other: false,
         crossed: false,
         closed: false,
@@ -1090,6 +1139,8 @@ pub(crate) async fn run_member_led(
         held_events: Vec::new(),
         #[cfg(test)]
         held_detach: None,
+        #[cfg(test)]
+        held_admits: Vec::new(),
     };
     let ended = drive(&mut driver, &mut outgoing, &mut further).await;
     if ended.is_err() {
@@ -1127,6 +1178,11 @@ async fn drive(
         if driver.closed {
             return Ok(());
         }
+        // An attach whose space the device no longer follows ends alone.
+        if !driver.failed.is_empty() {
+            driver.end_failed().await?;
+            continue;
+        }
         let requested = async {
             if requests.changed().await.is_err() {
                 std::future::pending::<()>().await;
@@ -1141,6 +1197,11 @@ async fn drive(
                 }
             }
             notice = notices.recv() => match notice {
+                #[cfg(test)]
+                Ok(_) if hooks::has(&hooks::NOTICES_LAG, &device.device_id()) => {
+                    driver.shared_due = true;
+                    driver.resync().await?;
+                }
                 Ok(notice) => driver.on_notice(notice).await?,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     driver.shared_due = true;
@@ -1362,7 +1423,7 @@ impl Driver {
         match incoming {
             Incoming::Control(Ok(Some(message))) => {
                 #[cfg(test)]
-                if self.holds_detach(&message).await {
+                if self.holds_detach(&message).await || self.holds_admit(&message) {
                     return Ok(true);
                 }
                 match self.session.receive(&message) {
@@ -1379,7 +1440,10 @@ impl Driver {
                         {
                             self.crossed = true;
                         }
-                        self.handle(events).await
+                        let handled = self.handle(events).await;
+                        #[cfg(test)]
+                        self.release_admits();
+                        handled
                     }
                     Err(closed) => {
                         self.fail(closed.code);
@@ -1434,6 +1498,8 @@ impl Driver {
                 self.on_sync(attach, &message).await?;
                 #[cfg(test)]
                 self.deferred_check(attach).await?;
+                #[cfg(test)]
+                self.release_admits();
                 Ok(true)
             }
             Incoming::Sync(_, Err(error)) => {
@@ -1635,11 +1701,20 @@ impl Driver {
                         if let Some(space) = both {
                             start_ephemeral(&self.device, space).await;
                         }
+                        #[cfg(test)]
+                        self.forget_at(attach, "admit").await;
                         self.share(attach).await?;
                         self.sources_known(attach).await?;
                         self.acknowledge(attach).await?;
                     }
                     Event::Detached { attach, code } => {
+                        #[cfg(test)]
+                        if let Some(state) = self.attaches.get(&attach) {
+                            hooks::add(
+                                &hooks::DETACHED,
+                                (self.device.device_id(), state.space, code),
+                            );
+                        }
                         // An unhosted space: what the other side sent
                         // before its `Detach` may still be on the sync
                         // stream, read after it: the member's `Ack` of
@@ -1779,6 +1854,13 @@ impl Driver {
             return Ok(Vec::new());
         };
         #[cfg(test)]
+        self.forget_at(attach, "check").await;
+        // A space the device no longer follows has no roster to check
+        // against: its attach ends.
+        if self.unfollowed(attach, &space).await {
+            return Ok(Vec::new());
+        }
+        #[cfg(test)]
         if self.defers_check(attach, device) {
             return Ok(Vec::new());
         }
@@ -1866,6 +1948,10 @@ impl Driver {
 
     async fn apply(&mut self, attach: u32, verdict: Verdict) -> Result<Vec<Event>> {
         let now = self.opened.elapsed().as_secs();
+        #[cfg(test)]
+        if !matches!(verdict, Verdict::Detach(_)) {
+            self.forget_at(attach, "verdict").await;
+        }
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(Vec::new());
         };
@@ -1920,8 +2006,15 @@ impl Driver {
         let start = !state.started;
         state.started = true;
         if start {
-            let messages = self.device.sync_start(&mut state.sync).await?;
-            self.queue(attach, messages).await?;
+            let space = state.space;
+            match self.device.sync_start(&mut state.sync).await {
+                Ok(messages) => self.queue(attach, messages).await?,
+                // The verdict still goes; the attach then ends.
+                Err(error) => {
+                    self.attach_failed(attach, &space, error).await?;
+                    return Ok(events);
+                }
+            }
         }
         match verdict {
             Verdict::Admit => self.admitted(attach).await?,
@@ -1965,7 +2058,10 @@ impl Driver {
         if !state.sync.acknowledgement_due() {
             return Ok(());
         }
-        let acks = self.device.sync_acknowledge(&mut state.sync).await?;
+        let acks = match self.device.sync_acknowledge(&mut state.sync).await {
+            Ok(acks) => acks,
+            Err(error) => return self.attach_failed(attach, &space, error).await,
+        };
         #[cfg(test)]
         if acks.is_empty()
             && state.local == Local::Admitted
@@ -2554,11 +2650,14 @@ impl Driver {
             let Some(state) = self.attaches.get_mut(&attach) else {
                 continue;
             };
-            let replies = self
+            let received = self
                 .device
                 .sync_receive(&mut state.sync, Acknowledger::Member(remote.0), message)
-                .await?;
-            self.queue(attach, replies).await?;
+                .await;
+            match received {
+                Ok(replies) => self.queue(attach, replies).await?,
+                Err(error) => return self.attach_failed(attach, &space, error).await,
+            }
         }
         Ok(())
     }
@@ -2677,7 +2776,7 @@ impl Driver {
             .get(&attach)
             .is_some_and(|state| state.remote_detached)
         {
-            return self.on_last_ack(space, &sync.message).await;
+            return self.on_last_ack(attach, space, &sync.message).await;
         }
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
@@ -2710,9 +2809,19 @@ impl Driver {
             // are asked of it first (units.md, 3.13 "Head statements").
             if state.local == Local::Admitted {
                 let space = state.space;
-                self.device.take_statements(&space, statements).await?;
-                let wants = self.device.sync_stated(&mut state.sync, &remote).await?;
-                return self.queue(attach, wants).await;
+                #[cfg(test)]
+                self.forget_at(attach, "statement").await;
+                let Some(state) = self.attaches.get_mut(&attach) else {
+                    return Ok(());
+                };
+                let stated = match self.device.take_statements(&space, statements).await {
+                    Ok(_) => self.device.sync_stated(&mut state.sync, &remote).await,
+                    Err(error) => Err(error),
+                };
+                return match stated {
+                    Ok(wants) => self.queue(attach, wants).await,
+                    Err(error) => self.attach_failed(attach, &space, error).await,
+                };
             }
             return Ok(());
         }
@@ -2774,6 +2883,8 @@ impl Driver {
             }
             units_message
         };
+        #[cfg(test)]
+        self.forget_at(attach, "sync").await;
         let Some(state) = self.attaches.get_mut(&attach) else {
             return Ok(());
         };
@@ -2782,14 +2893,18 @@ impl Driver {
         {
             probation.received(events.len() as u64);
         }
-        let replies = self
+        let received = self
             .device
             .sync_receive(
                 &mut state.sync,
                 Acknowledger::Member(remote.0),
                 units_message,
             )
-            .await?;
+            .await;
+        let replies = match received {
+            Ok(replies) => replies,
+            Err(error) => return self.attach_failed(attach, &space, error).await,
+        };
         #[cfg(test)]
         if heads
             && state.local == Local::Admitted
@@ -2839,13 +2954,22 @@ impl Driver {
                 .await
         };
         for attach in attaches {
+            #[cfg(test)]
+            if !told.is_empty() {
+                self.forget_at(attach, "told").await;
+            }
             if !told.is_empty()
                 && let Some(state) = self.attaches.get_mut(&attach)
                 && state.started
                 && !state.remote_detached
             {
-                let messages = self.device.sync_offer(&mut state.sync, &told).await?;
-                self.queue(attach, messages).await?;
+                match self.device.sync_offer(&mut state.sync, &told).await {
+                    Ok(messages) => self.queue(attach, messages).await?,
+                    Err(error) => {
+                        self.attach_failed(attach, &notice.space, error).await?;
+                        continue;
+                    }
+                }
             }
             if self
                 .attaches
@@ -2861,21 +2985,35 @@ impl Driver {
             if !state.started {
                 continue;
             }
+            #[cfg(test)]
+            self.forget_at(attach, "offer").await;
+            let Some(state) = self.attaches.get_mut(&attach) else {
+                continue;
+            };
             let rest: Vec<EventId> = notice
                 .placed
                 .iter()
                 .filter(|id| !told.contains(id))
                 .copied()
                 .collect();
-            let mut messages = self.device.sync_offer(&mut state.sync, &rest).await?;
-            if !notice.wanted.is_empty() {
-                messages.extend(
-                    self.device
-                        .sync_want(&mut state.sync, &notice.wanted)
-                        .await?,
-                );
+            let offered = match self.device.sync_offer(&mut state.sync, &rest).await {
+                Ok(mut messages) if !notice.wanted.is_empty() => self
+                    .device
+                    .sync_want(&mut state.sync, &notice.wanted)
+                    .await
+                    .map(|wants| {
+                        messages.extend(wants);
+                        messages
+                    }),
+                offered => offered,
+            };
+            match offered {
+                Ok(messages) => self.queue(attach, messages).await?,
+                Err(error) => {
+                    self.attach_failed(attach, &notice.space, error).await?;
+                    continue;
+                }
             }
-            self.queue(attach, messages).await?;
             // Heads the other side sent that the device placed now, from
             // any route.
             self.acknowledge(attach).await?;
@@ -3106,7 +3244,7 @@ impl Driver {
     /// this device's own removal durable, and `Events`, which carry the
     /// removal another device signed, count (ext-unhosted-spaces.md,
     /// "Leaving"). The events are judged as any.
-    async fn on_last_ack(&mut self, space: EventId, message: &[u8]) -> Result<()> {
+    async fn on_last_ack(&mut self, attach: u32, space: EventId, message: &[u8]) -> Result<()> {
         let Some(remote) = self.session.remote_device().copied() else {
             return Ok(());
         };
@@ -3116,18 +3254,23 @@ impl Driver {
         if units.space != space {
             return Ok(());
         }
-        match units.message {
+        #[cfg(test)]
+        self.forget_at(attach, "last_ack").await;
+        let taken = match units.message {
             frasil_units::messages::Message::Ack { heads } => {
                 self.device
                     .acknowledge(space, Acknowledger::Member(remote.0), &heads)
-                    .await?;
+                    .await
             }
             frasil_units::messages::Message::Events { events } => {
-                self.device.ingest(space, events).await?;
+                self.device.ingest(space, events).await.map(|_| ())
             }
-            _ => {}
+            _ => Ok(()),
+        };
+        match taken {
+            Ok(()) => Ok(()),
+            Err(error) => self.attach_failed(attach, &space, error).await,
         }
-        Ok(())
     }
 
     /// Whether an attach of an unhosted space stays although this device
@@ -3556,6 +3699,49 @@ impl Driver {
         false
     }
 
+    /// [`hooks::ADMIT_AFTER_HEADS`]: holds back an `Admit` of an attach on
+    /// which no `Ack` waits yet, until one does.
+    #[cfg(test)]
+    fn holds_admit(&mut self, message: &Message) -> bool {
+        if message.kind != MessageType::Admit
+            || !hooks::has(&hooks::ADMIT_AFTER_HEADS, &self.device.device_id())
+        {
+            return false;
+        }
+        let Some(attach) = frasil_transport::messages::Admit::read(message)
+            .ok()
+            .and_then(|admit| u32::try_from(admit.attach).ok())
+        else {
+            return false;
+        };
+        if self
+            .attaches
+            .get(&attach)
+            .is_none_or(|state| state.sync.acknowledgement_due())
+        {
+            return false;
+        }
+        self.held_admits.push((attach, message.clone()));
+        true
+    }
+
+    /// [`hooks::ADMIT_AFTER_HEADS`]: the `Admit`s held back are read again
+    /// once an `Ack` waits on their attach, or the attach is gone.
+    #[cfg(test)]
+    fn release_admits(&mut self) {
+        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_admits)
+            .into_iter()
+            .partition(|(attach, _)| {
+                self.attaches
+                    .get(attach)
+                    .is_none_or(|state| state.sync.acknowledgement_due())
+            });
+        self.held_admits = kept;
+        for (_, message) in due {
+            let _ = self.incoming.send(Incoming::Control(Ok(Some(message))));
+        }
+    }
+
     /// [`hooks::EVENTS_AFTER_DETACH`]: the `Events` held back on `attach`
     /// are read again, after the other side's `Detach` of it.
     #[cfg(test)]
@@ -3623,12 +3809,102 @@ impl Driver {
             if !state.started {
                 continue;
             }
-            let messages = self.device.sync_start(&mut state.sync).await?;
-            self.queue(attach, messages).await?;
+            let space = state.space;
+            #[cfg(test)]
+            self.forget_at(attach, "resync").await;
+            let Some(state) = self.attaches.get_mut(&attach) else {
+                continue;
+            };
+            match self.device.sync_start(&mut state.sync).await {
+                Ok(messages) => self.queue(attach, messages).await?,
+                Err(error) => {
+                    self.attach_failed(attach, &space, error).await?;
+                    continue;
+                }
+            }
             // Heads the other side sent that the device placed unnoticed.
             self.acknowledge(attach).await?;
         }
         Ok(())
+    }
+
+    /// Whether the device no longer follows `space`, which `attach`
+    /// carries, as one the application forgot, or a welcome's check ended,
+    /// while the attach started or ran: nothing more of the space is taken
+    /// or sent on that attach, and it ends with `done` once the step under
+    /// way is over ([`Self::end_failed`]), whatever the device does with
+    /// the space meanwhile. Each attach is detached on its own
+    /// (transport.md, 3.6 Further attaches): the connection carries its
+    /// other attaches on.
+    async fn unfollowed(&mut self, attach: u32, space: &EventId) -> bool {
+        if self.takes(space).await {
+            return false;
+        }
+        self.failed.insert(attach);
+        true
+    }
+
+    /// Of work on `attach`, of `space`, that failed with `error`: when it
+    /// found the space unknown and the device no longer follows the space
+    /// ([`Self::unfollowed`]), as when the application forgot it while the
+    /// work ran, the failure is that attach's alone, and the attach ends.
+    /// Any other failure ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// `error`, unless it is [`Error::UnknownSpace`] and the device no
+    /// longer follows the space.
+    async fn attach_failed(&mut self, attach: u32, space: &EventId, error: Error) -> Result<()> {
+        #[cfg(test)]
+        let error = match error {
+            Error::UnknownSpace
+                if hooks::has(&hooks::FAILS_OTHERWISE, &self.device.device_id()) =>
+            {
+                Error::Store("the store failed".into())
+            }
+            error => error,
+        };
+        if matches!(error, Error::UnknownSpace) && self.unfollowed(attach, space).await {
+            return Ok(());
+        }
+        Err(error)
+    }
+
+    /// Ends with `done` each attach whose work found that the device no
+    /// longer follows its space ([`Self::unfollowed`]): the connection
+    /// carries it no more, and its other attaches on.
+    async fn end_failed(&mut self) -> Result<()> {
+        for attach in std::mem::take(&mut self.failed) {
+            self.remove_attach(attach);
+            if let Ok(events) = self.session.detach(attach, Code::Done) {
+                Box::pin(self.handle(events)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`hooks::FORGET_AT`]: the device forgets the space of `attach` at
+    /// `step`, once; a device of [`hooks::ERASES`] drops it for its own
+    /// erasure instead, and keeps its residue.
+    #[cfg(test)]
+    async fn forget_at(&mut self, attach: u32, step: &'static str) {
+        let Some(space) = self.attaches.get(&attach).map(|state| state.space) else {
+            return;
+        };
+        let me = self.device.device_id();
+        let due = hooks::FORGET_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(me, space, step));
+        if !due {
+            return;
+        }
+        if hooks::has(&hooks::ERASES, &me) {
+            let _ = self.device.request_erasure(space).await;
+            let _ = self.device.drop_for_erasure(&space).await;
+        } else {
+            let _ = self.device.forget_space(&space).await;
+        }
     }
 
     /// Ends (`done`) every proved attach of a space the device no longer
