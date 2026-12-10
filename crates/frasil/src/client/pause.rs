@@ -30,6 +30,7 @@ impl Space {
             return;
         }
         for peer in self.device.peers_of(&space) {
+            peer.forget_record_uploads(&space);
             peer.handle().resume(space);
         }
     }
@@ -64,6 +65,7 @@ impl Device {
         };
         for space in resumed {
             for peer in self.peers_of(&space) {
+                peer.forget_record_uploads(&space);
                 peer.handle().resume(space);
             }
         }

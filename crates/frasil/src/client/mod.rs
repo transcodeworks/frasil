@@ -1645,6 +1645,11 @@ fn start_upkeep(inner: &Arc<Inner>) {
                 for space in &spaces {
                     device.administer(*space).await;
                 }
+                // The record objects of this device's own checkpoints that
+                // wait for votes, at each peer not seen to hold them.
+                for space in &spaces {
+                    device.upload_waiting_records(*space).await;
+                }
                 // Spaces dropped for their own erasure, until each peer
                 // answers `erased`.
                 device.finish_erasures().await;

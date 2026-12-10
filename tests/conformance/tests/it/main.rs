@@ -13,6 +13,7 @@ mod client_blob_cache;
 mod client_blob_reader;
 mod client_bound_keys;
 mod client_catch_up;
+mod client_checkpoint_records;
 mod client_checkpoints;
 mod client_client;
 mod client_cluster_takeover;

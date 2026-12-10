@@ -7,7 +7,7 @@ use crate::peer::PeerHandle;
 use frasil_events::EventId;
 use frasil_store::BoxFuture;
 use frasil_store::store::{MaybeSend, MaybeSync};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Opens a device's connection to a peer by URL, for a platform where this
@@ -135,6 +135,15 @@ pub(super) async fn administer(
 /// How long the device waits for a peer to take a cut's record object.
 const RECORD_UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The wait after the first upload of a waiting checkpoint's record object
+/// to a peer on one connection before the next: each further upload on it
+/// doubles the wait, to at most [`RECORD_RETRY_CAP`].
+const RECORD_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest wait between two uploads of a waiting checkpoint's record
+/// object to a peer on one connection.
+const RECORD_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(16 * 60);
+
 impl super::Device {
     /// Uploads to `peer` the record objects of this device's own skeleton
     /// cuts of `space` that no peer has acknowledged, and waits, for at
@@ -143,6 +152,9 @@ impl super::Device {
     async fn upload_cut_records(&self, peer: &Peer, space: EventId) -> bool {
         use tokio::sync::oneshot::error::TryRecvError;
         const POLL: std::time::Duration = std::time::Duration::from_millis(50);
+        if self.engine().stores_cuts_without_records() {
+            return true;
+        }
         let mut answers: Vec<_> = self
             .engine()
             .pending_cut_records(&space)
@@ -239,6 +251,60 @@ impl super::Device {
             }
         }
     }
+
+    /// Uploads the record object of each checkpoint of this device's own
+    /// in `space` that waits for votes to each connected peer that holds
+    /// the space's store right on its connection and has not been seen to
+    /// hold the object whole, whether or not a peer acknowledged the
+    /// checkpoint's cut: a peer that stored the cut without its record
+    /// keeps the record once it arrives, and members fetch it from there
+    /// (roster.md, "The record object"; peers.md, 3.8 Objects). On a new
+    /// connection to a peer a record goes at once; on the same one again
+    /// after [`RECORD_RETRY_FIRST`], doubled after each further upload to
+    /// at most [`RECORD_RETRY_CAP`], on the device's timeline
+    /// ([`RecordRetries::due`]). The answer is not awaited: a peer that
+    /// takes it is noted by the connection ([`Engine::record_at_peer`]),
+    /// and the record is not uploaded there again.
+    pub(super) async fn upload_waiting_records(&self, space: EventId) {
+        let engine = self.engine();
+        if !engine.shown_to_peers(&space).await {
+            for peer in self.peers_of(&space) {
+                peer.forget_record_uploads(&space);
+            }
+            return;
+        }
+        let mut now = None;
+        for peer in self.peers_of(&space) {
+            let handle = peer.handle();
+            let status = handle.status();
+            let stores = status
+                .granted
+                .get(&space)
+                .is_some_and(|rights| rights.contains(&frasil_transport::codes::Right::Store));
+            if status.closed.is_some() || status.reconnecting || !stores {
+                continue;
+            }
+            let records = engine
+                .records_to_upload(&space, &handle.acknowledger())
+                .await;
+            peer.keep_record_uploads(&space, &records);
+            if records.is_empty() {
+                continue;
+            }
+            let now = match now {
+                Some(now) => now,
+                None => match engine.reading().await {
+                    Ok(reading) => *now.insert(reading.timeline),
+                    Err(_) => return,
+                },
+            };
+            for record in records {
+                if peer.record_upload_due(space, record, status.reconnect_attempts, now) {
+                    drop(handle.upload(space, record));
+                }
+            }
+        }
+    }
 }
 
 /// Connects over the server binding's WebSocket, where this build has it.
@@ -320,6 +386,74 @@ struct Link {
     /// The last item collected from this device's own device mailbox.
     collected: Mutex<Option<[u8; 16]>>,
     versions_reported: Mutex<BTreeSet<EventId>>,
+    /// The uploads of waiting checkpoints' record objects on this
+    /// connection ([`super::Device::upload_waiting_records`]).
+    record_uploads: Mutex<RecordRetries>,
+}
+
+/// When a waiting checkpoint's record object goes to a peer again on one
+/// connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordRetry {
+    /// The connection's count of reconnect attempts at the last upload: at
+    /// another count, the transport is another, and the record goes at
+    /// once.
+    attempts: u64,
+    /// The device's timeline reading, in seconds, from which the record
+    /// goes again on this transport.
+    next: u64,
+    /// The wait, in seconds, after that upload.
+    delay: u64,
+}
+
+/// The uploads of waiting checkpoints' record objects on one connection, by
+/// space and record object: only records still to upload there are kept.
+#[derive(Debug, Default)]
+struct RecordRetries(BTreeMap<(EventId, frasil_adapter::Locator), RecordRetry>);
+
+impl RecordRetries {
+    /// Whether `record` goes now, on the transport opened after `attempts`
+    /// reconnect attempts, at timeline reading `now`, noting the upload
+    /// when it does: at once on a transport it did not go on before, then
+    /// [`RECORD_RETRY_FIRST`] after, and after a wait that doubles with
+    /// each upload, to at most [`RECORD_RETRY_CAP`].
+    fn due(
+        &mut self,
+        space: EventId,
+        record: frasil_adapter::Locator,
+        attempts: u64,
+        now: u64,
+    ) -> bool {
+        let delay = match self.0.get(&(space, record)) {
+            Some(retry) if retry.attempts == attempts => {
+                if now < retry.next {
+                    return false;
+                }
+                retry.delay
+            }
+            _ => RECORD_RETRY_FIRST.as_secs(),
+        };
+        self.0.insert(
+            (space, record),
+            RecordRetry {
+                attempts,
+                next: now.saturating_add(delay),
+                delay: delay.saturating_mul(2).min(RECORD_RETRY_CAP.as_secs()),
+            },
+        );
+        true
+    }
+
+    /// Keeps only `records` of `space`: the others are no longer to upload.
+    fn keep(&mut self, space: &EventId, records: &[frasil_adapter::Locator]) {
+        self.0
+            .retain(|(of, record), _| of != space || records.contains(record));
+    }
+
+    /// Drops every record of `space`: those still to upload go at once.
+    fn forget(&mut self, space: &EventId) {
+        self.0.retain(|(of, _), _| of != space);
+    }
 }
 
 /// A connection to an always-on peer. Clones share it.
@@ -388,6 +522,7 @@ impl Peer {
                 presented: Mutex::new(presented.into_iter().collect()),
                 collected: Mutex::new(None),
                 versions_reported: Mutex::new(BTreeSet::new()),
+                record_uploads: Mutex::new(RecordRetries::default()),
             }),
         }
     }
@@ -498,6 +633,42 @@ impl Peer {
         &self.link.handle
     }
 
+    /// The uploads of waiting checkpoints' record objects on this
+    /// connection.
+    fn record_uploads(&self) -> std::sync::MutexGuard<'_, RecordRetries> {
+        self.link
+            .record_uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a waiting checkpoint's record object goes to this peer now
+    /// ([`RecordRetries::due`]), noting the upload when it does.
+    fn record_upload_due(
+        &self,
+        space: EventId,
+        record: frasil_adapter::Locator,
+        attempts: u64,
+        now: u64,
+    ) -> bool {
+        self.record_uploads().due(space, record, attempts, now)
+    }
+
+    /// Keeps only `records` of `space` among the record objects to upload
+    /// to this peer.
+    fn keep_record_uploads(&self, space: &EventId, records: &[frasil_adapter::Locator]) {
+        self.record_uploads().keep(space, records);
+    }
+
+    /// Forgets the uploads of `space`'s record objects to this peer, for a
+    /// space the device forgot or whose sync resumes: any still to upload
+    /// goes at the next upkeep pass, as on a new connection, so that one
+    /// the connection did not start while the space was paused waits no
+    /// longer.
+    pub(super) fn forget_record_uploads(&self, space: &EventId) {
+        self.record_uploads().forget(space);
+    }
+
     /// The last item collected from this device's own device mailbox.
     pub(super) fn collected(&self) -> Option<[u8; 16]> {
         *self
@@ -559,6 +730,7 @@ impl Peer {
     /// The space is presented no more, as one the device forgot: once the
     /// device follows it again, presenting it attaches it afresh.
     pub(super) fn unpresent(&self, space: &EventId) {
+        self.forget_record_uploads(space);
         let presented = self
             .link
             .presented
@@ -581,5 +753,47 @@ impl Peer {
         if fresh {
             self.link.handle.attach(space);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RECORD_RETRY_CAP, RECORD_RETRY_FIRST, RecordRetries};
+    use frasil_events::EventId;
+
+    /// A record of a waiting checkpoint goes at once on a connection, then
+    /// a minute after, and after a wait that doubles with each upload to
+    /// at most 16 minutes; on another transport, or once forgotten, at once
+    /// again, with the first wait.
+    #[test]
+    fn a_record_goes_again_after_a_wait_that_doubles_to_its_cap() {
+        let space = EventId([1; 32]);
+        let record = [2; 64];
+        let first = RECORD_RETRY_FIRST.as_secs();
+        let cap = RECORD_RETRY_CAP.as_secs();
+        assert_eq!((first, cap), (60, 960));
+        let mut retries = RecordRetries::default();
+        let mut now = 1_000;
+        assert!(retries.due(space, record, 0, now));
+        assert!(!retries.due(space, record, 0, now));
+        for wait in [60, 120, 240, 480, 960, 960, 960] {
+            assert!(!retries.due(space, record, 0, now + wait - 1), "{wait}");
+            now += wait;
+            assert!(retries.due(space, record, 0, now), "{wait}");
+            assert!(!retries.due(space, record, 0, now), "{wait}");
+        }
+        // Another transport: at once, then a minute after.
+        assert!(retries.due(space, record, 1, now));
+        assert!(!retries.due(space, record, 1, now + first - 1));
+        assert!(retries.due(space, record, 1, now + first));
+        // Forgotten, as at a resume: at once.
+        retries.forget(&space);
+        assert!(retries.due(space, record, 1, now + first));
+        // A record no longer to upload is dropped; another space's stays.
+        let other = EventId([3; 32]);
+        assert!(retries.due(other, record, 1, now));
+        retries.keep(&space, &[]);
+        assert!(retries.0.keys().all(|(of, _)| *of == other));
+        assert_eq!(retries.0.len(), 1);
     }
 }
