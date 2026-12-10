@@ -28,10 +28,16 @@ pub trait Connect: MaybeSend + MaybeSync {
     /// [`administer_socket`](crate::advanced::peer::socket::administer_socket)
     /// over a socket of its own, and closes it once the peer has
     /// acknowledged them. A connector that reads the wire itself passes a
-    /// late answer to [`Engine::receive_erasure_late`]. Returns whether
-    /// anything was stored. Without it,
-    /// the device's skeleton events, an erasure among them, never reach its
-    /// peers.
+    /// late answer to [`Engine::receive_erasure_late`]. It reaches the
+    /// peer that [`connect`](Self::connect) reaches at `url`, by a name
+    /// that connection knows it by: a skeleton cut goes only once that
+    /// peer took the cut's record object there, or with an erasure of the
+    /// device's own that waits after it. `connect_server` and
+    /// `administer_server` take the origin as given, while the `socket`
+    /// functions trim a trailing `/` from it first, so a connector that
+    /// mixes them passes the origin in the same form, without a trailing
+    /// `/`. Returns whether anything was stored. Without it, the device's
+    /// skeleton events, an erasure among them, never reach its peers.
     fn administer(
         &self,
         engine: Engine,
@@ -166,6 +172,24 @@ impl super::Device {
         }
     }
 
+    /// Stores this device's own skeleton events of `space` at `peer` over
+    /// an administration connection of its own, once the record objects
+    /// of its pending skeleton cuts were uploaded there: a cut whose
+    /// record the peer has not taken waits, with the events after it
+    /// (roster.md, "The record object"), unless an erasure of the
+    /// device's own is among them, which goes with the cut.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(super) async fn administer_at(&self, peer: &Peer, space: EventId) -> Result<bool> {
+        let _ = self.upload_cut_records(peer, space).await;
+        administer(
+            self.engine(),
+            self.inner.connect.as_ref(),
+            peer.url(),
+            space,
+        )
+        .await
+    }
+
     /// Stores this device's own skeleton events of `space` at each
     /// connected peer that may carry the space, over administration
     /// connections of their own (peers.md, "Administration connections"),
@@ -190,8 +214,14 @@ impl super::Device {
             // The record object a pending skeleton cut names reaches the
             // peer before the cut, on the space's own connection, which
             // holds the store right (roster.md, "The record object"); until
-            // the peer holds it, the cut waits for the next attempt.
-            if !self.upload_cut_records(&peer, space).await {
+            // the peer holds it, the cut waits for the next attempt. The
+            // administration connection holds back a cut whose record it
+            // has not seen this peer take, such as one signed after these
+            // uploads. An erasure of the device's own goes whatever the
+            // peer answered: the connection then sends the cut with it.
+            if !self.upload_cut_records(&peer, space).await
+                && !engine.own_erasure_pending(&space).await
+            {
                 continue;
             }
             match administer(engine, self.inner.connect.as_ref(), peer.url(), space).await {

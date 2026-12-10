@@ -4,9 +4,21 @@
 //! presents that pseudonym, never on its space-traffic connection. Every
 //! wait has a deadline, and nothing leaves the host.
 
-use frasil::{Device, Options, Storage};
+use frasil::advanced::peer::{
+    PeerHandle, administer_iroh, administer_server, connect_iroh_origin, connect_server,
+};
+use frasil::advanced::{AdapterRegistry, Connect, Engine, Platform};
+use frasil::{Device, Options, SpaceId, Storage};
 use frasil_conformance::spawn_loopback;
+use frasil_events::EventId;
+use frasil_peers::body::StorageBody;
+use frasil_relay::blobs::{BlobError, Blobs};
+use frasil_relay::testing::spawn_with;
 use frasil_space::{HistoryMode, Via};
+use frasil_store::BoxFuture;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 async fn device(key: u8) -> Device {
@@ -193,6 +205,359 @@ async fn wait_durable_alone_delivers_newly_created_spaces() {
             .unwrap_or_else(|error| panic!("round {round}: {error}"));
         assert!(space.is_durable().await, "round {round}");
     }
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+async fn engine(key: u8) -> Engine {
+    Engine::create(
+        Platform::memory(),
+        &[key; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .expect("a device")
+    .0
+}
+
+async fn until<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !check().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} within the deadline"));
+}
+
+fn granted(link: &PeerHandle, space: &EventId) -> bool {
+    link.status().granted.contains_key(space)
+}
+
+/// The device's own skeleton cut of `space` that no peer acknowledged,
+/// and the record object it names.
+async fn pending_cut(device: &Engine, space: &EventId) -> (EventId, [u8; 64]) {
+    let pending = device.outbox(space).await;
+    device
+        .events(space)
+        .await
+        .into_iter()
+        .find_map(|signed| {
+            let event = frasil_events::decode(&signed).ok()?;
+            if !pending.contains(&event.id()) {
+                return None;
+            }
+            let body = StorageBody::read(event.unverified_body()).ok()?;
+            Some((event.id(), body.cut()?.record))
+        })
+        .expect("a pending cut")
+}
+
+/// A skeleton cut goes on an administration connection once the peer
+/// answered an upload of its record object on the space's connection, and
+/// not before (roster.md, "The record object"; peers.md,
+/// "Administration connections").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_goes_once_the_peer_answered_its_record_upload() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = engine(31).await;
+    let space = alice.create_space().await.unwrap();
+    let link = connect_server(&alice, &peer.origin, vec![space])
+        .await
+        .unwrap();
+    until("granted", || async { granted(&link, &space) }).await;
+    alice.propose_checkpoint(space).await.unwrap();
+    let (cut, record) = pending_cut(&alice, &space).await;
+
+    administer_server(&alice, &peer.origin, space)
+        .await
+        .expect("the administration connection runs");
+    assert!(alice.outbox(&space).await.contains(&cut), "the cut waits");
+
+    assert!(
+        link.upload(space, record).await.unwrap(),
+        "the peer holds it"
+    );
+    until("the cut acknowledged", || async {
+        let _ = administer_server(&alice, &peer.origin, space).await;
+        !alice.outbox(&space).await.contains(&cut)
+    })
+    .await;
+    link.close();
+    peer.shutdown().await;
+}
+
+/// A device reaches a peer over iroh by its origin and the endpoint keys
+/// its discovery lists, and opens an administration connection by one of
+/// those keys: the record object uploaded on the first lets the cut go on
+/// the second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn over_iroh_by_origin_a_cut_goes_to_one_of_the_origins_keys() {
+    let peer = spawn_loopback().await.unwrap();
+    let iroh = peer.iroh.clone().expect("iroh");
+    let alice = engine(32).await;
+    let space = alice.create_space().await.unwrap();
+    let link = connect_iroh_origin(
+        &alice,
+        &peer.origin,
+        &[(iroh.endpoint, iroh.addresses.clone())],
+        &[],
+        frasil_iroh::Config::loopback,
+        vec![space],
+    )
+    .await
+    .unwrap();
+    until("granted", || async { granted(&link, &space) }).await;
+    alice.propose_checkpoint(space).await.unwrap();
+    let (cut, record) = pending_cut(&alice, &space).await;
+    assert!(
+        link.upload(space, record).await.unwrap(),
+        "the peer holds it"
+    );
+    until("the cut acknowledged", || async {
+        let _ = administer_iroh(
+            &alice,
+            iroh.endpoint,
+            &iroh.addresses,
+            &[],
+            frasil_iroh::Config::loopback,
+            space,
+        )
+        .await;
+        !alice.outbox(&space).await.contains(&cut)
+    })
+    .await;
+    link.close();
+    peer.shutdown().await;
+}
+
+/// Connects over the server binding, and holds the first administration
+/// connection back until the test lets it go, when it opens none: the
+/// device's own administration round waits behind it meanwhile.
+struct Gated {
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    entered: Arc<AtomicBool>,
+}
+
+impl Connect for Gated {
+    fn connect(
+        &self,
+        engine: Engine,
+        url: String,
+        spaces: Vec<EventId>,
+    ) -> BoxFuture<'static, frasil::Result<PeerHandle>> {
+        Box::pin(async move { connect_server(&engine, &url, spaces).await })
+    }
+
+    fn administer(
+        &self,
+        engine: Engine,
+        url: String,
+        space: EventId,
+    ) -> BoxFuture<'static, frasil::Result<bool>> {
+        let gate = self.gate.lock().unwrap().take();
+        let entered = self.entered.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                entered.store(true, Ordering::Release);
+                let _ = gate.await;
+                return Ok(false);
+            }
+            administer_server(&engine, &url, space).await
+        })
+    }
+}
+
+/// An erasure signed after a skeleton cut whose record object the peer
+/// has not taken, before the device's own administration round uploaded
+/// it: the erasure uploads it, the cut and the erasure go, and the space
+/// leaves the device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_erasure_after_a_cut_uploads_the_cuts_record() {
+    let peer = spawn_loopback().await.unwrap();
+    let (open, gate) = tokio::sync::oneshot::channel();
+    let entered = Arc::new(AtomicBool::new(false));
+    let connector = Gated {
+        gate: Mutex::new(Some(gate)),
+        entered: entered.clone(),
+    };
+    let alice = Device::open_with(
+        Storage::Memory,
+        &[33; 32],
+        Options::new().loopback().connect_with(Arc::new(connector)),
+    )
+    .await
+    .unwrap();
+    let bob = engine(34).await;
+    let id = alice.engine().create_space().await.unwrap();
+    let space = alice.space(SpaceId::from_bytes(id.0)).await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    // A skeleton event of Alice's own: the device's administration round
+    // opens a connection for it, which the connector holds.
+    alice
+        .engine()
+        .grant_administrator(
+            id,
+            bob.public_keys().clone(),
+            200,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    until("the round held", || async {
+        entered.load(Ordering::Acquire)
+    })
+    .await;
+    alice.engine().propose_checkpoint(id).await.unwrap();
+    let (cut, _) = pending_cut(alice.engine(), &id).await;
+    // The held round ends once the cut went: when the erasure drops the
+    // space, it waits for the round.
+    let release = tokio::spawn({
+        let engine = alice.engine().clone();
+        async move {
+            while engine.outbox(&id).await.contains(&cut) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            drop(open);
+        }
+    });
+    // Once a peer acknowledged the erasure, the space goes from the
+    // device; its end, presenting the residue at each peer, is not what
+    // this test waits for.
+    let erasing = tokio::spawn({
+        let space = space.clone();
+        async move { space.erase().await }
+    });
+    let sid = SpaceId::from_bytes(id.0);
+    until("the erasure acknowledged and the space gone", || async {
+        erasing.is_finished() || alice.space(sid).await.is_err()
+    })
+    .await;
+    if erasing.is_finished() {
+        erasing.await.unwrap().expect("the erasure acknowledged");
+    } else {
+        erasing.abort();
+    }
+    release.await.unwrap();
+    peer.shutdown().await;
+}
+
+/// A peer's piece store that refuses every piece: the peer answers each
+/// object upload `busy`, the record object of a checkpoint among them.
+#[derive(Default)]
+struct NoPieces {
+    refused: std::sync::atomic::AtomicUsize,
+}
+
+impl Blobs for NoPieces {
+    fn put<'a>(
+        &'a self,
+        _key: &'a str,
+        _bytes: Vec<u8>,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BlobError>> {
+        self.refused.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(BlobError("no room".into())) })
+    }
+
+    fn get<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<Vec<u8>>, BlobError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BlobError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A peer whose piece store refuses every piece, and Alice's device
+/// connected to it, founder of a space with a checkpoint proposed whose
+/// record object the peer refused on her own administration round: the
+/// skeleton cut waits.
+async fn a_refused_record() -> (frasil_relay::testing::TestPeer, Device, EventId, EventId) {
+    let blobs = Arc::new(NoPieces::default());
+    let peer = spawn_with(frasil_relay::testing::Options {
+        blobs: Some(blobs.clone()),
+        ..frasil_conformance::options()
+    })
+    .await
+    .unwrap();
+    let alice = Device::open_with(Storage::Memory, &[35; 32], Options::new().loopback())
+        .await
+        .unwrap();
+    let id = alice.engine().create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    until("the space at the peer", || async {
+        peer.peer.usage(&id.0).is_some()
+    })
+    .await;
+    alice.engine().propose_checkpoint(id).await.unwrap();
+    let (cut, _) = pending_cut(alice.engine(), &id).await;
+    until("the record refused", || async {
+        blobs.refused.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    // With no erasure pending, the refused record holds the cut back.
+    administer_server(alice.engine(), &peer.origin, id)
+        .await
+        .expect("the administration connection runs");
+    assert!(
+        alice.engine().outbox(&id).await.contains(&cut),
+        "the cut waits for its record"
+    );
+    (peer, alice, id, cut)
+}
+
+/// A peer that refuses a skeleton cut's record object keeps the cut from
+/// it, but not an erasure signed after the cut: the erasure takes the
+/// cut along, the peer acknowledges it, and the space leaves the device
+/// (peers.md, "Administration connections").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_erasure_goes_with_a_cut_whose_record_the_peer_refused() {
+    let (peer, alice, id, _) = a_refused_record().await;
+    let sid = SpaceId::from_bytes(id.0);
+    let space = alice.space(sid).await.unwrap();
+    // Once a peer acknowledged the erasure, the space goes from the
+    // device; its end, presenting the residue at each peer, is not what
+    // this test waits for.
+    let erasing = tokio::spawn({
+        let space = space.clone();
+        async move { space.erase().await }
+    });
+    until("the erasure acknowledged and the space gone", || async {
+        erasing.is_finished() || alice.space(sid).await.is_err()
+    })
+    .await;
+    if erasing.is_finished() {
+        erasing.await.unwrap().expect("the erasure acknowledged");
+    } else {
+        erasing.abort();
+    }
+    assert!(alice.space(sid).await.is_err(), "the space left the device");
+    peer.shutdown().await;
+}
+
+/// The device's own administration round takes the same cut along with
+/// an erasure signed after it, though the peer refused the cut's record
+/// again: the erasure reaches the peer without `Space::erase` asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_devices_round_sends_an_erasure_after_a_cut_whose_record_the_peer_refused() {
+    let (peer, alice, id, cut) = a_refused_record().await;
+    let erasure = alice.engine().request_erasure(id).await.unwrap();
+    until("the cut and the erasure acknowledged", || async {
+        let outbox = alice.engine().outbox(&id).await;
+        !outbox.contains(&cut) && !outbox.contains(&erasure)
+    })
+    .await;
     alice.close().await.unwrap();
     peer.shutdown().await;
 }

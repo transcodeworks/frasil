@@ -232,6 +232,11 @@ pub(crate) struct State {
     /// The current states this device delivered to inside devices that
     /// lacked them (keys.md, "Deliveries"), each once while it runs.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
+    /// The record objects of this device's own skeleton cuts that no peer
+    /// has acknowledged, by space, with each always-on peer seen to hold
+    /// one whole while the device runs: an administration connection
+    /// stores a cut at a peer only then (roster.md, "The record object").
+    pub(crate) cut_records_at: BTreeMap<EventId, BTreeSet<(Acknowledger, frasil_adapter::Locator)>>,
     /// The first sight of each list event, kept in its event record.
     pub(crate) list_sights: BTreeMap<EventId, Reading>,
     /// The ephemeral channel's state, from its first use.
@@ -703,6 +708,7 @@ impl Engine {
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
+                    cut_records_at: BTreeMap::new(),
                     list_sights: BTreeMap::new(),
                     #[cfg(feature = "ephemeral")]
                     ephemeral: None,
@@ -925,14 +931,114 @@ impl Engine {
         space: &EventId,
     ) -> Vec<frasil_adapter::Locator> {
         let state = self.lock().await;
+        Self::own_cut_records(&state, space).into_values().collect()
+    }
+
+    /// Whether this device's own skeleton events of a space that no peer
+    /// has acknowledged include an erasure of the space by one of its
+    /// pseudonyms (peers.md, "Erasure"): an administration connection
+    /// then holds no cut back, so that the erasure reaches the peer
+    /// ([`cuts_without_record`](Self::cuts_without_record)).
+    #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
+    pub(crate) async fn own_erasure_pending(&self, space: &EventId) -> bool {
+        let state = self.lock().await;
+        Self::own_erasure_pending_in(&state, space)
+    }
+
+    /// As [`Self::own_erasure_pending`], under the device's lock.
+    fn own_erasure_pending_in(state: &State, space: &EventId) -> bool {
         let Some(replica) = state.replicas.get(space) else {
-            return Vec::new();
+            return false;
         };
-        Self::own_skeleton_pending(&state, space)
+        Self::own_skeleton_pending(state, space)
             .into_iter()
             .filter_map(|id| replica.event(id))
-            .filter_map(|event| StorageBody::read(event.unverified_body()).ok())
-            .filter_map(|body| body.cut().map(|cut| cut.record))
+            .any(|event| {
+                event.kind() == kind::STORAGE
+                    && matches!(
+                        StorageBody::read(event.unverified_body()),
+                        Ok(StorageBody::Erase)
+                    )
+            })
+    }
+
+    /// Notes that an always-on peer holds `locator` whole, by its own
+    /// answer to an upload; `by` holds each name an administration
+    /// connection may reach that peer by. When it is the record object of
+    /// one of this device's own skeleton cuts of the space that no peer
+    /// has acknowledged, an administration connection to that peer, by any
+    /// of them, stores the cut from now on
+    /// ([`cuts_without_record`](Self::cuts_without_record)).
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn record_at_peer(
+        &self,
+        space: EventId,
+        by: &[Acknowledger],
+        locator: &frasil_adapter::Locator,
+    ) {
+        let mut state = self.lock().await;
+        let records: BTreeSet<frasil_adapter::Locator> = Self::own_cut_records(&state, &space)
+            .into_values()
+            .collect();
+        if !records.contains(locator) {
+            return;
+        }
+        let held = state.cut_records_at.entry(space).or_default();
+        // Only the records of cuts that still wait are kept.
+        held.retain(|(_, record)| records.contains(record));
+        held.extend(by.iter().map(|by| (*by, *locator)));
+    }
+
+    /// This device's own skeleton cuts of a space that no peer has
+    /// acknowledged and whose record object the always-on peer `by` has
+    /// not been seen to hold whole: an administration connection to that
+    /// peer holds them back (roster.md, "The record object"; peers.md,
+    /// "Administration connections"). None while an erasure of the
+    /// device's own waits among its skeleton events of the space: the
+    /// cuts then go whether or not the peer holds their records, and the
+    /// erasure after them, so that a record the peer refuses does not
+    /// keep the erasure from it; an executed erasure removes the cuts and
+    /// records with the space.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn cuts_without_record(
+        &self,
+        space: &EventId,
+        by: &Acknowledger,
+    ) -> BTreeSet<EventId> {
+        let state = self.lock().await;
+        if Self::own_erasure_pending_in(&state, space) {
+            return BTreeSet::new();
+        }
+        let held = state.cut_records_at.get(space);
+        Self::own_cut_records(&state, space)
+            .into_iter()
+            .filter(|(_, record)| !held.is_some_and(|held| held.contains(&(*by, *record))))
+            .map(|(cut, _)| cut)
+            .collect()
+    }
+
+    /// This device's own skeleton cuts of a space that no peer has
+    /// acknowledged, with the record object each names.
+    fn own_cut_records(
+        state: &State,
+        space: &EventId,
+    ) -> BTreeMap<EventId, frasil_adapter::Locator> {
+        let Some(replica) = state.replicas.get(space) else {
+            return BTreeMap::new();
+        };
+        Self::own_skeleton_pending(state, space)
+            .into_iter()
+            .filter_map(|id| {
+                let event = replica.event(id)?;
+                let body = StorageBody::read(event.unverified_body()).ok()?;
+                body.cut().map(|cut| (id, cut.record))
+            })
             .collect()
     }
 

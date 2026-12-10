@@ -1,0 +1,370 @@
+//! What an administration connection stores, and when it ends (peers.md,
+//! "Administration connections"), against a peer this test stands in for:
+//! a socket whose other end sends what the peer sends, in order, and
+//! records every message the device sends.
+
+use crate::advanced::{AdapterRegistry, Engine, Platform};
+use crate::outbox::Acknowledger;
+use crate::peer::socket::{Cancel, ServerSocket, administer_socket};
+use frasil_events::EventId;
+use frasil_peers::body::StorageBody;
+use frasil_space::{HistoryMode, Via};
+use frasil_store::BoxFuture;
+use frasil_transport::codes::Service;
+use frasil_transport::messages::{Awaiting, Granted};
+use frasil_transport::peer::{Limits, PeerHello};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const ORIGIN: &str = "https://peer.example";
+
+/// The peer's end of one administration connection.
+struct Scripted {
+    sent: Mutex<Vec<Vec<u8>>>,
+    from_peer: tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    /// Keeps the peer's side open, silent once its script is read.
+    _open: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+impl Scripted {
+    /// The peer's `Hello`, then `then`. When `stays` is false, the peer
+    /// closes the connection once the device has read them.
+    fn open(then: Vec<Vec<u8>>, stays: bool) -> Arc<Self> {
+        let (to_device, from_peer) = mpsc::unbounded_channel();
+        let _ = to_device.send(PeerHello::encode(
+            &[9; 32],
+            &[Service::Relay, Service::Store, Service::Mailbox],
+            &Limits::PROTOCOL,
+        ));
+        for message in then {
+            let _ = to_device.send(message);
+        }
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+            from_peer: tokio::sync::Mutex::new(from_peer),
+            _open: stays.then_some(to_device),
+        })
+    }
+
+    /// Whether any message the device sent carries `bytes`.
+    fn carried(&self, bytes: &[u8]) -> bool {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.windows(bytes.len()).any(|at| at == bytes))
+    }
+
+    fn sent(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+}
+
+impl ServerSocket for Scripted {
+    fn send<'a>(&'a self, message: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
+        self.sent.lock().unwrap().push(message.to_vec());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn receive(&self) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        Box::pin(async {
+            self.from_peer
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or_else(|| "closed".to_owned())
+        })
+    }
+
+    fn close(&self) {}
+
+    fn request<'a>(
+        &'a self,
+        _method: &'a str,
+        _url: &'a str,
+        _authorization: &'a str,
+        _body: Option<&'a [u8]>,
+        _abort: &'a Cancel,
+    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), String>> {
+        Box::pin(async { Err("no HTTP here".to_owned()) })
+    }
+
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        tokio::spawn(task);
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
+fn granted() -> Vec<u8> {
+    Granted {
+        request: 1,
+        rights: Vec::new(),
+        transfer_token: None,
+    }
+    .encode()
+}
+
+/// The peer's awaiting report, naming nothing.
+fn awaiting_nothing(space: EventId) -> Vec<u8> {
+    Awaiting {
+        space: space.0,
+        ids: Vec::new(),
+    }
+    .encode()
+}
+
+/// A device that founded a space, with a checkpoint of it proposed: its
+/// skeleton cut waits for a peer.
+async fn proposed() -> (Engine, EventId) {
+    let (device, _) = Engine::create(
+        Platform::memory(),
+        &[83; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = device.create_space().await.unwrap();
+    device.propose_checkpoint(space).await.unwrap();
+    (device, space)
+}
+
+/// The device's own skeleton cut of `space` that no peer acknowledged:
+/// its signed bytes, and the record object it names.
+async fn pending_cut(device: &Engine, space: EventId) -> (Vec<u8>, frasil_adapter::Locator) {
+    let (_, _, pending) = device
+        .administration(&space, |_| Vec::new())
+        .await
+        .expect("the founder's pseudonym presents");
+    pending
+        .into_iter()
+        .find_map(|signed| {
+            let event = frasil_events::decode(&signed).ok()?;
+            let body = StorageBody::read(event.unverified_body()).ok()?;
+            let record = body.cut()?.record;
+            Some((signed, record))
+        })
+        .expect("a pending cut")
+}
+
+/// A skeleton cut goes on an administration connection only once the
+/// device has seen that peer take the cut's record object (roster.md,
+/// "The record object"): a cut signed after the device uploaded the
+/// records of its cuts, before the connection sends, waits for a later
+/// connection rather than reaching the peer without its record.
+#[tokio::test]
+async fn a_cut_waits_until_the_peer_took_its_record() {
+    let (device, space) = proposed().await;
+    let (cut, record) = pending_cut(&device, space).await;
+    let script = || vec![granted(), awaiting_nothing(space)];
+
+    // The peer took no record: the connection stores nothing, and ends
+    // once the pseudonym is granted, since the cut it holds back waits.
+    let peer = Scripted::open(script(), false);
+    let stored = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    assert!(!stored.unwrap(), "nothing stored");
+    assert!(peer.sent() >= 2, "the device's hello and present");
+    assert!(!peer.carried(&cut), "the cut waits for its record");
+    assert_eq!(
+        device.pending_cut_records(&space).await,
+        vec![record],
+        "the cut still waits"
+    );
+
+    // Another peer's answer changes nothing at this one.
+    device
+        .record_at_peer(space, &[Acknowledger::Peer([7; 32])], &record)
+        .await;
+    let peer = Scripted::open(script(), false);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    assert!(!peer.carried(&cut), "the record is at another peer");
+
+    // Once this peer holds the record, the cut goes.
+    let by = Acknowledger::Peer(frasil_transport::peer::server_channel(ORIGIN));
+    device.record_at_peer(space, &[by], &record).await;
+    let peer = Scripted::open(script(), false);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    assert!(peer.carried(&cut), "the cut goes after its record");
+}
+
+/// A skeleton event signed while an administration connection is open
+/// goes on the next connection, so this one ends once its pseudonym is
+/// granted, though the peer sends nothing more on it: it does not run to
+/// its deadline, holding back the device's next administration
+/// connection meanwhile. Time is paused, so the deadline passes at once
+/// when nothing else is left to run.
+#[tokio::test(start_paused = true)]
+async fn a_connection_ends_when_a_skeleton_event_is_signed_after_it_opened() {
+    let (device, _) = Engine::create(
+        Platform::memory(),
+        &[84; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = device.create_space().await.unwrap();
+    // Granted, and then silent: no acknowledgement and no awaiting
+    // report.
+    let peer = Scripted::open(vec![granted()], true);
+    let connection = tokio::spawn({
+        let device = device.clone();
+        let peer = peer.clone();
+        async move { administer_socket(&device, ORIGIN, peer, space).await }
+    });
+    // The present follows the device's look at what is pending.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while peer.sent() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the device presents");
+    device.propose_checkpoint(space).await.unwrap();
+    // Well within the connection's deadline of 20 seconds.
+    let ended = tokio::time::timeout(Duration::from_secs(10), connection).await;
+    assert!(
+        ended.is_ok(),
+        "the connection ends without a message from the peer"
+    );
+}
+
+/// A cut held back keeps its place among the device's skeleton events:
+/// those before it go, and it waits with those after it, which may cite
+/// it (roster.md, "The record object").
+#[tokio::test]
+async fn the_events_before_a_held_cut_go_and_those_after_it_wait() {
+    let (device, _) = Engine::create(
+        Platform::memory(),
+        &[85; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = device.create_space().await.unwrap();
+    let mut others = Vec::new();
+    for key in [86, 87] {
+        let (other, _) = Engine::create(
+            Platform::memory(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        others.push(other.public_keys().clone());
+    }
+    let mut others = others.into_iter();
+    device
+        .grant_administrator(
+            space,
+            others.next().unwrap(),
+            255,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    device.propose_checkpoint(space).await.unwrap();
+    device
+        .grant_administrator(
+            space,
+            others.next().unwrap(),
+            255,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let (cut, record) = pending_cut(&device, space).await;
+    let (_, _, pending) = device.administration(&space, |_| Vec::new()).await.unwrap();
+    let at = pending.iter().position(|signed| *signed == cut).unwrap();
+    let (before, after) = (&pending[..at], &pending[at + 1..]);
+    assert!(
+        !before.is_empty() && !after.is_empty(),
+        "events on both sides"
+    );
+
+    let script = || vec![granted(), awaiting_nothing(space)];
+    let peer = Scripted::open(script(), false);
+    let sent = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    // This peer acknowledges nothing: the events before the cut are sent,
+    // and stay pending until a peer acknowledges them.
+    assert!(
+        sent.unwrap(),
+        "the connection sent the events before the cut"
+    );
+    assert!(
+        before.iter().all(|event| peer.carried(event)),
+        "before: sent"
+    );
+    assert!(!peer.carried(&cut), "the cut waits for its record");
+    assert!(
+        after.iter().all(|event| !peer.carried(event)),
+        "after: wait"
+    );
+
+    let by = Acknowledger::Peer(frasil_transport::peer::server_channel(ORIGIN));
+    device.record_at_peer(space, &[by], &record).await;
+    let peer = Scripted::open(script(), false);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    assert!(peer.carried(&cut), "the cut goes after its record");
+    assert!(after.iter().all(|event| peer.carried(event)), "after: sent");
+}
+
+/// An erasure of the device's own among its pending skeleton events lifts
+/// the hold: a cut whose record object the peer has not taken goes, with
+/// the erasure after it, so that a record the peer refuses does not keep
+/// the erasure from it (peers.md, "Administration connections").
+/// `a_cut_waits_until_the_peer_took_its_record` holds the same cut back
+/// with no erasure pending.
+#[tokio::test]
+async fn an_erasure_takes_a_cut_without_its_record_along() {
+    let (device, space) = proposed().await;
+    let (cut, _) = pending_cut(&device, space).await;
+    let erasure = device.request_erasure(space).await.unwrap();
+    let (_, _, pending) = device.administration(&space, |_| Vec::new()).await.unwrap();
+    let erasure = pending
+        .into_iter()
+        .find(|signed| frasil_events::decode(signed).is_ok_and(|event| event.id() == erasure))
+        .expect("the erasure waits");
+
+    // This peer acknowledges nothing and closes once its script is read:
+    // the connection ends with it, after it sent what was pending.
+    let peer = Scripted::open(vec![granted(), awaiting_nothing(space)], false);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(&device, ORIGIN, peer.clone(), space),
+    )
+    .await
+    .expect("the connection ends");
+    assert!(peer.carried(&cut), "the cut goes with the erasure");
+    assert!(peer.carried(&erasure), "the erasure goes");
+}
