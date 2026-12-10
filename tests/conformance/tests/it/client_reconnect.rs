@@ -678,9 +678,21 @@ async fn an_event_whose_acknowledgement_was_lost_goes_again_and_is_stored_once()
         .unwrap();
     let pending = alice.outbox(&space).await;
     assert!(!pending.is_empty());
-    // The peer stores it; the device never hears the answer.
-    until(|| async { peer.peer.usage(&space.0).is_some_and(|used| used > before) }).await;
+    // The peer stores it; the device never hears the answer. The edit is
+    // Alice's first unit in the space, so the unit of her key-set statement
+    // goes just before it in the same commit (crypto.md, 2.7 Key sets,
+    // "When it is written"), and the peer stores the events of one
+    // `Events` message one after the other (transport.md, 3.10): its usage
+    // rises once for each, so the test reads it once the peer holds them
+    // all.
+    until(|| async {
+        pending
+            .iter()
+            .all(|event| peer.peer.keeps(&space.0, &event.0))
+    })
+    .await;
     let stored = peer.peer.usage(&space.0).unwrap();
+    assert!(stored > before);
     until(|| async { link.status().reconnects == 1 }).await;
     durable(&alice, &space).await;
     assert!(front.events() >= sent + 2, "the event went again");
