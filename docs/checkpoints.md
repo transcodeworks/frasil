@@ -70,10 +70,19 @@ checkpoint for good, remove or demote the lost administrator.
 `Event::CheckpointInEffect` (`"checkpointInEffect"`) reports when it took
 effect.
 
-A device votes for a checkpoint once each always-on peer it reaches holds
-the checkpoint, so that no peer carries out an erasure the checkpoint
-could still make void. A device that reaches no peer votes at once, so
-devices that sync only with each other still checkpoint.
+An administrator, a recovery member included, votes for a checkpoint
+once each always-on peer it reaches holds the checkpoint, so that no peer
+carries out an erasure the checkpoint could still make void. An
+administrator that reaches no peer votes at once, so devices that sync
+only with each other still checkpoint. While an administrator waits, what
+it writes is concurrent with the checkpoint: it stays valid while the
+checkpoint waits, and if the checkpoint takes effect its edits are sent
+again after it, as any late edit is. The administrator that proposed a
+checkpoint voted by proposing it, so what it writes next comes after the
+checkpoint at once. A member that does not administer waits for nothing,
+unless a junior administrator lowered it from `administer` since the last
+checkpoint: what it writes comes after the checkpoint at once, and is not
+sent again when the checkpoint takes effect.
 
 ### Requests signed again
 

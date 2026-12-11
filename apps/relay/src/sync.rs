@@ -262,7 +262,7 @@ impl<'a> View<'a> {
         streams: &[StreamId],
     ) -> Reply {
         let (own, own_vector) = self.heads();
-        let out = vec![sync(
+        let mut out = vec![sync(
             self.space.id,
             Message::Heads {
                 heads: own,
@@ -270,6 +270,9 @@ impl<'a> View<'a> {
                 streams: Vec::new(),
             },
         )];
+        if crate::testing::listing_withheld(self.space.id.as_bytes()) {
+            out.clear();
+        }
         let log = &self.space.log;
         let mut past: BTreeSet<EventId> = BTreeSet::new();
         let mut unknown = false;

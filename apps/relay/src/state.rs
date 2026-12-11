@@ -2121,6 +2121,9 @@ impl Core {
     /// and the pending events it released to every connection, the
     /// sender's too, which did not send them.
     fn deliver(&self, space: &Space, placed: &[EventId], from: u64, sent: EventId) {
+        if crate::testing::listing_withheld(space.id.as_bytes()) {
+            return;
+        }
         let released = space.released_streams();
         let events: Vec<&Event> = placed
             .iter()

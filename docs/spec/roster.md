@@ -1973,6 +1973,22 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   first, else the smallest ID. It cites none of the events concurrent with
   the one it follows, so that its events are after it and none is
   `MixedCut`. It seals under the current state of that checkpoint's world.
+  An administrator that reaches an always-on peer that has not
+  acknowledged a waiting checkpoint's cut cites neither it nor anything
+  after it ([peers.md](peers.md), "The administrator's duties"): a member
+  at `administer` in the checkpoint's record, `frasil.dormant` or not, and
+  likewise a member of its electorate that it hears (section 3.15.4). It
+  keeps following the one it followed, and cites, in the place of a head
+  that reaches the checkpoint, the latest events of that head's past that
+  do not. A checkpoint that its own events already follow, or that it
+  signed, it has voted for, and follows at once. Any other member follows a
+  waiting checkpoint at once whatever the peers hold: its events after it
+  do not count toward the checkpoint's effect. A device cites so in the
+  place of a head after any checkpoint it builds on no event of, one
+  contested for it or whose record it refuses or cannot derive yet
+  included (below); it still cites every space event that is maximal among
+  those that reach none of them, and its pseudonym's skeleton heads leave
+  out the skeleton events that reach one.
 - **Contested checkpoints.** A device never writes an event that follows a
   valid checkpoint `c` that is not in effect in its view, and so never
   votes for it, while either holds:

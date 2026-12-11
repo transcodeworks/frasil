@@ -288,35 +288,162 @@ pub(crate) struct Facts {
     /// with a smaller ID, is held and not in the chain: the chain may still
     /// move to it, so the device does not forget yet.
     pub contested: bool,
-    /// Pending checkpoints whose cut an always-on peer the device reaches
-    /// does not hold yet: the device neither follows nor votes for them
-    /// until it does (peers.md, "The administrator's duties").
+    /// Pending checkpoints whose record has the device at `administer`, or
+    /// of whose electorate it is, and whose cut an always-on peer it reaches
+    /// does not hold yet: the device votes for them by no event until each
+    /// does (peers.md, "The administrator's duties"), and so builds on none
+    /// of them but the one it follows, which its own events already follow
+    /// or which it signed.
     pub unacknowledged: BTreeSet<EventId>,
 }
 
 /// The checkpoint among `avoid` that an event citing `parents` would
 /// reach, if any: the device builds on none of them (roster.md, 3.15.7
-/// "Voting", section 4 "A backdated checkpoint").
+/// "Voting", section 4 "A backdated checkpoint"). A parent held as a stub
+/// reaches what its stub's cuts reach, as it contributes them to the
+/// event's cuts (events.md, 3.11 Cuts).
 pub(crate) fn reaches_avoided(
     log: &Log,
     avoid: &BTreeSet<EventId>,
     parents: &[EventId],
 ) -> Option<EventId> {
-    avoid.iter().copied().find(|&c| {
-        parents
+    avoid
+        .iter()
+        .copied()
+        .find(|&c| parents.iter().any(|&p| reaches(log, p, c)))
+}
+
+/// Whether `id` is `c` or its cuts reach `c`: a placed or witnessed
+/// event's from its envelope, a stub's from the cuts it carries.
+fn reaches(log: &Log, id: EventId, c: EventId) -> bool {
+    if id == c || log.follows(id, c) == Ok(true) {
+        return true;
+    }
+    if log.contains(id) || log.witnessed(id).is_some() {
+        return false;
+    }
+    log.stub(id).is_some_and(|stub| {
+        stub.cuts
             .iter()
-            .any(|&p| p == c || log.follows(p, c) == Ok(true))
+            .any(|&cut| cut == c || log.follows(cut, c) == Ok(true))
     })
+}
+
+/// The space events of `space_events` that reach none of the checkpoints
+/// of `avoid` and are maximal among those that do not: every one a device
+/// that builds on no event of them cites, which units.md, 3.4 "What a
+/// writer does", item 3, asks of the view it builds on.
+pub(crate) fn clear_space(
+    log: &Log,
+    avoid: &BTreeSet<EventId>,
+    space_events: &[EventId],
+) -> BTreeSet<EventId> {
+    let space: Vec<EventId> = space_events
+        .iter()
+        .copied()
+        .filter(|&id| reaches_avoided(log, avoid, &[id]).is_none())
+        .collect();
+    let space: BTreeSet<EventId> = space
+        .iter()
+        .copied()
+        .filter(|&id| !space.iter().any(|&o| o != id && log.precedes(id, o)))
+        .collect();
+    space
+}
+
+/// The events that a walk down from `heads` meets first that reach none of
+/// the checkpoints of `avoid`: each head that reaches none, and in the
+/// place of one that does, the latest placed events of its past that reach
+/// none, so that the device's own grant and the rotations before such a
+/// checkpoint stay in what it cites. The walk stops at the events of
+/// `space` ([`clear_space`]), which are cited anyway. An ID the log does
+/// not hold as a placed event, a stub's among them, is no event a device
+/// cites, and the walk ends there.
+pub(crate) fn clear_below(
+    log: &Log,
+    avoid: &BTreeSet<EventId>,
+    heads: impl IntoIterator<Item = EventId>,
+    space: &BTreeSet<EventId>,
+) -> BTreeSet<EventId> {
+    let clear = |id: EventId| reaches_avoided(log, avoid, &[id]).is_none();
+    let mut kept = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<EventId> = heads.into_iter().collect();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) || space.contains(&id) {
+            continue;
+        }
+        let Some(event) = log.event(id) else {
+            continue;
+        };
+        if clear(id) {
+            kept.insert(id);
+        } else {
+            todo.extend(event.parents().iter().copied());
+        }
+    }
+    kept
+}
+
+/// What a device cites when it builds on no event of the checkpoints a
+/// walk avoided (roster.md, 3.15.7 "Following" and "Voting"): `prev`, the
+/// space events of `space` ([`clear_space`]), and the events of `kept`
+/// ([`clear_below`]) in the past of none of those nor of another of `kept`.
+/// A space event stays even in the past of another event cited, since a
+/// partial replica reads a unit's place from the space events it cites
+/// (units.md, 3.15 "Proven order").
+pub(crate) fn avoiding(
+    log: &Log,
+    kept: &BTreeSet<EventId>,
+    space: &BTreeSet<EventId>,
+    prev: Option<EventId>,
+) -> Vec<EventId> {
+    let mut out: BTreeSet<EventId> = kept
+        .iter()
+        .copied()
+        .filter(|&id| {
+            !kept
+                .iter()
+                .chain(space)
+                .chain(&prev)
+                .any(|&other| other != id && log.precedes(id, other))
+        })
+        .collect();
+    out.extend(space);
+    out.extend(prev);
+    out.into_iter().collect()
+}
+
+/// A walk [`clear_below`] made from the heads of the events a device may
+/// cite, kept beside them: what [`Replica::parents`](crate::replica::Replica::parents)
+/// reads while they, the checkpoints avoided and the space events clear of
+/// those stay as they were.
+#[derive(Clone, Debug)]
+pub(crate) struct Walked {
+    /// The checkpoints the walk avoided.
+    pub avoid: BTreeSet<EventId>,
+    /// The space events clear of them ([`clear_space`]).
+    pub space: BTreeSet<EventId>,
+    /// What the walk met first that reaches none of them.
+    pub kept: BTreeSet<EventId>,
 }
 
 impl Facts {
     /// The checkpoints this device builds on no event of: those it
     /// withholds itself from, those whose record differs from its own
-    /// derivation, and those whose record it cannot derive yet.
+    /// derivation, those whose record it cannot derive yet, and those it
+    /// waits to vote for until a peer it reaches holds their cut, other
+    /// than the one it follows.
     pub fn avoided(&self) -> BTreeSet<EventId> {
         let mut out = self.withheld.clone();
         out.extend(self.unsure.iter().copied());
         out.extend(self.refused());
+        out.extend(
+            self.unacknowledged
+                .iter()
+                .copied()
+                .filter(|&c| Some(c) != self.following),
+        );
         out
     }
 
@@ -409,9 +536,11 @@ pub(crate) struct Held {
     /// the inputs it was made under: taken as known by the next judgement
     /// under the same ([`Checkpointed::seed_judged`]).
     pub before: Option<(Vec<u8>, BTreeSet<EventId>, frasil_space::Judged)>,
-    /// What each always-on peer the device reaches is known to hold: a
-    /// pending checkpoint is followed, and voted for, only once each holds
-    /// its cut (peers.md, "The administrator's duties").
+    /// What each always-on peer the device reaches is known to hold: an
+    /// administrator votes for a pending checkpoint only once each holds its
+    /// cut (peers.md, "The administrator's duties"), and meanwhile builds on
+    /// it only if it signed it or its own events already follow it
+    /// ([`Facts::unacknowledged`]).
     pub peer_holdings: Vec<BTreeSet<EventId>>,
     /// The event that voids each event `recorded` names, from key 8 of its
     /// `event` record.
@@ -794,17 +923,35 @@ pub(crate) fn judge(
         .filter(|(_, agrees)| !**agrees)
         .map(|(c, _)| *c)
         .collect();
-    // The checkpoint this device follows: the last in effect, or a pending
-    // one its own events already follow, else the pending one with the
-    // smallest ID (roster.md, 3.15.7, "Following"); never one it builds on
-    // no event of.
     // A pending checkpoint whose cut a peer the device reaches does not hold
-    // yet: the device votes for it by no event until each holds it, so that
-    // no peer carries out a request the checkpoint could still make late
-    // (peers.md, "The administrator's duties"). A device that reaches no
-    // peer waits for nothing.
+    // yet, for an administrator: the device votes for it by no event until
+    // each holds it, so that no peer carries out a request the checkpoint
+    // could still make late (peers.md, "The administrator's duties"). An
+    // administrator is one at `administer` in the checkpoint's record,
+    // `frasil.dormant` or not (roster.md, section 2). A member of its
+    // electorate that the checkpoint hears waits as one: one it still waits
+    // for, or that voted already by an event after it (roster.md, 3.15.4
+    // Votes and effect). A device that reaches no peer waits for nothing,
+    // nor does any other member: its events after the checkpoint are no
+    // votes for it. One its own events already follow, its own checkpoint
+    // among them, it has voted for: it follows that one at once, and cites
+    // nothing concurrent with it, or its next event, after it through
+    // `prev`, would be `MixedCut`.
+    let own: Vec<EventId> = log.chain(me);
+    let votes = |p: &PendingCheckpoint| {
+        let c = p.checkpoint;
+        p.waiting.iter().any(|w| w.device == *me)
+            || read.get(&c).is_some_and(|record| {
+                record.administrators().any(|device| device == *me)
+                    || (record.heard.iter().any(|heard| heard.device == *me)
+                        && own
+                            .last()
+                            .is_some_and(|&id| id == c || checkpointed.follows(id, c) == Ok(true)))
+            })
+    };
     let unacknowledged: BTreeSet<EventId> = pending
         .iter()
+        .filter(|p| votes(p))
         .map(|p| p.checkpoint)
         .filter(|&c| {
             let Some(cut) = log.event(c).and_then(frasil_peers::skeleton::named_twin) else {
@@ -816,19 +963,19 @@ pub(crate) fn judge(
                 .all(|holds| holds.contains(&cut) || holds.iter().any(|&x| log.precedes(cut, x)))
         })
         .collect();
-    let builds_on = |c: &EventId| {
-        !withheld.contains(c)
-            && !refused.contains(c)
-            && !unsure.contains(c)
-            && !unacknowledged.contains(c)
-    };
-    let own: Vec<EventId> = log.chain(me);
+    // The checkpoint this device follows: the last in effect, or a pending
+    // one its own events already follow, else the pending one with the
+    // smallest ID (roster.md, 3.15.7, "Following"); never one it builds on
+    // no event of.
+    let accepts =
+        |c: &EventId| !withheld.contains(c) && !refused.contains(c) && !unsure.contains(c);
+    let builds_on = |c: &EventId| accepts(c) && !unacknowledged.contains(c);
     let following = pending
         .iter()
-        .filter(|p| builds_on(&p.checkpoint))
+        .filter(|p| accepts(&p.checkpoint))
         .find(|p| {
             own.iter()
-                .any(|&id| checkpointed.follows(id, p.checkpoint) == Ok(true))
+                .any(|&id| id == p.checkpoint || checkpointed.follows(id, p.checkpoint) == Ok(true))
         })
         .or_else(|| pending.iter().find(|p| builds_on(&p.checkpoint)))
         .map(|p| p.checkpoint)
@@ -1072,6 +1219,20 @@ impl crate::replica::Replica {
     /// What the last judgement said of the space's checkpoints.
     pub(crate) fn checkpoint_facts(&self) -> &Facts {
         &self.checkpoints.facts
+    }
+
+    /// The pending checkpoints whose cut an always-on peer this device
+    /// reaches does not hold yet, which it votes for by no event meanwhile
+    /// as an administrator ([`Facts::unacknowledged`]). For tests; never
+    /// for an application.
+    #[doc(hidden)]
+    pub fn unacknowledged_checkpoints(&self) -> Vec<EventId> {
+        self.checkpoints
+            .facts
+            .unacknowledged
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// The checkpoint the replica keeps after forgetting what came before
