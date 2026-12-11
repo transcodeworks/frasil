@@ -539,6 +539,15 @@ form whatever the space's size:
   connections", "Skeleton cuts"). An author whose own erasure of the
   space waits after the cut stores the cut with the erasure, whether or
   not the peer holds the object.
+- While the checkpoint waits for votes (section 3.15.4), its author
+  uploads the object on the space's own connection to each connected
+  peer that has not answered that it holds the object whole, whether or
+  not the cut was acknowledged there. A peer that stored the cut without
+  the object then holds it, and members that hold the checkpoint `Sealed`
+  fetch it there ("Without it", below). On one connection the author
+  uploads it again only after a delay that grows with each attempt: a
+  minute after the first, doubled after each further one, to at most 16
+  minutes.
 - **Reading it**, in order: units.md's "Reading an object" under the
   locator, with `k_R` or with the record's object key handed over (a
   newcomer's, [units.md](units.md), "The space snapshot"), where after

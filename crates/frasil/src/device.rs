@@ -233,9 +233,11 @@ pub(crate) struct State {
     /// lacked them (keys.md, "Deliveries"), each once while it runs.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
     /// The record objects of this device's own skeleton cuts that no peer
-    /// has acknowledged, by space, with each always-on peer seen to hold
-    /// one whole while the device runs: an administration connection
-    /// stores a cut at a peer only then (roster.md, "The record object").
+    /// has acknowledged, and of its own checkpoints that wait for votes,
+    /// by space, with each always-on peer seen to hold one whole while the
+    /// device runs: an administration connection stores a cut at a peer
+    /// only then, and the device uploads a waiting checkpoint's record to
+    /// each peer until then (roster.md, "The record object").
     pub(crate) cut_records_at: BTreeMap<EventId, BTreeSet<(Acknowledger, frasil_adapter::Locator)>>,
     /// The first sight of each list event, kept in its event record.
     pub(crate) list_sights: BTreeMap<EventId, Reading>,
@@ -389,6 +391,10 @@ struct Shared {
     /// as a client that does not would: for tests of what replicas and
     /// peers judge.
     unchecked_ranks: std::sync::atomic::AtomicBool,
+    /// Whether this device stores its skeleton cuts without uploading
+    /// their record objects, and uploads none of them later, as a client
+    /// that does not would: for tests of the state such a client leaves.
+    cuts_without_records: std::sync::atomic::AtomicBool,
     /// How many welcomes this device received with no exchange that named
     /// their approver, followed to check, and checked at once over member
     /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
@@ -659,6 +665,7 @@ impl Engine {
                 uses: Arc::default(),
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
+                cuts_without_records: std::sync::atomic::AtomicBool::new(false),
                 welcome_counts: WelcomeCounts::default(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -968,7 +975,10 @@ impl Engine {
     /// one of this device's own skeleton cuts of the space that no peer
     /// has acknowledged, an administration connection to that peer, by any
     /// of them, stores the cut from now on
-    /// ([`cuts_without_record`](Self::cuts_without_record)).
+    /// ([`cuts_without_record`](Self::cuts_without_record)); when it is
+    /// that of one of its own checkpoints that waits for votes, the device
+    /// uploads it to that peer no more
+    /// ([`records_to_upload`](Self::records_to_upload)).
     #[cfg_attr(
         not(any(feature = "server", feature = "iroh", feature = "server-socket")),
         allow(dead_code)
@@ -980,9 +990,10 @@ impl Engine {
         locator: &frasil_adapter::Locator,
     ) {
         let mut state = self.lock().await;
-        let records: BTreeSet<frasil_adapter::Locator> = Self::own_cut_records(&state, &space)
+        let mut records: BTreeSet<frasil_adapter::Locator> = Self::own_cut_records(&state, &space)
             .into_values()
             .collect();
+        records.extend(self.own_waiting_records(&state, &space));
         if !records.contains(locator) {
             return;
         }
@@ -1011,6 +1022,9 @@ impl Engine {
         space: &EventId,
         by: &Acknowledger,
     ) -> BTreeSet<EventId> {
+        if self.stores_cuts_without_records() {
+            return BTreeSet::new();
+        }
         let state = self.lock().await;
         if Self::own_erasure_pending_in(&state, space) {
             return BTreeSet::new();
@@ -1040,6 +1054,79 @@ impl Engine {
                 body.cut().map(|cut| (id, cut.record))
             })
             .collect()
+    }
+
+    /// The record objects of this device's own checkpoints of a space that
+    /// wait for votes (roster.md, 3.15.4 Votes and effect), whether or not
+    /// a peer acknowledged their cuts.
+    fn own_waiting_records(
+        &self,
+        state: &State,
+        space: &EventId,
+    ) -> BTreeSet<frasil_adapter::Locator> {
+        let Some(replica) = state.replicas.get(space) else {
+            return BTreeSet::new();
+        };
+        let me = self.device_id();
+        let facts = replica.checkpoint_facts();
+        facts
+            .pending
+            .iter()
+            .filter(|pending| pending.author == me)
+            .filter_map(|pending| facts.parts.get(&pending.checkpoint))
+            .map(|part| part.locator)
+            .collect()
+    }
+
+    /// The record objects of this device's own checkpoints of a space that
+    /// wait for votes that the always-on peer `by` has not been seen to
+    /// hold whole while the device runs: the device uploads each to that
+    /// peer, whether or not a peer acknowledged the checkpoint's cut, so
+    /// that members who fetch the record from the peer can judge the
+    /// checkpoint and vote for it (roster.md, "The record object").
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn records_to_upload(
+        &self,
+        space: &EventId,
+        by: &Acknowledger,
+    ) -> Vec<frasil_adapter::Locator> {
+        if self.stores_cuts_without_records() {
+            return Vec::new();
+        }
+        let state = self.lock().await;
+        let held = state.cut_records_at.get(space);
+        self.own_waiting_records(&state, space)
+            .into_iter()
+            .filter(|record| !held.is_some_and(|held| held.contains(&(*by, *record))))
+            .collect()
+    }
+
+    /// Makes this device store its skeleton cuts at its peers without
+    /// uploading their record objects first, on an administration
+    /// connection or when it relays a cut on a space's own connection, and
+    /// upload none of them later, as a client that does not upload them
+    /// would, so that a test can put a peer and the space's members in the
+    /// state such a client leaves. Never for an application.
+    #[doc(hidden)]
+    pub fn store_cuts_without_records(&self, on: bool) {
+        self.shared
+            .cuts_without_records
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`store_cuts_without_records`](Self::store_cuts_without_records)
+    /// is on.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn stores_cuts_without_records(&self) -> bool {
+        self.shared
+            .cuts_without_records
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the pseudonym this device holds for `slot` is late under

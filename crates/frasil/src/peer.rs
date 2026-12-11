@@ -4398,8 +4398,9 @@ impl Driver {
     }
 }
 
-/// The locators a signed event names, if it is a unit.
-fn named(signed: &[u8]) -> BTreeSet<Locator> {
+/// The locators a signed event names, if it is a unit, or the record
+/// object it names, if it is a skeleton cut and `records` holds.
+fn named(signed: &[u8], records: bool) -> BTreeSet<Locator> {
     let Ok(event) = frasil_events::decode(signed) else {
         return BTreeSet::new();
     };
@@ -4410,6 +4411,7 @@ fn named(signed: &[u8]) -> BTreeSet<Locator> {
         return frasil_peers::body::StorageBody::read(event.unverified_body())
             .ok()
             .and_then(|body| body.cut().map(|cut| cut.record))
+            .filter(|_| records)
             .into_iter()
             .collect();
     }
@@ -4440,12 +4442,15 @@ impl Driver {
     async fn hold_back(&mut self, space: EventId, events: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
         let mut ready = Vec::new();
         let mut uploads = BTreeSet::new();
+        // A device that stores cuts without their records for a test
+        // uploads none here either.
+        let records = !self.device.stores_cuts_without_records();
         {
             let Some(attached) = self.spaces.get_mut(&space) else {
                 return Ok(events);
             };
             for signed in events {
-                let waiting: BTreeSet<Locator> = named(&signed)
+                let waiting: BTreeSet<Locator> = named(&signed, records)
                     .into_iter()
                     .filter(|locator| !attached.uploaded.contains(locator))
                     .collect();

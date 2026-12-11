@@ -52,9 +52,13 @@ long-lived space:
    header naming the checkpoint by its self reference. The checkpoint binds
    it by locator, size (at most 256 MiB, about 80,000 device members) and
    digest. Its author uploads the object to each peer before it stores the
-   skeleton cut there, unless an erasure of its own waits after the cut;
-   the cut names its locator so peers keep it; a newcomer gets its object
-   key in the space snapshot.
+   skeleton cut there, unless an erasure of its own waits after the cut.
+   While the checkpoint waits for votes, it also uploads the object to
+   each connected peer that has not answered that it holds it whole, so
+   that a peer that stored the cut without it comes to hold it; on one
+   connection it uploads it again only after a delay that grows from a
+   minute to at most 16 minutes. The cut names its locator so peers keep it; a newcomer gets
+   its object key in the space snapshot.
 3. **Without the object** a replica holds the checkpoint as `Sealed`, with
    every event after it, and judges the rest as if it had not received them,
    exactly as for a space event it cannot open. When the object arrives, it

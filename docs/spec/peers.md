@@ -838,6 +838,10 @@ right.
   completed is collected `orphan_grace` after the peer received its last
   chunk; so is an upload left incomplete. A writer uploads an object before
   the unit that names it, and the grace covers that.
+- **A cut's record object.** An object that a skeleton cut the peer
+  holds names as its `record` (section 3.21) is kept while the cut is,
+  whether its upload completed before or after the peer stored the cut,
+  and is not an orphan. A fetch finds it once the upload completes.
 - **A unit ahead of its object.** A peer stores a unit that names an
   object it does not hold as any other unit, and checks nothing of the
   object then: a writer that lost an object's only copy still sends the
