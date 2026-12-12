@@ -761,6 +761,17 @@ A device MUST open each administration connection fresh: a new transport
 session, no TLS session resumption, no cookie, and on the iroh binding a
 fresh endpoint key. It closes it when done.
 
+A browser sends the cookies it holds for a peer's origin on every WebSocket
+and every same-origin request it makes there, and a page cannot withhold
+them. A device in a browser therefore opens a connection with no cookie
+only at an origin that sets none. A gateway that stands before a peer at
+the page's own origin and admits a connection by a cookie MUST remove the
+`Cookie` header, and any other credential the device did not put there,
+before it forwards the connection: the peer receives no cookie. Such a
+gateway can tie an administration connection to the account its cookie
+names; an application that must not allow that gives the peer an origin of
+its own.
+
 ### 3.11 Presenting credentials
 
 ```text
