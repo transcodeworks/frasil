@@ -316,6 +316,18 @@ each length with `usize::try_from` and refuses one that does not fit as
 (`frasil_base::cbor::MAX_DEPTH`). An object's size and its chunk indices
 are `u64` on every target.
 
+## Cookies
+
+A browser sends an origin's cookies on every WebSocket and same-origin
+request a page makes there, the device's connections included, and the
+package cannot turn that off. A peer at an origin that sets no cookie
+receives none. Where the peer is reached through the page's own origin and
+that origin holds a session cookie, whatever forwards the connection
+removes the cookie before the peer, and can itself tie an administration,
+collecting or deposit connection to the session
+([transport.md](spec/transport.md), section 3.10). Give the peer an origin
+of its own where that must not be possible.
+
 ## Content Security Policy
 
 Compiling WebAssembly is governed by `script-src`. The package loads,
