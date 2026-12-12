@@ -11,10 +11,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-frasil-adapter = { path = "../frasil-adapter", version = "0.2.0" }
-frasil-base = { path = "../frasil-base", version = "0.2.0" }
+frasil-adapter = { path = "../frasil-adapter", version = "0.3.0" }
+frasil-base = { path = "../frasil-base", version = "0.3.0" }
 # SHA-256 and the `frasil/loro-peer/v1` label (crypto.md).
-frasil-crypto = { path = "../frasil-crypto", version = "0.2.0" }
+frasil-crypto = { path = "../frasil-crypto", version = "0.3.0" }
 loro.workspace = true
 # Held at the versions loro 1.17.0 builds with (the root Cargo.toml).
 loro-internal.workspace = true
