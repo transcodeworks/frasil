@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.3.0](https://github.com/transcodeworks/frasil/compare/v0.2.0...v0.3.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **crypto:** frasil-store's Table and TableValue gain the variants KeySet and KeySetWritten and become non_exhaustive.
+
+### Features
+
+* **client:** an edit too large for one unit is written in several units, in order and in one commit ([#95](https://github.com/transcodeworks/frasil/issues/95)) ([03dc03b](https://github.com/transcodeworks/frasil/commit/03dc03b6f837ee3cd5fa0437c72babe333538e59))
+* **crypto:** a device binds a hash-based continuity key to its device ID in a key-set statement that replicas pin ([#90](https://github.com/transcodeworks/frasil/issues/90)) ([cadec4d](https://github.com/transcodeworks/frasil/commit/cadec4d6d3b58022b957a6afbec4529ae7244204))
+
+
+### Bug fixes
+
+* **browser:** a socket given up while it connects closes once open, and the reconnect test closes only space connections ([#99](https://github.com/transcodeworks/frasil/issues/99)) ([e5c76aa](https://github.com/transcodeworks/frasil/commit/e5c76aacc65e538370b93544e00cfbba6694f38a))
+* **checkpoints:** units written while a peer has not acknowledged a checkpoint's cut are never MixedCut ([#108](https://github.com/transcodeworks/frasil/issues/108)) ([fc46749](https://github.com/transcodeworks/frasil/commit/fc467493e33b62ee97d4f92aafffa71c65d1b689))
+* **deps:** serde 1.0.230, since 1.0.229 is yanked ([#100](https://github.com/transcodeworks/frasil/issues/100)) ([5338983](https://github.com/transcodeworks/frasil/commit/5338983379b60690594aa192d97952a665ec375d))
+* **deps:** serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#93](https://github.com/transcodeworks/frasil/issues/93)) ([cd9883b](https://github.com/transcodeworks/frasil/commit/cd9883bd2b713fea39bb2e846119674e32133558))
+* **deps:** the crates that use loro hold loro's own crates at the versions loro 1.17.0 builds with ([#86](https://github.com/transcodeworks/frasil/issues/86)) ([a6a3d9f](https://github.com/transcodeworks/frasil/commit/a6a3d9f1c050cc258c47f2ce9bbf6111e4767288))
+* **peers:** a skeleton cut waits on its administration connection until that peer holds its record object ([#105](https://github.com/transcodeworks/frasil/issues/105)) ([c74d330](https://github.com/transcodeworks/frasil/commit/c74d33042263c8bfa3ec89a951b69cc8caab5362))
+* **peers:** an author uploads the record of its waiting checkpoint to each peer, whether or not the cut was acknowledged ([#107](https://github.com/transcodeworks/frasil/issues/107)) ([b10190e](https://github.com/transcodeworks/frasil/commit/b10190e41465f65bba81d91dea5ed669fa1dec43))
+* **peers:** once a peer stores an event it refused for now, the events it held pending on it go again ([#88](https://github.com/transcodeworks/frasil/issues/88)) ([ae31a26](https://github.com/transcodeworks/frasil/commit/ae31a26510327a7b51892a9139ae442d6c73f1e2))
+* **replica:** a newcomer's document loads its snapshot state, then every unit it holds, after a reopen too ([#96](https://github.com/transcodeworks/frasil/issues/96)) ([4f0a604](https://github.com/transcodeworks/frasil/commit/4f0a6047773007ad9d986da8bc731baa2882fe18))
+* **sync:** an acknowledgement after the other side's Heads is not judged against them, so a newcomer's sync settles ([#97](https://github.com/transcodeworks/frasil/issues/97)) ([b10bdac](https://github.com/transcodeworks/frasil/commit/b10bdac07fd73f2ba38d85a4f7f482ea81573d11))
+* **transport:** a device that detaches itself on its own removal closes at once, and only its remover waits ([#103](https://github.com/transcodeworks/frasil/issues/103)) ([4df8780](https://github.com/transcodeworks/frasil/commit/4df8780888f5546a4420f256e3343516a38e076a))
+* **transport:** a member acknowledges a leaving device's removal before detaching it, whatever order its Admit comes in ([#106](https://github.com/transcodeworks/frasil/issues/106)) ([c230599](https://github.com/transcodeworks/frasil/commit/c23059909703de656fbcb7fb585b0631305da39f))
+* **transport:** a member hands a removed device its removal before it detaches it, whatever order notices are taken in ([#104](https://github.com/transcodeworks/frasil/issues/104)) ([0698ad6](https://github.com/transcodeworks/frasil/commit/0698ad6ad75b331fdd0cb6dd15db68c0fdb545f2))
+* **transport:** a member serving catch-up serves by ID any parent of an event it served on the session ([#87](https://github.com/transcodeworks/frasil/issues/87)) ([96e7002](https://github.com/transcodeworks/frasil/commit/96e7002c74512a8e6f52373d130f3691001cbb0b))
+* **transport:** a space forgotten while its attach starts detaches that attach alone, and the connection carries on ([#101](https://github.com/transcodeworks/frasil/issues/101)) ([fc970eb](https://github.com/transcodeworks/frasil/commit/fc970eb4e27ef8e6a49377c07b066e1e98382c57))
+* **transport:** an end closing a member connection with done first reads what the other end hands over and answers it ([#94](https://github.com/transcodeworks/frasil/issues/94)) ([cb04419](https://github.com/transcodeworks/frasil/commit/cb04419e5f3472fad86440da8f219abc04376a9c))
+* **transport:** an item handed over a member connection just before it closes reaches the other device ([#91](https://github.com/transcodeworks/frasil/issues/91)) ([dd8d294](https://github.com/transcodeworks/frasil/commit/dd8d294386eb4e6742d7cc44fb8bca5dd36f3488))
+
+
+### Specification
+
+* **transport:** a browser's connections carry its origin's cookies, and a gateway before a peer removes them ([#110](https://github.com/transcodeworks/frasil/issues/110)) ([497b44c](https://github.com/transcodeworks/frasil/commit/497b44c2bcc5a5cab61d579fdfc3eedaa59ba158))
+
 ## [0.2.0](https://github.com/transcodeworks/frasil/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 
