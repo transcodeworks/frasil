@@ -236,16 +236,16 @@ jobs:
           cargo nextest run --workspace --all-features --locked
           cargo test --workspace --all-features --locked --doc
 
-  # The workspace's tests with every feature on Windows and macOS, after a
-  # merge to main or in a merge queue: these runners cost several times a
-  # Linux one, so a pull request does not wait for them.
+  # The workspace's tests with every feature on macOS and Windows. A pull
+  # request runs macOS alone; Windows runs after a merge to main or in a merge
+  # queue, since its runner is the slowest.
   test-os:
     needs: changes
-    if: needs.changes.outputs.check == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.check == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows, macos]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos"]' || '["windows", "macos"]') }}
     runs-on: ${{ matrix.os }}-latest
     timeout-minutes: 150
     steps:
