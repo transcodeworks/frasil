@@ -1244,9 +1244,10 @@ def revoke_invite(key: bytes) -> RawChange:
 
 def guest_grant(keys: DeviceKeys, level: int, session: bytes, *, expires_at: int | None = None,
                 caps=None, label: str | None = None, via: int = roster.VIA_CODE,
-                history: int = roster.FROM_NOW_ON) -> RawChange:
-    """A device grant with `session`, and with change key 13 when the session
-    has an expiry (ext-guests.md)."""
+                history: int = roster.WITH_HISTORY) -> RawChange:
+    """A device grant with `session`, "with history" unless `history` says
+    "from now on", and with change key 13 when the session has an expiry
+    (ext-guests.md)."""
     base = roster.Change(roster.GRANT, (roster.DEVICE, keys.device_id), level,
                          tuple(caps) if caps else None, label, history, via, session, None,
                          keys.hybrid, keys.signer.mldsa_public, None, keys.identity).encode()
@@ -2456,7 +2457,7 @@ def _welcome_vectors() -> dict:
     jr = joiner.on_response(resp, T_RESPONSE, eseed("admission/welcome/enc-2"))
     ar = appr.on_reveal(jr["reveal"], T_REVEAL)
     g = admission_event(r, "H", [guest_grant(guest, roster.WRITE, session, caps=[("drive", 0)],
-                                             label="Operator")],
+                                             label="Operator", history=roster.FROM_NOW_ON)],
                         "H admits the guest", brk=True,
                         recipients=[(host, r.hist.xwing("H"), True, True),
                                     (guest.device_id, guest.hybrid, True, False)])
@@ -2516,7 +2517,8 @@ def _top_up_vectors() -> dict:
     vw = set(r.hist.view["W"])
     n = roster_device_keys(r, "N")
     adm = admission_event(r, "A", [guest_grant(n, roster.WRITE,
-                                               example("admission/records/session")[:16])],
+                                               example("admission/records/session")[:16],
+                                               history=roster.FROM_NOW_ON)],
                           "A admits N from now on", brk=True,
                           recipients=[(n.device_id, n.hybrid, True, False)])
     r.hist.view["W"] = vw
@@ -2580,7 +2582,7 @@ def _leave_request_vectors() -> dict:
     r.sync("H", "K")
     g = roster_device_keys(r, "G")
     s = example("guests/leave/session")[:16]
-    gr = r.act("H", [guest_grant(g, roster.WRITE, s)], "H admits G")
+    gr = r.act("H", [guest_grant(g, roster.WRITE, s, history=roster.FROM_NOW_ON)], "H admits G")
     r.sync("H", "K", "G")
     sp = AdmissionSpace(r.log, None, keys=r.keyring())
     rid = example("guests/leave/request")[:16]
@@ -3595,11 +3597,13 @@ def ext_invite_links_refused_changes() -> dict:
                                                              2: roster.READ}, bytes(32))
     neg["a successor granting a space"] = _err(decode_change,
                                                {0: SUCCEED, 1: [roster.SPACE, bob]}, bytes(32))
-    g = guest_grant(device_keys("g"), roster.WRITE, bytes(16), expires_at=5).value
+    g = guest_grant(device_keys("g"), roster.WRITE, bytes(16), expires_at=5,
+                    history=roster.FROM_NOW_ON).value
     del g[7]
     neg["expires_at on a device grant without session"] = _err(decode_change, g, bytes(32))
     neg["claims on a device grant"] = _err(decode_change, {**guest_grant(
-        device_keys("g"), roster.WRITE, bytes(16)).value, C_CLAIMS: 0}, bytes(32))
+        device_keys("g"), roster.WRITE, bytes(16), history=roster.FROM_NOW_ON).value,
+        C_CLAIMS: 0}, bytes(32))
     return neg
 
 

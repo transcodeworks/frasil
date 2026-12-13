@@ -31,14 +31,15 @@ SESSION_SKEW = 60                  # session_skew (overview.md, "Every timer")
 
 def preset(keys: adm.DeviceKeys, level: int, session: bytes, *, nothing_at_rest: bool = False,
            expires_at: int | None = None, caps=(), label: str | None = None,
-           via: int = roster.VIA_CODE) -> adm.RawChange:
-    """A device grant with `session`, "from now on", never administer, and the
-    `frasil.nothing-at-rest` capability when asked for."""
+           via: int = roster.VIA_CODE, history: int = roster.WITH_HISTORY) -> adm.RawChange:
+    """A device grant with `session`, "with history" unless `history` says "from
+    now on", never administer, and the `frasil.nothing-at-rest` capability when
+    asked for."""
     assert level in (roster.READ, roster.WRITE) and len(session) == SESSION_BYTES
     all_caps = list(caps) + ([(NOTHING_AT_REST, roster.NARROWS)] if nothing_at_rest else [])
     all_caps.sort(key=lambda c: c[0].encode())
     return adm.guest_grant(keys, level, session, expires_at=expires_at, caps=all_caps or None,
-                           label=label, via=via, history=roster.FROM_NOW_ON)
+                           label=label, via=via, history=history)
 
 
 def is_guest(state: roster.State) -> bool:
@@ -152,14 +153,17 @@ def _session_vectors() -> dict:
     g1, g2, g3 = (adm.roster_device_keys(r, n) for n in ("G1", "G2", "G3"))
     host = r.hist.device("H")
     grant1 = preset(g1, roster.WRITE, s1, nothing_at_rest=True, expires_at=1_760_014_400,
-                    caps=[("drive", roster.EXTENDS)], label="Operator")
+                    caps=[("drive", roster.EXTENDS)], label="Operator",
+                    history=roster.FROM_NOW_ON)
     e1 = adm.admission_event(r, "H", [grant1, preset(g2, roster.READ, s1,
-                                                     expires_at=1_760_014_400)],
+                                                     expires_at=1_760_014_400,
+                                                     history=roster.FROM_NOW_ON)],
                              "H admits G1 and G2 (session one)", brk=True,
                              recipients=[(host, r.hist.xwing("H"), True, True),
                                          (g1.device_id, g1.hybrid, True, False),
                                          (g2.device_id, g2.hybrid, False, False)])
-    adm.admission_event(r, "H", [preset(g3, roster.WRITE, s2)], "H admits G3 (session two)",
+    adm.admission_event(r, "H", [preset(g3, roster.WRITE, s2, history=roster.FROM_NOW_ON)],
+                        "H admits G3 (session two)",
                         brk=True, recipients=[(host, r.hist.xwing("H"), True, True),
                                               (g3.device_id, g3.hybrid, True, False)])
     r.sync("H", "G1", "G2", "G3")
@@ -195,8 +199,9 @@ def _nothing_at_rest_meet() -> dict:
     r.sync("H", "K")
     g = adm.roster_device_keys(r, "G")
     s = example("guests/meet/session")[:16]
-    r.act("H", [preset(g, roster.WRITE, s, nothing_at_rest=True)], "H admits G, nothing at rest")
-    r.act("K", [preset(g, roster.WRITE, s)], "K admits G")
+    r.act("H", [preset(g, roster.WRITE, s, nothing_at_rest=True,
+                         history=roster.FROM_NOW_ON)], "H admits G, nothing at rest")
+    r.act("K", [preset(g, roster.WRITE, s, history=roster.FROM_NOW_ON)], "K admits G")
     sp = _resolve(r)
     st = sp.roster[(roster.DEVICE, g.device_id)]
     return {"events": adm.summary(r, sp)["events"],
@@ -390,7 +395,7 @@ def _offgrid_vectors() -> dict:
     jr = joiner.on_response(resp, 1_760_000_110, adm.eseed("guests/offgrid/enc-2"))
     ar = appr.on_reveal(jr["reveal"], 1_760_000_120)
     g = adm.admission_event(r, "host", [preset(guest, roster.WRITE, session, nothing_at_rest=True,
-                                                label="Guest")],
+                                                label="Guest", history=roster.FROM_NOW_ON)],
                             "the host admits the guest", brk=True,
                             recipients=[(host, r.hist.xwing("host"), True, True),
                                         (guest.device_id, guest.hybrid, True, False)])
@@ -436,7 +441,7 @@ def _carve_out_vectors() -> dict:
     first = adm.admission_event(
         n, "C", [roster.Change(roster.GRANT, (roster.SPACE, p.id), roster.WRITE, None, None,
                                 roster.WITH_HISTORY, roster.VIA_NONE),
-                  preset(guest, roster.WRITE, session)],
+                  preset(guest, roster.WRITE, session, history=roster.FROM_NOW_ON)],
         "N's first update: P at write, the guest from now on", brk=True,
         refs=roster.Roster.heads_ref(p.id, p.log, p.hist.view["C"]),
         recipients=[(founder, n.hist.xwing("C"), True, True),

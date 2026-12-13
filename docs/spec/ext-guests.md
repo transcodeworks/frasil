@@ -27,8 +27,11 @@ A core implementation that does not implement it:
 
 ## 1. Overview
 
-- A **guest** reaches one space and nothing else, and by default receives
-  what is shared from now on.
+- A **guest** reaches one space and nothing else. As any member, it is
+  admitted with history unless the administrator asks for "from now on"
+  ([roster.md](roster.md), 2.3 Changes, "History"), and then receives only
+  what is shared from its admission on. A carve-out's guest is always
+  admitted from now on (section 3.7).
 - A **session** is the guests granted with one `session` value. Ending it
   takes one roster event and one rotation, however many guests it holds.
   A session's `expires_at` tells administering devices when to end it; no
@@ -55,7 +58,7 @@ A device grant ([roster.md](roster.md)) with:
 | Key | Field | Value |
 |---|---|---|
 | 7 | `session` | 16 random bytes the application draws per session |
-| 5 | `history` | 0, from now on, unless the administrator asks otherwise |
+| 5 | `history` | 1, with history, unless the administrator asks for 0, from now on; always 0 for a carve-out's guest (section 3.7) |
 | 2 | `level` | `read` or `write` |
 | 3 | `capabilities` | the application's, with `frasil.nothing-at-rest` when asked |
 | 13 | `expires_at` | optional: the granter's wall clock plus `session_lifetime` ([overview.md](overview.md), section 6.8) |
@@ -92,7 +95,7 @@ A guest is admitted by an admission code, on a nearby connection or
 through an exchange mailbox ([admission.md](admission.md)), or by a guest
 invite. An admission "from now on" is a break: it receives the new state
 and a history-free snapshot, and reads the membership history but no
-content from before it. For a guest whose grant carries
+content from before it. For a guest from now on whose grant carries
 `frasil.nothing-at-rest`, the administering device that signs the
 admission hands the space snapshot over a member connection instead of
 publishing it at a peer. Concurrent grants of one device keep `session` and
@@ -242,10 +245,13 @@ A guest can join with no account and no peer on either side:
    channel. The connection is direct on a shared network, or through a
    relay both devices name ([transport.md](transport.md), "The iroh
    binding"). The offer names the session and, if asked, nothing at rest.
-3. The host signs the grant, a break, and sends over the same connection
-   the Result, the guest's snapshot and its member endpoint. The guest
-   checks the grant ([admission.md](admission.md)), and the two replicas
-   sync by the member handshake, directly or through the relay.
+3. The host signs the grant and sends over the same connection the
+   Result and its member endpoint, and, for a guest "from now on", whose
+   grant is a break, the guest's snapshot. The guest checks the grant
+   ([admission.md](admission.md)), and the two replicas sync by the member
+   handshake, directly or through the relay. A guest "with history" takes
+   the space's log over that handshake and opens it with the earlier keys
+   its grant entitles it to.
 
 With no peer, changes move only while both devices are connected: a relay
 forwards packets and keeps nothing. Each side reconnects to the other at
@@ -264,12 +270,14 @@ The host ends the session by section 3.2; the space stays a space.
 A carve-out ([ext-restricted-spaces.md](ext-restricted-spaces.md)) gives a
 guest one document of a space P in a new space N that grants P. To judge a
 unit a member of P writes in N, the guest resolves N's roster, P's, and
-every roster along the grant path, though it is no member of P. Its
-snapshot carries them, with their body keys and the device lists they
-name, as [admission.md](admission.md) requires of every newcomer's
-snapshot; later events reach it as [admission.md](admission.md)'s granted
-rosters do. The guest so reads P's membership history, and none of P's
-content.
+every roster along the grant path, though it is no member of P. It is
+always admitted "from now on"
+([ext-restricted-spaces.md](ext-restricted-spaces.md), 3.6 Carve-out
+administration and the guest), and its snapshot carries them, with their
+body keys and the device lists they name, as [admission.md](admission.md)
+requires of every newcomer's snapshot; later events reach it as
+[admission.md](admission.md)'s granted rosters do. The guest so reads P's
+membership history, and none of P's content.
 
 ## 4. Security considerations
 

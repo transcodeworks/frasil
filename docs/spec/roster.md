@@ -212,8 +212,21 @@ absent):
   ([admission.md](admission.md)).
 - **History.** A grant "with history" entitles the member to earlier keys; a
   grant "from now on" does not, and is a **break** ([keys.md](keys.md)).
-  Clients default to "with history" for a person, and to "from now on" for a
-  device member and a guest.
+  Clients default to "with history" for every member, a person, a device
+  member and a guest alike, and grant "from now on" only when the
+  administrator asks for it. A carve-out is the exception
+  ([ext-restricted-spaces.md](ext-restricted-spaces.md), 3.6 Carve-out
+  administration and the guest): there a client admits a device member
+  "from now on" unless the administrator asks for "with history", and
+  admits the guest "from now on" always, since a device outside the
+  carve-out's parent receives the parent's roster events, by which it
+  checks a writer who reaches the carve-out through the parent, only from a
+  newcomer's snapshot and after it. A member admitted from now on starts from
+  the newcomer's snapshot ([admission.md](admission.md), 3.11 The
+  newcomer's snapshot), the documents' history-free state at its admitting
+  event: a unit written concurrently with the admission can rest on
+  operations that state does not hold, and the document it edits then
+  stops taking units on the newcomer's replica.
 - **`expires_at`** is never compared with a clock by a replica. Administering
   devices end the grant by a signed removal ([overview.md](overview.md),
   section 6.1). A core implementation checks its type and otherwise ignores
