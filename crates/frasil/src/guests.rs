@@ -208,8 +208,13 @@ impl Engine {
     }
 
     /// Grants a guest by the preset (ext-guests.md, "The guest preset"):
-    /// the device and its keys, with `session`, from now on unless the
-    /// preset says otherwise.
+    /// the device and its keys, with `session`, with history unless the
+    /// preset says from now on. The preset is granted as given. In a
+    /// carve-out (ext-restricted-spaces.md, 3.6 Carve-out administration
+    /// and the guest), the guest is granted from now on: granted with
+    /// history, it is no member of the parent, never receives the
+    /// parent's roster, and holds every unit of a writer that reaches the
+    /// carve-out through the parent.
     ///
     /// # Errors
     ///

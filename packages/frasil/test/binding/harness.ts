@@ -165,7 +165,8 @@ export interface Agent {
   admitDevice(text: string): Promise<string>;
   person(): Promise<string | null>;
   personalSpace(): Promise<string | null>;
-  admit(space: string, text: string, level: string): Promise<string>;
+  admit(space: string, text: string, level: string, history?: string): Promise<string>;
+  blobRead(space: string, stream: string, blob: string): Promise<string | null>;
   outbox(space: string): Promise<number>;
   connect(): Promise<void>;
   disconnect(): void;

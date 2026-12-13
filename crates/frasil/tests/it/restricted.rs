@@ -343,6 +343,7 @@ async fn a_carve_out_gives_a_guest_one_document_and_mirrors_administrators() {
 
     // A guest, from now on, reads the document in N.
     let mut preset = frasil_space::ext_guests::Preset::new(Level::Write, [7; 16]);
+    preset.history = frasil_space::HistoryMode::FromNowOn;
     preset.via = Via::Code;
     let admitting = carol
         .grant_guest(n, dave.public_keys().clone(), &preset)
@@ -553,6 +554,7 @@ async fn a_carve_outs_guest_is_never_mirrored() {
     let (clock, alice, bob, carol, p, n) = carved_by(3).await;
     let dave = device(4).await;
     let mut preset = frasil_space::ext_guests::Preset::new(Level::Write, [7; 16]);
+    preset.history = frasil_space::HistoryMode::FromNowOn;
     preset.via = Via::Code;
     carol
         .grant_guest(n, dave.public_keys().clone(), &preset)

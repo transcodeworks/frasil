@@ -530,6 +530,7 @@ async fn a_guest_that_keeps_nothing_at_rest_takes_its_snapshot_on_the_connection
     let bob_node = Node::loopback(bob.clone()).await.unwrap();
     let mut preset = frasil_space::ext_guests::Preset::new(Level::Write, [9; 16]);
     preset.nothing_at_rest = true;
+    preset.history = frasil_space::HistoryMode::FromNowOn;
     let hosted = alice_node.host_pairing(
         space,
         frasil_admission::ext_guests::guest_offer(&preset),
@@ -638,6 +639,7 @@ async fn a_guest_admitted_nearby_that_keeps_nothing_at_rest_commits_nothing_of_t
     let bob_node = Node::loopback(bob.clone()).await.unwrap();
     let mut preset = frasil_space::ext_guests::Preset::new(Level::Write, [9; 16]);
     preset.nothing_at_rest = true;
+    preset.history = frasil_space::HistoryMode::FromNowOn;
     let hosted = alice_node.host_pairing(
         space,
         frasil_admission::ext_guests::guest_offer(&preset),

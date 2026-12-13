@@ -400,9 +400,10 @@ async fn a_peer_truncates_after_cut_retention_and_admits_a_newcomer_from_the_che
     let joining = within(bob.join_via_peer(&peer.origin, "Bob's browser", |_, _| async { true }))
         .await
         .unwrap();
-    within(space.admit(
+    within(space.admit_with(
         joining.text(),
         Level::Write,
+        frasil::HistoryMode::FromNowOn,
         "Alice's laptop",
         |_, _| async { true },
     ))

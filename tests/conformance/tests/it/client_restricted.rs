@@ -227,3 +227,214 @@ async fn blobs_in_a_restricted_space() {
     bob.close().await.unwrap();
     peer.shutdown().await;
 }
+
+/// A carve-out's guest admitted on the guest terms' default is admitted
+/// from now on (ext-restricted-spaces.md, 3.6 Carve-out administration and
+/// the guest), so its snapshot carries the parent's membership: it reads
+/// the edit of a writer of the parent whom the carve-out reaches only
+/// through its grant of the parent.
+#[cfg(feature = "ext-guests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carve_outs_guest_reads_a_writer_who_reaches_it_through_the_parent() {
+    use crate::common::granted_history;
+    use frasil::{Guest, HistoryMode};
+    use frasil_events::EventId;
+
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let parent = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let frank = device(6).await;
+    let franks_parent = admit(&parent, &frank, &peer.origin, Level::Write).await;
+    let original = parent.create_document().unwrap();
+    original
+        .edit(|doc| doc.get_text("body").insert(0, "hello"))
+        .await
+        .unwrap();
+    document_reading(&franks_parent, original.id(), "hello").await;
+
+    // Alice carves the document out and admits a guest on default terms.
+    let carved = original.carve_out().await.unwrap();
+    let carve_out = carved.space();
+    let gina = device(7).await;
+    let joining = within(gina.join_via_peer(&peer.origin, "Gina", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(carve_out.admit_guest(
+        joining.text(),
+        &Guest::new(Level::Read, [5; 16]),
+        "Alice",
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    let ginas_space = within(joining.joined()).await.unwrap();
+    assert_eq!(
+        granted_history(&alice, carve_out, &gina).await,
+        Some(HistoryMode::FromNowOn)
+    );
+    let ginas = document_reading(&ginas_space, carved.id(), "hello").await;
+
+    // Frank, a writer of the parent, reaches the carve-out only through
+    // its grant of the parent. The carve-out's log is handed to him once;
+    // from then on his device presents the carve-out to the peer and syncs
+    // it there.
+    let space = EventId(*carve_out.id().as_bytes());
+    frank.engine().follow(space).await;
+    frank
+        .engine()
+        .ingest(space, alice.engine().events(&space).await)
+        .await
+        .unwrap();
+    for connection in frank.peers() {
+        connection.close();
+    }
+    until(|| async { frank.peers().iter().all(|p| !p.status().connected) }).await;
+    frank.connect(&peer.origin).await.unwrap();
+    let franks_carve_out = within(async {
+        loop {
+            if let Ok(space) = frank.space(carve_out.id()).await
+                && space.level().await == Some(Level::Write)
+            {
+                break space;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        granted_history(&frank, &franks_carve_out, &frank).await,
+        None
+    );
+    let franks = document_reading(&franks_carve_out, carved.id(), "hello").await;
+    franks
+        .edit(|doc| doc.get_text("body").insert(5, ", Frank"))
+        .await
+        .unwrap();
+
+    // Alice reads Frank's edit, and so does the guest.
+    document_reading(carve_out, carved.id(), "hello, Frank").await;
+    document_reading(&ginas_space, carved.id(), "hello, Frank").await;
+    assert_eq!(ginas.text("body").await.unwrap(), "hello, Frank");
+
+    alice.close().await.unwrap();
+    frank.close().await.unwrap();
+    gina.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// Carves a document out of a new space of `alice`'s, at the peer she is
+/// connected to, and returns the parent, the carve-out and the document.
+async fn carved_out(alice: &Device) -> (Space, Space, StreamId) {
+    let parent = alice.create_space().await.unwrap();
+    let document = parent.create_document().unwrap();
+    document
+        .edit(|doc| doc.get_text("body").insert(0, "hello"))
+        .await
+        .unwrap();
+    let carved = document.carve_out().await.unwrap();
+    let carve_out = alice.space(carved.space().id()).await.unwrap();
+    (parent, carve_out, carved.id())
+}
+
+/// In a carve-out, `Space::admit` admits a device member from now on, as
+/// `Space::default_history` says, and `Space::admit_with` asking for
+/// history admits with history (roster.md, 2.3 Changes, "History";
+/// ext-restricted-spaces.md, 3.6 Carve-out administration and the guest).
+/// The parent's default stays with history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carve_out_admits_a_device_from_now_on_unless_asked_for_history() {
+    use crate::common::granted_history;
+    use frasil::HistoryMode;
+
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    alice.connect(&peer.origin).await.unwrap();
+    let (parent, carve_out, carved) = carved_out(&alice).await;
+    assert_eq!(parent.default_history().await, HistoryMode::WithHistory);
+    assert_eq!(carve_out.default_history().await, HistoryMode::FromNowOn);
+
+    let dora = device(8).await;
+    let doras = admit(&carve_out, &dora, &peer.origin, Level::Write).await;
+    assert_eq!(
+        granted_history(&alice, &carve_out, &dora).await,
+        Some(HistoryMode::FromNowOn)
+    );
+    document_reading(&doras, carved, "hello").await;
+
+    let eve = device(9).await;
+    let joining = within(eve.join_via_peer(&peer.origin, "newcomer", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(carve_out.admit_with(
+        joining.text(),
+        Level::Write,
+        HistoryMode::WithHistory,
+        "host",
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    within(joining.joined()).await.unwrap();
+    assert_eq!(
+        granted_history(&alice, &carve_out, &eve).await,
+        Some(HistoryMode::WithHistory)
+    );
+
+    alice.close().await.unwrap();
+    dora.close().await.unwrap();
+    eve.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// In a carve-out, `Space::invite_link` admits its claimant from now on,
+/// and `Space::invite_link_with` asking for history admits with history
+/// (roster.md, 2.3 Changes, "History").
+#[cfg(feature = "ext-invite-links")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carve_outs_invite_link_admits_from_now_on_unless_asked_for_history() {
+    use crate::common::granted_history;
+    use frasil::HistoryMode;
+
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    alice.connect(&peer.origin).await.unwrap();
+    let (_, carve_out, _) = carved_out(&alice).await;
+
+    let link = within(carve_out.invite_link(Level::Read, Duration::from_secs(900)))
+        .await
+        .unwrap();
+    let dora = device(8).await;
+    let doras = within(dora.join(&link, "Dora's phone", |_, _| async { true }))
+        .await
+        .unwrap();
+    until(|| async { doras.level().await == Some(Level::Read) }).await;
+    until(|| async { granted_history(&alice, &carve_out, &dora).await.is_some() }).await;
+    assert_eq!(
+        granted_history(&alice, &carve_out, &dora).await,
+        Some(HistoryMode::FromNowOn)
+    );
+
+    let link = within(carve_out.invite_link_with(
+        Level::Read,
+        Duration::from_secs(900),
+        HistoryMode::WithHistory,
+    ))
+    .await
+    .unwrap();
+    let eve = device(9).await;
+    let eves = within(eve.join(&link, "Eve's phone", |_, _| async { true }))
+        .await
+        .unwrap();
+    until(|| async { eves.level().await == Some(Level::Read) }).await;
+    until(|| async { granted_history(&alice, &carve_out, &eve).await.is_some() }).await;
+    assert_eq!(
+        granted_history(&alice, &carve_out, &eve).await,
+        Some(HistoryMode::WithHistory)
+    );
+
+    alice.close().await.unwrap();
+    dora.close().await.unwrap();
+    eve.close().await.unwrap();
+    peer.shutdown().await;
+}

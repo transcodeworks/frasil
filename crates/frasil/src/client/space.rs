@@ -439,6 +439,32 @@ impl Space {
         }
     }
 
+    /// The history mode this device admits a newcomer with when the caller
+    /// names none, as [`Space::invite`], [`Space::admit`],
+    /// [`Space::invite_link`] and [`Space::invite_guest`] do (roster.md, 2.3
+    /// Changes, "History"): "with history", except in a space carved out of
+    /// another (`Document::carve_out`), where it is "from now on". A device
+    /// outside the space a carve-out grants receives that space's
+    /// membership, by which it checks a writer who reaches the carve-out
+    /// through it, only from the snapshot of an admission from now on
+    /// (ext-restricted-spaces.md, 3.6 Carve-out administration and the
+    /// guest); admitted with history, it would hold every unit of such a
+    /// writer. A call that names a mode, as [`Space::invite_with`] does,
+    /// admits with that mode; a carve-out's guest is admitted from now on
+    /// whatever its terms say. "With history" for a space this device holds
+    /// no replica of, which those calls then refuse.
+    pub async fn default_history(&self) -> frasil_space::HistoryMode {
+        #[cfg(feature = "ext-restricted-spaces")]
+        if self
+            .read(|replica| replica.restricted.carve_out_of.is_some())
+            .await
+            .unwrap_or(false)
+        {
+            return frasil_space::HistoryMode::FromNowOn;
+        }
+        frasil_space::HistoryMode::WithHistory
+    }
+
     /// Invites a device into the space at `level`. The invitation's
     /// [`text`](super::Invitation::text) goes to the newcomer, shown as text
     /// or a QR code, and its person enters it in [`Device::join`]. Both
@@ -448,11 +474,14 @@ impl Space {
     /// can wait for the person's answer. `name` is what the newcomer's
     /// screen shows for this device.
     ///
-    /// The newcomer is admitted "from now on": it reads what is written
-    /// after its admission, files put before it included only once they
-    /// are put again; [`Space::invite_with`] can admit it "with history"
-    /// instead. A device hosts one invitation at a time; a new one
-    /// replaces the last. [`Invitation::cancel`](super::Invitation::cancel)
+    /// The newcomer is admitted "with history": it reads what the space
+    /// held before, its files included, which it fetches from the members
+    /// it connects to. [`Space::invite_with`] can admit it "from now on"
+    /// instead, when it must not read the past (roster.md, 2.3 Changes,
+    /// "History"). In a carve-out, it is admitted from now on unless
+    /// [`Space::invite_with`] asks for history ([`Space::default_history`]).
+    /// A device hosts one invitation at a time; a new one replaces the
+    /// last. [`Invitation::cancel`](super::Invitation::cancel)
     /// withdraws one, from any task through its
     /// [`canceller`](super::Invitation::canceller); dropping the invitation
     /// does not, and the device goes on hosting it.
@@ -475,7 +504,12 @@ impl Space {
     /// offered other terms, is refused, and so is this device's own keys:
     /// [`Invitation::admitted`](super::Invitation::admitted) is then
     /// `AlreadyMember` or `SelfGrant`, and nothing is signed (admission.md,
-    /// 3.2 The approver, "A device in the roster already").
+    /// 3.2 The approver, "A device in the roster already"). The history is
+    /// one of those terms: outside a carve-out, a device granted "from now
+    /// on" that took nothing is refused by this offer "with history", and
+    /// [`Space::invite_with`] with
+    /// [`HistoryMode::FromNowOn`](crate::HistoryMode::FromNowOn) admits it
+    /// again.
     ///
     /// # Errors
     ///
@@ -495,9 +529,11 @@ impl Space {
     }
 
     /// [`Space::invite`], admitting the newcomer with `history`:
-    /// [`HistoryMode::WithHistory`](crate::HistoryMode::WithHistory) lets
-    /// it read what the space held before, its files included, which it
-    /// fetches from the members it connects to.
+    /// [`HistoryMode::FromNowOn`](crate::HistoryMode::FromNowOn) lets it
+    /// read only what is written after its admission, files put before it
+    /// included only once they are put again. It starts from a snapshot of
+    /// the space at its admission, and a document a member edits
+    /// concurrently with the admission can stop updating on it.
     ///
     /// # Errors
     ///
@@ -530,10 +566,14 @@ impl Space {
     /// connected to, `#`, and a fragment that carries the secret; an
     /// application may put the fragment after a base URL of its own.
     ///
-    /// The claimant is admitted "from now on": it reads what is written
-    /// after the invite, and starts from a snapshot of the space that this
-    /// device leaves at its peers; [`Space::invite_link_with`] can admit it
-    /// "with history" instead. Once it has claimed, this device closes the
+    /// The claimant is admitted "with history": it reads what the space
+    /// held before; [`Space::invite_link_with`] can admit it "from now on"
+    /// instead, when it reads what is written after the invite and starts
+    /// from a snapshot of the space that this device leaves at its peers.
+    /// In a carve-out, it is admitted from now on unless
+    /// [`Space::invite_link_with`] asks for history
+    /// ([`Space::default_history`]). Once it has claimed, this device
+    /// closes the
     /// invite and deletes its drops, and a writer of the space rotates its
     /// key, so that anyone else who opened the link reads only what was
     /// written while it was open; an invite nobody claims is revoked, with
@@ -555,7 +595,7 @@ impl Space {
         super::link::invite_link(
             self,
             level,
-            frasil_space::HistoryMode::FromNowOn,
+            self.default_history().await,
             crate::Claimant::Device,
             lifetime,
         )
@@ -563,8 +603,10 @@ impl Space {
     }
 
     /// [`Space::invite_link`], admitting the claimant with `history`:
-    /// [`HistoryMode::WithHistory`](crate::HistoryMode::WithHistory) lets
-    /// it read what the space held before.
+    /// [`HistoryMode::FromNowOn`](crate::HistoryMode::FromNowOn) lets it
+    /// read only what is written after the invite. It starts from a
+    /// snapshot of the space, and a document a member edits concurrently
+    /// with the claim can stop updating on it.
     ///
     /// # Errors
     ///
@@ -636,10 +678,12 @@ impl Space {
     /// future says whether this device's person saw that code on both,
     /// as [`Space::invite`]'s does. `name` is what
     /// the newcomer's screen shows for this device. The newcomer is
-    /// admitted "from now on": it reads what is written after its
-    /// admission, and starts from a snapshot of the space that this device
-    /// leaves at the peer; [`Space::admit_with`] can admit it "with
-    /// history" instead.
+    /// admitted "with history": it reads what the space held before,
+    /// fetched from the peer; [`Space::admit_with`] can admit it "from now
+    /// on" instead, when it reads what is written after its admission and
+    /// starts from a snapshot of the space that this device leaves at the
+    /// peer. In a carve-out, it is admitted from now on unless
+    /// [`Space::admit_with`] asks for history ([`Space::default_history`]).
     ///
     /// # Errors
     ///
@@ -680,7 +724,7 @@ impl Space {
         super::exchange::admit(
             self,
             code,
-            frasil_admission::Offer::new(level, frasil_space::HistoryMode::FromNowOn),
+            frasil_admission::Offer::new(level, self.default_history().await),
             None,
             name,
             confirm,
@@ -689,8 +733,10 @@ impl Space {
     }
 
     /// [`Space::admit`], admitting the newcomer with `history`:
-    /// [`HistoryMode::WithHistory`](crate::HistoryMode::WithHistory) lets
-    /// it read what the space held before, fetched from the peer.
+    /// [`HistoryMode::FromNowOn`](crate::HistoryMode::FromNowOn) lets it
+    /// read only what is written after its admission. It starts from a
+    /// snapshot of the space, and a document a member edits concurrently
+    /// with the admission can stop updating on it.
     ///
     /// # Errors
     ///

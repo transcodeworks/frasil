@@ -1138,11 +1138,14 @@ pub(crate) async fn receive_snapshot(connection: &Connection, space: EventId) ->
     Ok(received)
 }
 
-/// The offer a client makes a device member by default: "from now on"
-/// (roster.md, "Changes": clients default to "with history" for a person,
-/// and to "from now on" for a device member and a guest).
+/// The offer a client makes a device member by default outside a
+/// carve-out: "with history" (roster.md, 2.3 Changes, "History": clients
+/// default to "with history" for every member, and grant "from now on"
+/// only when the administrator asks for it, or in a carve-out).
+/// `Space::default_history` says which applies to a space; `Space::invite`
+/// offers it.
 pub fn default_offer(level: frasil_space::Level) -> Offer {
-    Offer::new(level, frasil_space::HistoryMode::FromNowOn)
+    Offer::new(level, frasil_space::HistoryMode::WithHistory)
 }
 
 #[cfg(test)]
@@ -1154,6 +1157,17 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const REQUEST: [u8; REQUEST_BYTES] = [7; REQUEST_BYTES];
+
+    /// A device member is offered "with history" unless the administrator
+    /// asks otherwise (roster.md, 2.3 Changes, "History").
+    #[test]
+    fn the_default_offer_is_with_history() {
+        for level in [Level::Read, Level::Write] {
+            let offer = default_offer(level);
+            assert_eq!(offer.history, HistoryMode::WithHistory);
+            assert_eq!(offer.level, level);
+        }
+    }
 
     /// A Cancel of `request` (admission.md, 2.5 Messages): version, type
     /// 6, the request, no body.

@@ -124,8 +124,28 @@ sequenceDiagram
     Approver->>Approver: Sign the grant into the roster
     Approver->>Joiner: Result
     Note over Joiner,Approver: The welcome carries<br/>the newcomer's key wrap
-    Joiner->>Joiner: Start from a space snapshot
+    Joiner->>Joiner: Fetch the space's history
 ```
+
+A newcomer is admitted "with history" unless the administrator asks for
+"from now on" (`Space::invite_with`, `Space::admit_with`,
+`Space::invite_link_with`, `Guest::from_now_on`). With history, it receives
+the earlier keys and builds each document from its units. From now on, it
+reads only what is written after its admission and starts from a
+history-free snapshot of the space taken at the admission; a member's edit
+made concurrently with the admission can rest on what that snapshot leaves
+out, and the document it edits can then stop updating on the newcomer. Ask
+for "from now on" only for a newcomer that must not read the past. See
+[roster.md](spec/roster.md), 2.3 Changes, "History".
+
+A space carved out of a larger one (`Document::carve_out`) is the
+exception: there `Space::invite`, `Space::admit` and `Space::invite_link`
+admit "from now on", and with history only when the `_with` call asks for
+it (`Space::default_history` says which applies). A device outside the
+larger space learns that space's membership, by which it checks a writer
+who reaches the carve-out through it, only from the snapshot of an
+admission from now on; admitted with history, it would hold that writer's
+edits.
 
 Invite links and lookups through an account are the other ways in. A lookup
 is shown as unverified until a code is compared. A device that is already a
@@ -339,13 +359,19 @@ sequenceDiagram
   pairing's 90-second deadline passes once the grant is signed; before
   that, the deadline ends `admitted` with `Timeout`, and nothing is
   signed.
-- A guest reads what is shared from its admission on, and the files put
-  after it. `Guest::with_history` admits one that reads what the space
-  held before too, its files included, which it fetches from the host.
+- A newcomer whose grant stands but who took nothing of it is admitted
+  again by the next invitation it pairs with, when that offers what the
+  grant gave: the same level and history. Outside a carve-out, a device
+  granted "from now on" that took nothing is refused with `AlreadyMember`
+  by `Space::invite`, which offers "with history"; `Space::invite_with`
+  with `HistoryMode::FromNowOn` admits it again.
+- A guest reads what the space held before, its files included, which it
+  fetches from the host. `Guest::from_now_on` admits one that reads only
+  what is shared from its admission on, and the files put after it.
   Ending the session removes it either way. A guest that keeps nothing at
   rest (`Guest::nothing_at_rest`) is admitted from now on only on a nearby
   connection, as here; `Space::admit_guest`, through a peer's exchange
-  mailbox, admits it with history.
+  mailbox, admits it with history only.
 - Changes move only while both devices are connected:
   `Space::connected_members` says who is connected now. An always-on peer
   is what keeps changes for someone who is away.
@@ -356,7 +382,11 @@ sequenceDiagram
   browser package has no iroh binding.
 - Sharing one document of a larger space works the same way: carve the
   document out (`Document::carve_out`) and invite the guest into the space
-  it moved to.
+  it moved to. That guest is admitted from now on whatever its terms say:
+  it is no member of the larger space, and its snapshot is what carries
+  that space's membership, by which it checks who writes the document. So
+  a carve-out's guest that keeps nothing at rest is admitted only on a
+  nearby connection.
 - A space made with `Device::create_unhosted_space` never reaches a peer,
   even on a device that uses a peer for its other spaces: its members sync
   it only among themselves ([Spaces with no peer](unhosted-spaces.md)).

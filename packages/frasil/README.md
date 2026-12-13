@@ -143,8 +143,8 @@ difference: admission by code is not available in browsers yet (see
 | `device.makePerson(unlockKey)`, `device.person()` | makes the device's person (first run, before `createSpace`), and its ID or `null` |
 | `device.personalSpace()` | the person's personal space, or `null` for a device of no person |
 | `device.joinPersonViaPeer(peerUrl, person, name, unlockKey, confirm)`, `device.admitDevice(text, name, confirm)` | a person's new device through a peer's exchange mailbox: it joins only `person`, and a device of another person that answers adds it to no list (`wrong_person`) |
-| `device.joinViaPeer(peerUrl, name, confirm)`, `space.admit(code, level, name, confirm, { history? })` | admission by code through a peer's exchange mailbox: `joining.text`, `joining.joined()` |
-| `space.inviteLink(level, lifetimeSeconds, { history? })`, `device.join(link, name, confirm)` | invite links |
+| `device.joinViaPeer(peerUrl, name, confirm)`, `space.admit(code, level, name, confirm, { history? })` | admission by code through a peer's exchange mailbox: `joining.text`, `joining.joined()`; `history` is `"with-history"`, the default outside a carve-out, or `"from-now-on"` (see [Admitting a device](#admitting-a-device)) |
+| `space.inviteLink(level, lifetimeSeconds, { history? })`, `device.join(link, name, confirm)` | invite links; `history` as for `space.admit` |
 | `space.exportSpaceFile(kind, options?)`, `space.appendSpaceFile(file)`, `device.importSpaceFile(file, kind, { key? })`, `Device.sniffSpaceFile(file)` | space files: one space as bytes, with a way in (its keys, or an invite), that another device reads, or joins by, with nobody online; an invite comes back as an `invitation` to show, then `accept()` or `decline()` |
 | `space.grantPerson(person, level)`, `space.setLevel(member, level)`, `space.setSuggester(member, on)` | levels and suggesters |
 | `space.admitMember(knownSpace, member, level)`, `space.admitMemberAdministrator(knownSpace, member, rank)` | admits a device that `knownSpace` grants directly, with no code, `via` none; its welcome goes to its mailbox at the peer. It rests on `knownSpace`'s roster alone, and a removal there does not reach this space |
@@ -518,6 +518,27 @@ compares the code, each side polls the peer for the other's cancel, until the
 code expires: the administrator's no ends the newcomer's `joined()` with
 `cancelled`, and the newcomer's no ends `admit` with `mismatch`, within about
 a second, and nothing is signed.
+
+A newcomer is admitted **with history** unless the call asks otherwise: it
+receives the space's earlier keys and reads what the space held before,
+documents and files alike. That is the default of `space.admit`,
+`space.admitAdministrator`, `space.inviteLink`,
+`device.advanced.grantDevice` and the guest terms of
+`device.advanced.grantGuest`, whenever `history` is left out. Pass
+`history: "from-now-on"` (an argument of `"from-now-on"` to `grantDevice`)
+only for a newcomer that must not read the past. Such a newcomer reads what
+is written after its admission, lists the files put before it, and reading
+one rejects with `sealed`. It starts from a snapshot of the space at its
+admission, which holds each document's state but not its history, so a
+document a member edits concurrently with the admission can stop updating
+on the newcomer.
+
+In a space carved out of another, `space.admit`, `space.admitAdministrator`
+and `space.inviteLink` admit **from now on** when `history` is left out, and
+with history only when it is `"with-history"`. A device outside the space
+the carve-out grants learns that space's members, by which it checks a
+writer who reaches the carve-out through it, only from the snapshot of an
+admission from now on.
 
 A browser can also admit another device by a **direct grant**, under
 `device.advanced`:

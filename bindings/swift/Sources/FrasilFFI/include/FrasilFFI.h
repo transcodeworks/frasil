@@ -1091,6 +1091,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_space_wait_write_ready(uint64_t ptr, uin
 uint64_t uniffi_frasil_uniffi_fn_method_space_invite(uint64_t ptr, RustBuffer level, RustBuffer name, uint64_t listener
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_INVITE_WITH
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_INVITE_WITH
+uint64_t uniffi_frasil_uniffi_fn_method_space_invite_with(uint64_t ptr, RustBuffer level, RustBuffer history, RustBuffer name, uint64_t listener
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SUBSCRIPTION
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SUBSCRIPTION
 uint64_t uniffi_frasil_uniffi_fn_clone_subscription(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -2095,6 +2100,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE
 uint16_t uniffi_frasil_uniffi_checksum_method_space_invite(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE_WITH
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE_WITH
+uint16_t uniffi_frasil_uniffi_checksum_method_space_invite_with(void
 
 );
 #endif

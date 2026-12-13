@@ -87,6 +87,13 @@ val space = device.join(text, "Ada's phone", listener)
 The level is `read` or `write`. A nearby admission makes no administrator:
 admit the newcomer at `write`, then `space.raise(member, rank)`.
 
+The newcomer reads what the space held before. `space.inviteWith(level,
+history, name, listener)` with `history` = `from-now-on` admits one that
+must not read the past: it reads only what is written after its admission,
+and starts from a snapshot of the space, so a document a member edits
+concurrently with the admission can stop updating on it. `with-history` is
+the default `invite` gives.
+
 Each side's `AdmissionListener` is asked once, `confirm(code, name)`, with
 the six-digit admission code and the name the other device gave, and
 answers whether its person saw the same code on both screens. `false`

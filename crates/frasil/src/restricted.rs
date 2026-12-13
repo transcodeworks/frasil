@@ -366,7 +366,11 @@ impl Engine {
     /// administrator device of P `administer` with the keys of P's grant of
     /// it; then the document's history-free state seeds a new stream of N,
     /// and a move unit ends its stream in P. The guest is admitted to N
-    /// next, "from now on", by an admission code: its grant is the break.
+    /// next, "from now on", by an admission code: its grant is the break,
+    /// and its snapshot carries P's membership history, by which it checks
+    /// a writer that reaches N through P. `Engine::grant_guest` grants
+    /// the preset as given; the client's guest admissions ask for from now
+    /// on in a carve-out whatever the guest's terms say.
     ///
     /// # Errors
     ///

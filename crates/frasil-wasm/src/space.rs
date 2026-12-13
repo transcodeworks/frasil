@@ -37,12 +37,33 @@ pub(crate) fn level(name: &str) -> Result<Level, JsValue> {
         .ok_or_else(|| invalid("the level is \"read\", \"write\" or \"administer\"."))
 }
 
-/// A history mode by its name; `from-now-on` when `undefined`.
-fn history(name: Option<String>) -> Result<HistoryMode, JsValue> {
-    match name.as_deref() {
-        None | Some("from-now-on") => Ok(HistoryMode::FromNowOn),
-        Some("with-history") => Ok(HistoryMode::WithHistory),
-        Some(_) => Err(invalid("history is \"with-history\" or \"from-now-on\".")),
+/// A history mode by its name, `with-history` when `undefined` (roster.md,
+/// 2.3 Changes, "History"); `None` for any other name.
+pub(crate) fn history_mode(name: Option<&str>) -> Option<HistoryMode> {
+    match name {
+        None | Some("with-history") => Some(HistoryMode::WithHistory),
+        Some("from-now-on") => Some(HistoryMode::FromNowOn),
+        Some(_) => None,
+    }
+}
+
+/// A history mode by its name; `with-history` when `undefined`.
+pub(crate) fn history(name: Option<String>) -> Result<HistoryMode, JsValue> {
+    history_mode(name.as_deref())
+        .ok_or_else(|| invalid("history is \"with-history\" or \"from-now-on\"."))
+}
+
+/// The history mode a caller names, `None` when `undefined`: the space's
+/// own default then applies (`Space::default_history`).
+fn named_history(name: Option<String>) -> Result<Option<HistoryMode>, JsValue> {
+    name.map(|name| history(Some(name))).transpose()
+}
+
+/// `history`, or the space's default when the caller named none.
+async fn history_in(space: &frasil::Space, history: Option<HistoryMode>) -> HistoryMode {
+    match history {
+        Some(history) => history,
+        None => space.default_history().await,
     }
 }
 
@@ -355,7 +376,8 @@ impl Space {
 
     /// [`admit`](Self::admit), admitting the newcomer as an administrator
     /// at `rank`, 0 to 255, at most this device's own; `admit` refuses
-    /// `"administer"`, which has no default rank.
+    /// `"administer"`, which has no default rank. Without `history`, the
+    /// newcomer is admitted as `admit` admits it.
     #[wasm_bindgen(js_name = admitAdministrator)]
     pub fn admit_administrator(
         &self,
@@ -365,9 +387,10 @@ impl Space {
         confirm_with: Function,
         history_name: Option<String>,
     ) -> Result<Promise, JsValue> {
-        let history = history(history_name)?;
+        let history = named_history(history_name)?;
         let space = self.inner.clone();
         Ok(promise(async move {
+            let history = history_in(&space, history).await;
             space
                 .admit_administrator(&code, rank, history, &name, move |code, newcomer| {
                     confirm(confirm_with, code, newcomer)
@@ -383,8 +406,9 @@ impl Space {
     /// `confirm(code, newcomerName)` is called with the six-digit code both
     /// screens show and returns `true`, or a promise of `true`, when the
     /// person saw it on both. `name` is what the newcomer's screen shows for this
-    /// device. `history` is `"from-now-on"` (the default) or
-    /// `"with-history"`.
+    /// device. `history` is `"with-history"` or `"from-now-on"`; without
+    /// it, the newcomer is admitted with history, or from now on in a
+    /// carve-out (`Space::default_history`).
     pub fn admit(
         &self,
         code: String,
@@ -394,9 +418,10 @@ impl Space {
         history_name: Option<String>,
     ) -> Result<Promise, JsValue> {
         let level = level(&level_name)?;
-        let history = history(history_name)?;
+        let history = named_history(history_name)?;
         let space = self.inner.clone();
         Ok(promise(async move {
+            let history = history_in(&space, history).await;
             space
                 .admit_with(&code, level, history, &name, move |code, newcomer| {
                     confirm(confirm_with, code, newcomer)
@@ -409,8 +434,10 @@ impl Space {
 
     /// Makes an invite link into the space at `level` (`"read"` or
     /// `"write"`), open for `lifetime` seconds, 15 minutes to 7 days
-    /// (ext-invite-links.md). `history` is `"from-now-on"` (the default) or
-    /// `"with-history"`. `claimant` is `"device"` (the default), or
+    /// (ext-invite-links.md). `history` is `"with-history"` or
+    /// `"from-now-on"`; without it, the claimant is admitted with history,
+    /// or from now on in a carve-out (`Space::default_history`). `claimant`
+    /// is `"device"` (the default), or
     /// `"person"`: the link then admits the person of the device that opens
     /// it, with every device on its list. Resolves to the link.
     #[wasm_bindgen(js_name = inviteLink)]
@@ -422,7 +449,7 @@ impl Space {
         claimant_name: Option<String>,
     ) -> Result<Promise, JsValue> {
         let level = level(&level_name)?;
-        let history = history(history_name)?;
+        let history = named_history(history_name)?;
         let claimant = claimant(claimant_name)?;
         if !crate::space_file::link_lifetime(lifetime) {
             return Err(invalid(
@@ -432,6 +459,7 @@ impl Space {
         let lifetime = Duration::from_secs_f64(lifetime);
         let space = self.inner.clone();
         Ok(promise(async move {
+            let history = history_in(&space, history).await;
             let link = space
                 .invite_link_for(claimant, level, lifetime, history)
                 .await
@@ -811,5 +839,43 @@ impl EphemeralStream {
                     .build()
             }))
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{history_mode, named_history};
+    use frasil::HistoryMode;
+
+    /// A guest's terms with no `history` grant with history, `from-now-on` asks
+    /// for the other, and any other name is refused.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn history_is_with_history_unless_from_now_on_is_named() {
+        assert_eq!(history_mode(None), Some(HistoryMode::WithHistory));
+        assert_eq!(
+            history_mode(Some("with-history")),
+            Some(HistoryMode::WithHistory)
+        );
+        assert_eq!(
+            history_mode(Some("from-now-on")),
+            Some(HistoryMode::FromNowOn)
+        );
+        for refused in ["", "With-History", "from now on", "full"] {
+            assert_eq!(history_mode(Some(refused)), None, "{refused}");
+        }
+    }
+
+    /// A space call with no `history` names none, so that the space's
+    /// default applies; a name it gives is read as a guest's is.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn a_space_call_without_history_names_none() {
+        assert!(matches!(named_history(None), Ok(None)));
+        for (name, mode) in [
+            ("with-history", HistoryMode::WithHistory),
+            ("from-now-on", HistoryMode::FromNowOn),
+        ] {
+            assert!(matches!(named_history(Some(name.into())), Ok(Some(m)) if m == mode));
+        }
+        assert!(named_history(Some("full".into())).is_err());
     }
 }

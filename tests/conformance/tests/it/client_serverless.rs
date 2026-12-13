@@ -7,7 +7,8 @@
 //! after. Every wait has a deadline.
 #![cfg(feature = "ext-guests")]
 
-use frasil::{Device, Guest, Level, Options, Storage};
+use crate::common::granted_history;
+use frasil::{Device, Guest, HistoryMode, Level, Options, Storage};
 use iroh_relay::server::{CertConfig, Server, testing};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -105,6 +106,11 @@ async fn two_devices_with_no_peer_collaborate_through_a_relay() {
     }
     assert_eq!(bobs_space.level().await, Some(Level::Write));
     assert!(bob.peers().is_empty());
+    // A guest of a space that is no carve-out is admitted with history.
+    assert_eq!(
+        granted_history(&alice, &space, &bob).await,
+        Some(HistoryMode::WithHistory)
+    );
 
     // Each sees the other connected, and Bob reads the draft.
     until(|| async { space.connected_members().contains(&bob.id()) }).await;
@@ -157,11 +163,31 @@ async fn two_devices_with_no_peer_collaborate_through_a_relay() {
 }
 
 /// One document of a larger space, carved out (ext-restricted-spaces.md)
-/// and shared with a guest through the relay alone: the guest reads that
+/// and shared with a guest through the relay alone, on the guest terms'
+/// default: the guest is admitted from now on, as every carve-out's guest
+/// is (3.6 Carve-out administration and the guest), and reads that
 /// document, and nothing else of the space it came from.
 #[cfg(feature = "ext-restricted-spaces")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guest_with_no_peer_reads_one_carved_out_document() {
+async fn a_carve_outs_guest_with_no_peer_is_admitted_from_now_on() {
+    a_carved_out_document_reaches(Guest::new(Level::Write, [5; 16])).await;
+}
+
+/// As [`a_carve_outs_guest_with_no_peer_is_admitted_from_now_on`], for
+/// terms that ask for history: the carve-out's guest is admitted from now
+/// on all the same.
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carve_outs_guest_asking_for_history_is_admitted_from_now_on() {
+    a_carved_out_document_reaches(Guest::new(Level::Write, [5; 16]).with_history()).await;
+}
+
+/// Carves one document out of a larger space and admits a guest on
+/// `guest`'s terms through the relay alone; the guest's grant is from now
+/// on in both rosters, and the guest reads that document and nothing else
+/// of the larger space.
+#[cfg(feature = "ext-restricted-spaces")]
+async fn a_carved_out_document_reaches(guest: Guest) {
     let (server, url, root) = relay().await;
     let alice = device(1, &url, &root).await;
     let space = alice.create_space().await.unwrap();
@@ -176,7 +202,6 @@ async fn a_guest_with_no_peer_reads_one_carved_out_document() {
         .await
         .unwrap();
     let carved = shared.carve_out().await.unwrap();
-    let guest = Guest::new(Level::Write, [5; 16]);
     let invitation = within(
         carved
             .space()
@@ -196,6 +221,14 @@ async fn a_guest_with_no_peer_reads_one_carved_out_document() {
     let bobs_space = bobs_space.unwrap();
     admitted.unwrap();
     assert_eq!(bobs_space.id(), carved.space().id());
+    assert_eq!(
+        granted_history(&alice, carved.space(), &bob).await,
+        Some(HistoryMode::FromNowOn)
+    );
+    assert_eq!(
+        granted_history(&bob, &bobs_space, &bob).await,
+        Some(HistoryMode::FromNowOn)
+    );
     until(|| async {
         match bobs_space.document(carved.id()).await {
             Ok(note) => note.text("body").await.unwrap() == "Shared",
@@ -212,6 +245,61 @@ async fn a_guest_with_no_peer_reads_one_carved_out_document() {
     assert!(bobs_space.document(private.id()).await.is_err());
     alice.close().await.unwrap();
     bob.close().await.unwrap();
+    server.shutdown().await.unwrap();
+}
+
+/// In a carve-out, `Space::invite` admits a device member from now on,
+/// and `Space::invite_with` asking for history admits with history
+/// (roster.md, 2.3 Changes, "History"; ext-restricted-spaces.md, 3.6
+/// Carve-out administration and the guest).
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carve_outs_invitation_admits_from_now_on_unless_asked_for_history() {
+    let (server, url, root) = relay().await;
+    let alice = device(1, &url, &root).await;
+    let space = alice.create_space().await.unwrap();
+    let shared = space.create_document().unwrap();
+    shared
+        .edit(|doc| doc.get_text("body").insert(0, "Shared"))
+        .await
+        .unwrap();
+    let carved = shared.carve_out().await.unwrap();
+    let carve_out = carved.space();
+    for (key, history) in [(2, None), (3, Some(HistoryMode::WithHistory))] {
+        let invitation = within(async {
+            match history {
+                None => {
+                    carve_out
+                        .invite(Level::Write, "Alice", |_, _| async { true })
+                        .await
+                }
+                Some(history) => {
+                    carve_out
+                        .invite_with(Level::Write, history, "Alice", |_, _| async { true })
+                        .await
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let newcomer = device(key, &url, &root).await;
+        let text = invitation.text().to_owned();
+        let (joined, admitted) = within(async {
+            tokio::join!(
+                newcomer.join(&text, "Newcomer", |_, _| async { true }),
+                invitation.admitted()
+            )
+        })
+        .await;
+        joined.unwrap();
+        admitted.unwrap();
+        assert_eq!(
+            granted_history(&alice, carve_out, &newcomer).await,
+            Some(history.unwrap_or(HistoryMode::FromNowOn))
+        );
+        newcomer.close().await.unwrap();
+    }
+    alice.close().await.unwrap();
     server.shutdown().await.unwrap();
 }
 
@@ -315,9 +403,9 @@ async fn a_host_and_its_guest_meet_again_after_both_rotate() {
     let _ = std::fs::remove_dir_all(&bobs_dir);
 }
 
-/// A newcomer keeps what its admission's snapshot brought: closed and
-/// opened again from its directory, it still reads the document it read
-/// before, with no peer and the host gone.
+/// A newcomer admitted from now on keeps what its admission's snapshot
+/// brought: closed and opened again from its directory, it still reads the
+/// document it read before, with no peer and the host gone.
 async fn a_newcomer_reads_its_snapshot_after_reopening(guest: bool) {
     let (server, url, root) = relay().await;
     let dir = std::env::temp_dir().join(format!(
@@ -341,17 +429,22 @@ async fn a_newcomer_reads_its_snapshot_after_reopening(guest: bool) {
         .await
         .unwrap();
     let invitation = if guest {
-        within(
-            space.invite_guest(&Guest::new(Level::Write, [7; 16]), "Alice", |_, _| async {
-                true
-            }),
-        )
+        within(space.invite_guest(
+            &Guest::new(Level::Write, [7; 16]).from_now_on(),
+            "Alice",
+            |_, _| async { true },
+        ))
         .await
         .unwrap()
     } else {
-        within(space.invite(Level::Write, "Alice", |_, _| async { true }))
-            .await
-            .unwrap()
+        within(space.invite_with(
+            Level::Write,
+            frasil::HistoryMode::FromNowOn,
+            "Alice",
+            |_, _| async { true },
+        ))
+        .await
+        .unwrap()
     };
     let bob = Device::open_with(Storage::directory(&dir), &[2; 32], options())
         .await

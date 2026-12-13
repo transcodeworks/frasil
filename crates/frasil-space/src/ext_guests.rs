@@ -91,12 +91,12 @@ pub struct Preset {
     pub label: Option<String>,
     /// `code` or `link`.
     pub via: Via,
-    /// From now on, unless the administrator asks otherwise.
+    /// With history, unless the administrator asks for from now on.
     pub history: HistoryMode,
 }
 
 impl Preset {
-    /// A guest at `level` of `session`, from now on, by code, and nothing
+    /// A guest at `level` of `session`, with history, by code, and nothing
     /// else.
     pub fn new(level: Level, session: [u8; SESSION_BYTES]) -> Self {
         Self {
@@ -107,7 +107,7 @@ impl Preset {
             capabilities: Vec::new(),
             label: None,
             via: Via::Code,
-            history: HistoryMode::FromNowOn,
+            history: HistoryMode::WithHistory,
         }
     }
 

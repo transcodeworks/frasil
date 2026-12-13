@@ -496,7 +496,10 @@ export class Space extends Handle<raw.Space> {
    * Admits the device whose {@link Joining.text} a newcomer shows, at `level`, through the exchange
    * mailbox at the peer that text names. Both screens then show the same six-digit code: `confirm`
    * is given it and the newcomer's name. `name` is what the newcomer's screen shows for this
-   * device. The newcomer reads what is written from now on, unless `history` is `with-history`.
+   * device. The newcomer reads what the space held before, unless `history` is `from-now-on`: it
+   * then reads only what is written after its admission, starts from a snapshot, and a document a
+   * member edits concurrently with the admission can stop updating on it. In a space carved out of
+   * another, a newcomer is admitted from now on unless `history` is `with-history`.
    */
   admit(
     code: string,
@@ -513,7 +516,7 @@ export class Space extends Handle<raw.Space> {
   /**
    * {@link Space.admit}, admitting the newcomer as an administrator at `rank`, 0 to 255, at most
    * this device's own: a larger rank outranks a smaller one. `admit` refuses `administer`, which
-   * has no default rank.
+   * has no default rank. Without `history`, the newcomer is admitted as `admit` admits it.
    */
   admitAdministrator(
     code: string,
@@ -538,6 +541,11 @@ export class Space extends Handle<raw.Space> {
    * device on the person's list, and that device hands the person's list to the space, so that an
    * administering device can change the person's level or remove the person later. Only a person's
    * device can claim such a link. The default, `"device"`, admits the claiming device alone.
+   *
+   * The claimant reads what the space held before, unless `history` is `from-now-on`: it then reads
+   * only what is written after the invite, and starts from a snapshot this device leaves at its
+   * peers. In a space carved out of another, the claimant is admitted from now on unless `history`
+   * is `with-history`.
    */
   inviteLink(
     level: Exclude<Level, "administer">,

@@ -1,11 +1,13 @@
 //! Invite links (ext-invite-links.md): a link that admits a device with no
 //! administrator online.
 //!
-//! - [`Space::invite_link`] grants an invite key, publishes the snapshot
-//!   of an invite "from now on" at the peers the device is connected to,
-//!   places the drop that holds its wrap and names that snapshot at every
-//!   one of them, and returns the link: the first such peer's URL, `#`,
-//!   and the fragment.
+//! - [`Space::invite_link`] grants an invite key, "with history" unless
+//!   [`Space::invite_link_with`] asks for "from now on" or the space is a
+//!   carve-out ([`Space::default_history`]), places the drop
+//!   that holds its wrap at the peers the device is connected to, and
+//!   returns the link: the first such peer's URL, `#`, and the fragment.
+//!   For an invite from now on, it first publishes the invite's snapshot
+//!   at those peers, and the drop names it.
 //! - [`Device::join`] takes a link: it fetches the drop from the link's
 //!   peer, or any peer the device is connected to, fetches the snapshot the
 //!   drop names, if any, then the space, from there with the state the drop

@@ -147,9 +147,12 @@ async fn a_newcomer_fetches_files_put_before_it_joined_with_no_peer() {
     // member, and cannot open it: it was sealed before its break. Put
     // again, it opens.
     let invitation = space
-        .invite(Level::Read, "Alice's laptop", |_, newcomer| async move {
-            newcomer == "Carol's laptop"
-        })
+        .invite_with(
+            Level::Read,
+            frasil::HistoryMode::FromNowOn,
+            "Alice's laptop",
+            |_, newcomer| async move { newcomer == "Carol's laptop" },
+        )
         .await
         .unwrap();
     let carol = device(3).await;

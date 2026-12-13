@@ -108,3 +108,26 @@ pub async fn store_all(device: &mut PeerClient, space: EventId, events: Vec<Vec<
         assert!(acked.contains(&id), "{id:?} is acknowledged");
     }
 }
+
+/// The history of the grant that `holder`'s roster of `space` holds for
+/// `member`'s device, if it holds one.
+#[cfg(feature = "ext-guests")]
+pub async fn granted_history(
+    holder: &frasil::Device,
+    space: &frasil::Space,
+    member: &frasil::Device,
+) -> Option<frasil::HistoryMode> {
+    let device = *member.id().as_bytes();
+    holder
+        .engine()
+        .read(&EventId(*space.id().as_bytes()), |replica| {
+            replica
+                .roster()
+                .members_in()
+                .find(|(member, _)| member.id == device)
+                .map(|(_, state)| state.history)
+        })
+        .await
+        .ok()
+        .flatten()
+}
