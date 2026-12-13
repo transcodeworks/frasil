@@ -4588,6 +4588,12 @@ impl Engine {
                 }
                 Action::ObjectChunk(part) => {
                     let locator = part.locator;
+                    // A chunk of a fresh state taken on this session: kept
+                    // in the session's memory, never stored (units.md, 3.8
+                    // Rebuilds, "A stranded unit", step 5).
+                    if let Some((entry, bytes)) = session.fresh_part(&part) {
+                        Box::pin(self.load_fresh_state(space, entry, bytes)).await?;
+                    }
                     // A chunk of an object this side asked the other for
                     // on this session, or of one the snapshot it adopted
                     // from the other names, and still wanted.
@@ -4626,8 +4632,11 @@ impl Engine {
                     }
                 }
                 Action::SnapshotWanted => {
+                    let streams = session.take_snapshot_wanted();
                     if let Acknowledger::Member(remote) = by {
-                        out.extend(Box::pin(self.snapshot_for(space, &DeviceId(remote))).await?);
+                        out.extend(
+                            Box::pin(self.snapshot_for(space, &DeviceId(remote), &streams)).await?,
+                        );
                     }
                 }
                 Action::SnapshotOffered(signed) => {
@@ -4647,6 +4656,8 @@ impl Engine {
                         session.set_snapshot_ask(crate::sync::SnapshotAsk::Adopted);
                         names_more = true;
                         out.extend(self.sync_start(session).await?);
+                    } else if !wants && session.awaits_fresh() && offered_by(&signed, &space, by) {
+                        Box::pin(self.take_fresh_states(session, &signed)).await;
                     }
                 }
                 Action::Ingest(events) => {
@@ -4696,6 +4707,17 @@ impl Engine {
         }
         if names_more && session.has_sources() {
             out.extend(self.want_announced(session).await);
+        }
+        // A stream stranded over its history-free state: a fresh state is
+        // asked of a member that may write it and holds what is stranded
+        // (units.md, 3.8 Rebuilds, "A stranded unit").
+        if let Acknowledger::Member(remote) = by {
+            let state = self.lock().await;
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            if !replica.wants_snapshot() {
+                let member = DeviceId(remote);
+                out.extend(session.want_fresh(replica, || replica.may_set_state(&member)));
+            }
         }
         self.judge_served(session, by, &mut out).await?;
         let caught_up = {
@@ -5143,33 +5165,69 @@ impl Engine {
         out
     }
 
-    /// A member's snapshot for a newcomer that asked for one (units.md,
-    /// `SnapshotWant`; admission.md, "The newcomer's snapshot"): the space
-    /// snapshot at this device's heads for the member's grant in force,
-    /// then the chunks of the stream snapshot objects it names, which this
-    /// device keeps so that it can serve them again.
-    async fn snapshot_for(&self, space: EventId, member: &DeviceId) -> Result<Vec<SyncMessage>> {
-        let admitting = self
+    /// A member's snapshot for a member that asked for one (units.md,
+    /// `SnapshotWant`; admission.md, "The newcomer's snapshot"), then the
+    /// chunks of the stream snapshot objects it names, which this device
+    /// keeps so that it can serve them again. Asked for the system stream,
+    /// or, by a newcomer that cannot open the genesis, for 16 bytes of the
+    /// space ID, it is the space snapshot at this device's heads for the
+    /// member's grant in force; asked for other streams, it carries their
+    /// fresh states alone (units.md, 3.8 Rebuilds, "A stranded unit").
+    async fn snapshot_for(
+        &self,
+        space: EventId,
+        member: &DeviceId,
+        streams: &[StreamId],
+    ) -> Result<Vec<SyncMessage>> {
+        let (admitting, whole, member_here) = self
             .read(&space, |replica| {
                 // A snapshot this replica cannot yet attribute is not
                 // passed on (units.md, "The space snapshot", "Using it").
                 if replica.snapshot_unconfirmed() {
-                    return None;
+                    return (None, false, false);
                 }
-                replica
+                let mut prefix = [0; 16];
+                prefix.copy_from_slice(&space.0[..16]);
+                let system = replica.system_stream();
+                let whole = streams
+                    .iter()
+                    .any(|stream| *stream == prefix || Some(*stream) == system);
+                let admitting = replica
                     .roster()
                     .state(&MemberRef::device(*member))
-                    .and_then(|s| s.grants.iter().next().copied())
+                    .and_then(|s| s.grants.iter().next().copied());
+                (admitting, whole, replica.level_of(member).is_some())
             })
             .await?;
-        let Some(admitting) = admitting else {
-            return Ok(Vec::new());
+        let made = if whole {
+            // A whole snapshot is for the member's grant.
+            let Some(admitting) = admitting else {
+                return Ok(Vec::new());
+            };
+            self.newcomer_snapshot(&space, admitting).await?
+        } else {
+            if !member_here {
+                return Ok(Vec::new());
+            }
+            // An error while making the answer sends none, and fails
+            // nothing else on the session (units.md, 3.10, "Answering
+            // `SnapshotWant`").
+            let named: BTreeSet<StreamId> = streams.iter().copied().collect();
+            match self.fresh_states(&space, &named).await {
+                Ok(Some(made)) => made,
+                Ok(None) | Err(_) => return Ok(Vec::new()),
+            }
         };
-        let made = self.newcomer_snapshot(&space, admitting).await?;
         let parts = made.parts();
         {
             let mut state = self.lock().await;
-            Self::keep_parts_in(&mut state, space, &parts.iter().collect::<Vec<_>>()).await?;
+            let kept =
+                Self::keep_parts_in(&mut state, space, &parts.iter().collect::<Vec<_>>()).await;
+            match kept {
+                Ok(_) => {}
+                Err(error) if whole => return Err(error),
+                Err(_) => return Ok(Vec::new()),
+            }
         }
         let mut out = vec![SyncMessage {
             space,

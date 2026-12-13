@@ -730,6 +730,14 @@ pub struct Replica {
     /// The streams whose state was loaded from the space snapshot's stream
     /// entries.
     snapshot_streams: BTreeSet<StreamId>,
+    /// Fresh states of stranded streams whose objects arrived whole, with
+    /// those bytes, held in memory until the next refresh loads or drops
+    /// them (units.md, 3.8 Rebuilds, "A stranded unit", steps 4 and 5).
+    fresh: Vec<(StreamEntry, Vec<u8>)>,
+    /// Counts the times units were handed to the streams or a stream's
+    /// state was replaced: what is stranded is read again only once it
+    /// moved ([`strand_epoch`](Self::strand_epoch)).
+    strand_epoch: u64,
     /// The base was discarded since the device last stored the log's state.
     base_discarded: bool,
     /// How many times a refresh resolved the view in full, rather than
@@ -1227,6 +1235,8 @@ impl Replica {
             provisional_snapshot: None,
             snapshot_sender: None,
             snapshot_streams: BTreeSet::new(),
+            fresh: Vec::new(),
+            strand_epoch: 0,
             base_discarded: false,
             #[cfg(test)]
             full_resolutions: 0,
@@ -2953,6 +2963,141 @@ impl Replica {
         self.base.is_some()
     }
 
+    /// The heads of the base a space snapshot gave, if any.
+    pub(crate) fn base_heads(&self) -> Option<&[EventId]> {
+        self.base.as_ref().map(|base| base.heads.as_slice())
+    }
+
+    /// The streams whose adapter cannot apply units it holds over the
+    /// history-free state the stream was loaded from, or built over one,
+    /// with those units (units.md, 3.8 Rebuilds, "A stranded unit"): one
+    /// call to each stream's adapter.
+    pub(crate) fn stranded_units(&self) -> BTreeMap<StreamId, BTreeSet<EventId>> {
+        self.streams
+            .iter()
+            .filter_map(|(stream, runtime)| {
+                let stranded = runtime.stranded();
+                (!stranded.is_empty())
+                    .then(|| (*stream, stranded.into_iter().map(EventId).collect()))
+            })
+            .collect()
+    }
+
+    /// Moves whenever units are handed to the streams or a stream's state
+    /// is replaced: what is stranded may have changed only then.
+    pub(crate) fn strand_epoch(&self) -> u64 {
+        self.strand_epoch
+    }
+
+    /// For each of `streams`, every unit its state rests on, which a
+    /// member asked for a fresh state of it holds (units.md, 3.8 Rebuilds,
+    /// "A stranded unit", step 1): the units of the cover of the state it
+    /// was loaded from that the state includes, held or stubbed, and every
+    /// unit of the stream handed over. One walk of the units handed over.
+    pub(crate) fn rests_on(
+        &self,
+        streams: &BTreeSet<StreamId>,
+    ) -> BTreeMap<StreamId, BTreeSet<EventId>> {
+        let mut rests_on: BTreeMap<StreamId, BTreeSet<EventId>> = streams
+            .iter()
+            .map(|stream| {
+                let cover = self
+                    .streams
+                    .get(stream)
+                    .map(|runtime| runtime.base_cover().into_iter().map(EventId).collect())
+                    .unwrap_or_default();
+                (*stream, cover)
+            })
+            .collect();
+        for (id, handed) in &self.handed {
+            if let Some(units) = rests_on.get_mut(&handed.stream) {
+                units.insert(*id);
+            }
+        }
+        rests_on
+    }
+
+    /// The author and `seq` of a unit the log holds or stubs.
+    fn author_seq(&self, id: &EventId) -> Option<(DeviceId, u64)> {
+        let log = self.log()?;
+        log.event(*id)
+            .map(|event| (*event.author(), event.seq()))
+            .or_else(|| log.stub(*id).map(|stub| (stub.author, stub.seq)))
+    }
+
+    /// For each writer of these units, the greatest `seq` among them, as
+    /// far as the log holds or stubs them: what an entry's covers must
+    /// reach ([`covers_reach`](Self::covers_reach)).
+    pub(crate) fn floor_of<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a EventId>,
+    ) -> BTreeMap<DeviceId, u64> {
+        let mut floor: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        for id in ids {
+            if let Some((author, seq)) = self.author_seq(id) {
+                let at = floor.entry(author).or_insert(seq);
+                *at = (*at).max(seq);
+            }
+        }
+        floor
+    }
+
+    /// Whether `covers` reach `floor`: for each writer, a cover of that
+    /// writer whose unit the log holds or stubs, with a `seq` no smaller
+    /// (units.md, 3.8 Rebuilds, "A stranded unit", step 3). A cover unit
+    /// the log does not know reaches nothing.
+    pub(crate) fn covers_reach(
+        &self,
+        covers: &[frasil_units::body::Cover],
+        floor: &BTreeMap<DeviceId, u64>,
+    ) -> bool {
+        floor.iter().all(|(writer, seq)| {
+            covers.iter().any(|cover| {
+                cover.writer == *writer
+                    && self
+                        .author_seq(&cover.unit)
+                        .is_some_and(|(author, at)| author == *writer && at >= *seq)
+            })
+        })
+    }
+
+    /// Whether `device` may set a document's state with a fresh one
+    /// (units.md, 3.8 Rebuilds, "A stranded unit"): it holds `write` in the
+    /// merged view, and no capability that narrows what it writes.
+    pub(crate) fn may_set_state(&self, device: &DeviceId) -> bool {
+        self.level_of(device)
+            .is_some_and(|level| level >= Level::Write)
+            && !self
+                .capabilities_of(device)
+                .iter()
+                .any(|capability| capability.mode == Mode::Narrows)
+    }
+
+    /// Takes the fresh state of a stranded stream whose object arrived
+    /// whole, with its bytes (units.md, 3.8 Rebuilds, "A stranded unit",
+    /// step 4): the next refresh loads it as a space snapshot's entry
+    /// loads, in place of the stream's state, or drops it. Nothing of it is
+    /// stored.
+    pub(crate) fn take_fresh(&mut self, entry: StreamEntry, bytes: Vec<u8>) {
+        self.fresh.retain(|(held, _)| held.stream != entry.stream);
+        self.fresh.push((entry, bytes));
+    }
+
+    /// Whether this replica holds the whole history of `stream`, so that
+    /// it may answer a `SnapshotWant` for it with an entry (units.md, 3.10
+    /// The space snapshot, "Answering `SnapshotWant`"): it started from no
+    /// space snapshot and waits for none, it did not load the stream from
+    /// a fresh state, and nothing is stranded in it.
+    pub(crate) fn holds_history_of(&self, stream: &StreamId) -> bool {
+        self.base.is_none()
+            && !self.wants_snapshot
+            && !self.snapshot_streams.contains(stream)
+            && self
+                .streams
+                .get(stream)
+                .is_some_and(|runtime| runtime.stranded().is_empty())
+    }
+
     /// Keeps an adopted space snapshot until the device stores it.
     pub(crate) fn keep_snapshot_until_sealed(&mut self, signed: Vec<u8>) {
         self.snapshot_to_keep = Some(signed);
@@ -3099,7 +3244,9 @@ impl Replica {
     }
 
     /// Loads each pending stream entry whose object and key are held
-    /// (units.md, "The space snapshot", "Using it", step 6).
+    /// (units.md, "The space snapshot", "Using it", step 6), then each
+    /// fresh state of a stranded stream, which loads now or never (3.8
+    /// Rebuilds, "A stranded unit", step 4).
     fn load_streams(&mut self, registry: &AdapterRegistry) {
         let pending = std::mem::take(&mut self.pending_streams);
         for entry in pending {
@@ -3121,48 +3268,63 @@ impl Replica {
                 self.pending_streams.push(entry);
                 continue;
             }
-            let Some((key, _)) = self.object_key(&entry.key) else {
+            if self.object_key(&entry.key).is_none() {
                 self.pending_streams.push(entry);
                 continue;
-            };
-            let Ok(plaintext) =
-                frasil_units::objects::read_object(&bytes, &self.space, Some(&key), &entry.object)
-            else {
-                continue;
-            };
-            let Ok(snapshot) = frasil_units::snapshot::StreamSnapshot::read(
-                &plaintext,
-                &entry.stream,
-                &entry.opening.type_,
-            ) else {
-                continue;
-            };
-            if !snapshot.history_free {
-                continue;
             }
-            let Some(mut runtime) = registry.stream(&entry.opening.type_) else {
-                continue;
-            };
-            self.openings
-                .entry(entry.stream)
-                .or_insert_with(|| entry.opening.clone());
-            let cover: BTreeSet<[u8; 32]> = entry.covers.iter().map(|c| c.unit.0).collect();
-            let excluded: BTreeSet<[u8; 32]> = entry.excluded.iter().map(|id| id.0).collect();
-            // The newcomer holds no unit of the cover: the entry's key 7
-            // is where the supersession set reaches it (ext-file-versions.md,
-            // 3.3 The supersession set, Load).
-            if runtime.use_snapshot(snapshot.state, cover, excluded, entry.supersedes.clone()) {
-                // Units of the stream already held are handed over again
-                // after the cover.
-                if let Some(old) = self.streams.remove(&entry.stream) {
-                    drop(old);
-                    self.handed
-                        .retain(|_, handed| handed.stream != entry.stream);
-                }
-                self.bases.remove(&entry.stream);
-                self.streams.insert(entry.stream, runtime);
-                self.snapshot_streams.insert(entry.stream);
+            self.load_entry(&entry, &bytes, registry);
+        }
+        for (entry, bytes) in std::mem::take(&mut self.fresh) {
+            self.load_entry(&entry, &bytes, registry);
+        }
+    }
+
+    /// Loads a stream entry from its object's bytes, in place of the
+    /// stream's state, if its key is held and the object reads as a
+    /// history-free state of that stream; otherwise the stream is left as
+    /// it is.
+    fn load_entry(&mut self, entry: &StreamEntry, bytes: &[u8], registry: &AdapterRegistry) {
+        let Some((key, _)) = self.object_key(&entry.key) else {
+            return;
+        };
+        let Ok(plaintext) =
+            frasil_units::objects::read_object(bytes, &self.space, Some(&key), &entry.object)
+        else {
+            return;
+        };
+        let Ok(snapshot) = frasil_units::snapshot::StreamSnapshot::read(
+            &plaintext,
+            &entry.stream,
+            &entry.opening.type_,
+        ) else {
+            return;
+        };
+        if !snapshot.history_free {
+            return;
+        }
+        let Some(mut runtime) = registry.stream(&entry.opening.type_) else {
+            return;
+        };
+        self.openings
+            .entry(entry.stream)
+            .or_insert_with(|| entry.opening.clone());
+        let cover: BTreeSet<[u8; 32]> = entry.covers.iter().map(|c| c.unit.0).collect();
+        let excluded: BTreeSet<[u8; 32]> = entry.excluded.iter().map(|id| id.0).collect();
+        // The newcomer holds no unit of the cover: the entry's key 7
+        // is where the supersession set reaches it (ext-file-versions.md,
+        // 3.3 The supersession set, Load).
+        if runtime.use_snapshot(snapshot.state, cover, excluded, entry.supersedes.clone()) {
+            // Units of the stream already held are handed over again
+            // after the cover.
+            if let Some(old) = self.streams.remove(&entry.stream) {
+                drop(old);
+                self.handed
+                    .retain(|_, handed| handed.stream != entry.stream);
             }
+            self.bases.remove(&entry.stream);
+            self.streams.insert(entry.stream, runtime);
+            self.strand_epoch = self.strand_epoch.wrapping_add(1);
+            self.snapshot_streams.insert(entry.stream);
         }
     }
 
@@ -3664,10 +3826,11 @@ impl Replica {
         // resolution of the whole view reads. Placed units alone hand only
         // themselves. An entry that cannot load in this refresh, its object
         // not here or its stream not held, leaves the stream as it is.
-        if self
-            .pending_streams
-            .iter()
-            .any(|entry| self.entry_loads_now(entry))
+        if !self.fresh.is_empty()
+            || self
+                .pending_streams
+                .iter()
+                .any(|entry| self.entry_loads_now(entry))
         {
             self.appendable = None;
         }
@@ -4979,6 +5142,7 @@ impl Replica {
             .pending_streams
             .iter()
             .filter(|entry| self.entry_loads_now(entry))
+            .chain(self.fresh.iter().map(|(entry, _)| entry))
             .map(|entry| entry.stream)
             .collect();
         let mut out = Vec::new();
@@ -5122,6 +5286,7 @@ impl Replica {
     /// Hands units to their streams: every unit of the view, or with
     /// `appended`, those added since the units handed last.
     fn hand_units(&mut self, units: Vec<OpenedUnit>, registry: &AdapterRegistry, appended: bool) {
+        self.strand_epoch = self.strand_epoch.wrapping_add(1);
         let mut rebuild = BTreeSet::new();
         let mut snapshots = Vec::new();
         #[cfg(feature = "ext-restricted-spaces")]
@@ -5884,6 +6049,8 @@ impl Replica {
         }
         self.contradicted_base.clear();
         self.pending_streams.clear();
+        self.fresh.clear();
+        self.strand_epoch = self.strand_epoch.wrapping_add(1);
         for stream in std::mem::take(&mut self.snapshot_streams) {
             if let Some(runtime) = self.streams.get_mut(&stream) {
                 runtime.drop_snapshot();
@@ -8468,6 +8635,9 @@ mod held_ack_tests;
 
 #[cfg(all(test, feature = "adapter-loro"))]
 mod snapshot_stream_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod concurrent_newcomer_tests;
 
 #[cfg(test)]
 mod mark_tests;

@@ -42,6 +42,9 @@ pub(crate) enum Import {
     Imported,
     /// Loro refused it, and the document is as it was.
     Refused,
+    /// Loro refused it because its operations rest on history the
+    /// document's shallow base dropped, and the document is as it was.
+    Outdated,
     /// Loro panicked: the document may be part-way changed, and its locks
     /// poisoned. The caller [`discard`]s it.
     Panicked,
@@ -51,6 +54,7 @@ pub(crate) enum Import {
 pub(crate) fn import(doc: &LoroDoc, blob: &[u8]) -> Import {
     match caught(|| doc.import(blob)) {
         Some(Ok(_)) => Import::Imported,
+        Some(Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion)) => Import::Outdated,
         Some(Err(_)) => Import::Refused,
         None => Import::Panicked,
     }

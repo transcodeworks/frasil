@@ -27,6 +27,7 @@ use frasil_store::{Table, TableValue};
 use frasil_units::compaction::{cover_set, covers};
 use frasil_units::objects::{SealedObject, seal_object};
 use frasil_units::snapshot::{LogEntry, SpaceSnapshot, StreamEntry, StreamSnapshot};
+use frasil_units::stream::StreamId;
 use frasil_units::{Stub, Unit};
 use std::collections::BTreeSet;
 
@@ -169,59 +170,8 @@ impl Engine {
         // Documents: history-free states under the current state (in a
         // restricted space, k_F and its reference).
         let (reference, key) = self.sealing_under(&state, space, under)?;
-        let stream_of = |id: EventId| unit(id).map(|u| u.body.stream);
-        let mut streams = Vec::new();
-        let mut objects = Vec::new();
-        for (stream, type_) in replica.streams() {
-            if *stream == system {
-                continue;
-            }
-            let Some(runtime) = replica.stream(stream) else {
-                continue;
-            };
-            // The opening, so that the newcomer writes into the stream
-            // before any unit of it reaches it.
-            let Some(opening) = replica.opening_of(stream) else {
-                continue;
-            };
-            let plaintext = StreamSnapshot {
-                type_: type_.to_owned(),
-                stream: *stream,
-                history_free: true,
-                state: runtime.export_history_free().ok_or(Error::NotAllowed(
-                    "a document's adapter refuses its history-free export",
-                ))?,
-                moved: None,
-            }
-            .encode();
-            let object = seal_object(space, &key, &reference, &plaintext).map_err(Error::class)?;
-            let stream_covers = covers(log, stream_of, &base, stream);
-            let excluded: Vec<EventId> = cover_set(log, stream_of, &stream_covers, stream)
-                .into_iter()
-                .filter(|id| {
-                    !matches!(
-                        replica.content_outcome(id),
-                        Some(crate::adapters::ContentOutcome::Applied)
-                    )
-                })
-                .collect();
-            // ext-file-versions.md, 3.3 The supersession set: past the
-            // limit the entry carries none, and old versions stay.
-            let mut supersedes = runtime.export_supersedes();
-            if supersedes.len() > frasil_units::limits::MAX_SUPERSESSIONS {
-                supersedes.clear();
-            }
-            streams.push(StreamEntry {
-                stream: *stream,
-                opening,
-                object: object.locator,
-                key: reference.clone(),
-                covers: stream_covers,
-                excluded,
-                supersedes,
-            });
-            objects.push(object);
-        }
+        let (streams, objects) =
+            stream_entries(replica, log, space, &base, &reference, &key, None)?;
         let logs = grant_path_logs(&state, replica);
         let lists = named_lists(&state, replica, &logs, &base);
         // Keys 12 to 14: the checkpoint in effect at the base, its record's
@@ -251,6 +201,176 @@ impl Engine {
         };
         let signed = snapshot.sign(self.signer()).map_err(Error::class)?;
         Ok(NewcomerSnapshot { signed, objects })
+    }
+
+    /// A member's answer to a `SnapshotWant` that names document streams
+    /// (units.md, 3.8 Rebuilds, "A stranded unit"; 3.10 The space
+    /// snapshot): a space snapshot at this device's heads whose stream
+    /// entries are those of the named streams whose whole history it holds
+    /// ([`Replica::holds_history_of`](crate::replica::Replica::holds_history_of)),
+    /// under the current state, and whose other arrays are empty, with the
+    /// objects its entries name. A stream whose adapter refuses its
+    /// history-free export gets no entry (units.md, 3.17, item 5). `None`,
+    /// with nothing exported, when it holds the whole history of none of
+    /// them, while what it holds is not yet attributed, or while the
+    /// device holds no current state or has not opened the genesis.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`]; a lent document's flush; the sealing's.
+    pub(crate) async fn fresh_states(
+        &self,
+        space: &EventId,
+        streams: &BTreeSet<StreamId>,
+    ) -> Result<Option<NewcomerSnapshot>> {
+        // A stream whose whole history this device does not hold gets no
+        // entry, and nothing is exported for it.
+        let streams: BTreeSet<StreamId> = self
+            .read(space, |replica| {
+                streams
+                    .iter()
+                    .copied()
+                    .filter(|stream| replica.holds_history_of(stream))
+                    .collect()
+            })
+            .await?;
+        if streams.is_empty() {
+            return Ok(None);
+        }
+        // A lent document's operations reach a unit before the export.
+        #[cfg(feature = "adapter-loro")]
+        self.flush_lent_in(*space).await?;
+        let state = self.lock().await;
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        // What a snapshot not yet attributed handed is not passed on under
+        // this device's name (units.md, "The space snapshot", "Using it").
+        if replica.snapshot_unconfirmed() {
+            return Ok(None);
+        }
+        let log = replica.log().ok_or(Error::UnknownSpace)?;
+        let Some(system) = replica.system_stream() else {
+            return Ok(None);
+        };
+        let mut base = log.heads();
+        base.sort_unstable();
+        base.truncate(frasil_units::limits::MAX_HEADS);
+        let Ok((reference, key)) = self.sealing(&state, space) else {
+            return Ok(None);
+        };
+        let (entries, objects) =
+            stream_entries(replica, log, space, &base, &reference, &key, Some(&streams))?;
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let snapshot = SpaceSnapshot {
+            space: *space,
+            sender: self.signer().signatory(),
+            base,
+            stubs: Vec::new(),
+            body_keys: Vec::new(),
+            lists: Vec::new(),
+            placed: Vec::new(),
+            logs: Vec::new(),
+            streams: entries,
+            proofs: Vec::new(),
+            system_stream: system,
+            checkpoint: None,
+        };
+        let signed = snapshot.sign(self.signer()).map_err(Error::class)?;
+        Ok(Some(NewcomerSnapshot { signed, objects }))
+    }
+
+    /// Takes a member's offer of fresh states, `signed`, for streams this
+    /// side asked it for on `session` (units.md, 3.8 Rebuilds, "A stranded
+    /// unit", step 3): the offer reads under its sender's signature, both
+    /// halves verified. Each of its entries of a stream awaited answers the
+    /// oldest ask of that stream not yet answered, taken or not; the first
+    /// entry of a stream alone counts, and entries of other streams are
+    /// passed over. The session takes an entry if the sender may set the
+    /// stream's state as the replica's view holds it (it holds `write`,
+    /// with no capability that narrows it), its covers reach what that ask
+    /// must reach, its `excluded` is empty, the replica holds the key its
+    /// reference names, and its adapter limits the states it loads. Its
+    /// object then arrives into the session's memory, and nothing of the
+    /// offer is stored (step 5).
+    pub(crate) async fn take_fresh_states(
+        &self,
+        session: &mut crate::sync::SyncSession,
+        signed: &[u8],
+    ) {
+        let space = session.space();
+        let state = self.lock().await;
+        let Ok(read) = SpaceSnapshot::read(signed, &space, &state.keys()) else {
+            return;
+        };
+        if read.is_provisional() {
+            return;
+        }
+        let snapshot = read.into_unverified();
+        // One entry of a stream: the first.
+        let mut offered = BTreeSet::new();
+        let entries: Vec<StreamEntry> = snapshot
+            .streams
+            .into_iter()
+            .filter(|entry| offered.insert(entry.stream))
+            .collect();
+        // Each entry of a stream awaited answers its oldest ask.
+        let answered = session.answer_asks(entries.iter().map(|entry| entry.stream));
+        let Some(replica) = state.replicas.get(&space) else {
+            return;
+        };
+        // A member that may not write the documents does not set them.
+        if answered.is_empty() || !replica.may_set_state(&snapshot.sender.device_id()) {
+            return;
+        }
+        let entries = entries
+            .into_iter()
+            // A state that does not reach what the stream's state rested
+            // on at the ask, such as one replayed or older, would roll it
+            // back; one that excludes a unit was made by a member without
+            // the stream's whole history.
+            .filter(|entry| {
+                answered
+                    .get(&entry.stream)
+                    .is_some_and(|floor| replica.covers_reach(&entry.covers, floor))
+                    && entry.excluded.is_empty()
+                    && replica.object_key(&entry.key).is_some()
+            })
+            // Its object is held in memory up to the largest state the
+            // adapter loads, as a stream snapshot object is fetched.
+            .filter_map(|entry| {
+                let max = self.registry().max_state_bytes(&entry.opening.type_)?;
+                Some((
+                    entry,
+                    max.saturating_add(crate::objects::STATE_FRAMING_BYTES),
+                ))
+            })
+            .collect();
+        session.expect_fresh(entries);
+    }
+
+    /// Loads the fresh state of a stranded stream whose object arrived
+    /// whole on a session, from those bytes, in place of the stream's
+    /// state (units.md, 3.8 Rebuilds, "A stranded unit", step 4). The bytes
+    /// are not stored, and are dropped if the state does not load.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`]; the store's.
+    pub(crate) async fn load_fresh_state(
+        &self,
+        space: EventId,
+        entry: StreamEntry,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let mut state = self.lock().await;
+        state
+            .replicas
+            .get_mut(&space)
+            .ok_or(Error::UnknownSpace)?
+            .take_fresh(entry, bytes);
+        let reading = self.read_timeline(&mut state).await?;
+        Box::pin(self.settle(&mut state, space, Vec::new(), reading)).await
     }
 
     /// Publishes `made`, the snapshot of a newcomer admitted "from now on"
@@ -1029,4 +1149,92 @@ fn snapshot_checkpoint(
         ),
     };
     frasil_admission::snapshot::snapshot_checkpoint(log, checkpoint, part, key)
+}
+
+/// A stream entry, and the stream snapshot object it names, sealed under
+/// `key` with its reference, for each stream the replica holds but the
+/// system stream, or for those of `only` alone: its history-free state at
+/// `base`, the replica's heads (units.md, "The space snapshot"). Of
+/// `only`, a stream whose adapter refuses its history-free export gets no
+/// entry (units.md, 3.17, item 5).
+///
+/// # Errors
+///
+/// [`Error::NotAllowed`] when a document's adapter refuses its
+/// history-free export, unless `only` names the streams; the sealing's.
+fn stream_entries(
+    replica: &crate::replica::Replica,
+    log: &frasil_events::Log,
+    space: &EventId,
+    base: &[EventId],
+    reference: &[u8],
+    key: &frasil_keys::derive::Secret,
+    only: Option<&BTreeSet<StreamId>>,
+) -> Result<(Vec<StreamEntry>, Vec<SealedObject>)> {
+    let system = replica.system_stream();
+    let unit = |id: EventId| {
+        log.event(id)
+            .filter(|e| e.kind() == kind::UNIT)
+            .and_then(|e| Unit::from_event(e.clone()).ok())
+    };
+    let stream_of = |id: EventId| unit(id).map(|u| u.body.stream);
+    let mut streams = Vec::new();
+    let mut objects = Vec::new();
+    for (stream, type_) in replica.streams() {
+        if Some(*stream) == system || only.is_some_and(|only| !only.contains(stream)) {
+            continue;
+        }
+        let Some(runtime) = replica.stream(stream) else {
+            continue;
+        };
+        // The opening, so that the newcomer writes into the stream
+        // before any unit of it reaches it.
+        let Some(opening) = replica.opening_of(stream) else {
+            continue;
+        };
+        let Some(exported) = runtime.export_history_free() else {
+            if only.is_some() {
+                continue;
+            }
+            return Err(Error::NotAllowed(
+                "a document's adapter refuses its history-free export",
+            ));
+        };
+        let plaintext = StreamSnapshot {
+            type_: type_.to_owned(),
+            stream: *stream,
+            history_free: true,
+            state: exported,
+            moved: None,
+        }
+        .encode();
+        let object = seal_object(space, key, reference, &plaintext).map_err(Error::class)?;
+        let stream_covers = covers(log, stream_of, base, stream);
+        let excluded: Vec<EventId> = cover_set(log, stream_of, &stream_covers, stream)
+            .into_iter()
+            .filter(|id| {
+                !matches!(
+                    replica.content_outcome(id),
+                    Some(crate::adapters::ContentOutcome::Applied)
+                )
+            })
+            .collect();
+        // ext-file-versions.md, 3.3 The supersession set: past the
+        // limit the entry carries none, and old versions stay.
+        let mut supersedes = runtime.export_supersedes();
+        if supersedes.len() > frasil_units::limits::MAX_SUPERSESSIONS {
+            supersedes.clear();
+        }
+        streams.push(StreamEntry {
+            stream: *stream,
+            opening,
+            object: object.locator,
+            key: reference.to_vec(),
+            covers: stream_covers,
+            excluded,
+            supersedes,
+        });
+        objects.push(object);
+    }
+    Ok((streams, objects))
 }

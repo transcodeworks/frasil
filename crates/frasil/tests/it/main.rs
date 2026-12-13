@@ -19,6 +19,7 @@ mod checkpoints;
 #[cfg(feature = "server-socket")]
 mod collecting;
 mod compaction;
+mod concurrent_newcomer;
 mod connections;
 mod core;
 #[cfg(all(feature = "ext-deposit-tokens", feature = "server-socket"))]

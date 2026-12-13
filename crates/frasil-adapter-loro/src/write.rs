@@ -440,7 +440,7 @@ pub fn reapply(
     let fork = original.fork();
     match guard::import(&fork, &late.blob) {
         Import::Imported => {}
-        Import::Refused => return Ok(None),
+        Import::Refused | Import::Outdated => return Ok(None),
         Import::Panicked => {
             guard::discard(fork);
             return Ok(None);

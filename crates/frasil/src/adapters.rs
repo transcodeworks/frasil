@@ -83,6 +83,13 @@ pub trait StreamRuntime: Send {
     /// a state its `load` would refuse.
     fn export_history_free(&self) -> Option<Vec<u8>>;
 
+    /// The accepted units the adapter cannot apply over a history-free
+    /// state (units.md, 3.8 Rebuilds; [`Adapter::stranded`]). By default,
+    /// none.
+    fn stranded(&self) -> BTreeSet<[u8; 32]> {
+        BTreeSet::new()
+    }
+
     /// The largest snapshot state the adapter loads, if it has a limit
     /// ([`Adapter::max_state_bytes`]).
     fn max_state_bytes(&self) -> Option<u64>;
@@ -194,6 +201,10 @@ where
 
     fn export_history_free(&self) -> Option<Vec<u8>> {
         self.adapter().export_history_free(self.state()).ok()
+    }
+
+    fn stranded(&self) -> BTreeSet<[u8; 32]> {
+        self.adapter().stranded(self.state())
     }
 
     fn max_state_bytes(&self) -> Option<u64> {

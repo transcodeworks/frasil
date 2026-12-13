@@ -203,6 +203,17 @@ pub trait Adapter {
     /// The class of a state `load` would refuse.
     fn export_history_free(&self, state: &Self::State) -> Result<Vec<u8>, Self::Class>;
 
+    /// `stranded(state) → units`: the accepted units the adapter cannot
+    /// apply over a state loaded from a history-free export, or built
+    /// over one, because they rest on history the export dropped (units.md,
+    /// 3.17 The adapter interface, item 5). The replica asks a member for a
+    /// fresh export of the stream (units.md, 3.8 Rebuilds). By default,
+    /// none.
+    fn stranded(&self, state: &Self::State) -> BTreeSet<EventId> {
+        let _ = state;
+        BTreeSet::new()
+    }
+
     /// The supersessions that travel beside
     /// [`export_history_free`](Self::export_history_free)'s state, in a
     /// snapshot unit's two-element form (ext-file-versions.md, 3.3 The

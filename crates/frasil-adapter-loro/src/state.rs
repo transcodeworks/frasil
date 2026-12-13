@@ -138,6 +138,9 @@ pub struct State {
     imported: BTreeSet<EventId>,
     /// Blobs the pinned Loro would not import into `doc`.
     unimportable: BTreeSet<EventId>,
+    /// Of those, the blobs it refused because their operations rest on
+    /// history a history-free base dropped.
+    outdated: BTreeSet<EventId>,
     /// Blobs whose import the pinned Loro panicked in, into the main
     /// document or a preview: never imported again, into any document
     /// built, since each such import leaves a document that cannot be
@@ -219,6 +222,7 @@ impl State {
             closers: BTreeMap::new(),
             imported: BTreeSet::new(),
             unimportable: BTreeSet::new(),
+            outdated: BTreeSet::new(),
             panicked: Mutex::new(BTreeSet::new()),
             derived: Derived::default(),
         }
@@ -252,7 +256,7 @@ impl State {
         let doc = empty_doc();
         match guard::import(&doc, &framed.main) {
             Import::Imported => {}
-            Import::Refused => return Err(ErrorClass::Malformed),
+            Import::Refused | Import::Outdated => return Err(ErrorClass::Malformed),
             Import::Panicked => {
                 guard::discard(doc);
                 return Err(ErrorClass::Malformed);
@@ -415,7 +419,7 @@ impl State {
         let fork = self.doc.fork();
         match guard::import(&fork, &suggestion.written.blob) {
             Import::Imported => Some(fork),
-            Import::Refused => None,
+            Import::Refused | Import::Outdated => None,
             Import::Panicked => {
                 panicked.insert(*id);
                 guard::discard(fork);
@@ -488,6 +492,14 @@ impl State {
     /// built again, and is not imported again.
     pub fn unimportable(&self) -> &BTreeSet<EventId> {
         &self.unimportable
+    }
+
+    /// Of the [`unimportable`](Self::unimportable) blobs, those the pinned
+    /// Loro refused because their operations rest on history the base
+    /// dropped: none over a base with its history. A blob refused for
+    /// another reason, or one Loro panicked on, is not among them.
+    pub fn outdated(&self) -> &BTreeSet<EventId> {
+        &self.outdated
     }
 
     /// Marks units the replica holds besides those handed over, such as
@@ -734,6 +746,10 @@ impl State {
                     Import::Refused => {
                         self.unimportable.insert(*id);
                     }
+                    Import::Outdated => {
+                        self.unimportable.insert(*id);
+                        self.outdated.insert(*id);
+                    }
                     Import::Panicked => {
                         panicked = Some(*id);
                         break;
@@ -751,9 +767,11 @@ impl State {
                 .insert(id);
             guard::discard(std::mem::replace(&mut self.doc, empty_doc()));
             let mut unimportable = std::mem::take(&mut self.unimportable);
+            let outdated = std::mem::take(&mut self.outdated);
             unimportable.insert(id);
             self.rebuild_doc();
             self.unimportable = unimportable;
+            self.outdated = outdated;
         }
     }
 
@@ -767,6 +785,7 @@ impl State {
             let _ = self.doc.import(main);
         }
         self.imported.clear();
+        self.outdated.clear();
         self.unimportable = self
             .panicked
             .get_mut()

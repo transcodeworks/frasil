@@ -240,6 +240,19 @@ impl Adapter for Loro {
         Ok(state.export_history_free()?)
     }
 
+    /// The blobs the pinned Loro refuses over a history-free base because
+    /// their operations rest on history its export dropped: operations
+    /// concurrent with its cut (section 3.5). A blob refused for another
+    /// reason, or one Loro panicked on, is not stranded, and a state with
+    /// its history strands none.
+    fn stranded(&self, state: &State) -> BTreeSet<EventId> {
+        if state.is_history_free() {
+            state.outdated().clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
     /// Re-applies a late write (section 3.6) as the re-applier's own edit,
     /// in a new incarnation that begins at its unit: incarnation `writer.seq`
     /// (section 3.1, "Writing").

@@ -127,6 +127,20 @@ sequenceDiagram
     Joiner->>Joiner: Start from a space snapshot
 ```
 
+A device admitted from now on starts each document from its current state,
+without the history before it. An edit a member made at the same time as
+that state, and every later edit that rests on it, cannot be merged over
+it. When that happens to a document, the device asks a member that may
+write it and holds those edits, over a member connection, for a fresh
+state of that document alone, and goes on from it; its other documents
+are left as they are. Only a member that holds the document's whole
+history answers. The device refuses a state that does not reach what it
+already had, so an old one cannot roll the document back. It never
+stores that state, not even while it arrives: after the device reopens,
+the document shows its earlier state again until the device next reaches
+such a member, and is repaired again then. Where no member it reaches
+holds the document's history, the document stays as it is.
+
 Invite links and lookups through an account are the other ways in. A lookup
 is shown as unverified until a code is compared. A device that is already a
 direct member of another space can be admitted from that space's roster,

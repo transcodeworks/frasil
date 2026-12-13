@@ -20,7 +20,7 @@
 //! them and sends what the session asks.
 
 use crate::fetch::{Asks, CHUNKS_PER_WANT, Expected, Requests, Taker, Want};
-use crate::replica::Replica;
+use crate::replica::{HeldObject, Replica};
 use frasil_adapter::Locator;
 use frasil_crypto::device::DeviceId;
 use frasil_events::{EventId, Log, kind};
@@ -28,8 +28,9 @@ use frasil_transport::roster::Serving;
 use frasil_units::decisions::{BaseUse, HeldAs, acknowledges_held};
 use frasil_units::limits::{MAX_MESSAGE_BYTES, MAX_MESSAGE_ITEMS};
 use frasil_units::messages::{Message, SyncMessage, VectorEntry};
+use frasil_units::snapshot::StreamEntry;
 use frasil_units::stream::StreamId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 /// The room a message keeps for its own keys, beside its events.
@@ -83,7 +84,8 @@ pub enum Action {
     /// sources between members).
     ObjectsMissing(Vec<Locator>),
     /// `SnapshotWant` from a member this side serves: answer with a space
-    /// snapshot and the objects it names.
+    /// snapshot and the objects it names, for the streams it named
+    /// ([`SyncSession::take_snapshot_wanted`]).
     SnapshotWanted,
     /// `SnapshotOffer`: a space snapshot, which a device waiting for one
     /// uses before it places the space's events.
@@ -120,6 +122,32 @@ pub(crate) enum SnapshotAsk {
     Adopted,
 }
 
+/// What an entry answering an ask for a fresh state must reach: for each
+/// writer, the greatest `seq` of the units stranded in the stream and of
+/// the units its state rested on when this side asked (units.md, 3.8
+/// Rebuilds, "A stranded unit", step 3).
+pub(crate) type Floor = BTreeMap<DeviceId, u64>;
+
+/// What the other side's heads show it holds ([`reach`]).
+#[derive(Debug, Clone, Default)]
+struct Reached {
+    /// The events and stubs they reach.
+    ids: BTreeSet<EventId>,
+    /// Whether they reach every head of the base the replica started
+    /// from: the other side then holds every unit in its past, those the
+    /// replica holds as stubs among them.
+    base: bool,
+}
+
+/// A stream stranded in the replica, as last read.
+#[derive(Debug, Clone)]
+struct Stranded {
+    /// The units stranded in it.
+    units: BTreeSet<EventId>,
+    /// Every unit its state rests on ([`Replica::rests_on`]).
+    rests_on: BTreeSet<EventId>,
+}
+
 /// One side of baseline sync for one space on one connection.
 #[derive(Debug, Clone)]
 pub struct SyncSession {
@@ -145,8 +173,14 @@ pub struct SyncSession {
     /// Whether the other side answered `Missing` for a statement's head
     /// for the first time since [`SyncSession::take_stated_missing`].
     stated_missing: bool,
-    /// Events this side has sent on this session, or knows the other holds.
+    /// Events this side has sent on this session.
     known: BTreeSet<EventId>,
+    /// Events the other side showed it holds on this session: those it
+    /// sent, and the heads of its `Heads` and `Ack`s. With `known`, what
+    /// this side does not offer it again; alone, with the past of those
+    /// heads, what shows that it holds an event, as events this side sent
+    /// it do not (units.md, 3.8 Rebuilds, "A stranded unit").
+    shown: BTreeSet<EventId>,
     /// Under catch-up, the parents of the events this side has served on
     /// this session, which it serves by ID (peers.md, "Catch-up").
     served_parents: BTreeSet<EventId>,
@@ -201,6 +235,37 @@ pub struct SyncSession {
     refused: BTreeSet<Locator>,
     /// Where this side is with a space snapshot asked of the other.
     snapshot: SnapshotAsk,
+    /// The stranded streams this side asked the other for a fresh state
+    /// of, with the units stranded in each when it last asked: asked again
+    /// on this session only once more are (units.md, 3.8 Rebuilds, "A
+    /// stranded unit", step 1).
+    fresh_asked: BTreeMap<StreamId, BTreeSet<EventId>>,
+    /// The asks no entry has answered yet, by stream, oldest first, each
+    /// with what the entry that answers it must reach: an offer's entry is
+    /// taken for these streams alone, and answers the oldest (step 3).
+    fresh_awaited: BTreeMap<StreamId, VecDeque<Floor>>,
+    /// The entries this side took from offers of fresh states on this
+    /// session, by their objects' locators, with what has arrived of each
+    /// object and the largest object it may be: held in memory alone,
+    /// never stored, and dropped with the session (units.md, 3.8 Rebuilds,
+    /// "A stranded unit", step 5).
+    fresh_arriving: BTreeMap<Locator, (StreamEntry, u64, HeldObject)>,
+    /// The streams the other side's last `SnapshotWant` named.
+    snapshot_wanted: Vec<StreamId>,
+    /// The streams stranded in the replica, with their stranded units and
+    /// the units their states rest on, as last read, at the replica's
+    /// [`Replica::strand_epoch`] then.
+    stranded: BTreeMap<StreamId, Stranded>,
+    stranded_at: Option<u64>,
+    /// Whether what is stranded, or what the other side shows it holds,
+    /// may have changed since this side last looked whether to ask it.
+    fresh_due: bool,
+    /// The heads of the other side's last `Ack`.
+    their_ack: Vec<EventId>,
+    /// What the other side's `Heads` and last `Ack` show it holds, with
+    /// those heads, until they change: the events and stubs they reach,
+    /// and whether they reach every head of the replica's base.
+    reached: Option<(Vec<EventId>, Reached)>,
     /// The streams a partial replica's `Heads` named: of units, only
     /// theirs are sent in answer.
     their_streams: Option<Vec<StreamId>>,
@@ -254,6 +319,7 @@ impl SyncSession {
             stated: BTreeSet::new(),
             stated_missing: false,
             known: BTreeSet::new(),
+            shown: BTreeSet::new(),
             served_parents: BTreeSet::new(),
             asked: BTreeSet::new(),
             paths: BTreeMap::new(),
@@ -271,6 +337,15 @@ impl SyncSession {
             with_units: BTreeSet::new(),
             refused: BTreeSet::new(),
             snapshot: SnapshotAsk::NotAsked,
+            fresh_asked: BTreeMap::new(),
+            fresh_awaited: BTreeMap::new(),
+            fresh_arriving: BTreeMap::new(),
+            snapshot_wanted: Vec::new(),
+            stranded: BTreeMap::new(),
+            stranded_at: None,
+            fresh_due: true,
+            their_ack: Vec::new(),
+            reached: None,
             their_streams: None,
             withheld: BTreeSet::new(),
             acknowledges: true,
@@ -378,6 +453,7 @@ impl SyncSession {
     pub fn forget(&mut self, ids: &[EventId]) {
         for id in ids {
             self.known.remove(id);
+            self.shown.remove(id);
         }
     }
 
@@ -534,6 +610,212 @@ impl SyncSession {
     /// Notes where this session is with a space snapshot.
     pub(crate) fn set_snapshot_ask(&mut self, ask: SnapshotAsk) {
         self.snapshot = ask;
+    }
+
+    /// Whether this side sent the other an event on this session, or the
+    /// other showed it holds it.
+    fn knows(&self, id: &EventId) -> bool {
+        self.known.contains(id) || self.shown.contains(id)
+    }
+
+    /// Whether this side has not asked the other on this session for a
+    /// fresh state of `stream` while all of `units` were stranded in it.
+    fn unasked(&self, stream: &StreamId, units: &BTreeSet<EventId>) -> bool {
+        self.fresh_asked
+            .get(stream)
+            .is_none_or(|before| !units.is_subset(before))
+    }
+
+    /// `SnapshotWant` for the stranded streams whose fresh state this side
+    /// may ask the other for (units.md, 3.8 Rebuilds, "A stranded unit",
+    /// step 1): toward a member that `may_set` the streams' states, each
+    /// stream whose stranded units, and every unit its state rests on, the
+    /// other side holds, as its `Heads`, its last `Ack` and the events it
+    /// sent show, unless this side asked it on this session already while
+    /// those units were stranded. It reads what is stranded, and what each
+    /// stranded stream rests on, again only once units were handed to the
+    /// streams or a stream's state was replaced, by an ingest, a fresh
+    /// state loaded or a completed object; it looks whether to ask only
+    /// once that or what the other side shows changed, and asks `may_set`
+    /// only when a stream is left to ask for.
+    pub(crate) fn want_fresh(
+        &mut self,
+        replica: &Replica,
+        may_set: impl FnOnce() -> bool,
+    ) -> Option<SyncMessage> {
+        if !self.acknowledges {
+            return None;
+        }
+        if self.stranded_at != Some(replica.strand_epoch()) {
+            let units = replica.stranded_units();
+            let streams: BTreeSet<StreamId> = units.keys().copied().collect();
+            let mut rests_on = replica.rests_on(&streams);
+            self.stranded = units
+                .into_iter()
+                .map(|(stream, units)| {
+                    let rests_on = rests_on.remove(&stream).unwrap_or_default();
+                    (stream, Stranded { units, rests_on })
+                })
+                .collect();
+            self.stranded_at = Some(replica.strand_epoch());
+            self.fresh_due = true;
+        }
+        if !std::mem::take(&mut self.fresh_due) {
+            return None;
+        }
+        let candidates: Vec<StreamId> = self
+            .stranded
+            .iter()
+            .filter(|(stream, stranded)| self.unasked(stream, &stranded.units))
+            .map(|(stream, _)| *stream)
+            .collect();
+        if candidates.is_empty() || !may_set() {
+            return None;
+        }
+        let mut heads: Vec<EventId> = self.theirs.clone().unwrap_or_default();
+        heads.extend(self.their_ack.iter().copied());
+        heads.sort_unstable();
+        heads.dedup();
+        if self.reached.as_ref().is_none_or(|(at, _)| *at != heads) {
+            let ids = replica
+                .log()
+                .map(|log| reach(log, &heads))
+                .unwrap_or_default();
+            let base = replica
+                .base_heads()
+                .is_some_and(|base| base.iter().all(|head| ids.contains(head)));
+            self.reached = Some((heads, Reached { ids, base }));
+        }
+        let mut streams = Vec::new();
+        for stream in candidates {
+            if streams.len() == MAX_MESSAGE_ITEMS {
+                break;
+            }
+            let Some(stranded) = self.stranded.get(&stream) else {
+                continue;
+            };
+            let reached = self.reached.as_ref().map(|(_, reached)| reached);
+            let shown = &self.shown;
+            let stubbed = |id: &EventId| {
+                replica
+                    .log()
+                    .is_some_and(|log| !log.contains(*id) && log.stub(*id).is_some())
+            };
+            let held = stranded.units.iter().chain(&stranded.rests_on).all(|id| {
+                shown.contains(id)
+                    || reached.is_some_and(|reached| {
+                        reached.ids.contains(id) || (reached.base && stubbed(id))
+                    })
+            });
+            if !held {
+                continue;
+            }
+            let floor = replica.floor_of(stranded.units.iter().chain(&stranded.rests_on));
+            self.fresh_asked.insert(stream, stranded.units.clone());
+            self.fresh_awaited
+                .entry(stream)
+                .or_default()
+                .push_back(floor);
+            streams.push(stream);
+        }
+        if streams.is_empty() {
+            return None;
+        }
+        Some(SyncMessage {
+            space: self.space,
+            message: Message::SnapshotWant { streams },
+        })
+    }
+
+    /// The streams the other side's last `SnapshotWant` named, which a
+    /// [`Action::SnapshotWanted`] answers: the system stream, or 16 bytes
+    /// of the space ID, for a whole space snapshot; other streams for their
+    /// entries alone (units.md, 3.10 The space snapshot, "Answering
+    /// `SnapshotWant`").
+    pub fn take_snapshot_wanted(&mut self) -> Vec<StreamId> {
+        std::mem::take(&mut self.snapshot_wanted)
+    }
+
+    /// An offer of fresh states carries an entry for each of `streams`:
+    /// each such entry answers the oldest ask of its stream on this session
+    /// that no entry has answered, taken or not, and comes with what it
+    /// must reach (units.md, 3.8 Rebuilds, "A stranded unit", step 3). A
+    /// stream not awaited gets nothing; the asks of streams the offer
+    /// carries no entry for stay awaited.
+    pub(crate) fn answer_asks(
+        &mut self,
+        streams: impl IntoIterator<Item = StreamId>,
+    ) -> BTreeMap<StreamId, Floor> {
+        let mut answered = BTreeMap::new();
+        for stream in streams {
+            let Some(asks) = self.fresh_awaited.get_mut(&stream) else {
+                continue;
+            };
+            if let Some(floor) = asks.pop_front() {
+                answered.insert(stream, floor);
+            }
+            if asks.is_empty() {
+                self.fresh_awaited.remove(&stream);
+            }
+        }
+        answered
+    }
+
+    /// Whether this side awaits an offer of fresh states on this session.
+    pub(crate) fn awaits_fresh(&self) -> bool {
+        !self.fresh_awaited.is_empty()
+    }
+
+    /// Takes entries of fresh states, each with the largest object it may
+    /// name, whose objects then arrive unasked: each replaces any of its
+    /// stream still arriving (units.md, 3.8 Rebuilds, "A stranded unit",
+    /// step 4).
+    pub(crate) fn expect_fresh(&mut self, entries: Vec<(StreamEntry, u64)>) {
+        for (entry, limit) in entries {
+            self.fresh_arriving
+                .retain(|_, (arriving, _, _)| arriving.stream != entry.stream);
+            self.fresh_arriving
+                .insert(entry.object, (entry, limit, HeldObject::default()));
+        }
+    }
+
+    /// Keeps a chunk of the object of a fresh state taken on this session
+    /// in memory (units.md, 3.8 Rebuilds, "A stranded unit", step 5), with
+    /// the header the first chunk carries. An object whose header does not
+    /// read or names more than its limit, a chunk past its count or larger
+    /// than a sealed chunk, or whole bytes that do not hash to its locator
+    /// drop the entry. The entry and the object's bytes once it is whole;
+    /// `None` for a chunk of any other object.
+    pub(crate) fn fresh_part(
+        &mut self,
+        part: &crate::snapshots::ObjectPart,
+    ) -> Option<(StreamEntry, Vec<u8>)> {
+        use frasil_units::limits::{CHUNK_BYTES, SEALED_CHUNK_BYTES};
+        let (_, limit, object) = self.fresh_arriving.get_mut(&part.locator)?;
+        let limit = *limit;
+        if object.header.is_none() {
+            object.header.clone_from(&part.header);
+        }
+        let count = object
+            .header
+            .as_deref()
+            .and_then(|header| frasil_units::objects::Header::read(header).ok())
+            .filter(|header| header.size <= limit)
+            .map(|header| frasil_units::objects::chunk_count(header.size, CHUNK_BYTES as u64));
+        let Some(count) =
+            count.filter(|count| part.index < *count && part.chunk.len() <= SEALED_CHUNK_BYTES)
+        else {
+            self.fresh_arriving.remove(&part.locator);
+            return None;
+        };
+        object.chunks.insert(part.index, part.chunk.clone());
+        if (object.chunks.len() as u64) < count {
+            return None;
+        }
+        let (entry, _, object) = self.fresh_arriving.remove(&part.locator)?;
+        let bytes = object.bytes()?;
+        (frasil_crypto::primitives::sha256(&[&bytes])[..] == part.locator[32..])
+            .then_some((entry, bytes))
     }
 
     /// Keeps objects the other side announced in `ObjectHave`, which this
@@ -861,9 +1143,10 @@ impl SyncSession {
                 for signed in &events {
                     if let Ok(event) = frasil_events::decode(signed) {
                         self.asked.remove(&event.id());
-                        self.known.insert(event.id());
+                        self.shown.insert(event.id());
                     }
                 }
+                self.fresh_due = true;
                 vec![Action::Ingest(events)]
             }
             Message::Missing { ids, carried } => {
@@ -880,7 +1163,9 @@ impl SyncSession {
                 actions
             }
             Message::Ack { heads } => {
-                self.known.extend(heads.iter().copied());
+                self.shown.extend(heads.iter().copied());
+                self.their_ack.clone_from(&heads);
+                self.fresh_due = true;
                 vec![Action::Acknowledged(heads)]
             }
             Message::ObjectWant {
@@ -917,7 +1202,8 @@ impl SyncSession {
                     vec![Action::ObjectsMissing(removed)]
                 }
             }
-            Message::SnapshotWant { .. } if self.serving == Serving::Everything => {
+            Message::SnapshotWant { streams } if self.serving == Serving::Everything => {
+                self.snapshot_wanted = streams;
                 vec![Action::SnapshotWanted]
             }
             Message::SnapshotOffer { snapshot } => vec![Action::SnapshotOffered(snapshot)],
@@ -933,7 +1219,8 @@ impl SyncSession {
     }
 
     fn on_heads(&mut self, replica: &Replica, heads: Vec<EventId>) -> Vec<Action> {
-        self.known.extend(heads.iter().copied());
+        self.shown.extend(heads.iter().copied());
+        self.fresh_due = true;
         self.theirs = Some(heads.clone());
         if self.acknowledges {
             self.held.clone_from(&heads);
@@ -1254,11 +1541,7 @@ impl SyncSession {
     /// Live delivery: new events of this space the other has not been
     /// sent, space events first.
     pub fn offer(&mut self, replica: &Replica, ids: &[EventId]) -> Vec<Action> {
-        let ids: Vec<EventId> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.known.contains(id))
-            .collect();
+        let ids: Vec<EventId> = ids.iter().copied().filter(|id| !self.knows(id)).collect();
         let ids = self.narrowed(replica, ids);
         self.events(replica, ids, false)
     }
@@ -1275,7 +1558,7 @@ impl SyncSession {
         let theirs = self.theirs.clone().unwrap_or_default();
         let ids: Vec<EventId> = after(replica, &theirs)
             .into_iter()
-            .filter(|id| !self.known.contains(id))
+            .filter(|id| !self.knows(id))
             .filter(|id| {
                 replica
                     .event(*id)
@@ -1465,6 +1748,29 @@ fn after(replica: &Replica, heads: &[EventId]) -> Vec<EventId> {
         .into_iter()
         .filter(|id| !theirs.contains(id))
         .collect()
+}
+
+/// What `heads` show the other side holds: the events the replica holds
+/// in their past, the stubs those events and the heads name, and the
+/// heads.
+fn reach(log: &Log, heads: &[EventId]) -> BTreeSet<EventId> {
+    let mut reached: BTreeSet<EventId> = BTreeSet::new();
+    for head in heads {
+        if log.contains(*head) {
+            reached.extend(log.past(*head));
+        }
+        if log.contains(*head) || log.stub(*head).is_some() {
+            reached.insert(*head);
+        }
+    }
+    let stubbed: Vec<EventId> = reached
+        .iter()
+        .filter_map(|id| log.event(*id))
+        .flat_map(|event| event.parents().iter().copied())
+        .filter(|parent| log.stub(*parent).is_some())
+        .collect();
+    reached.extend(stubbed);
+    reached
 }
 
 /// IDs in canonical order, space events first, each after its parents
