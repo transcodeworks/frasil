@@ -261,6 +261,12 @@ order:
   the suggestion at every replica.
 - **History-free export** is a shallow snapshot at the current frontiers,
   with no suggestion, since suggestions depend on the history it drops.
+  Over a state whose `main` is one, or a compaction over one, an accepted
+  unit whose blob the pinned Loro refuses because its operations rest on
+  history the export dropped (`ImportUpdatesThatDependsOnOutdatedVersion`)
+  is `stranded` ([units.md](units.md), section 3.17). A blob refused for
+  another reason, or one the pinned Loro panics on, is not, and a state
+  with its history strands none.
   An export that the checks of "Loading a state" below refuse is refused
   ([units.md](units.md), section 3.17, item 5), as a compactor writes no
   such state. A

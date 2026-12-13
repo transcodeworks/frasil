@@ -480,7 +480,7 @@ fit over several messages.
 | 12 | `Path` | 2: from; 3: to; 4: 0 to 4,096 signed events | the first a parent of `from`, each next a parent of the one before, the last with `to` among its parents; empty when the sender knows none |
 | 13 | `Subscribe` | 2: optional streams | live delivery: the whole space; or, with key 2, space events, anchors, storage events, the system stream and those streams; key 2 may name the system stream too |
 | 14 | `Statement` | 2: 1 to 64 signed head statements | gossip; member connections only |
-| 15 | `SnapshotWant` | 2: 1 to 4,096 streams | asks a member for history-free stream snapshots; member connections only |
+| 15 | `SnapshotWant` | 2: 1 to 4,096 streams | asks a member for history-free stream snapshots: naming the system stream, or the first 16 bytes of the space ID, a whole space snapshot; naming other streams, their entries alone (section 3.10); member connections only |
 | 16 | `SnapshotOffer` | 2: a space snapshot whose `streams` hold the entries asked for; its other arrays may be empty | the answer; member connections only |
 | 17 | `ListEvents` | 2: 1 to 16 signed device-list events, each a byte string | a read-only person's list events handed to a writer (section 3.11); member connections only |
 | 64 | `ObjectMissing` | 2: 1 to 4,096 locators | objects the sender does not hold whole, answering `ObjectWant` (section 3.14); member connections only |
@@ -814,6 +814,89 @@ stream's state from an accepted set of units.
 - **A member that started from a snapshot**, on a refusal inside its
   snapshot's cover or a merge that reaches before its base, asks a member
   for a fresh history-free snapshot.
+- **A stranded unit.** A stream whose state was loaded from a history-free
+  state, or built over one, may hold accepted units its adapter cannot
+  apply over it because they rest on history the export dropped: a unit a
+  concurrent branch wrote before the export's cut (section 3.17, item 5,
+  `stranded`). Such a stream is stranded, and the replica repairs that
+  stream alone, never the space, and keeps its base:
+  1. It sends `SnapshotWant` naming the stream to a member that may write
+     it, holding `write` with no capability that narrows what it writes
+     (section 3.17, "Capability checks"), and that holds every unit
+     stranded in it and every unit its state rests on: the units the
+     covers of the state it was loaded from name, held or stubbed, that
+     the state includes, and every unit of the stream it has handed over.
+     What the member holds is what its `Heads` and its last `Ack` show,
+     with the events it sent on the session: the events the replica holds
+     in the past of those heads, the stubs those events name, and, once
+     those heads reach every head of the base the replica started from
+     (section 3.10), every unit in the past of that base. A replica MAY
+     then count every unit it holds only as a stub: a member whose heads
+     reach that base holds those units, or holds them only as stubs and
+     then does not hold the stream's whole history and gives no entry
+     (step 2), so a stub counted wrongly costs one ask. Events sent to it
+     count for nothing. On one session it asks again for that stream only
+     once more units are stranded in it.
+  2. The member answers as section 3.10 says, with a `SnapshotOffer` that
+     carries the stream's entry at its heads if it holds the stream's
+     whole history, and gives no entry otherwise. The replica cannot tell
+     beforehand which members do, and asks any that step 1 names.
+  3. The replica takes the offer only on a session that asked, and only
+     signed by the member at the other end, both halves verified. Each
+     entry of a stream it asked for on that session answers the oldest
+     ask of that stream that no entry has answered yet, whether or not
+     the replica takes it; only the first entry of a stream in an offer
+     counts, and entries of streams it did not ask for, or whose asks are
+     answered, are passed over, with whatever else the sender put in the
+     offer. An ask stays open until an entry answers it: an offer it
+     cannot verify yet, or one that carries no entry of that stream,
+     answers nothing. The replica takes an entry only from a member that
+     may write the stream as step 1 says in the replica's view, and only
+     if:
+     - its covers reach, for each writer, the greatest `seq` among the
+       units stranded in the stream and the units its state rested on at
+       the ask the entry answers: a cover of that writer names a unit the
+       replica holds or stubs, of that `seq` or greater. A state replayed,
+       or older than the one it repairs, does not, and would roll the
+       stream back. A unit handed over after the ask is handed over again
+       after the load (step 4);
+     - its `excluded` is empty: a member with the stream's whole history
+       has nothing to exclude;
+     - and the replica holds the key its key reference names.
+
+     After an entry it does not take, it asks again on a later session, or
+     on this one once more units are stranded in the stream.
+  4. It loads such an entry as section 3.10, step 6 loads a stream entry,
+     in place of the stream's state, once its object has arrived whole on
+     that session: the entry's state, its cover held, then every unit of
+     the stream it holds after the cover, handed over again. Its other
+     streams are left as they are. A later entry of the stream replaces
+     one whose object is still arriving. An object that does not read as
+     a history-free state of that stream is dropped, and the stream is
+     left as it is. A unit still stranded after the load is repaired again
+     as above.
+  5. Nothing of a fresh state is stored, ever. The replica holds the entry
+     and the chunks of its object in memory while they arrive, and the
+     object until the entry loads; it drops them when the entry is refused,
+     replaced or does not load, and when the session ends, so a transfer cut
+     short leaves nothing and the next ask starts afresh. It drops an entry
+     whose object's header names a `size` greater than the largest state the
+     stream's adapter loads and the stream snapshot's framing, the bound of
+     any state object (section 3.14, "Objects"), and takes no entry of an
+     adapter with no largest state. After the device reopens, the stream
+     loads from the space snapshot it started from, as section 3.10 says,
+     and the units the replica holds are handed over again over it: the
+     stream shows its earlier state, without the units handed over since the
+     repair that rest on the fresh state, the replica's own among them,
+     until the replica next meets a member that step 1 names, and repairs
+     the stream again as above. Its log keeps every unit, so none is lost.
+
+  In a space where no member that may write the stream and that the
+  replica reaches holds the stream's whole history, a stranded stream
+  stays as it is.
+
+  A replica whose streams are built from their units, with no history-free
+  state, strands nothing and never asks.
 
 ### 3.9 Placing against stubs
 
@@ -915,6 +998,18 @@ judges only events after it, and space events, which it holds in full.
   its signature, and a lie of an author, `seq` or kind is found once the
   newcomer holds the unit.
 
+  The member that answers a `SnapshotWant` for a stranded stream (section
+  3.8, "A stranded unit") is trusted the same way, for that stream, each
+  time the replica asks. It must be a member that may write the stream, and
+  its entry's covers must reach every unit the stream's state rested on when
+  the replica asked, so a replayed or older state is refused; nothing it
+  sends sets another stream, and nothing of it is stored. Within that, it
+  can hand a state that is not what those units produce, under its
+  signature: a writer could write the same content as units. The replica
+  uses that state, and the units it holds after the cover are applied over
+  it, until another repair replaces it or the device reopens; it can
+  withhold, and the stream stays stranded.
+
 ### 3.10 The space snapshot
 
 A member admitted from now on, a member restored by a merge
@@ -963,6 +1058,28 @@ A member admitted from now on, a member restored by a merge
 - **Documents:** a stream entry for each stream the sender chooses, by
   default every stream. A newcomer asks any member for one left out
   (`SnapshotWant`).
+
+**Answering `SnapshotWant`.** A member answers a `SnapshotWant` from a
+member of the space that names the system stream, or, from a newcomer that
+cannot yet open the genesis, the first 16 bytes of the space ID, with a
+whole space snapshot for that member's grant ([admission.md](admission.md),
+3.11). One that names other streams it answers with a space snapshot at its
+heads that carries an entry for each of those streams whose whole history it
+holds, sealed under the current state, and nothing else: `stubs`,
+`body_keys`, `lists`, `logs` and `proofs` empty, no checkpoint. It holds a
+stream's whole history when its state of the stream is built from the
+stream's units from its start: the member started from no space snapshot and
+waits for none, it did not load the stream from a fresh state (section 3.8,
+"A stranded unit"), and no unit is stranded in it. For any other stream it
+gives no entry, as for a stream it does not hold, and exports nothing for
+it. Each entry's covers name, for each writer, its unit of greatest `seq` in
+the stream, and its `excluded` the units of its covers it holds and does not
+apply. A stream whose adapter refuses its history-free export (section 3.17,
+item 5) gets no entry, and the others are answered. It sends no answer when
+it has an entry for none of them, while it holds no current state or has not
+opened the genesis, while the space snapshot it started from is not yet
+attributed, or when making or keeping the answer fails. Not answering a
+`SnapshotWant` that names other streams fails nothing else on the session.
 
 **Using it**, in order:
 
@@ -1538,15 +1655,20 @@ stream:
    state and what later merges need to apply units written after it, and
    nothing that shows earlier states. A unit that a concurrent branch wrote
    before the export's cut cannot be applied on top of it; a member that
-   meets one asks for a fresh export (section 3.8). An adapter refuses an
-   export that its `load` would refuse, such as one past its limits, and
-   the caller then writes no history-free state of that stream.
+   meets one asks for a fresh export (section 3.8, "A stranded unit"). An
+   adapter refuses an export that its `load` would refuse, such as one past
+   its limits, and the caller then writes no history-free state of that
+   stream.
 
 Optionally, an adapter provides:
 
 - capability checks;
 - `hold(state, units)`: marks units the replica holds besides those handed
   over, such as a loaded snapshot's cover, as held;
+- `stranded(state) → units`: the accepted units it cannot apply over a
+  state loaded from a history-free export, or built over one, because
+  they rest on history the export dropped (item 5); not a unit it refuses
+  for another reason. An adapter without it strands none;
 - `reapply(original state, late unit, new state, writer) → content or
   nothing`, where `writer` is the re-applier's unit's place: the moved
   document's space and stream, the re-applier's device ID and the `seq`
@@ -1769,6 +1891,15 @@ stands.
   there can shift the order of the space events the newcomer places on
   them, at that newcomer only, until it starts from another member's
   snapshot (section 3.9, "A base").
+- **A fresh state of a stranded stream** (section 3.8, "A stranded unit")
+  is taken only from a member that may write the stream, and only when its
+  covers reach what the stream's state rested on when the replica asked:
+  a reader, a suggester, a removed member or a peer cannot set a stream,
+  and a replayed or older state cannot roll one back or hide the replica's
+  own units. Nothing of it is stored. A writer that answers can still
+  hand a false state under its signature, as it could write the same
+  content as units, at that replica only, until another repair replaces
+  it or the device reopens (section 3.9, "A base").
 - **Capabilities.** A replica that finds no path for a valid unit's author
   never treats it as an unnarrowed writer: the content waits or is refused
   (section 3.17).
