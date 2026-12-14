@@ -361,7 +361,9 @@ repeat:
   though it stays in the roster until a removal. Its bundle holds the
   content key, the upload seed whatever its level, so that its claimant
   can store its successor and list, and the grant seed unless the invite
-  carries `session`. The claimant's device MUST open wraps for `K` as its
+  carries `session`. A wrap of an earlier state, which a grant "with
+  history" delivers beside the current one ([keys.md](keys.md), section
+  3.13), holds the upload seed only when the invite's level writes. The claimant's device MUST open wraps for `K` as its
   own, with `K`'s X-Wing seed from its `claim` record, for as long as it
   keeps that record; a wrap for `K` in a rotation whose past lacks the
   successor is a delivery to the claimant.
