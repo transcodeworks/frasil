@@ -415,6 +415,8 @@ mod unacknowledged_cut_tests;
 mod unhosted_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod with_history_keys_tests;
 mod writer;
 
 pub mod advanced;

@@ -2,7 +2,8 @@
 //! peer with its drops on: the inviter's link and drop, the claimant's
 //! walk through `Device::join`, the inviter's close and the drop's
 //! deletion, the heal that leaves the link's state behind, a second claim
-//! refused, and an invite revoked at expiry.
+//! refused, an invite revoked at expiry, and a link "with history" after a
+//! break.
 //! Every wait has a deadline, and nothing leaves the host.
 #![cfg(feature = "ext-invite-links")]
 
@@ -802,6 +803,48 @@ async fn a_claimant_admitted_beside_an_earlier_claim_reads_what_follows() {
     carol.close().await.unwrap();
     p1.shutdown().await;
     p2.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_with_history_after_an_unopened_link_from_now_on_reads_what_came_before() {
+    // Alice writes a row, then makes a link "from now on" that nobody
+    // opens: a break. Dave's link "with history" after it delivers him the
+    // state the break cut off, so he joins and reads the row (keys.md,
+    // "Deliveries", item 5).
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    alice.connect(&peer.origin).await.unwrap();
+    let space = alice.create_space().await.unwrap();
+    let records = space.create_records().unwrap();
+    records
+        .write(|tx| {
+            tx.insert("probe", b"before the break");
+        })
+        .await
+        .unwrap();
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    let hour = Duration::from_secs(3600);
+    within(space.invite_link_with(Level::Read, hour, HistoryMode::FromNowOn))
+        .await
+        .unwrap();
+    let link = within(space.invite_link_with(Level::Write, hour, HistoryMode::WithHistory))
+        .await
+        .unwrap();
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+
+    let dave = device(4).await;
+    dave.connect(&peer.origin).await.unwrap();
+    let daves_space = within(dave.join(&link, "Dave's phone", |_, _| async { true }))
+        .await
+        .unwrap();
+    let daves_records = within(daves_space.records_when_available(records.id(), DEADLINE))
+        .await
+        .unwrap();
+    reads_probe(&daves_records).await;
+
+    alice.close().await.unwrap();
+    dave.close().await.unwrap();
+    peer.shutdown().await;
 }
 
 /// A deadline for one step of the many-spaces scenario: a hundred devices

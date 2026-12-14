@@ -522,6 +522,21 @@ fn deliveries_for(
     Ok((deliveries, of))
 }
 
+/// Deliveries a space event that does not rotate keeps for its own state:
+/// at most one naming the grant state and one naming none
+/// ([`deliveries_for`]), and one for its space wraps ([`add_space_wraps`]).
+const OWN_DELIVERIES: usize = 3;
+
+/// How many other states one space event that does not rotate can deliver
+/// to `recipients` devices each, beside `reserved` wraps of its own state:
+/// each takes one delivery, which names no grant state, and a wrap per
+/// recipient (keys.md, "Labels and limits": 64 deliveries and 768 wraps).
+pub(crate) fn states_per_event(reserved: usize, recipients: usize) -> usize {
+    let deliveries = frasil_keys::limits::MAX_DELIVERIES_PER_EVENT - OWN_DELIVERIES;
+    let wraps = frasil_keys::limits::MAX_WRAPS_PER_EVENT.saturating_sub(reserved);
+    deliveries.min(wraps / recipients.max(1))
+}
+
 /// Signs a space event of an existing space (keys.md, "The space event's
 /// body"; roster.md, "The roster part").
 pub(crate) fn space_event(
@@ -701,7 +716,11 @@ pub(crate) fn space_event(
                     None,
                 )?;
                 deliveries.extend(more);
-                wraps_of.extend(of);
+                // A recipient's wrap of the current state stays the one
+                // returned: a welcome and an invite's drop carry it.
+                for (device, wrap) in of {
+                    wraps_of.entry(device).or_insert(wrap);
+                }
             }
             if grant.is_some() || plan.grantless {
                 let grant_name = grant.as_ref().map(|g| KeyName::Set(g.state.clone()));

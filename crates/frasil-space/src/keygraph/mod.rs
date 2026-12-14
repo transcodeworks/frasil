@@ -47,8 +47,8 @@ pub use graph::{KeyGraph, Member, Principal, Roster};
 pub use holdings::{Artifact, Heal, Holdings, heal_candidates, heal_due};
 pub use notices::{GrantedNotices, check_notice};
 pub use plan::{
-    OwnDelivery, Plan, PlannedLink, PlannedWrap, Why, checkpoint_delivery, entitled_lacking,
-    own_delivery, plan, record_principals,
+    OwnDelivery, Plan, PlannedLink, PlannedWrap, Unreached, Why, checkpoint_delivery,
+    entitled_lacking, own_delivery, plan, record_principals,
 };
 pub use rank::{GapKeyDecision, Rank, delay, gap_keys, rank_order, rank_value};
 pub use space::SpaceHistory;
