@@ -677,16 +677,14 @@ async fn a_grant_of_many_devices_with_history_after_many_breaks_fits() {
     assert!(sizes.iter().all(|&n| n <= limit), "{sizes:?}");
     // The grant, then at least one key event that only delivers.
     assert!(added.len() >= 2, "{sizes:?}");
-    // The grant carries some of the states itself.
+    // The grant carries some of the states itself: with none it is well
+    // under half the limit.
     let grant_size = added
         .iter()
         .find(|e| frasil_events::decode(e).is_ok_and(|e| e.id() == grant))
         .map(Vec::len)
         .unwrap();
-    assert!(
-        grant_size > 64 * 2 * frasil_keys::limits::WRAP_BYTES,
-        "{sizes:?}"
-    );
+    assert!(grant_size > limit / 2, "{sizes:?}");
     assert!(
         alice
             .read(&space, |r| r.unresolved().is_none()
@@ -854,65 +852,4 @@ async fn an_invite_with_history_carries_earlier_upload_seeds_only_at_write() {
         assert_eq!(earlier_upload, writes, "{level:?}");
         assert!(delivered_upload, "{level:?}");
     }
-}
-
-/// States a grant "with history" left owed, because the key events after
-/// it could not be made, are delivered by the granter's next upkeep to the
-/// recipients still inside, and reported as its delivery.
-#[tokio::test]
-async fn upkeep_delivers_what_a_grant_with_history_left_owed() {
-    let alice = device(1).await;
-    let absent = device(2).await;
-    let dave = device(4).await;
-    let space = alice.create_space().await.unwrap();
-    let (doc, _) = note_then_break(&alice, space, &absent, "before").await;
-    let cut_off = alice.read(&space, |r| r.with_history_owed()).await.unwrap();
-    // Dave is admitted "from now on", so he holds none of these keys, and
-    // the batch stands for one a failed key event left behind.
-    let admitting = alice
-        .grant_device(
-            space,
-            dave.public_keys().clone(),
-            Level::Write,
-            HistoryMode::FromNowOn,
-            Via::Code,
-        )
-        .await
-        .unwrap();
-    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
-    dave.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
-        .await
-        .unwrap();
-    carry(&alice, &dave, space).await;
-    let recipient = |engine: &Engine| crate::writer::Recipient {
-        keys: engine.public_keys().clone(),
-        writes: true,
-        propagates: true,
-    };
-    {
-        let mut state = alice.lock().await;
-        let owed = state.undelivered.entry(space).or_default();
-        // A batch for a device no longer inside is dropped.
-        owed.push((cut_off.clone(), vec![recipient(&absent)]));
-        owed.push((cut_off.clone(), vec![recipient(&dave)]));
-    }
-    let maintained = alice.maintain(space).await.unwrap();
-    let delivery = maintained.delivery.expect("a delivery");
-    assert!(
-        alice
-            .read(&space, |r| r
-                .status(&delivery)
-                .is_some_and(|s| s.is_valid()))
-            .await
-            .unwrap()
-    );
-    assert!(!alice.lock().await.undelivered.contains_key(&space));
-    carry(&alice, &dave, space).await;
-    assert!(
-        dave.read(&space, |r| r.state_key(&cut_off[0]).is_some())
-            .await
-            .unwrap()
-    );
-    assert_eq!(text(&dave, space, &doc).await.as_deref(), Some("before"));
-    assert_eq!(alice.maintain(space).await.unwrap().delivery, None);
 }

@@ -144,10 +144,6 @@ pub(crate) struct Keys {
     xwing_seed: Secret,
 }
 
-/// States a grant "with history" still owes, and the devices it owes them
-/// to (`State::undelivered`).
-pub(crate) type Undelivered = (Vec<RotationSet>, Vec<Recipient>);
-
 /// What the device holds, behind its lock.
 pub(crate) struct State {
     pub(crate) vault: Vault,
@@ -236,11 +232,6 @@ pub(crate) struct State {
     /// The current states this device delivered to inside devices that
     /// lacked them (keys.md, "Deliveries"), each once while it runs.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
-    /// States this device owes the members it admitted "with history", by
-    /// space, that the key events after the grant failed to deliver: each
-    /// batch with its recipients, for its upkeep to deliver while it runs
-    /// (`maintenance.rs`).
-    pub(crate) undelivered: BTreeMap<EventId, Vec<Undelivered>>,
     /// The record objects of this device's own skeleton cuts that no peer
     /// has acknowledged, and of its own checkpoints that wait for votes,
     /// by space, with each always-on peer seen to hold one whole while the
@@ -724,7 +715,6 @@ impl Engine {
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
-                    undelivered: BTreeMap::new(),
                     cut_records_at: BTreeMap::new(),
                     list_sights: BTreeMap::new(),
                     #[cfg(feature = "ephemeral")]
@@ -5987,22 +5977,10 @@ impl Engine {
             // The grant stands whether or not these are made. No other
             // device delivers them: another writer's upkeep delivers the
             // current state, not the single rotations a break cut off or a
-            // merge was made from. So when they cannot be made now, this
-            // device keeps them in memory, and its upkeep makes them
-            // ([`Engine::maintain`], which returns the key event in
-            // `Maintained::delivery`, or the error that stops it). A restart
-            // forgets them.
-            if Box::pin(self.deliver_states(space, later.clone(), with_history.clone()))
-                .await
-                .is_err()
-            {
-                self.lock()
-                    .await
-                    .undelivered
-                    .entry(space)
-                    .or_default()
-                    .push((later, with_history));
-            }
+            // merge was made from. A newcomer they do not reach is left as
+            // it was before these deliveries existed: it reads from the
+            // current state on, and not what came before.
+            let _ = Box::pin(self.deliver_states(space, later, with_history)).await;
         }
         Ok((id, signed.wraps))
     }
