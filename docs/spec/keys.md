@@ -958,6 +958,15 @@ each once: linear in the space's rotations. A grant whose granter lacks some
 history delivers what it holds; any other member that holds the rest
 delivers it. History that only removed members held is lost.
 
+The granter completes items 2 and 5 for its newcomer at once, with no rank
+delay: a grant that does not rotate carries, beside its delivery of the
+current state, a wrap of each state the newcomer is entitled to and would
+not derive from it by links and merges, the inputs of a merge and the
+states a break cut off among them, as far as the limits on deliveries and
+wraps allow. What does not fit follows in key events that only deliver, as
+does everything such a newcomer is owed when its grant rotates. A wrap of a
+state that a link under another wrapped state reaches is not needed.
+
 A rotation's own delivery MUST include a wrap for the author's own device,
 so that a device restored from an older backup recovers the rotation's
 secrets from the log.
