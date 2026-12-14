@@ -958,6 +958,29 @@ each once: linear in the space's rotations. A grant whose granter lacks some
 history delivers what it holds; any other member that holds the rest
 delivers it. History that only removed members held is lost.
 
+The granter completes items 2 and 5 of the content graph for the devices
+its grant admits "with history" at once, with no rank delay. It wraps for
+them each content state it holds, other than provisionally (section 3.5),
+that they are entitled to and would not derive from the current state by
+links and merges: the inputs of a merge and the states a break cut off
+among them. A state that a link under another wrapped state reaches is not
+wrapped, nor a merged state whose rotations the wrapped states give. A
+grant that does not rotate carries these wraps beside its delivery of the
+current state, in deliveries that name no grant state, as many as fit the
+limits on deliveries and wraps (section 2.9) and a space event's size
+([events.md](events.md), section 2.7) beside the rest of the event. The
+rest, and all of them when the grant rotates, follow in key events that
+only deliver, sealed under the current state, once the grant is committed;
+if those cannot be made, the states stay owed under items 2 and 5. A wrap
+of a state other than the current one carries the upload seed only when the
+grantee's level writes, whatever an invite key receives with the current
+state ([ext-invite-links.md](ext-invite-links.md), section 3.5). Nothing
+more is delivered at once for the grant graph, for a space granted "with
+history", which receives only its space wrap of the current state, or for
+devices the grant does not wrap for: a device later added to a granted
+person's list, and the devices of a person that claims an invite other than
+the claiming one.
+
 A rotation's own delivery MUST include a wrap for the author's own device,
 so that a device restored from an older backup recovers the rotation's
 secrets from the log.

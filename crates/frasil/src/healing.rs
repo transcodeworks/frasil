@@ -26,7 +26,7 @@ use frasil_events::Log;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::Space;
 use frasil_space::keygraph::{
-    Artifact, Heal, Holdings, KeyGraph, Kind, Member, SpaceHistory, entitled_lacking,
+    Artifact, Heal, Holdings, KeyGraph, Kind, Member, SpaceHistory, Unreached, entitled_lacking,
     heal_candidates, heal_due,
 };
 use std::collections::BTreeMap;
@@ -74,6 +74,9 @@ pub(crate) struct Called {
     /// When no content heal is due, each other content state inside
     /// devices are entitled to and lack, in ascending order of state.
     pub entitled: Vec<Lacking>,
+    /// The content states a member granted "with history" now would not
+    /// derive from the current state.
+    pub unreached: Unreached,
 }
 
 /// The heals a resolved view calls for, content first; and, when no content
@@ -87,8 +90,12 @@ pub(crate) fn heals(
     let mut out = Vec::new();
     let mut lacking = None;
     let mut entitled = Vec::new();
+    let mut unreached = Unreached::default();
     for kind in [Kind::Content, Kind::Grant] {
         let holdings = Holdings::new(graph, &artifacts, kind);
+        if kind == Kind::Content {
+            unreached = Unreached::new(graph, &holdings, kind);
+        }
         let Some(reason) = heal_due(graph, &holdings, kind) else {
             if kind == Kind::Content {
                 lacking = lacking_current(graph, &holdings);
@@ -110,6 +117,7 @@ pub(crate) fn heals(
         heals: out,
         lacking,
         entitled,
+        unreached,
     }
 }
 

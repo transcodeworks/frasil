@@ -191,6 +191,18 @@ impl<D: Ord + Clone> Holdings<D> {
             held.extend(self.wraps.get(d).into_iter().flatten().cloned());
             held.extend(self.authored.get(d).into_iter().flatten().cloned());
         }
+        let held = self.reach_from(held);
+        self.cache.borrow_mut().insert(devices, held.clone());
+        held
+    }
+
+    /// Every state derived from these states by the view's links and
+    /// merged states, these included.
+    pub fn reach_from(
+        &self,
+        states: impl IntoIterator<Item = RotationSet>,
+    ) -> BTreeSet<RotationSet> {
+        let mut held: BTreeSet<RotationSet> = states.into_iter().collect();
         let mut todo: Vec<RotationSet> = held.iter().cloned().collect();
         loop {
             while let Some(k) = todo.pop() {
@@ -219,8 +231,17 @@ impl<D: Ord + Clone> Holdings<D> {
                 todo.push(s);
             }
         }
-        self.cache.borrow_mut().insert(devices, held.clone());
         held
+    }
+
+    /// The states a link under `state` reaches.
+    pub(super) fn links_under(&self, state: &RotationSet) -> impl Iterator<Item = &RotationSet> {
+        self.links.get(state).into_iter().flatten()
+    }
+
+    /// The merged states named anywhere in the view.
+    pub(super) fn merged(&self) -> &BTreeSet<RotationSet> {
+        &self.merged
     }
 
     /// Whether a set of devices derives a state.

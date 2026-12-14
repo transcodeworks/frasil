@@ -323,6 +323,183 @@ pub fn entitled_lacking<H: History>(
     out.into_iter().collect()
 }
 
+/// What a member granted "with history" at the end of the view does not
+/// derive from the current state alone (keys.md, "Deliveries", items 2
+/// and 5, and the paragraph on a "with history" newcomer): each state
+/// item 2 counts, every rotation of the view and every state an event is
+/// sealed under, that no link or merge leads to from the current state.
+/// The inputs of a merge and the states a break cut off are among them.
+///
+/// Such a grant follows every event of the view, or is in force beside
+/// it, so it entitles its member to all of these (keys.md, "Entitlement
+/// and the link gate", rule 3). The member receives each by a wrap, or by
+/// a link under a state it receives: [`Unreached::cover`] chooses the
+/// wraps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unreached {
+    /// The states.
+    states: BTreeSet<RotationSet>,
+    /// The links among the states the current state does not lead to.
+    links: BTreeMap<RotationSet, BTreeSet<RotationSet>>,
+    /// Each merged state named in the view that the current state does
+    /// not lead to, with those of its rotations it does not lead to either.
+    merged: Vec<(RotationSet, BTreeSet<RotationSet>)>,
+}
+
+impl Unreached {
+    /// The states of one graph that a member granted "with history" at the
+    /// end of the view does not derive from the current state.
+    pub fn new<H: History>(
+        graph: &KeyGraph<'_, H>,
+        holdings: &Holdings<H::Device>,
+        kind: Kind,
+    ) -> Self {
+        let Some(current) = graph.current(kind) else {
+            return Self::default();
+        };
+        let reached = holdings.reach_from([current]);
+        let mut states: BTreeSet<RotationSet> = graph
+            .events()
+            .iter()
+            .copied()
+            .filter(|&i| graph.is_rotation(i, kind))
+            .map(RotationSet::single)
+            .collect();
+        if kind == Kind::Content {
+            states.extend(sealed_states(graph));
+        }
+        states.retain(|state| !reached.contains(state));
+        if states.is_empty() {
+            return Self::default();
+        }
+        let merged: Vec<(RotationSet, BTreeSet<RotationSet>)> = holdings
+            .merged()
+            .iter()
+            .filter(|state| !reached.contains(*state))
+            .map(|state| {
+                let inputs = state
+                    .ids()
+                    .iter()
+                    .map(|&i| RotationSet::single(i))
+                    .filter(|input| !reached.contains(input))
+                    .collect();
+                (state.clone(), inputs)
+            })
+            .collect();
+        let mut links: BTreeMap<RotationSet, BTreeSet<RotationSet>> = BTreeMap::new();
+        let mut seen: BTreeSet<RotationSet> = states.clone();
+        seen.extend(merged.iter().map(|(state, _)| state.clone()));
+        let mut todo: Vec<RotationSet> = seen.iter().cloned().collect();
+        while let Some(under) = todo.pop() {
+            for reaches in holdings.links_under(&under) {
+                if reached.contains(reaches) {
+                    continue;
+                }
+                links
+                    .entry(under.clone())
+                    .or_default()
+                    .insert(reaches.clone());
+                if seen.insert(reaches.clone()) {
+                    todo.push(reaches.clone());
+                }
+            }
+        }
+        Self {
+            states,
+            links,
+            merged,
+        }
+    }
+
+    /// The states, in ascending order.
+    pub fn states(&self) -> &BTreeSet<RotationSet> {
+        &self.states
+    }
+
+    /// The states to wrap for such a member, among those `held` says the
+    /// wrapper holds, in ascending order: with them and the current state,
+    /// the member derives every held state of [`Self::states`]. A state
+    /// that a link under another chosen state leads to is left out, and so
+    /// is a merged state whose rotations it derives, so a key history of
+    /// many rotations costs one wrap per merge input and per break, not one
+    /// per rotation.
+    pub fn cover(&self, held: impl Fn(&RotationSet) -> bool) -> Vec<RotationSet> {
+        // Merged states first, for the check below.
+        let (mut starts, singles): (Vec<&RotationSet>, Vec<&RotationSet>) = self
+            .states
+            .iter()
+            .filter(|state| held(state))
+            .partition(|state| state.len() > 1);
+        // A single rotation that a link under another leads to, directly or
+        // not, is marked led; one visited before is not walked again, since
+        // everything it leads to was marked then. A merged state is chosen
+        // only where its rotations do not give it.
+        let mut visited: BTreeSet<&RotationSet> = BTreeSet::new();
+        let mut led: BTreeSet<&RotationSet> = BTreeSet::new();
+        for &start in &singles {
+            if !visited.insert(start) {
+                continue;
+            }
+            let mut todo = vec![start];
+            while let Some(under) = todo.pop() {
+                for reaches in self.links.get(under).into_iter().flatten() {
+                    led.insert(reaches);
+                    if visited.insert(reaches) {
+                        todo.push(reaches);
+                    }
+                }
+            }
+        }
+        let mut chosen: Vec<RotationSet> = singles
+            .iter()
+            .filter(|state| !led.contains(**state))
+            .map(|state| (*state).clone())
+            .collect();
+        starts.extend(singles);
+        // What a merge or a cycle of links leaves out.
+        let mut derived = self.derive(&chosen);
+        for state in starts {
+            if !derived.contains(state) {
+                chosen.push(state.clone());
+                derived = self.derive(&chosen);
+            }
+        }
+        chosen.sort();
+        chosen
+    }
+
+    /// What these states lead to, among the states the current state does
+    /// not, with them.
+    fn derive(&self, from: &[RotationSet]) -> BTreeSet<RotationSet> {
+        let mut out: BTreeSet<RotationSet> = from.iter().cloned().collect();
+        let mut todo: Vec<RotationSet> = from.to_vec();
+        loop {
+            while let Some(under) = todo.pop() {
+                for reaches in self.links.get(&under).into_iter().flatten() {
+                    if out.insert(reaches.clone()) {
+                        todo.push(reaches.clone());
+                    }
+                }
+            }
+            let new: Vec<RotationSet> = self
+                .merged
+                .iter()
+                .filter(|(state, inputs)| {
+                    !out.contains(state) && inputs.iter().all(|i| out.contains(i))
+                })
+                .map(|(state, _)| state.clone())
+                .collect();
+            if new.is_empty() {
+                return out;
+            }
+            for state in new {
+                out.insert(state.clone());
+                todo.push(state);
+            }
+        }
+    }
+}
+
 /// The wraps called for, by state and device: who can make each, and why.
 type Wraps<D> = BTreeMap<(RotationSet, D), (Option<D>, Why)>;
 

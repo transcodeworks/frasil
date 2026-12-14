@@ -511,7 +511,12 @@ a checkpoint the device keeps out of. See
 A space's keys form a graph of states. Each rotation draws fresh secrets. A
 link seals an earlier key under a later one, so that a holder of the later
 key reaches the history. A member granted from now on starts after a break,
-with no link back.
+with no link back. A member granted with history receives, from the
+device that admits it, a wrap of each earlier state that no link from the
+current state reaches and that the device holds: the state each break cut
+off, and the states a merge was made from. They go in the event that
+admits it as far as its size allows, and the rest in key events that
+follow it.
 
 ```mermaid
 flowchart RL

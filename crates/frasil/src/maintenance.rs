@@ -75,8 +75,10 @@ pub(crate) struct Owed {
 pub struct Maintained {
     /// A rotation: a heal, a cascaded rotation, or both at once.
     pub rotation: Option<EventId>,
-    /// A response that only delivers, or a delivery to the devices a
-    /// granted person's list added.
+    /// A response that only delivers, a delivery to the devices a
+    /// granted person's list added, or the last key event that delivers
+    /// what a grant "with history" this device made still owed its
+    /// newcomers.
     pub delivery: Option<EventId>,
 }
 
@@ -218,9 +220,14 @@ impl Engine {
     /// Runs the space's heals and cascades (module docs): signs what is due
     /// at this device now, after its rank delay, and nothing else.
     ///
+    /// It also delivers, once no response is owed, the states a grant
+    /// "with history" by this device owed its newcomers and the key events
+    /// after the grant did not deliver, while the device runs.
+    ///
     /// # Errors
     ///
-    /// [`Error::UnknownSpace`]; [`Error::SyncBeforeWriting`]; the store's.
+    /// [`Error::UnknownSpace`]; [`Error::SyncBeforeWriting`]; the store's;
+    /// a failed delivery of those states, which it tries again next time.
     pub async fn maintain(&self, space: EventId) -> Result<Maintained> {
         let mut state = self.lock().await;
         let me = self.device_id();

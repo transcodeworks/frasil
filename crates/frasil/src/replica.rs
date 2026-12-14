@@ -775,6 +775,10 @@ pub struct Replica {
     /// Other content states inside devices are entitled to and lack, at
     /// the last resolution (keys.md, "Deliveries", item 2).
     entitled: Vec<crate::healing::Lacking>,
+    /// The content states a member granted "with history" now would not
+    /// derive from the current state, at the last resolution (keys.md,
+    /// "Deliveries", items 2 and 5).
+    owed_with_history: frasil_space::keygraph::Unreached,
     /// The valid roster events of the merged view.
     roster_events: BTreeSet<EventId>,
     /// Each valid roster event of the merged view with each member it
@@ -1244,6 +1248,7 @@ impl Replica {
             break_frontier: None,
             lacking: None,
             entitled: Vec::new(),
+            owed_with_history: frasil_space::keygraph::Unreached::default(),
             roster_events: BTreeSet::new(),
             grants_made: BTreeSet::new(),
             openings: BTreeMap::new(),
@@ -4361,6 +4366,7 @@ impl Replica {
             self.heals = called.heals;
             self.lacking = called.lacking;
             self.entitled = called.entitled;
+            self.owed_with_history = called.unreached;
             let carried = body_key_carriers(
                 log,
                 &self.unit_reads,
@@ -6967,6 +6973,19 @@ impl Replica {
     /// last resolution (keys.md, "Deliveries", item 2).
     pub(crate) fn entitled_lacking(&self) -> &[crate::healing::Lacking] {
         &self.entitled
+    }
+
+    /// The content states this device holds that it wraps for a member it
+    /// grants "with history", beside the current state, at the last
+    /// resolution: few, so that with them and the current state the member
+    /// derives every state of the view this device could give it (keys.md, "Deliveries", items 2 and 5, and the paragraph on a
+    /// "with history" newcomer). A key received whole, and so provisional,
+    /// is left out (keys.md, "Taking a key").
+    pub(crate) fn with_history_owed(&self) -> Vec<RotationSet> {
+        self.owed_with_history.cover(|state| {
+            self.state_key(state)
+                .is_some_and(|(_, provisional)| !provisional)
+        })
     }
 
     /// Why the heal test fires, for each graph whose test fires at the

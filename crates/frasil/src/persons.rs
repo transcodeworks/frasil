@@ -756,68 +756,121 @@ impl Engine {
         delivered: frasil_keys::RotationSet,
         recipients: Vec<Recipient>,
     ) -> Result<EventId> {
+        self.deliver_states(space, vec![delivered], recipients)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(Error::NotAllowed("the device lacks the state it delivers"))
+    }
+
+    /// [`deliver_state`](Self::deliver_state) for several states: as few
+    /// key events as the limits on deliveries, wraps and an event's size
+    /// allow (keys.md, "Labels and limits"; events.md, "Limits"), each
+    /// sealed under the current state. Returns them in order, none when
+    /// there is nothing to deliver.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver_state`](Self::deliver_state).
+    pub(crate) async fn deliver_states(
+        &self,
+        space: EventId,
+        delivered: Vec<frasil_keys::RotationSet>,
+        recipients: Vec<Recipient>,
+    ) -> Result<Vec<EventId>> {
         let mut state = self.lock().await;
         // Not in a space followed only to check a welcome, nor one held
         // for the application.
         if state.hidden(&space) {
             return Err(Error::UnknownSpace);
         }
+        if delivered.is_empty() {
+            return Ok(Vec::new());
+        }
         self.publish_own_lists(&mut state, space).await?;
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
         }
-        let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        if replica.level_of(&self.device_id()) < Some(Level::Write) {
-            return Err(Error::NotAllowed("key events need write"));
+        let per_event = writer::states_per_event(0, recipients.len());
+        if per_event == 0 {
+            return Err(Error::NotAllowed("too many recipients for one delivery"));
         }
-        let current = replica
-            .current()
-            .cloned()
-            .ok_or(Error::NotAllowed("the device holds no state"))?;
-        let (content, _) = replica
-            .state_key(&current)
-            .ok_or(Error::NotAllowed("the device lacks the current key"))?;
-        let held = HeldState {
-            upload: replica.state_upload(&current),
-            state: current,
-            content,
-        };
-        let (other, _) = replica
-            .state_key(&delivered)
-            .ok_or(Error::NotAllowed("the device lacks the state it delivers"))?;
-        let other = HeldState {
-            upload: replica.state_upload(&delivered),
-            state: delivered,
-            content: other,
-        };
-        let (seq, prev) = Self::next(&state, &space, &self.device_id());
-        let parents = replica.parents(prev);
-        let cuts = replica.cuts_for(&parents)?;
-        let signed = writer::space_event(
-            self.platform(),
-            self.signer(),
-            SpaceEventPlan {
-                space,
-                seq,
-                prev,
-                parents,
-                cuts,
-                checkpoint: None,
-                changes: None,
-                sealing: Sealing::Under {
-                    state: held,
-                    grant: None,
-                    recipients: Vec::new(),
-                    others: vec![(other, recipients)],
+        let mut out = Vec::new();
+        let mut pending: std::collections::VecDeque<_> = delivered.into();
+        while !pending.is_empty() {
+            let chunk: Vec<_> = pending.drain(..per_event.min(pending.len())).collect();
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            if replica.level_of(&self.device_id()) < Some(Level::Write) {
+                return Err(Error::NotAllowed("key events need write"));
+            }
+            let current = replica
+                .current()
+                .cloned()
+                .ok_or(Error::NotAllowed("the device holds no state"))?;
+            let (content, _) = replica
+                .state_key(&current)
+                .ok_or(Error::NotAllowed("the device lacks the current key"))?;
+            let held = HeldState {
+                upload: replica.state_upload(&current),
+                state: current,
+                content,
+            };
+            let others = chunk
+                .iter()
+                .map(|delivered| {
+                    let (content, _) = replica
+                        .state_key(delivered)
+                        .ok_or(Error::NotAllowed("the device lacks the state it delivers"))?;
+                    Ok((
+                        HeldState {
+                            upload: replica.state_upload(delivered),
+                            state: delivered.clone(),
+                            content,
+                        },
+                        recipients.clone(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let (seq, prev) = Self::next(&state, &space, &self.device_id());
+            let parents = replica.parents(prev);
+            let cuts = replica.cuts_for(&parents)?;
+            let signed = writer::space_event(
+                self.platform(),
+                self.signer(),
+                SpaceEventPlan {
+                    space,
+                    seq,
+                    prev,
+                    parents,
+                    cuts,
+                    checkpoint: None,
+                    changes: None,
+                    sealing: Sealing::Under {
+                        state: held,
+                        grant: None,
+                        recipients: Vec::new(),
+                        others,
+                    },
+                    refs: Vec::new(),
+                    twin: None,
+                    notices: Vec::new(),
+                    principals: Vec::new(),
+                    grantless: false,
                 },
-                refs: Vec::new(),
-                twin: None,
-                notices: Vec::new(),
-                principals: Vec::new(),
-                grantless: false,
-            },
-        )?;
-        self.commit_signed(&mut state, space, &signed.signed).await
+            )?;
+            // What did not fit goes first in the next event.
+            if signed.left.len() == chunk.len() {
+                return Err(Error::NotAllowed("a state does not fit one key event"));
+            }
+            for left in signed.left.into_iter().rev() {
+                pending.push_front(left);
+            }
+            out.push(
+                self.commit_signed(&mut state, space, &signed.signed)
+                    .await?,
+            );
+        }
+        Ok(out)
     }
 
     /// Delivers only while both author and recipient still administer,

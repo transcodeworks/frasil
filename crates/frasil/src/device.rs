@@ -5773,6 +5773,31 @@ impl Engine {
         let grant_rotation = replica.propagates(&self.device_id())
             && (removes_propagating || admits_propagating)
             && Self::draws_grant(replica);
+        // The devices of members this event admits "with history", as the
+        // states before the current one are wrapped for them: with the
+        // upload seed only where the member's level writes (keys.md, "The
+        // recipient bundle"). An invite key's wrap of the current state
+        // carries it whatever the level (ext-invite-links.md, "Keys"); that
+        // wrap is the newcomers' own delivery, not this.
+        let with_history: Vec<Recipient> = changes
+            .iter()
+            .filter(|change| {
+                change.op == Op::Grant
+                    && change.history == Some(frasil_space::HistoryMode::WithHistory)
+            })
+            .flat_map(|change| {
+                let writes = change.level >= Some(Level::Write);
+                granted_recipients(change, &state.lists, Some(replica))
+                    .into_iter()
+                    .map(move |mut r| {
+                        r.writes &= writes;
+                        r
+                    })
+            })
+            .filter(|r| Self::reaches_parent(replica, &state.replicas, &r.keys.device_id()))
+            .collect();
+        // States still owed to them once this event is committed.
+        let mut later: Vec<RotationSet> = Vec::new();
         let sealing = if rotates {
             let recipients =
                 self.recipients_after(replica, &changes, &state.lists, &state.replicas);
@@ -5810,11 +5835,34 @@ impl Engine {
                 })
                 .filter(|r| Self::reaches_parent(replica, &state.replicas, &r.keys.device_id()))
                 .collect();
+            // Beside the current state, every state the newcomers admitted
+            // "with history" are entitled to and would not derive from it
+            // (keys.md, "Deliveries", items 2 and 5): what fits beside the
+            // rest of the event (`writer::space_event`), the others in key
+            // events that only deliver, once this one is committed.
+            let mut others = Vec::new();
+            if !with_history.is_empty() {
+                others = replica
+                    .with_history_owed()
+                    .into_iter()
+                    .filter_map(|delivered| {
+                        let (content, _) = replica.state_key(&delivered)?;
+                        Some((
+                            HeldState {
+                                upload: replica.state_upload(&delivered),
+                                state: delivered,
+                                content,
+                            },
+                            with_history.clone(),
+                        ))
+                    })
+                    .collect();
+            }
             Sealing::Under {
                 state: Self::held_state(replica)?,
                 grant: Self::held_grant(replica),
                 recipients: newcomers,
-                others: Vec::new(),
+                others,
             }
         };
         let administers = administer_changes(&changes, replica.roster());
@@ -5901,6 +5949,7 @@ impl Engine {
         cited.extend(plan.twin);
         plan.cuts = replica.cuts_for(&cited)?;
         let signed = writer::space_event(&self.shared.platform, &self.shared.keys.signer, plan)?;
+        later.extend(signed.left.iter().cloned());
         let rotation = signed.fresh.as_ref().map(|fresh| RotationSecrets {
             content: Some(fresh.content.clone()),
             upload: Some(fresh.upload.clone()),
@@ -5913,6 +5962,26 @@ impl Engine {
         let id = self
             .commit_own_keeping(&mut state, space, &signed.signed, rotation, records)
             .await?;
+        // An event that rotates delivers only its own state: what the
+        // newcomers would not derive from it, now that it is current,
+        // follows in key events that only deliver.
+        if rotates && !with_history.is_empty() {
+            later = state
+                .replicas
+                .get(&space)
+                .map(Replica::with_history_owed)
+                .unwrap_or_default();
+        }
+        drop(state);
+        if !later.is_empty() {
+            // The grant stands whether or not these are made. No other
+            // device delivers them: another writer's upkeep delivers the
+            // current state, not the single rotations a break cut off or a
+            // merge was made from. A newcomer they do not reach is left as
+            // it was before these deliveries existed: it reads from the
+            // current state on, and not what came before.
+            let _ = Box::pin(self.deliver_states(space, later, with_history)).await;
+        }
         Ok((id, signed.wraps))
     }
 
