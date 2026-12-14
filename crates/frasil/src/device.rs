@@ -144,6 +144,10 @@ pub(crate) struct Keys {
     xwing_seed: Secret,
 }
 
+/// States a grant "with history" still owes, and the devices it owes them
+/// to (`State::undelivered`).
+pub(crate) type Undelivered = (Vec<RotationSet>, Vec<Recipient>);
+
 /// What the device holds, behind its lock.
 pub(crate) struct State {
     pub(crate) vault: Vault,
@@ -232,6 +236,11 @@ pub(crate) struct State {
     /// The current states this device delivered to inside devices that
     /// lacked them (keys.md, "Deliveries"), each once while it runs.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
+    /// States this device owes the members it admitted "with history", by
+    /// space, that the key events after the grant failed to deliver: each
+    /// batch with its recipients, for its upkeep to deliver while it runs
+    /// (`maintenance.rs`).
+    pub(crate) undelivered: BTreeMap<EventId, Vec<Undelivered>>,
     /// The record objects of this device's own skeleton cuts that no peer
     /// has acknowledged, and of its own checkpoints that wait for votes,
     /// by space, with each always-on peer seen to hold one whole while the
@@ -715,6 +724,7 @@ impl Engine {
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
+                    undelivered: BTreeMap::new(),
                     cut_records_at: BTreeMap::new(),
                     list_sights: BTreeMap::new(),
                     #[cfg(feature = "ephemeral")]
@@ -5773,14 +5783,27 @@ impl Engine {
         let grant_rotation = replica.propagates(&self.device_id())
             && (removes_propagating || admits_propagating)
             && Self::draws_grant(replica);
-        // The devices of members this event admits "with history".
+        // The devices of members this event admits "with history", as the
+        // states before the current one are wrapped for them: with the
+        // upload seed only where the member's level writes (keys.md, "The
+        // recipient bundle"). An invite key's wrap of the current state
+        // carries it whatever the level (ext-invite-links.md, "Keys"); that
+        // wrap is the newcomers' own delivery, not this.
         let with_history: Vec<Recipient> = changes
             .iter()
             .filter(|change| {
                 change.op == Op::Grant
                     && change.history == Some(frasil_space::HistoryMode::WithHistory)
             })
-            .flat_map(|change| granted_recipients(change, &state.lists, Some(replica)))
+            .flat_map(|change| {
+                let writes = change.level >= Some(Level::Write);
+                granted_recipients(change, &state.lists, Some(replica))
+                    .into_iter()
+                    .map(move |mut r| {
+                        r.writes &= writes;
+                        r
+                    })
+            })
             .filter(|r| Self::reaches_parent(replica, &state.replicas, &r.keys.device_id()))
             .collect();
         // States still owed to them once this event is committed.
@@ -5824,18 +5847,13 @@ impl Engine {
                 .collect();
             // Beside the current state, every state the newcomers admitted
             // "with history" are entitled to and would not derive from it
-            // (keys.md, "Deliveries", items 2 and 5): what fits here, the
-            // rest in key events that only deliver, once this one is
-            // committed.
+            // (keys.md, "Deliveries", items 2 and 5): what fits beside the
+            // rest of the event (`writer::space_event`), the others in key
+            // events that only deliver, once this one is committed.
             let mut others = Vec::new();
             if !with_history.is_empty() {
-                let mut owed = replica.with_history_owed();
-                // Its own wraps: the newcomers' and, at most, a space wrap
-                // per change.
-                let fits =
-                    writer::states_per_event(newcomers.len() + changes.len(), with_history.len());
-                later = owed.split_off(fits.min(owed.len()));
-                others = owed
+                others = replica
+                    .with_history_owed()
                     .into_iter()
                     .filter_map(|delivered| {
                         let (content, _) = replica.state_key(&delivered)?;
@@ -5941,6 +5959,7 @@ impl Engine {
         cited.extend(plan.twin);
         plan.cuts = replica.cuts_for(&cited)?;
         let signed = writer::space_event(&self.shared.platform, &self.shared.keys.signer, plan)?;
+        later.extend(signed.left.iter().cloned());
         let rotation = signed.fresh.as_ref().map(|fresh| RotationSecrets {
             content: Some(fresh.content.clone()),
             upload: Some(fresh.upload.clone()),
@@ -5965,11 +5984,25 @@ impl Engine {
         }
         drop(state);
         if !later.is_empty() {
-            // The grant stands whether or not these are made: a device that
-            // cannot sign them now leaves them to the newcomers' later
-            // deliveries (keys.md, "Deliveries": any writer that holds the
-            // rest delivers it).
-            let _ = Box::pin(self.deliver_states(space, later, with_history)).await;
+            // The grant stands whether or not these are made. No other
+            // device delivers them: another writer's upkeep delivers the
+            // current state, not the single rotations a break cut off or a
+            // merge was made from. So when they cannot be made now, this
+            // device keeps them in memory, and its upkeep makes them
+            // ([`Engine::maintain`], which returns the key event in
+            // `Maintained::delivery`, or the error that stops it). A restart
+            // forgets them.
+            if Box::pin(self.deliver_states(space, later.clone(), with_history.clone()))
+                .await
+                .is_err()
+            {
+                self.lock()
+                    .await
+                    .undelivered
+                    .entry(space)
+                    .or_default()
+                    .push((later, with_history));
+            }
         }
         Ok((id, signed.wraps))
     }

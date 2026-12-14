@@ -82,6 +82,10 @@ enum By {
     /// An invite link the newcomer claims.
     #[cfg(feature = "ext-invite-links")]
     Link,
+    /// An invite link for a person, which the newcomer claims as its
+    /// person's one device.
+    #[cfg(feature = "ext-invite-links")]
+    PersonLink,
 }
 
 const ALL: &[By] = &[
@@ -89,6 +93,8 @@ const ALL: &[By] = &[
     By::Person,
     #[cfg(feature = "ext-invite-links")]
     By::Link,
+    #[cfg(feature = "ext-invite-links")]
+    By::PersonLink,
 ];
 
 /// `admin` admits `newcomer` "with history" `by` one path, and the
@@ -141,14 +147,20 @@ async fn admit(
             grant
         }
         #[cfg(feature = "ext-invite-links")]
-        By::Link => {
+        By::Link | By::PersonLink => {
             use crate::invite_links::{ClaimStatus, Claimant};
+            let claimant = if matches!(by, By::PersonLink) {
+                newcomer.make_person(&[person_seed; 32]).await.unwrap();
+                Claimant::Person
+            } else {
+                Claimant::Device
+            };
             let made = admin
                 .make_invite(
                     space,
                     Level::Write,
                     HistoryMode::WithHistory,
-                    Claimant::Device,
+                    claimant,
                     3600,
                     Vec::new(),
                 )
@@ -584,4 +596,323 @@ fn states_per_event_keeps_to_the_limits() {
     assert_eq!(states_per_event(2, 20), 766 / 20);
     assert_eq!(states_per_event(768, 1), 0);
     assert_eq!(states_per_event(0, 769), 0);
+}
+
+/// `admin` makes a document holding `text`, then admits a device "from now
+/// on" and removes it: a break, which cuts the state before it off.
+async fn note_then_break(
+    admin: &Engine,
+    space: EventId,
+    absent: &Engine,
+    text: &str,
+) -> (Opening, EventId) {
+    let written = note(admin, space, text).await;
+    admin
+        .grant_device(
+            space,
+            absent.public_keys().clone(),
+            Level::Read,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    admin
+        .sign_roster(
+            space,
+            vec![Change::remove(MemberRef::device(absent.device_id()))],
+        )
+        .await
+        .unwrap();
+    written
+}
+
+/// One roster event grants 64 devices "with history" after 12 breaks: its
+/// changes and its wraps of the current state leave room for fewer of the
+/// 12 cut-off states than the counts alone would, so the event carries
+/// what fits in bytes and key events that only deliver carry the rest.
+/// Every event stays within a space event's size, and a newcomer reads
+/// what came before every break.
+#[tokio::test]
+async fn a_grant_of_many_devices_with_history_after_many_breaks_fits() {
+    const BREAKS: usize = 12;
+    const DEVICES: u8 = 64;
+    let alice = device(1).await;
+    let absent = device(2).await;
+    let space = alice.create_space().await.unwrap();
+    let mut notes = Vec::new();
+    for i in 0..BREAKS {
+        notes.push(note_then_break(&alice, space, &absent, &format!("note {i}")).await);
+    }
+    assert_eq!(
+        alice
+            .read(&space, |r| r.with_history_owed())
+            .await
+            .unwrap()
+            .len(),
+        BREAKS
+    );
+    let dave = device(100).await;
+    let mut changes = vec![Change::grant_device(
+        dave.public_keys().clone(),
+        Level::Write,
+        HistoryMode::WithHistory,
+        Via::Code,
+    )];
+    for i in 1..DEVICES {
+        let other = device(100 + i).await;
+        changes.push(Change::grant_device(
+            other.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        ));
+    }
+    let before = alice.events(&space).await.len();
+    let grant = alice.sign_roster(space, changes).await.unwrap();
+    let events = alice.events(&space).await;
+    let added = &events[before..];
+    let limit = frasil_events::kind::limits(frasil_events::kind::SPACE).bytes;
+    let sizes: Vec<usize> = added.iter().map(Vec::len).collect();
+    assert!(sizes.iter().all(|&n| n <= limit), "{sizes:?}");
+    // The grant, then at least one key event that only delivers.
+    assert!(added.len() >= 2, "{sizes:?}");
+    // The grant carries some of the states itself.
+    let grant_size = added
+        .iter()
+        .find(|e| frasil_events::decode(e).is_ok_and(|e| e.id() == grant))
+        .map(Vec::len)
+        .unwrap();
+    assert!(
+        grant_size > 64 * 2 * frasil_keys::limits::WRAP_BYTES,
+        "{sizes:?}"
+    );
+    assert!(
+        alice
+            .read(&space, |r| r.unresolved().is_none()
+                && r.status(&grant).is_some_and(|s| s.is_valid()))
+            .await
+            .unwrap()
+    );
+    dave.follow(space).await;
+    carry(&alice, &dave, space).await;
+    for (i, (doc, unit)) in notes.iter().enumerate() {
+        assert!(
+            admitted_and_reads(&dave, space, grant, *unit).await,
+            "note {i}"
+        );
+        assert_eq!(
+            text(&dave, space, doc).await,
+            Some(format!("note {i}")),
+            "note {i}"
+        );
+    }
+}
+
+/// One event admits one device "with history" and another "from now on":
+/// the first reads what came before; the second receives nothing more
+/// than the current state.
+#[tokio::test]
+async fn a_batch_with_history_and_from_now_on_delivers_history_to_the_first_only() {
+    let alice = device(1).await;
+    let absent = device(2).await;
+    let eve = device(3).await;
+    let dave = device(4).await;
+    let space = alice.create_space().await.unwrap();
+    let (doc, unit) = note_then_break(&alice, space, &absent, "before").await;
+    let cut_off = alice.read(&space, |r| r.with_history_owed()).await.unwrap();
+    assert_eq!(cut_off.len(), 1);
+    let grant = alice
+        .sign_roster(
+            space,
+            vec![
+                Change::grant_device(
+                    dave.public_keys().clone(),
+                    Level::Write,
+                    HistoryMode::WithHistory,
+                    Via::Code,
+                ),
+                Change::grant_device(
+                    eve.public_keys().clone(),
+                    Level::Write,
+                    HistoryMode::FromNowOn,
+                    Via::Code,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, grant).await.unwrap();
+    eve.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&alice, &eve, space).await;
+    dave.follow(space).await;
+    carry(&alice, &dave, space).await;
+    carry(&dave, &eve, space).await;
+    assert!(admitted_and_reads(&dave, space, grant, unit).await);
+    assert_eq!(text(&dave, space, &doc).await.as_deref(), Some("before"));
+    let (holds_cut_off, holds_genesis, grant_valid) = eve
+        .read(&space, |r| {
+            (
+                r.state_key(&cut_off[0]).is_some(),
+                r.secrets_held(&space),
+                r.status(&grant).is_some_and(|s| s.is_valid()),
+            )
+        })
+        .await
+        .unwrap();
+    // Eve may read the note from her snapshot, but holds no key before her
+    // break.
+    assert!(grant_valid);
+    assert!(!holds_cut_off);
+    assert!(!holds_genesis);
+}
+
+/// A person with two devices is admitted "with history" after a break:
+/// both devices receive the state the break cut off and read the note.
+#[tokio::test]
+async fn a_person_of_several_devices_with_history_reads_on_each() {
+    let alice = device(1).await;
+    let absent = device(2).await;
+    let laptop = device(5).await;
+    let phone = device(6).await;
+    let person = laptop.make_person(&[50; 32]).await.unwrap().person;
+    let (keys, proof) = phone.list_keys(&person, &laptop.device_id());
+    laptop.add_device(keys, proof).await.unwrap();
+    phone
+        .adopt_person(person, laptop.list_events(&person).await, &[6; 32])
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    let (doc, unit) = note_then_break(&alice, space, &absent, "before").await;
+    alice
+        .receive_list(laptop.list_events(&person).await)
+        .await
+        .unwrap();
+    let grant = alice
+        .grant_person(
+            space,
+            person,
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    for member in [&laptop, &phone] {
+        member.follow(space).await;
+        carry(&alice, member, space).await;
+        assert!(admitted_and_reads(member, space, grant, unit).await);
+        assert_eq!(text(member, space, &doc).await.as_deref(), Some("before"));
+    }
+}
+
+/// An invite "with history" at `read`: its key receives the current
+/// state's upload seed, as a claimant needs it to store its successor, and
+/// the states before it without one, as a reader receives them; at
+/// `write`, with one.
+#[cfg(feature = "ext-invite-links")]
+#[tokio::test]
+async fn an_invite_with_history_carries_earlier_upload_seeds_only_at_write() {
+    use crate::invite_links::Claimant;
+    for (level, writes) in [(Level::Read, false), (Level::Write, true)] {
+        let alice = device(1).await;
+        let absent = device(2).await;
+        let dave = device(4).await;
+        let space = alice.create_space().await.unwrap();
+        let (doc, _) = note_then_break(&alice, space, &absent, "before").await;
+        let cut_off = alice.read(&space, |r| r.with_history_owed()).await.unwrap();
+        assert_eq!(cut_off.len(), 1);
+        let made = alice
+            .make_invite(
+                space,
+                level,
+                HistoryMode::WithHistory,
+                Claimant::Device,
+                3600,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let delivered = current(&alice, space).await;
+        dave.begin_claim(&made.fragment, &made.drop).await.unwrap();
+        carry(&alice, &dave, space).await;
+        dave.claim(space).await.unwrap();
+        assert_eq!(text(&dave, space, &doc).await.as_deref(), Some("before"));
+        let (earlier_key, earlier_upload, delivered_upload) = dave
+            .read(&space, |r| {
+                (
+                    r.state_key(&cut_off[0]).is_some(),
+                    r.state_upload(&cut_off[0]).is_some(),
+                    r.state_upload(&delivered).is_some(),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(earlier_key, "{level:?}");
+        assert_eq!(earlier_upload, writes, "{level:?}");
+        assert!(delivered_upload, "{level:?}");
+    }
+}
+
+/// States a grant "with history" left owed, because the key events after
+/// it could not be made, are delivered by the granter's next upkeep to the
+/// recipients still inside, and reported as its delivery.
+#[tokio::test]
+async fn upkeep_delivers_what_a_grant_with_history_left_owed() {
+    let alice = device(1).await;
+    let absent = device(2).await;
+    let dave = device(4).await;
+    let space = alice.create_space().await.unwrap();
+    let (doc, _) = note_then_break(&alice, space, &absent, "before").await;
+    let cut_off = alice.read(&space, |r| r.with_history_owed()).await.unwrap();
+    // Dave is admitted "from now on", so he holds none of these keys, and
+    // the batch stands for one a failed key event left behind.
+    let admitting = alice
+        .grant_device(
+            space,
+            dave.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    dave.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&alice, &dave, space).await;
+    let recipient = |engine: &Engine| crate::writer::Recipient {
+        keys: engine.public_keys().clone(),
+        writes: true,
+        propagates: true,
+    };
+    {
+        let mut state = alice.lock().await;
+        let owed = state.undelivered.entry(space).or_default();
+        // A batch for a device no longer inside is dropped.
+        owed.push((cut_off.clone(), vec![recipient(&absent)]));
+        owed.push((cut_off.clone(), vec![recipient(&dave)]));
+    }
+    let maintained = alice.maintain(space).await.unwrap();
+    let delivery = maintained.delivery.expect("a delivery");
+    assert!(
+        alice
+            .read(&space, |r| r
+                .status(&delivery)
+                .is_some_and(|s| s.is_valid()))
+            .await
+            .unwrap()
+    );
+    assert!(!alice.lock().await.undelivered.contains_key(&space));
+    carry(&alice, &dave, space).await;
+    assert!(
+        dave.read(&space, |r| r.state_key(&cut_off[0]).is_some())
+            .await
+            .unwrap()
+    );
+    assert_eq!(text(&dave, space, &doc).await.as_deref(), Some("before"));
+    assert_eq!(alice.maintain(space).await.unwrap().delivery, None);
 }

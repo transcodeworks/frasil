@@ -75,8 +75,10 @@ pub(crate) struct Owed {
 pub struct Maintained {
     /// A rotation: a heal, a cascaded rotation, or both at once.
     pub rotation: Option<EventId>,
-    /// A response that only delivers, or a delivery to the devices a
-    /// granted person's list added.
+    /// A response that only delivers, a delivery to the devices a
+    /// granted person's list added, or the last key event that delivers
+    /// what a grant "with history" this device made still owed its
+    /// newcomers.
     pub delivery: Option<EventId>,
 }
 
@@ -90,6 +92,41 @@ struct ListAdditions {
     recipients: Vec<writer::Recipient>,
     /// Their `add`s: each the trigger of the rank delay.
     adds: Vec<EventId>,
+}
+
+/// The first batch of states a grant "with history" still owes in `space`
+/// (`State::undelivered`), with only the states the device still holds and
+/// the recipients still inside; batches left with neither are dropped.
+fn take_undelivered(
+    state: &mut State,
+    space: &EventId,
+) -> Option<(Vec<frasil_keys::RotationSet>, Vec<writer::Recipient>)> {
+    if state.hidden(space) {
+        state.undelivered.remove(space);
+        return None;
+    }
+    let replica = state.replicas.get(space)?;
+    let inside: BTreeSet<DeviceId> = replica.devices().into_iter().map(|(d, _)| d).collect();
+    let batches = state.undelivered.get_mut(space)?;
+    let mut found = None;
+    while found.is_none() && !batches.is_empty() {
+        let (states, recipients) = batches.remove(0);
+        let states: Vec<_> = states
+            .into_iter()
+            .filter(|s| replica.state_key(s).is_some())
+            .collect();
+        let recipients: Vec<_> = recipients
+            .into_iter()
+            .filter(|r| inside.contains(&r.keys.device_id()))
+            .collect();
+        if !states.is_empty() && !recipients.is_empty() {
+            found = Some((states, recipients));
+        }
+    }
+    if batches.is_empty() {
+        state.undelivered.remove(space);
+    }
+    found
 }
 
 /// `rotation_step`, in seconds.
@@ -218,9 +255,14 @@ impl Engine {
     /// Runs the space's heals and cascades (module docs): signs what is due
     /// at this device now, after its rank delay, and nothing else.
     ///
+    /// It also delivers, once no response is owed, the states a grant
+    /// "with history" by this device owed its newcomers and the key events
+    /// after the grant did not deliver, while the device runs.
+    ///
     /// # Errors
     ///
-    /// [`Error::UnknownSpace`]; [`Error::SyncBeforeWriting`]; the store's.
+    /// [`Error::UnknownSpace`]; [`Error::SyncBeforeWriting`]; the store's;
+    /// a failed delivery of those states, which it tries again next time.
     pub async fn maintain(&self, space: EventId) -> Result<Maintained> {
         let mut state = self.lock().await;
         let me = self.device_id();
@@ -299,6 +341,28 @@ impl Engine {
         // the principal the change put out of date).
         if !owed.is_empty() || self.cascade_waits(&state, &space) {
             return Ok(Maintained::default());
+        }
+        // What a grant "with history" still owes its newcomers, to those
+        // still inside, of the states this device still holds.
+        if let Some((states, recipients)) = take_undelivered(&mut state, &space) {
+            drop(state);
+            return match Box::pin(self.deliver_states(space, states.clone(), recipients.clone()))
+                .await
+            {
+                Ok(made) => Ok(Maintained {
+                    rotation: None,
+                    delivery: made.last().copied(),
+                }),
+                Err(error) => {
+                    self.lock()
+                        .await
+                        .undelivered
+                        .entry(space)
+                        .or_default()
+                        .insert(0, (states, recipients));
+                    Err(error)
+                }
+            };
         }
         // A person's new devices, which this device's copy of the list holds
         // and the space's list copies do not (identity.md, "Other spaces";

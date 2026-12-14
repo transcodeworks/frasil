@@ -764,9 +764,10 @@ impl Engine {
     }
 
     /// [`deliver_state`](Self::deliver_state) for several states: as few
-    /// key events as the limits on deliveries and wraps allow (keys.md,
-    /// "Labels and limits"), each sealed under the current state. Returns
-    /// them in order, none when there is nothing to deliver.
+    /// key events as the limits on deliveries, wraps and an event's size
+    /// allow (keys.md, "Labels and limits"; events.md, "Limits"), each
+    /// sealed under the current state. Returns them in order, none when
+    /// there is nothing to deliver.
     ///
     /// # Errors
     ///
@@ -795,7 +796,9 @@ impl Engine {
             return Err(Error::NotAllowed("too many recipients for one delivery"));
         }
         let mut out = Vec::new();
-        for chunk in delivered.chunks(per_event) {
+        let mut pending: std::collections::VecDeque<_> = delivered.into();
+        while !pending.is_empty() {
+            let chunk: Vec<_> = pending.drain(..per_event.min(pending.len())).collect();
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             if replica.level_of(&self.device_id()) < Some(Level::Write) {
                 return Err(Error::NotAllowed("key events need write"));
@@ -855,6 +858,13 @@ impl Engine {
                     grantless: false,
                 },
             )?;
+            // What did not fit goes first in the next event.
+            if signed.left.len() == chunk.len() {
+                return Err(Error::NotAllowed("a state does not fit one key event"));
+            }
+            for left in signed.left.into_iter().rev() {
+                pending.push_front(left);
+            }
             out.push(
                 self.commit_signed(&mut state, space, &signed.signed)
                     .await?,

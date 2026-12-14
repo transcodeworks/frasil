@@ -428,6 +428,10 @@ pub(crate) struct SignedSpaceEvent {
     pub grant_rotation: bool,
     /// Each recipient's wrap, by device ID.
     pub wraps: std::collections::BTreeMap<DeviceId, WrapOf>,
+    /// The states of [`Sealing::Under`]'s `others` the event leaves out,
+    /// in their order: what does not fit its limits beside the rest
+    /// ([`space_event`]).
+    pub left: Vec<RotationSet>,
 }
 
 fn encapsulation(platform: &Platform) -> Result<Zeroizing<[u8; ENCAPSULATION_RANDOMNESS]>> {
@@ -537,8 +541,48 @@ pub(crate) fn states_per_event(reserved: usize, recipients: usize) -> usize {
     deliveries.min(wraps / recipients.max(1))
 }
 
+/// The length of a deterministic CBOR head for an argument of `n`.
+fn head_len(n: usize) -> usize {
+    match n {
+        0..=23 => 1,
+        24..=0xff => 2,
+        0x100..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
+/// The encoded length of a delivery that names `name` and no grant state
+/// and carries `wraps` bundle wraps, as the body encodes it (keys.md, "The
+/// space event's body": a map of keys 1 and 3).
+fn delivery_len(name: &KeyName, wraps: usize) -> usize {
+    let name = name.encode().len();
+    let wrap = head_len(frasil_keys::limits::WRAP_BYTES) + frasil_keys::limits::WRAP_BYTES;
+    1 + 1 + head_len(name) + name + 1 + head_len(wraps) + wraps * wrap
+}
+
+/// The length of a signed event whose map is `event` bytes long:
+/// `[event, signature]`, under scheme 2 (events.md, "The envelope").
+fn signed_len(event: usize) -> usize {
+    let signature = frasil_crypto::sizes::SCHEME2_SIGNATURE;
+    1 + head_len(event) + event + head_len(signature) + signature
+}
+
+/// Bytes kept free beside the other deliveries' own lengths, for the heads
+/// that grow with them: the deliveries' array and its key, the body's
+/// byte string, and the signed event's.
+const HEAD_GROWTH: usize = 32;
+
 /// Signs a space event of an existing space (keys.md, "The space event's
 /// body"; roster.md, "The roster part").
+///
+/// An event that does not rotate carries the states of `others` in order,
+/// as many as fit beside everything else it holds within the limits of
+/// keys.md, "Labels and limits" (64 deliveries, 768 wraps) and the space
+/// event's size (events.md, "Limits"). The rest are returned in
+/// [`SignedSpaceEvent::left`], for key events that only deliver; when the
+/// signed event still exceeds its size, it is signed again with none of
+/// them and all are returned.
 pub(crate) fn space_event(
     platform: &Platform,
     signer: &Signer,
@@ -552,7 +596,7 @@ pub(crate) fn space_event(
     };
     let own = KeyName::SelfRef(SelfRef::new(author, plan.seq));
     let mut wraps_of = std::collections::BTreeMap::new();
-    let (seal, deliveries, inner, secret, fresh) = match plan.sealing {
+    let (seal, deliveries, inner, secret, fresh, others) = match plan.sealing {
         Sealing::Rotate {
             fresh,
             is_break,
@@ -679,6 +723,7 @@ pub(crate) fn space_event(
                 inner,
                 secret,
                 Some((fresh, grant_rotation)),
+                (Vec::new(), 0),
             )
         }
         Sealing::Under {
@@ -704,24 +749,9 @@ pub(crate) fn space_event(
                 wraps_of.extend(of);
                 deliveries
             };
-            for (other, recipients) in &others {
-                let (more, of) = deliveries_for(
-                    platform,
-                    &log,
-                    &KeyName::Set(other.state.clone()),
-                    None,
-                    recipients,
-                    &other.content,
-                    other.upload.as_deref(),
-                    None,
-                )?;
-                deliveries.extend(more);
-                // A recipient's wrap of the current state stays the one
-                // returned: a welcome and an invite's drop carry it.
-                for (device, wrap) in of {
-                    wraps_of.entry(device).or_insert(wrap);
-                }
-            }
+            // The other states go after these, once the event's length
+            // without them is known.
+            let own = deliveries.len();
             if grant.is_some() || plan.grantless {
                 let grant_name = grant.as_ref().map(|g| KeyName::Set(g.state.clone()));
                 add_space_wraps(
@@ -748,43 +778,111 @@ pub(crate) fn space_event(
                 inner,
                 state.content.clone(),
                 None,
+                (others, own),
             )
         }
     };
     let key = body_key(&secret, &log, &author, plan.seq);
-    let body = VisiblePart {
+    let mut visible = VisiblePart {
         seal,
         deliveries,
         sealed: inner.seal_with(&key, &log, &author, plan.seq, &platform.nonce::<24>()?),
         nonce: None,
         commitment: body_commitment(&key),
         twin: plan.twin.map(|twin| twin.0),
-    }
-    .encode();
+    };
     let mut parents = plan.parents;
     parents.extend(plan.twin);
-    let envelope = Envelope {
+    let envelope = |body: Vec<u8>| Envelope {
         kind: kind::SPACE,
         log: Some(plan.space),
         ed: *signer.identity_key(),
         kc: *signer.kc(),
         seq: plan.seq,
         prev: plan.prev,
-        parents,
-        cuts: plan.cuts,
+        parents: parents.clone(),
+        cuts: plan.cuts.clone(),
         body,
         scheme: Scheme::Hybrid,
     };
+    let (others, own) = others;
+    let limit = kind::limits(kind::SPACE).bytes;
+    let mut left = Vec::new();
+    let mut added = 0;
+    let before = (!others.is_empty()).then(|| wraps_of.clone());
+    if !others.is_empty() {
+        let length = signed_len(envelope(visible.encode()).encode().len());
+        let mut bytes = limit.saturating_sub(length + HEAD_GROWTH);
+        let mut wraps =
+            frasil_keys::limits::MAX_WRAPS_PER_EVENT.saturating_sub(visible.wrap_count());
+        let mut count =
+            frasil_keys::limits::MAX_DELIVERIES_PER_EVENT.saturating_sub(visible.deliveries.len());
+        let mut more = Vec::new();
+        for (other, recipients) in others {
+            if recipients.is_empty() {
+                continue;
+            }
+            let name = KeyName::Set(other.state.clone());
+            let cost = delivery_len(&name, recipients.len());
+            // In order: once one does not fit, the rest follow it.
+            if !left.is_empty() || count == 0 || recipients.len() > wraps || cost > bytes {
+                left.push(other.state);
+                continue;
+            }
+            let (delivered, of) = deliveries_for(
+                platform,
+                &log,
+                &name,
+                None,
+                &recipients,
+                &other.content,
+                other.upload.as_deref(),
+                None,
+            )?;
+            count = count.saturating_sub(delivered.len());
+            wraps -= recipients.len();
+            bytes -= cost;
+            more.extend(delivered);
+            // A recipient's wrap of the current state stays the one
+            // returned: a welcome and an invite's drop carry it.
+            for (device, wrap) in of {
+                wraps_of.entry(device).or_insert(wrap);
+            }
+        }
+        added = more.len();
+        visible.deliveries.splice(own..own, more);
+    }
+    let mut envelope_signed = envelope(visible.encode());
+    let mut signed = envelope_signed.sign(signer);
+    if signed.len() > limit && added > 0 {
+        // Signed with none of them, all left to key events that only
+        // deliver.
+        let removed: Vec<RotationSet> = visible
+            .deliveries
+            .drain(own..own + added)
+            .filter_map(|d| match d.key_name {
+                Some(KeyName::Set(state)) => Some(state),
+                _ => None,
+            })
+            .collect();
+        left.splice(0..0, removed);
+        if let Some(before) = before {
+            wraps_of = before;
+        }
+        envelope_signed = envelope(visible.encode());
+        signed = envelope_signed.sign(signer);
+    }
     let (fresh, grant_rotation) = match fresh {
         Some((fresh, grant_rotation)) => (Some(fresh), grant_rotation),
         None => (None, false),
     };
     Ok(SignedSpaceEvent {
-        signed: envelope.sign(signer),
-        id: envelope.id(),
+        signed,
+        id: envelope_signed.id(),
         fresh,
         grant_rotation,
         wraps: wraps_of,
+        left,
     })
 }
 
@@ -894,6 +992,7 @@ pub(crate) fn new_space(
         fresh: Some(fresh),
         grant_rotation: !restricted,
         wraps: std::collections::BTreeMap::new(),
+        left: Vec::new(),
     };
 
     // The root, signed by a fresh pseudonym P0, names the genesis's twin
