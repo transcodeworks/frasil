@@ -40,7 +40,9 @@ pub use expiry::{
     invite_expiry,
 };
 pub use keys::Succession;
-pub(crate) use keys::{claimant_entitled, receiving, succession, void_as_raced};
+pub(crate) use keys::{
+    claimant_entitled, receiving, succeeds_with_history, succession, void_as_raced,
+};
 pub use roster::{claimant, invite_grant_of, is_successor};
 pub(crate) use roster::{
     invite_change_authority, put_out_invites, racers, resolve_racing, successor_authority,

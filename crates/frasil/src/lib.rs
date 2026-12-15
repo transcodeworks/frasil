@@ -291,6 +291,8 @@ pub mod browser;
 mod checkpoints;
 mod client;
 mod compaction;
+#[cfg(all(test, feature = "ext-invite-links"))]
+mod crossed_key_changes_tests;
 mod declined_elsewhere;
 #[cfg(test)]
 mod declined_elsewhere_tests;

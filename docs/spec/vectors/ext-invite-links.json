@@ -2206,6 +2206,847 @@
             ]
           }
         ]
+      },
+      {
+        "name": "a key change that crossed an invite \"with history\"",
+        "note": "ext-invite-links.md, \"Keys\", the successor as a grant; keys.md, \"Entitlement and the link gate\", rule 3, and \"Deliveries\", item 2: a key change whose author had seen neither the invite nor the claim wraps nothing for the claimant. The successor of an invite \"with history\" entitles its claimant to it, and a writer delivers it; the successor of an invite \"from now on\" does not.",
+        "space": "c8e7ce3af3624d2bfe4ca192edae589220089c51662d2f44a57064d31eb862e2",
+        "members": {
+          "C": [
+            "C1"
+          ],
+          "I": [
+            "I1"
+          ],
+          "M": [
+            "M1"
+          ],
+          "P": [
+            "P1"
+          ]
+        },
+        "events": [
+          {
+            "label": "genesis",
+            "id": "17c1902189ad6f9aa62cef93ec236a03ece39946df14a1afaa5de49eff6af84a",
+            "kind": "genesis",
+            "author": "P1",
+            "parents": [],
+            "target": "P",
+            "level": "administer",
+            "rotates": true,
+            "grant_rotation": true,
+            "break": false,
+            "secrets": {
+              "content": "de124433c8ad89dee400da6e9bae8ddca80b8f52e6ecad7220ab52b80e06d7e1",
+              "upload": "3ca85266f77eb024e15b43dbc6ee2db2f81c869b0e90b6f09e3dd9a6f38d942b",
+              "grant": "f69c394942035ca21dc263766bbb74a21bfac716a4c790c55b9eb0e9ac2e30a6"
+            }
+          },
+          {
+            "label": "grant-M",
+            "id": "51ddc5a4988920349f2a91d626c96b89b1abc24e5bf9f258d6e5cd78ba590d7a",
+            "kind": "grant",
+            "author": "P1",
+            "parents": [
+              "genesis"
+            ],
+            "target": "M",
+            "level": "write",
+            "history": "with history",
+            "session": false,
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "f7d194616fcb92cdc5bb1bf03e6e23d4f38fe83118266e4b3a8d52ea3c6a2768",
+              "upload": "ebd3cbecc27b6531d14f4a8eac679482e61358314d7beb5757f439104d7773e4"
+            }
+          },
+          {
+            "label": "M-changes-the-key",
+            "id": "4335575c5fe852197e38e37e72398d62f4ddb34ded635a783c26bb80942e5509",
+            "kind": "key",
+            "author": "M1",
+            "parents": [
+              "grant-M"
+            ],
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "5c5da47b6462e74fa53b40cacf8a7ea78d54d33fc4e3bd68f6557ebc0941843a",
+              "upload": "b5f5d25fd4c119df212c5b86e07417c1e6bac2b73a0080ca15517c845925d931"
+            }
+          },
+          {
+            "label": "P-invites-by-link",
+            "id": "eb3e3818742ab9534ff052f72d28860d253e4ee15070a5aa963180dfe993d3ad",
+            "kind": "grant",
+            "author": "P1",
+            "parents": [
+              "grant-M"
+            ],
+            "target": "I",
+            "level": "write",
+            "history": "with history",
+            "session": false,
+            "key_reference": "grant-M"
+          },
+          {
+            "label": "C-claims",
+            "id": "fc6729edd9e702ce97748143eb0e108459fb3e95c0d10ed820c2180d3a9fe0a2",
+            "kind": "succeed",
+            "author": "I1",
+            "parents": [
+              "P-invites-by-link"
+            ],
+            "target": "C",
+            "key_reference": "grant-M"
+          },
+          {
+            "label": "C-changes-the-key",
+            "id": "7ea42eed021b50ed4d719b73b5e1ea99cbdad4bb82c509052a9f95dff6061167",
+            "kind": "key",
+            "author": "C1",
+            "parents": [
+              "C-claims"
+            ],
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "db500ec936ecfd9c5af3a93c5bb683ab407444d2735b224f087748aa1e704af1",
+              "upload": "ccdf7998de6ec3d1ae25ad6388a5746086b56d3df994a71dbd2f80fb23e3115a"
+            }
+          }
+        ],
+        "checkpoints": [
+          {
+            "name": "M's key change crossed the invite and the claim",
+            "view_of": "P1",
+            "room": [
+              "C1",
+              "I1",
+              "M1",
+              "P1"
+            ],
+            "events": [
+              "genesis",
+              "grant-M",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "C-claims",
+              "C-changes-the-key"
+            ],
+            "valid": [
+              "C-changes-the-key",
+              "C-claims",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "genesis",
+              "grant-M"
+            ],
+            "artifacts": [
+              "link content C-changes-the-key > grant-M",
+              "link content M-changes-the-key > grant-M",
+              "link content grant-M > genesis",
+              "wrap content C-changes-the-key to C1",
+              "wrap content C-changes-the-key to M1",
+              "wrap content C-changes-the-key to P1",
+              "wrap content M-changes-the-key to M1",
+              "wrap content M-changes-the-key to P1",
+              "wrap content genesis to P1",
+              "wrap content grant-M to M1",
+              "wrap content grant-M to P1",
+              "wrap grant genesis to M1",
+              "wrap grant genesis to P1"
+            ],
+            "roster": {
+              "C": {
+                "level": "write",
+                "session": false
+              },
+              "M": {
+                "level": "write",
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "session": false
+              }
+            },
+            "current": {
+              "content": "M-changes-the-key+C-changes-the-key",
+              "content_key": "a5740b7e7d5f919e5d881a340a18137bc17610c4358eeb6e69de489e68649ac4",
+              "grant": "genesis",
+              "grant_seed": "f69c394942035ca21dc263766bbb74a21bfac716a4c790c55b9eb0e9ac2e30a6"
+            },
+            "plan": {
+              "content": {
+                "wraps": [
+                  "M-changes-the-key to C1 by M1 (entitled)",
+                  "M-changes-the-key+C-changes-the-key to C1 by M1 (current)"
+                ],
+                "links": [
+                  "M-changes-the-key+C-changes-the-key > M-changes-the-key by M1",
+                  "M-changes-the-key+C-changes-the-key > C-changes-the-key by M1"
+                ],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              },
+              "grant": {
+                "wraps": [
+                  "genesis to C1 by M1 (current)"
+                ],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              }
+            },
+            "entitlement": {
+              "C": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "M": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "P": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              }
+            },
+            "reaches": [
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "M-changes-the-key",
+                "result": false
+              }
+            ]
+          },
+          {
+            "name": "the claimant reaches M's key change from the merged state",
+            "view_of": "P1",
+            "room": [
+              "C1",
+              "I1",
+              "M1",
+              "P1"
+            ],
+            "events": [
+              "genesis",
+              "grant-M",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "C-claims",
+              "C-changes-the-key"
+            ],
+            "valid": [
+              "C-changes-the-key",
+              "C-claims",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "genesis",
+              "grant-M"
+            ],
+            "artifacts": [
+              "link content C-changes-the-key > grant-M",
+              "link content M-changes-the-key > grant-M",
+              "link content M-changes-the-key+C-changes-the-key > C-changes-the-key",
+              "link content M-changes-the-key+C-changes-the-key > M-changes-the-key",
+              "link content grant-M > genesis",
+              "wrap content C-changes-the-key to C1",
+              "wrap content C-changes-the-key to M1",
+              "wrap content C-changes-the-key to P1",
+              "wrap content M-changes-the-key to C1",
+              "wrap content M-changes-the-key to M1",
+              "wrap content M-changes-the-key to P1",
+              "wrap content M-changes-the-key+C-changes-the-key to C1",
+              "wrap content genesis to P1",
+              "wrap content grant-M to M1",
+              "wrap content grant-M to P1",
+              "wrap grant genesis to C1",
+              "wrap grant genesis to M1",
+              "wrap grant genesis to P1"
+            ],
+            "roster": {
+              "C": {
+                "level": "write",
+                "session": false
+              },
+              "M": {
+                "level": "write",
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "session": false
+              }
+            },
+            "current": {
+              "content": "M-changes-the-key+C-changes-the-key",
+              "content_key": "a5740b7e7d5f919e5d881a340a18137bc17610c4358eeb6e69de489e68649ac4",
+              "grant": "genesis",
+              "grant_seed": "f69c394942035ca21dc263766bbb74a21bfac716a4c790c55b9eb0e9ac2e30a6"
+            },
+            "plan": {
+              "content": {
+                "wraps": [],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              },
+              "grant": {
+                "wraps": [],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              }
+            },
+            "entitlement": {
+              "C": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "M": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "P": {
+                "content": [
+                  "genesis",
+                  "M-changes-the-key",
+                  "M-changes-the-key+C-changes-the-key",
+                  "grant-M",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "genesis"
+                ],
+                "pending_stability": []
+              }
+            },
+            "reaches": [
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "M-changes-the-key",
+                "result": true
+              },
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "M-changes-the-key+C-changes-the-key",
+                "result": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "a key change that crossed an invite \"from now on\"",
+        "note": "ext-invite-links.md, \"Keys\", the successor as a grant; keys.md, \"Entitlement and the link gate\", rule 3, and \"Deliveries\", item 2: a key change whose author had seen neither the invite nor the claim wraps nothing for the claimant. The successor of an invite \"with history\" entitles its claimant to it, and a writer delivers it; the successor of an invite \"from now on\" does not.",
+        "space": "4980dd40937515a8e844aa59f189687604e152b894b9662716714338577ad4ae",
+        "members": {
+          "C": [
+            "C1"
+          ],
+          "I": [
+            "I1"
+          ],
+          "M": [
+            "M1"
+          ],
+          "P": [
+            "P1"
+          ]
+        },
+        "events": [
+          {
+            "label": "genesis",
+            "id": "b5186a38d2f7ed75d89a10ff25055ba945e3af829bfe2ce2614cd36c66543eca",
+            "kind": "genesis",
+            "author": "P1",
+            "parents": [],
+            "target": "P",
+            "level": "administer",
+            "rotates": true,
+            "grant_rotation": true,
+            "break": false,
+            "secrets": {
+              "content": "74e051b53f8a381637f23070ff68426a1e334fb00cbc67ea22eee1353fa85b5a",
+              "upload": "d48bcbff166074358c79d8f98db9e3fba6eb29f3cd1ac413edeb9fb2f431ef6f",
+              "grant": "5483e9ba818413b84732708e0021ac6c07247d940dda702fa39deb28be92e916"
+            }
+          },
+          {
+            "label": "grant-M",
+            "id": "62c41a1195a583cfe72c95daa2539d2a1f152295d5f796d4b90392b2ed571cc2",
+            "kind": "grant",
+            "author": "P1",
+            "parents": [
+              "genesis"
+            ],
+            "target": "M",
+            "level": "write",
+            "history": "with history",
+            "session": false,
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "f88333576e432150bb135fbecdffeb1b2c1397c9123e07fd1311cf1d56828041",
+              "upload": "ac7b45795a2f343c676c31a3555b3c8dfa6dd97077c411d3be09c8f9b8ee8c1a"
+            }
+          },
+          {
+            "label": "M-changes-the-key",
+            "id": "f61e8a6de1901d17c0380b366f5c8a86a39d25bd3f00099598484385d054c225",
+            "kind": "key",
+            "author": "M1",
+            "parents": [
+              "grant-M"
+            ],
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "13e787b50999d3f059073e44765586bb6c07cb2030fca5d2d75915fc8f4d3aba",
+              "upload": "7588caae49e2b14da3fc2d029cd051d160eb8252e4750233f7c7f6ab14fd983b"
+            }
+          },
+          {
+            "label": "P-invites-by-link",
+            "id": "4b774155de846aaa597729eef08c3693c8d736efd6d2c34b5aa5ca8b14558542",
+            "kind": "grant",
+            "author": "P1",
+            "parents": [
+              "grant-M"
+            ],
+            "target": "I",
+            "level": "write",
+            "history": "from now on",
+            "session": false,
+            "rotates": true,
+            "grant_rotation": true,
+            "break": true,
+            "secrets": {
+              "content": "765c90827ce1b2ff40613646da81b264f2f193a9eb37bf825407804bf2fb4e8f",
+              "upload": "27f51d64eb4b423ddce393eaaf2d00a95eed7803121428f005086c181c85ed61",
+              "grant": "4f5b44803fb3d8e820e09e62610f9b729935e9331e45c376a9033ae70401a031"
+            }
+          },
+          {
+            "label": "C-claims",
+            "id": "f7fb89c3f01041bfc945fccc7a7ca2a312a7d1d4475a4fd93396432374d58b0d",
+            "kind": "succeed",
+            "author": "I1",
+            "parents": [
+              "P-invites-by-link"
+            ],
+            "target": "C",
+            "key_reference": "P-invites-by-link"
+          },
+          {
+            "label": "C-changes-the-key",
+            "id": "a39757f4168d5c9defdcb5468d15ce569155d00d462bef79746d588efe7afa32",
+            "kind": "key",
+            "author": "C1",
+            "parents": [
+              "C-claims"
+            ],
+            "rotates": true,
+            "grant_rotation": false,
+            "break": false,
+            "secrets": {
+              "content": "50afc4aaf9243b054b0b8bc364634284bd74ca92c1fcc09deaadd7d91e1d0263",
+              "upload": "4650800776d86f74290d7acee14a955a7c1363cac5c9523d2e2671d11b5bff71"
+            }
+          },
+          {
+            "label": "heal-1",
+            "id": "677e71c046c4875e537fcbe65baeea34a75513de83b497f4849fe431ae7e90a6",
+            "kind": "key",
+            "author": "M1",
+            "parents": [
+              "C-changes-the-key",
+              "M-changes-the-key"
+            ],
+            "rotates": true,
+            "grant_rotation": true,
+            "break": false,
+            "secrets": {
+              "content": "d660383041bb96d632fc734ccc9524b5647298dcb70e80f0f23e5ea63fe067c2",
+              "upload": "88021036a3423d9e5bed7b874a69ce709eb21bb9416117298b143d80bc463f4b",
+              "grant": "07fbd33f057c56b1055ab6b764c104aa53e44e54e27a7bae2bd35334366b163e"
+            }
+          }
+        ],
+        "checkpoints": [
+          {
+            "name": "M's key change crossed the invite and the claim",
+            "view_of": "P1",
+            "room": [
+              "C1",
+              "I1",
+              "M1",
+              "P1"
+            ],
+            "events": [
+              "genesis",
+              "grant-M",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "C-claims",
+              "C-changes-the-key"
+            ],
+            "valid": [
+              "C-changes-the-key",
+              "C-claims",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "genesis",
+              "grant-M"
+            ],
+            "artifacts": [
+              "gap content grant-M",
+              "gap grant genesis",
+              "link content C-changes-the-key > P-invites-by-link",
+              "link content M-changes-the-key > grant-M",
+              "link content grant-M > genesis",
+              "wrap content C-changes-the-key to C1",
+              "wrap content C-changes-the-key to M1",
+              "wrap content C-changes-the-key to P1",
+              "wrap content M-changes-the-key to M1",
+              "wrap content M-changes-the-key to P1",
+              "wrap content P-invites-by-link to I1",
+              "wrap content P-invites-by-link to M1",
+              "wrap content P-invites-by-link to P1",
+              "wrap content genesis to P1",
+              "wrap content grant-M to M1",
+              "wrap content grant-M to P1",
+              "wrap grant P-invites-by-link to I1",
+              "wrap grant P-invites-by-link to M1",
+              "wrap grant P-invites-by-link to P1",
+              "wrap grant genesis to M1",
+              "wrap grant genesis to P1"
+            ],
+            "roster": {
+              "C": {
+                "level": "write",
+                "session": false
+              },
+              "M": {
+                "level": "write",
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "session": false
+              }
+            },
+            "current": {
+              "content": "C-changes-the-key+M-changes-the-key",
+              "content_key": "1b96ea66c7350c3da40159b149a7891776b5172d82e386982caea9d41b556fcb",
+              "grant": "P-invites-by-link",
+              "grant_seed": "4f5b44803fb3d8e820e09e62610f9b729935e9331e45c376a9033ae70401a031"
+            },
+            "plan": {
+              "content": {
+                "wraps": [
+                  "C-changes-the-key+M-changes-the-key to C1 by M1 (current)"
+                ],
+                "links": [
+                  "C-changes-the-key+M-changes-the-key > C-changes-the-key by M1"
+                ],
+                "gaps": [
+                  "M-changes-the-key"
+                ],
+                "waiting": [],
+                "heal": null
+              },
+              "grant": {
+                "wraps": [
+                  "P-invites-by-link to C1 by M1 (current)"
+                ],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": "outside"
+              }
+            },
+            "entitlement": {
+              "C": {
+                "content": [
+                  "P-invites-by-link",
+                  "C-changes-the-key",
+                  "C-changes-the-key+M-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link"
+                ],
+                "pending_stability": []
+              },
+              "M": {
+                "content": [
+                  "P-invites-by-link",
+                  "grant-M",
+                  "C-changes-the-key",
+                  "C-changes-the-key+M-changes-the-key",
+                  "genesis",
+                  "M-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link",
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "P": {
+                "content": [
+                  "P-invites-by-link",
+                  "grant-M",
+                  "C-changes-the-key",
+                  "C-changes-the-key+M-changes-the-key",
+                  "genesis",
+                  "M-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link",
+                  "genesis"
+                ],
+                "pending_stability": []
+              }
+            },
+            "reaches": [
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "M-changes-the-key",
+                "result": false
+              }
+            ]
+          },
+          {
+            "name": "the claimant of an invite from now on receives nothing from before its break",
+            "view_of": "P1",
+            "room": [
+              "C1",
+              "I1",
+              "M1",
+              "P1"
+            ],
+            "events": [
+              "genesis",
+              "grant-M",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "C-claims",
+              "C-changes-the-key",
+              "heal-1"
+            ],
+            "valid": [
+              "C-changes-the-key",
+              "C-claims",
+              "M-changes-the-key",
+              "P-invites-by-link",
+              "genesis",
+              "grant-M",
+              "heal-1"
+            ],
+            "artifacts": [
+              "gap content grant-M",
+              "gap grant genesis",
+              "link content C-changes-the-key > P-invites-by-link",
+              "link content M-changes-the-key > grant-M",
+              "link content grant-M > genesis",
+              "link content heal-1 > C-changes-the-key+M-changes-the-key",
+              "link grant heal-1 > P-invites-by-link",
+              "wrap content C-changes-the-key to C1",
+              "wrap content C-changes-the-key to M1",
+              "wrap content C-changes-the-key to P1",
+              "wrap content M-changes-the-key to M1",
+              "wrap content M-changes-the-key to P1",
+              "wrap content P-invites-by-link to I1",
+              "wrap content P-invites-by-link to M1",
+              "wrap content P-invites-by-link to P1",
+              "wrap content genesis to P1",
+              "wrap content grant-M to M1",
+              "wrap content grant-M to P1",
+              "wrap content heal-1 to C1",
+              "wrap content heal-1 to M1",
+              "wrap content heal-1 to P1",
+              "wrap grant P-invites-by-link to I1",
+              "wrap grant P-invites-by-link to M1",
+              "wrap grant P-invites-by-link to P1",
+              "wrap grant genesis to M1",
+              "wrap grant genesis to P1",
+              "wrap grant heal-1 to C1",
+              "wrap grant heal-1 to M1",
+              "wrap grant heal-1 to P1"
+            ],
+            "roster": {
+              "C": {
+                "level": "write",
+                "session": false
+              },
+              "M": {
+                "level": "write",
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "session": false
+              }
+            },
+            "current": {
+              "content": "heal-1",
+              "content_key": "d660383041bb96d632fc734ccc9524b5647298dcb70e80f0f23e5ea63fe067c2",
+              "grant": "heal-1",
+              "grant_seed": "07fbd33f057c56b1055ab6b764c104aa53e44e54e27a7bae2bd35334366b163e"
+            },
+            "plan": {
+              "content": {
+                "wraps": [],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              },
+              "grant": {
+                "wraps": [],
+                "links": [],
+                "gaps": [],
+                "waiting": [],
+                "heal": null
+              }
+            },
+            "entitlement": {
+              "C": {
+                "content": [
+                  "P-invites-by-link",
+                  "heal-1",
+                  "C-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link",
+                  "heal-1"
+                ],
+                "pending_stability": []
+              },
+              "M": {
+                "content": [
+                  "P-invites-by-link",
+                  "grant-M",
+                  "heal-1",
+                  "C-changes-the-key",
+                  "genesis",
+                  "M-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link",
+                  "heal-1",
+                  "genesis"
+                ],
+                "pending_stability": []
+              },
+              "P": {
+                "content": [
+                  "P-invites-by-link",
+                  "grant-M",
+                  "heal-1",
+                  "C-changes-the-key",
+                  "genesis",
+                  "M-changes-the-key"
+                ],
+                "grant": [
+                  "P-invites-by-link",
+                  "heal-1",
+                  "genesis"
+                ],
+                "pending_stability": []
+              }
+            },
+            "reaches": [
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "M-changes-the-key",
+                "result": false
+              },
+              {
+                "devices": [
+                  "C1"
+                ],
+                "kind": "content",
+                "state": "heal-1",
+                "result": true
+              }
+            ]
+          }
+        ]
       }
     ]
   },

@@ -144,6 +144,10 @@ pub(crate) struct Keys {
     xwing_seed: Secret,
 }
 
+/// The devices that lack a state, as they lack it now, and this device's
+/// first sight of that lack.
+pub(crate) type LackSight = (Vec<[u8; 32]>, Reading);
+
 /// What the device holds, behind its lock.
 pub(crate) struct State {
     pub(crate) vault: Vault,
@@ -229,9 +233,15 @@ pub(crate) struct State {
     /// This device's first sight of each heal's trigger, by space, while
     /// it runs; after a restart it is derived again (`maintenance.rs`).
     pub(crate) heal_sights: BTreeMap<(EventId, Vec<u8>), Reading>,
-    /// The current states this device delivered to inside devices that
-    /// lacked them (keys.md, "Deliveries"), each once while it runs.
+    /// The lacks this device delivered for (keys.md, "Deliveries", items 1
+    /// and 2), each a state and the devices that lacked it, by space: each
+    /// once while it runs and while the view calls for it.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
+    /// This device's first sight of each lack the view calls for, by
+    /// space and by the trigger of the state lacked, with the devices that
+    /// lack it, kept while each of them still lacks it (keys.md, "The rank
+    /// and the delay").
+    pub(crate) lack_sights: BTreeMap<EventId, BTreeMap<Vec<u8>, LackSight>>,
     /// The record objects of this device's own skeleton cuts that no peer
     /// has acknowledged, and of its own checkpoints that wait for votes,
     /// by space, with each always-on peer seen to hold one whole while the
@@ -715,6 +725,7 @@ impl Engine {
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
+                    lack_sights: BTreeMap::new(),
                     cut_records_at: BTreeMap::new(),
                     list_sights: BTreeMap::new(),
                     #[cfg(feature = "ephemeral")]
@@ -5974,13 +5985,15 @@ impl Engine {
         }
         drop(state);
         if !later.is_empty() {
-            // The grant stands whether or not these are made. No other
-            // device delivers them: another writer's upkeep delivers the
-            // current state, not the single rotations a break cut off or a
-            // merge was made from. A newcomer they do not reach is left as
-            // it was before these deliveries existed: it reads from the
-            // current state on, and not what came before.
-            let _ = Box::pin(self.deliver_states(space, later, with_history)).await;
+            // The grant stands whether or not these are made: what they
+            // leave out stays owed, and any writer that holds it delivers
+            // it in its upkeep (keys.md, "Deliveries", items 2 and 5). They
+            // are wrapped for every device entitled to each state, as
+            // upkeep's are, so that no replica reads them as a delivery to
+            // another device only and delivers them again.
+            let newcomers: BTreeSet<DeviceId> =
+                with_history.iter().map(|r| r.keys.device_id()).collect();
+            let _ = Box::pin(self.deliver_owed(space, &newcomers)).await;
         }
         Ok((id, signed.wraps))
     }

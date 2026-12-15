@@ -399,6 +399,25 @@ repeat:
   to every state its invite key is entitled to; for the grant graph, only
   for an invite without `session`. An invite "from now on" is a break
   whose grantee, `K`, counts among potential holders.
+- **The successor as a grant.** A valid successor of an invite "with
+  history" is also a "with history" grant of its claimant under
+  [keys.md](keys.md), section 3.7, rule 3, at the successor; for the grant
+  graph, only for an invite without `session`. The claimant is entitled to
+  every key before the successor, and to keys on branches concurrent with
+  it while the successor is in force in the merged roster. `K` is out once
+  the claim is valid, so rule 4 no longer reaches those: without this, a
+  key change whose author had seen neither the invite nor the claim, which
+  wraps nothing for either, would reach the claimant from no one. With it,
+  any writer that holds that key delivers it ([keys.md](keys.md), section
+  3.13, item 2). The successor of an invite "from now on" is no such grant,
+  and its claimant gains no key from before the invite's break. The
+  claimant's devices try a delivery of such a key ([keys.md](keys.md),
+  section 3.1, "Trial decryption"). Like every entitlement, this decides
+  deliveries, links and which deliveries a device tries, never a verdict.
+- **Whom a delivery reached** ([keys.md](keys.md), section 3.9). A raced
+  invite key, which receives no wrap, is left out of the count. A delivery
+  beside a successor reached its claimant's devices, and a wrap that `K`
+  received counts for a device claimant too, which opens it as its own.
 
 ### 3.6 Administering devices
 

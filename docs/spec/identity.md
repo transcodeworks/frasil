@@ -702,10 +702,12 @@ adder, signs the `add`, shows the sheet, and then forgets the secret.
 
 **After adding a passkey member or a recovery key**, the device that added
 it, while it still holds the secret, publishes the `add` in the personal
-space, delivers the personal space's current keys to the new list member
-([keys.md](keys.md)), writes the list member's recovery entry (section 2.8),
-and registers its fetch key at every peer that holds the personal space
-([peers.md](peers.md)). A device of the person that starts using another
+space and in every other space that grants the person, delivers each
+space's current keys to the new list member in a key event that only
+delivers, with a wrap for every inside device of the space, as
+[keys.md](keys.md), section 3.13, item 1, sends it, writes the list
+member's recovery entry (section 2.8), and registers its fetch key at every
+peer that holds the personal space ([peers.md](peers.md)). A device of the person that starts using another
 peer for the personal space registers there every recovery entry whose list
 member is active. A revoked list member's entry ends at a peer when the
 personal space's administrators leave it out of a credentials request.
@@ -821,7 +823,11 @@ space's peer, opens the wraps for `M` there in the same way, and publishes
 the new list events in the space. In a space with no recovery entry, the
 person's new device is reached once a member of the space receives the new
 list events by any path, publishes them there and sends the device a welcome
-([admission.md](admission.md)).
+([admission.md](admission.md)). The delivery that reaches the new device is
+a key event that only delivers the current state, with a wrap for every
+inside device of the space, as [keys.md](keys.md), section 3.13, item 1,
+sends it, so that every replica reads whom it reached and none delivers it
+again.
 
 ### 3.12 Comparing fingerprints
 

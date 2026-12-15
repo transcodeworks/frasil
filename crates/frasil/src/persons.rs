@@ -610,16 +610,18 @@ impl Engine {
                         .unwrap_or(Level::Read)
                 })
                 .await?;
-            let (delivery, mut wraps) = self
-                .deliver_with(
-                    space,
-                    vec![Recipient {
-                        keys: device_keys.clone(),
-                        writes: level >= Level::Write,
-                        propagates: true,
-                    }],
-                )
-                .await?;
+            // The full form, a wrap for every inside device beside the new
+            // device's, so that every replica reads whom it reached and
+            // none delivers it again (identity.md, "Other spaces"), as the
+            // space stands when the key event is signed.
+            let named = vec![Recipient {
+                keys: device_keys.clone(),
+                writes: level >= Level::Write,
+                propagates: true,
+            }];
+            let Some((delivery, mut wraps)) = self.deliver_if(space, named, true).await? else {
+                continue;
+            };
             if let Some(wrap) = wraps.remove(&new) {
                 reached.push((space, delivery, wrap));
             }
@@ -720,6 +722,7 @@ impl Engine {
     ///
     /// [`Error::NotAllowed`] unless this device writes in the space; the
     /// store's.
+    #[cfg(test)]
     pub(crate) async fn deliver(
         &self,
         space: EventId,
@@ -729,6 +732,12 @@ impl Engine {
     }
 
     /// [`deliver`](Self::deliver), with each recipient's wrap.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver`](Self::deliver); [`Error::NotAllowed`] when none of
+    /// `recipients` is still inside when the key event is signed.
+    #[cfg(test)]
     pub(crate) async fn deliver_with(
         &self,
         space: EventId,
@@ -737,7 +746,84 @@ impl Engine {
         EventId,
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
-        self.deliver_checked(space, recipients, None, false).await
+        let mut state = self.lock().await;
+        self.deliver_current_in(&mut state, space, recipients, None, false, None, false)
+            .await?
+            .ok_or(Error::NotAllowed("no recipient is still inside"))
+    }
+
+    /// A key event that only delivers the current state, and the grant
+    /// state to those that propagate, to each of `named` still inside when
+    /// it is signed, with each recipient's wrap; nothing when none is
+    /// (keys.md, "Deliveries"). With `full`, it also wraps for every other
+    /// inside device, as the space stands then, where they fit one event:
+    /// the form whose reach every replica reads (keys.md, "Deliveries",
+    /// item 1; `crate::healing`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`] unless this device writes in the space; the
+    /// store's.
+    pub(crate) async fn deliver_if(
+        &self,
+        space: EventId,
+        named: Vec<Recipient>,
+        full: bool,
+    ) -> Result<
+        Option<(
+            EventId,
+            std::collections::BTreeMap<DeviceId, writer::WrapOf>,
+        )>,
+    > {
+        let mut state = self.lock().await;
+        self.deliver_current_in(&mut state, space, named, None, false, None, full)
+            .await
+    }
+
+    /// The recipients a delivery wraps for once its key event is signed:
+    /// each of `planned` that the space's recipients now
+    /// ([`Engine::recipients_after`]) still name, with the keys they give,
+    /// and the upload and grant seeds only where both the plan and the
+    /// space now give them (keys.md, "Deliveries": a member removed or
+    /// lowered before signing receives nothing the change keeps from it).
+    /// With `full`, every other recipient now follows, where all fit one
+    /// event.
+    pub(crate) fn still_inside(
+        &self,
+        state: &crate::device::State,
+        replica: &crate::replica::Replica,
+        planned: Vec<Recipient>,
+        full: bool,
+    ) -> Vec<Recipient> {
+        // A test's stand-in for a build with a later version signs in a
+        // space this build cannot read, whose replica names no one inside:
+        // it delivers as planned, as that build would from its own reading.
+        if self.signs_later() && replica.needs_later_version() {
+            return planned;
+        }
+        let mut now: std::collections::BTreeMap<DeviceId, Recipient> = self
+            .recipients_after(replica, &[], &state.lists, &state.replicas)
+            .into_iter()
+            .map(|r| (r.keys.device_id(), r))
+            .collect();
+        let mut out: Vec<Recipient> = planned
+            .into_iter()
+            .filter_map(|planned| {
+                let fresh = now.remove(&planned.keys.device_id())?;
+                Some(Recipient {
+                    keys: fresh.keys,
+                    writes: planned.writes && fresh.writes,
+                    propagates: planned.propagates && fresh.propagates,
+                })
+            })
+            .collect();
+        if full
+            && !out.is_empty()
+            && out.len() + now.len() <= frasil_keys::limits::MAX_WRAPS_PER_EVENT
+        {
+            out.extend(now.into_values());
+        }
+        out
     }
 
     /// A key event that only delivers `delivered`, a content state other
@@ -750,6 +836,7 @@ impl Engine {
     ///
     /// As [`deliver`](Self::deliver); [`Error::NotAllowed`] when the device
     /// does not hold `delivered`.
+    #[cfg(test)]
     pub(crate) async fn deliver_state(
         &self,
         space: EventId,
@@ -772,6 +859,7 @@ impl Engine {
     /// # Errors
     ///
     /// As [`deliver_state`](Self::deliver_state).
+    #[cfg(test)]
     pub(crate) async fn deliver_states(
         &self,
         space: EventId,
@@ -779,6 +867,26 @@ impl Engine {
         recipients: Vec<Recipient>,
     ) -> Result<Vec<EventId>> {
         let mut state = self.lock().await;
+        self.deliver_states_in(&mut state, space, delivered, recipients)
+            .await
+    }
+
+    /// [`deliver_states`](Self::deliver_states) under the device lock its
+    /// caller holds, so that what it planned there is what it signs. The
+    /// recipients are taken as the space stands at signing
+    /// ([`still_inside`](Self::still_inside)); none left, nothing is
+    /// signed.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver_states`](Self::deliver_states).
+    pub(crate) async fn deliver_states_in(
+        &self,
+        state: &mut crate::device::State,
+        space: EventId,
+        delivered: Vec<frasil_keys::RotationSet>,
+        recipients: Vec<Recipient>,
+    ) -> Result<Vec<EventId>> {
         // Not in a space followed only to check a welcome, nor one held
         // for the application.
         if state.hidden(&space) {
@@ -787,9 +895,16 @@ impl Engine {
         if delivered.is_empty() {
             return Ok(Vec::new());
         }
-        self.publish_own_lists(&mut state, space).await?;
+        self.publish_own_lists(state, space).await?;
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
+        }
+        let recipients = {
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            self.still_inside(state, replica, recipients, false)
+        };
+        if recipients.is_empty() {
+            return Ok(Vec::new());
         }
         let per_event = writer::states_per_event(0, recipients.len());
         if per_event == 0 {
@@ -831,7 +946,7 @@ impl Engine {
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let (seq, prev) = Self::next(&state, &space, &self.device_id());
+            let (seq, prev) = Self::next(state, &space, &self.device_id());
             let parents = replica.parents(prev);
             let cuts = replica.cuts_for(&parents)?;
             let signed = writer::space_event(
@@ -865,10 +980,7 @@ impl Engine {
             for left in signed.left.into_iter().rev() {
                 pending.push_front(left);
             }
-            out.push(
-                self.commit_signed(&mut state, space, &signed.signed)
-                    .await?,
-            );
+            out.push(self.commit_signed(state, space, &signed.signed).await?);
         }
         Ok(out)
     }
@@ -925,6 +1037,7 @@ impl Engine {
         .await
     }
 
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     async fn deliver_checked(
         &self,
         space: EventId,
@@ -936,18 +1049,75 @@ impl Engine {
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
         let mut state = self.lock().await;
+        self.deliver_current_in(
+            &mut state, space, recipients, expected, returning, None, false,
+        )
+        .await?
+        .ok_or(Error::NotAllowed("no recipient is still inside"))
+    }
+
+    /// A key event that only delivers the current state, signed under the
+    /// device lock its caller holds. The recipients are those of `planned`
+    /// still inside as the space stands now, with `full` every other
+    /// inside device too ([`still_inside`](Self::still_inside)); an
+    /// administrator delivery, checked against `expected`, keeps its own
+    /// recipient while that check holds. `None`, and nothing signed, when
+    /// no planned recipient is left, or when `state_planned` is no longer
+    /// the current state: a newer state never goes to recipients planned
+    /// for an older one (keys.md, "Deliveries").
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver_if`](Self::deliver_if).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn deliver_current_in(
+        &self,
+        state: &mut crate::device::State,
+        space: EventId,
+        recipients: Vec<Recipient>,
+        expected: Option<&frasil_space::DeviceKeys>,
+        returning: bool,
+        state_planned: Option<&frasil_keys::RotationSet>,
+        full: bool,
+    ) -> Result<
+        Option<(
+            EventId,
+            std::collections::BTreeMap<DeviceId, writer::WrapOf>,
+        )>,
+    > {
         // Not in a space followed only to check a welcome, nor one held
         // for the application.
         if state.hidden(&space) {
             return Err(Error::UnknownSpace);
         }
-        self.publish_own_lists(&mut state, space).await?;
+        self.publish_own_lists(state, space).await?;
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
         }
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("key events need write"));
+        }
+        if state_planned.is_some_and(|planned| replica.current() != Some(planned)) {
+            return Ok(None);
+        }
+        let planned = !recipients.is_empty();
+        let recipients = match expected {
+            None => self.still_inside(state, replica, recipients, full),
+            // The check below names who may receive it; the seeds follow
+            // the recipient's level as it stands now.
+            Some(_) => recipients
+                .into_iter()
+                .map(|mut r| {
+                    let level = replica.level_of(&r.keys.device_id());
+                    r.writes &= level >= Some(Level::Write);
+                    r.propagates &= level == Some(Level::Administer);
+                    r
+                })
+                .collect(),
+        };
+        if planned && recipients.is_empty() {
+            return Ok(None);
         }
         if let Some(keys) = expected
             && (replica.level_of(&self.device_id()) != Some(Level::Administer)
@@ -993,7 +1163,7 @@ impl Engine {
                 .state_grant(&state)
                 .map(|grant| HeldGrant { state, grant })
         });
-        let (seq, prev) = Self::next(&state, &space, &self.device_id());
+        let (seq, prev) = Self::next(state, &space, &self.device_id());
         let parents = replica.parents(prev);
         let cuts = replica.cuts_for(&parents)?;
         let signed = writer::space_event(
@@ -1020,10 +1190,8 @@ impl Engine {
                 grantless: false,
             },
         )?;
-        let id = self
-            .commit_signed(&mut state, space, &signed.signed)
-            .await?;
-        Ok((id, signed.wraps))
+        let id = self.commit_signed(state, space, &signed.signed).await?;
+        Ok(Some((id, signed.wraps)))
     }
 
     /// Changes a member's level (roster.md, "Changes"). A demotion to
@@ -1271,8 +1439,9 @@ impl Engine {
                     _ => Vec::new(),
                 }
             };
+            // Nothing when the member is out or lowered again by then.
             if !recipients.is_empty() {
-                self.deliver(space, recipients).await?;
+                self.deliver_if(space, recipients, false).await?;
             }
         }
         Ok(id)

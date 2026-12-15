@@ -293,7 +293,7 @@ impl<'h, H: History> KeyGraph<'h, H> {
     /// The merged roster's members that receive wraps and count towards the
     /// inside: [`Self::members`].
     #[cfg(not(feature = "ext-invite-links"))]
-    pub(crate) fn receiving(&self, kind: Kind) -> Roster<H::Member> {
+    pub fn receiving(&self, kind: Kind) -> Roster<H::Member> {
         self.members(kind)
     }
 
@@ -441,7 +441,9 @@ impl<'h, H: History> KeyGraph<'h, H> {
     /// 2. the state holds several rotations, and it is entitled to each; or
     /// 3. the state is `{R}`, and a valid "with history" grant or notice `x`
     ///    of the member exists that does not precede or equal `R`, such that
-    ///    `R` precedes `x`, or `x` is in force in the merged roster.
+    ///    `R` precedes `x`, or `x` is in force in the merged roster; the
+    ///    successor of an invite "with history" is such a grant of its
+    ///    claimant (ext-invite-links.md, "Keys").
     ///
     /// For the grant graph, only grants that propagate count. A space
     /// principal's entitlement is the intersection over its devices: a
@@ -499,7 +501,8 @@ impl<'h, H: History> KeyGraph<'h, H> {
             let now = self.members_in(valid, kind);
             let in_force: &[EventId] = now.get(member).map_or(&[], |s| s.grants.as_slice());
             out = self.valid_roster(valid).into_iter().any(|x| {
-                self.grants_with_history(x, member, kind)
+                (self.grants_with_history(x, member, kind)
+                    || self.succeeds_with_history(valid, x, member, kind))
                     && !self.le(x, r)
                     && (self.history.precedes(r, x) || in_force.contains(&x))
             });
@@ -555,6 +558,31 @@ impl<'h, H: History> KeyGraph<'h, H> {
                     && self.history.admits(x, n)
             }),
         }
+    }
+
+    /// ext-invite-links.md, "Keys", the successor as a grant: whether `x`
+    /// is a valid successor of an invite "with history" whose claimant is
+    /// `member`, which rule 3 reads as a "with history" grant of it.
+    #[cfg(feature = "ext-invite-links")]
+    fn succeeds_with_history(
+        &self,
+        valid: &BTreeSet<EventId>,
+        x: EventId,
+        member: &Member<H::Member>,
+        kind: Kind,
+    ) -> bool {
+        crate::ext_invite_links::succeeds_with_history(self, valid, x, member, kind)
+    }
+
+    #[cfg(not(feature = "ext-invite-links"))]
+    fn succeeds_with_history(
+        &self,
+        _valid: &BTreeSet<EventId>,
+        _x: EventId,
+        _member: &Member<H::Member>,
+        _kind: Kind,
+    ) -> bool {
+        false
     }
 
     /// A principal's floors: this space's valid responses to each break of
