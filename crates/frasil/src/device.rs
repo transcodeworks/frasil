@@ -229,9 +229,15 @@ pub(crate) struct State {
     /// This device's first sight of each heal's trigger, by space, while
     /// it runs; after a restart it is derived again (`maintenance.rs`).
     pub(crate) heal_sights: BTreeMap<(EventId, Vec<u8>), Reading>,
-    /// The current states this device delivered to inside devices that
-    /// lacked them (keys.md, "Deliveries"), each once while it runs.
+    /// The lacks this device delivered for (keys.md, "Deliveries", items 1
+    /// and 2), each a state and the devices that lacked it, by space: each
+    /// once while it runs and while the view calls for it.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
+    /// This device's first sight of each lack the view calls for, by
+    /// space, kept while the lack lasts (keys.md, "The rank and the
+    /// delay"). A space is present once maintenance has looked at its
+    /// lacks since the device started.
+    pub(crate) lack_sights: BTreeMap<EventId, BTreeMap<Vec<u8>, Reading>>,
     /// The record objects of this device's own skeleton cuts that no peer
     /// has acknowledged, and of its own checkpoints that wait for votes,
     /// by space, with each always-on peer seen to hold one whole while the
@@ -715,6 +721,7 @@ impl Engine {
                     recovering: None,
                     heal_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
+                    lack_sights: BTreeMap::new(),
                     cut_records_at: BTreeMap::new(),
                     list_sights: BTreeMap::new(),
                     #[cfg(feature = "ephemeral")]

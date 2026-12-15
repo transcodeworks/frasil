@@ -539,7 +539,15 @@ that wraps it for every inside device of every entitled member, so that
 no other writer delivers it again. A member admitted by a link with
 history is entitled as if granted, and one admitted from now on gains
 nothing from before its admission. Entitlement only decides what a writer
-delivers; no event is judged by it.
+delivers; no event is judged by it. The writer reads whom to wrap for
+from the space as it stands when it signs, so a member removed or lowered
+meanwhile gains nothing.
+
+Such a delivery costs one wrap of about 1.2 kB per entitled device for
+each state. In a space of 50 members with three devices each, a newcomer
+that ten unlinked key changes crossed is owed about 1.85 MB, in two key
+events, and every later newcomer that lacks the same states costs as much
+again.
 
 ## Coming back after losing a device
 

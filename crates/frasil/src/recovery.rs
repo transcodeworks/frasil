@@ -486,13 +486,16 @@ impl Engine {
         };
         for (space, level) in self.spaces_granting(person).await {
             self.publish_list(space, person).await?;
-            self.deliver(
+            // Nothing where the member is not inside the space when the
+            // key event is signed.
+            self.deliver_if(
                 space,
                 vec![Recipient {
                     keys: keys.clone(),
                     writes: level >= Level::Write,
                     propagates: true,
                 }],
+                false,
             )
             .await?;
         }

@@ -266,7 +266,8 @@ impl Engine {
         if recipients.is_empty() {
             return Ok(());
         }
-        self.deliver(space, recipients).await.map(drop)
+        // To those still inside when the key event is signed.
+        self.deliver_if(space, recipients, false).await.map(drop)
     }
 
     /// Vetoes an `add` rooted in an agent to this device's own person
