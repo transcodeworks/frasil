@@ -1496,20 +1496,29 @@ async fn a_state_lacked_again_is_delivered_by_one_writer() {
     let four = [&alice, &carol, &dave, &frank];
     sync(space, &four).await;
     world.upkeep(space, &four, &four).await;
-    // Frank admits Erin "with history"; no time passes, and every writer
-    // runs its upkeep at the same instant.
+    // Frank admits Erin "with history", and every writer runs its upkeep
+    // at the same instant, then again each rotation step until one of them
+    // delivers. Frank is ranked among the writers and holds nothing from
+    // before: when the rank puts him first, the others wait their own
+    // delay, and still only one of them delivers.
     grant(&frank, space, &erin, Level::Write).await;
     erin.follow(space).await;
     carry(&frank, &erin, space).await;
     let all = [&alice, &carol, &dave, &erin, &frank];
     sync(space, &all).await;
     let mut delivered: Vec<RotationSet> = Vec::new();
-    for writer in all {
-        for (_, maintained) in writer.maintain_all().await.unwrap() {
-            if let Some(delivery) = maintained.delivery {
-                delivered.extend(delivered_by(writer, space, delivery).await);
+    for _ in 0..all.len() {
+        for writer in all {
+            for (_, maintained) in writer.maintain_all().await.unwrap() {
+                if let Some(delivery) = maintained.delivery {
+                    delivered.extend(delivered_by(writer, space, delivery).await);
+                }
             }
         }
+        if !delivered.is_empty() {
+            break;
+        }
+        world.clock.advance(crate::maintenance::rotation_step());
     }
     assert!(!delivered.is_empty());
     let mut once = delivered.clone();
