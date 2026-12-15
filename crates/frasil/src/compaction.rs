@@ -37,6 +37,15 @@ use frasil_units::snapshot::StreamSnapshot;
 use frasil_units::stream::StreamId;
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+thread_local! {
+    /// Units a test's compaction builds its state without, as a compactor
+    /// that did not apply them would: the snapshot lists them in
+    /// `excluded` while its cover holds them.
+    pub(crate) static COMPACTED_WITHOUT: std::cell::RefCell<BTreeSet<EventId>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
 impl Engine {
     /// Compacts a stream (units.md, "Compacting"): writes a snapshot unit
     /// whose cut is this device's heads, and keeps its stream snapshot
@@ -75,6 +84,14 @@ impl Engine {
             }
             let cover = cover_set(log, stream_of, &pairs, &stream);
             let cover_bytes: BTreeSet<[u8; 32]> = cover.iter().map(|id| id.0).collect();
+            #[cfg(test)]
+            let cover_bytes: BTreeSet<[u8; 32]> = COMPACTED_WITHOUT.with(|left| {
+                let left = left.borrow();
+                cover_bytes
+                    .into_iter()
+                    .filter(|id| !left.contains(&EventId(*id)))
+                    .collect()
+            });
             let compaction = runtime
                 .compact(&cover_bytes)
                 .ok_or(Error::NotAllowed("the adapter cannot compact this stream"))?;
@@ -204,12 +221,13 @@ impl Engine {
     /// settled, stable or `gap_key_timeout` past its first sight, and then
     /// the units of its cover are collected from the store, except a
     /// refused unit of this device's own, a unit of a forked device, a
-    /// unit still waiting in the outbox, a unit that an event outside the
-    /// cover names as a parent while the replica holds no signed stub of
-    /// it, and a unit that a space event outside the cover names as a
-    /// parent ("Parents of space events"): the replica places that event
-    /// only against the unit in full or a confirmed stub ("Confirming
-    /// heights"). Returns the units collected.
+    /// unit the snapshot's state leaves out whose content the replica
+    /// applies or holds waiting, a unit still waiting in the outbox, a unit
+    /// that an event outside the cover names as a parent while the replica
+    /// holds no signed stub of it, and a unit that a space event outside
+    /// the cover names as a parent ("Parents of space events"): the replica
+    /// places that event only against the unit in full or a confirmed stub
+    /// ("Confirming heights"). Returns the units collected.
     ///
     /// # Errors
     ///
@@ -295,13 +313,33 @@ impl Engine {
                     .into_iter()
                     .collect();
             let stubbed: BTreeSet<EventId> = compacts.stubs.iter().map(|s| s.id).collect();
+            // What the state the stream uses now includes, which may be
+            // another snapshot's than this one.
+            let in_use = replica
+                .stream(&stream)
+                .map(|runtime| runtime.base_cover())
+                .unwrap_or_default();
             for id in &cover {
                 let Some(event) = log.event(*id) else {
                     continue;
                 };
                 let refused = replica.status(id).is_some_and(|s| !s.is_valid());
+                // A unit the state in use does not include is handed to
+                // the adapter over it, whatever this snapshot or another
+                // made of it: one whose content the replica applies, or
+                // holds waiting, is gone once its bytes are. One refused,
+                // by the write rule or as content, is collected.
+                let left_out = !in_use.contains(&id.0)
+                    && matches!(
+                        replica.content_outcome(id),
+                        Some(
+                            crate::adapters::ContentOutcome::Applied
+                                | crate::adapters::ContentOutcome::Waiting(_)
+                        )
+                    );
                 if (event.author() == &me && refused)
                     || replica.forked(event.author())
+                    || left_out
                     || outbox.contains(id)
                 {
                     continue;

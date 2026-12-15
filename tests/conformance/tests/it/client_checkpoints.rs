@@ -4,9 +4,14 @@
 //! wrote after it; a device that forgets what came before it and keeps
 //! syncing; a peer that truncates after `cut_retention` and then serves a
 //! newcomer from the checkpoint; late work re-sent, re-signed or reported;
-//! two concurrent checkpoints that settle on the smaller ID; and a person's
-//! list checkpoint that drops a removed device from every space. Every
-//! wait has a deadline, and nothing leaves the host.
+//! two concurrent checkpoints that settle on the smaller ID; a person's
+//! list checkpoint that drops a removed device from every space; the text
+//! of a member admitted between two checkpoints, which stays at every
+//! device once the second takes effect; and that of a writer from before
+//! the first, whose device and the administrator's forgot under it, which
+//! stays through two more checkpoints, an opening again and a second
+//! forgetting. Every wait has a
+//! deadline, and nothing leaves the host.
 //!
 //! Each device proposes and forgets only when the scenario says so: its
 //! policy is manual and keeps everything, and its upkeep still votes,
@@ -249,6 +254,171 @@ async fn a_checkpoint_takes_effect_once_every_administrator_wrote_after_it() {
     alice.close().await.unwrap();
     bob.close().await.unwrap();
     peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_text_of_a_member_admitted_between_two_checkpoints_stays_at_every_device() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let carol = device(3).await;
+    let space = alice.create_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    append(&note, "before").await;
+    share(&alice, &space, &carol, Level::Write).await;
+    alice.connect(&peer.origin).await.unwrap();
+    carol.connect(&peer.origin).await.unwrap();
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, "before").await;
+    until(|| async { space.is_durable().await && carols.is_durable().await }).await;
+    let c1 = within(space.propose_checkpoint()).await.unwrap();
+    until(|| async { in_effect(&carols).await == Some(c1) }).await;
+    let carols_note = carols.document(note.id()).await.unwrap();
+    append(&carols_note, ", after").await;
+    reads(&space, &note, "before, after").await;
+
+    // Dave joins with history after the first checkpoint, and writes.
+    let dave = device(4).await;
+    let joining = within(dave.join_via_peer(&peer.origin, "Dave", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(space.admit_with(
+        joining.text(),
+        Level::Write,
+        HistoryMode::WithHistory,
+        "Alice",
+        |_, _| async { true },
+    ))
+    .await
+    .unwrap();
+    let daves = within(joining.joined()).await.unwrap();
+    reads(&daves, &note, "before, after").await;
+    let daves_note = daves.document(note.id()).await.unwrap();
+    append(&daves_note, ", Dave").await;
+    reads(&space, &note, "before, after, Dave").await;
+    reads(&carols, &note, "before, after, Dave").await;
+    until(|| async { daves.is_durable().await }).await;
+
+    // The second checkpoint, Alice's pseudonym's vote for the first's cut
+    // cast first. Dave's text stays at every device, his own included.
+    let id = event_of(&space);
+    alice.engine().acknowledge_checkpoint(id).await.unwrap();
+    until(|| async { space.is_durable().await }).await;
+    let c2 = within(space.propose_checkpoint()).await.unwrap();
+    for at in [&space, &carols, &daves] {
+        until(|| async { in_effect(at).await == Some(c2) }).await;
+    }
+    append(&note, ", z").await;
+    for at in [&space, &carols, &daves] {
+        reads(at, &note, "before, after, Dave, z").await;
+    }
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    dave.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// [`device`], kept in the directory `dir`, from which it opens again.
+async fn device_in(dir: &std::path::Path, key: u8) -> Device {
+    let device = Device::open_with(
+        Storage::Directory(dir.to_owned()),
+        &[key; 32],
+        Options::new().loopback().never_restored(),
+    )
+    .await
+    .expect("a device");
+    device.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    device
+}
+
+/// Has `device` forget what came before the checkpoint in effect, once a
+/// peer holds what it signed, then keep everything again. Returns how many
+/// events it dropped.
+async fn forget(device: &Device, space: &Space) -> usize {
+    until(|| async { space.is_durable().await }).await;
+    device.set_checkpoint_policy(CheckpointPolicy::MANUAL);
+    let work = device
+        .engine()
+        .maintain_checkpoints(event_of(space))
+        .await
+        .unwrap();
+    device.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    work.forgotten
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writer_from_before_the_first_checkpoint_keeps_their_text_where_devices_forgot_under_it()
+{
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "conformance-checkpoints-forgot-under-the-first-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let carol = device_in(&dir, 3).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    let note = space.create_document().unwrap();
+    append(&note, "0").await;
+    share(&alice, &space, &carol, Level::Write).await;
+    alice.connect(&peer.origin).await.unwrap();
+    carol.connect(&peer.origin).await.unwrap();
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, "0").await;
+    let carols_note = carols.document(note.id()).await.unwrap();
+    append(&carols_note, " c0").await;
+    reads(&space, &note, "0 c0").await;
+    until(|| async { space.is_durable().await && carols.is_durable().await }).await;
+
+    // The first checkpoint. Alice and Carol, a writer since before it,
+    // forget what came before it, and Carol writes on.
+    let c1 = within(space.propose_checkpoint()).await.unwrap();
+    until(|| async { in_effect(&carols).await == Some(c1) }).await;
+    alice.engine().acknowledge_checkpoint(id).await.unwrap();
+    for (device, at) in [(&alice, &space), (&carol, &carols)] {
+        assert!(forget(device, at).await > 0);
+        assert!(at.checkpoints().await.unwrap().forgot);
+        reads(at, &note, "0 c0").await;
+    }
+    append(&carols_note, " c1").await;
+    reads(&space, &note, "0 c0 c1").await;
+
+    // Two more checkpoints, Alice's vote for the last one's cut cast first.
+    let mut expected = "0 c0 c1".to_owned();
+    for _ in 0..2 {
+        alice.engine().acknowledge_checkpoint(id).await.unwrap();
+        until(|| async { space.is_durable().await }).await;
+        let c = within(space.propose_checkpoint()).await.unwrap();
+        until(|| async { in_effect(&carols).await == Some(c) }).await;
+        append(&note, " z").await;
+        expected.push_str(" z");
+        reads(&space, &note, &expected).await;
+        reads(&carols, &note, &expected).await;
+    }
+
+    // Carol's device, opened again, writes on, then forgets again.
+    carol.close().await.unwrap();
+    drop((carols_note, carols, carol));
+    let carol = device_in(&dir, 3).await;
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, &expected).await;
+    carol.connect(&peer.origin).await.unwrap();
+    let carols_note = carols.document(note.id()).await.unwrap();
+    append(&carols_note, " c2").await;
+    expected.push_str(" c2");
+    reads(&space, &note, &expected).await;
+    assert!(forget(&carol, &carols).await > 0);
+    reads(&carols, &note, &expected).await;
+    append(&note, " a").await;
+    expected.push_str(" a");
+    reads(&carols, &note, &expected).await;
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
