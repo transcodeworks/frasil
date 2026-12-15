@@ -31,7 +31,13 @@
 //!   as a member admitted "from now on" whose break merged with a rotation
 //!   concurrent with it, receives that state in a key event that only
 //!   delivers, from one writer after its rank delay (keys.md,
-//!   "Deliveries").
+//!   "Deliveries"). So does a device that lacks another state its member
+//!   is entitled to, a single rotation included: a key change whose author
+//!   had not seen an admission or a claim "with history" wraps nothing for
+//!   the newcomer, whether it stays current or becomes an input of a
+//!   merge. Each such key event wraps its state for every inside device of
+//!   every member entitled to it, so that every replica reads whom it
+//!   reached (`crate::healing`). One maintenance signs at most one of them.
 //!
 //! [`Engine::top_up`] hands members admitted "from now on" the body keys
 //! of space events and units concurrent with their break (admission.md,
@@ -341,15 +347,26 @@ impl Engine {
             }
         }
         if !additions.is_empty() {
+            // The delivery wraps the current state for every inside device,
+            // as upkeep's do, so that every replica reads whom it reached
+            // (identity.md, "Other spaces"; `crate::healing`).
+            let everyone = self.recipients_after(replica, &[], &state.lists, &state.replicas);
             drop(state);
             let mut delivered = None;
             for added in additions {
+                let new: BTreeSet<DeviceId> = added
+                    .recipients
+                    .iter()
+                    .map(|r| r.keys.device_id())
+                    .collect();
+                let recipients = full_form(added.recipients, &everyone);
                 // The delivery first: the list's copy in the space is what
                 // marks the devices reached, so it goes in only once they
                 // are. A delivery that fails leaves the add unpublished,
                 // and the next maintenance tries again.
-                let (delivery, wraps) =
-                    Box::pin(self.deliver_with(space, added.recipients)).await?;
+                let (delivery, mut wraps) = Box::pin(self.deliver_with(space, recipients)).await?;
+                // Welcomes go to the new devices alone.
+                wraps.retain(|device, _| new.contains(device));
                 // The welcomes at rest before the list's copy: a crash
                 // between the delivery and them leaves the add unpublished,
                 // so the next maintenance delivers and welcomes again.
@@ -411,12 +428,14 @@ impl Engine {
         // The current state, to inside devices that derive none, then every
         // other state inside devices are entitled to and derive none
         // (keys.md, "Deliveries", items 1 and 2): each after the rank delay
-        // over the writer devices that derive none of it, with its
+        // over the writer devices less those that lack it, with its
         // `encode_set` as the trigger, from the first sight of the lack, by
-        // a device that holds it. A delivery the view holds counts as
-        // reaching the devices of its place's roster, which ends the lack;
-        // this device delivers the current state once, and another state
-        // once to the same devices.
+        // a device that holds it. The key event wraps the state for every
+        // inside device of every member entitled to it, those that hold it
+        // included: a wrap names no recipient, so only a delivery made for
+        // all of them tells every replica whom it reached, which ends the
+        // lack at each (`crate::healing`). This device delivers a state
+        // once to the same lacking devices while it runs.
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let latest = replica.latest_sight().copied();
         let lacks: Vec<(crate::healing::Lacking, bool)> = replica
@@ -442,19 +461,16 @@ impl Engine {
             let due = rank::position(&space.0, &trigger, &lacking.candidates, &me.0)
                 .is_some_and(|position| rank::due(&first, &now, position, rotation_step()));
             let mut key = key;
-            if !current {
-                key.1.extend(lacking.devices.iter().flatten());
-            }
+            key.1.extend(lacking.devices.iter().flatten());
             if !due || state.delivered_states.contains(&key) {
                 continue;
             }
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            let devices: BTreeSet<[u8; 32]> = lacking.devices.iter().copied().collect();
-            let recipients: Vec<_> = self
-                .recipients_after(replica, &[], &state.lists, &state.replicas)
-                .into_iter()
-                .filter(|r| devices.contains(&r.keys.device_id().0))
-                .collect();
+            let all = self.recipients_after(replica, &[], &state.lists, &state.replicas);
+            let mut recipients = delivery_recipients(&lacking, all);
+            if !current {
+                earlier_state_seeds(replica, &mut recipients);
+            }
             if !recipients.is_empty() {
                 chosen = Some((key, lacking.state, current, recipients));
                 break;
@@ -474,6 +490,65 @@ impl Engine {
             rotation: None,
             delivery: Some(id),
         })
+    }
+
+    /// Delivers at once, with no rank delay, every content state other than
+    /// the current one that the view shows `newcomers` to be entitled to
+    /// and to lack, where this device holds it, other than provisionally
+    /// (keys.md, "Deliveries": the granter completes items 2 and 5 for the
+    /// devices its grant admits "with history"). Each key event wraps its
+    /// states for every inside device of every member entitled to them, as
+    /// upkeep's deliveries do, so every replica reads whom it reached;
+    /// states owed to the same devices share key events. Returns them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`]; as [`Engine::deliver_states`].
+    pub(crate) async fn deliver_owed(
+        &self,
+        space: EventId,
+        newcomers: &BTreeSet<DeviceId>,
+    ) -> Result<Vec<EventId>> {
+        let mut groups: Vec<(Vec<frasil_keys::RotationSet>, Vec<writer::Recipient>)> = Vec::new();
+        {
+            let mut state = self.lock().await;
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            let all = self.recipients_after(replica, &[], &state.lists, &state.replicas);
+            let mut delivered = Vec::new();
+            for lacking in replica.entitled_lacking() {
+                let owed = lacking
+                    .devices
+                    .iter()
+                    .any(|d| newcomers.contains(&DeviceId(*d)));
+                let held = replica
+                    .state_key(&lacking.state)
+                    .is_some_and(|(_, provisional)| !provisional);
+                if !owed || !held {
+                    continue;
+                }
+                let mut to = delivery_recipients(lacking, all.clone());
+                earlier_state_seeds(replica, &mut to);
+                if to.is_empty() {
+                    continue;
+                }
+                let mut key = (space, crate::healing::trigger(&lacking.state));
+                key.1.extend(lacking.devices.iter().flatten());
+                delivered.push(key);
+                let ids = |to: &[writer::Recipient]| -> Vec<DeviceId> {
+                    to.iter().map(|r| r.keys.device_id()).collect()
+                };
+                match groups.iter_mut().find(|(_, group)| ids(group) == ids(&to)) {
+                    Some((states, _)) => states.push(lacking.state.clone()),
+                    None => groups.push((vec![lacking.state.clone()], to)),
+                }
+            }
+            state.delivered_states.extend(delivered);
+        }
+        let mut out = Vec::new();
+        for (states, to) in groups {
+            out.extend(self.deliver_states(space, states, to).await?);
+        }
+        Ok(out)
     }
 
     /// Hands members admitted "from now on" the body keys they are owed
@@ -926,3 +1001,71 @@ fn list_additions(state: &State, space: &EventId, me: &DeviceId) -> Vec<ListAddi
     }
     out
 }
+
+/// Whom a key event that only delivers a lacking state wraps for: every
+/// device of `lacking.recipients` (keys.md, "Deliveries", items 1 and 2),
+/// as `all`, the space's recipients now, give their keys and seeds. Where
+/// that is more than one key event's wraps, which the replicas' closer
+/// count could not read as a delivery to all anyway, only the devices that
+/// lack the state, as many as fit.
+fn delivery_recipients(
+    lacking: &crate::healing::Lacking,
+    all: Vec<writer::Recipient>,
+) -> Vec<writer::Recipient> {
+    let limit = frasil_keys::limits::MAX_WRAPS_PER_EVENT;
+    let to: BTreeSet<[u8; 32]> = lacking.recipients.iter().copied().collect();
+    let full: Vec<writer::Recipient> = all
+        .into_iter()
+        .filter(|r| to.contains(&r.keys.device_id().0))
+        .collect();
+    if full.len() <= limit {
+        return full;
+    }
+    let lacks: BTreeSet<[u8; 32]> = lacking.devices.iter().copied().collect();
+    full.into_iter()
+        .filter(|r| lacks.contains(&r.keys.device_id().0))
+        .take(limit)
+        .collect()
+}
+
+/// `named`, then every other recipient of `everyone`: a delivery of the
+/// current state made for all inside devices (keys.md, "Deliveries", item
+/// 1). `named` keep their own keys and seeds. Where that is more than one
+/// key event's wraps, `named` alone.
+pub(crate) fn full_form(
+    named: Vec<writer::Recipient>,
+    everyone: &[writer::Recipient],
+) -> Vec<writer::Recipient> {
+    let ids: BTreeSet<DeviceId> = named.iter().map(|r| r.keys.device_id()).collect();
+    let mut out = named;
+    let others = everyone
+        .iter()
+        .filter(|r| !ids.contains(&r.keys.device_id()));
+    if out.len() + others.clone().count() > frasil_keys::limits::MAX_WRAPS_PER_EVENT {
+        return out;
+    }
+    out.extend(others.cloned());
+    out
+}
+
+/// A wrap of a state other than the current one carries the upload seed
+/// only when its recipient's level writes, an invite key's too, which
+/// receives it with the current state whatever its level (keys.md,
+/// "Deliveries"; ext-invite-links.md, "Keys", receipt).
+#[cfg(feature = "ext-invite-links")]
+fn earlier_state_seeds(replica: &crate::replica::Replica, recipients: &mut [writer::Recipient]) {
+    let invites: std::collections::BTreeMap<[u8; 32], Level> = replica
+        .roster()
+        .members_in()
+        .filter(|(member, _)| member.kind == MemberType::Invite)
+        .map(|(member, state)| (member.id, state.level))
+        .collect();
+    for recipient in recipients {
+        if let Some(level) = invites.get(&recipient.keys.device_id().0) {
+            recipient.writes = *level >= Level::Write;
+        }
+    }
+}
+
+#[cfg(not(feature = "ext-invite-links"))]
+fn earlier_state_seeds(_replica: &crate::replica::Replica, _recipients: &mut [writer::Recipient]) {}

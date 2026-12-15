@@ -5974,13 +5974,15 @@ impl Engine {
         }
         drop(state);
         if !later.is_empty() {
-            // The grant stands whether or not these are made. No other
-            // device delivers them: another writer's upkeep delivers the
-            // current state, not the single rotations a break cut off or a
-            // merge was made from. A newcomer they do not reach is left as
-            // it was before these deliveries existed: it reads from the
-            // current state on, and not what came before.
-            let _ = Box::pin(self.deliver_states(space, later, with_history)).await;
+            // The grant stands whether or not these are made: what they
+            // leave out stays owed, and any writer that holds it delivers
+            // it in its upkeep (keys.md, "Deliveries", items 2 and 5). They
+            // are wrapped for every device entitled to each state, as
+            // upkeep's are, so that no replica reads them as a delivery to
+            // another device only and delivers them again.
+            let newcomers: BTreeSet<DeviceId> =
+                with_history.iter().map(|r| r.keys.device_id()).collect();
+            let _ = Box::pin(self.deliver_owed(space, &newcomers)).await;
         }
         Ok((id, signed.wraps))
     }

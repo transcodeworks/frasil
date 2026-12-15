@@ -610,15 +610,21 @@ impl Engine {
                         .unwrap_or(Level::Read)
                 })
                 .await?;
+            // The full form, a wrap for every inside device beside the new
+            // device's, so that every replica reads whom it reached and
+            // none delivers it again (identity.md, "Other spaces").
+            let everyone = {
+                let state = self.lock().await;
+                let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+                self.recipients_after(replica, &[], &state.lists, &state.replicas)
+            };
+            let named = vec![Recipient {
+                keys: device_keys.clone(),
+                writes: level >= Level::Write,
+                propagates: true,
+            }];
             let (delivery, mut wraps) = self
-                .deliver_with(
-                    space,
-                    vec![Recipient {
-                        keys: device_keys.clone(),
-                        writes: level >= Level::Write,
-                        propagates: true,
-                    }],
-                )
+                .deliver_with(space, crate::maintenance::full_form(named, &everyone))
                 .await?;
             if let Some(wrap) = wraps.remove(&new) {
                 reached.push((space, delivery, wrap));

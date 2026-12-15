@@ -858,9 +858,9 @@ async fn slowly<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// One space set up as the load-test kit does: its creator admits four
-/// devices by link one after another, then writes a row each member must
-/// read.
-async fn space_of_five(origin: Arc<String>, n: u32) {
+/// devices by link one after another, each with `history`, then writes a
+/// row each member must read.
+async fn space_of_five(origin: Arc<String>, n: u32, history: HistoryMode) {
     let open = |k: u32| async move {
         let mut key = [0u8; 32];
         key[..4].copy_from_slice(&k.to_be_bytes());
@@ -884,7 +884,7 @@ async fn space_of_five(origin: Arc<String>, n: u32) {
     for i in 1..5 {
         let member = open(n * 8 + i).await;
         member.connect(&origin).await.unwrap();
-        let link = slowly(space.invite_link(Level::Write, Duration::from_secs(3600)))
+        let link = slowly(space.invite_link_with(Level::Write, Duration::from_secs(3600), history))
             .await
             .unwrap();
         let joined = slowly(member.join(&link, "member", |_, _| async { true }))
@@ -916,11 +916,9 @@ async fn space_of_five(origin: Arc<String>, n: u32) {
     alice.close().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn members_admitted_by_link_in_many_spaces_at_once_all_read() {
-    // Under load, a creator often makes the next link before it holds the
-    // last claim's successor; the last member admitted then depends on a
-    // top-up for everything after.
+/// Twenty spaces of five at once against one peer, each member admitted by
+/// a link with `history`.
+async fn many_spaces_at_once(history: HistoryMode) {
     // A hundred devices in one process share one source, and each holds a
     // collecting connection beside its space connection: no cap per source.
     let mut options = frasil_conformance::options();
@@ -928,12 +926,30 @@ async fn members_admitted_by_link_in_many_spaces_at_once_all_read() {
     let peer = frasil_relay::testing::spawn_with(options).await.unwrap();
     let origin = Arc::new(peer.origin.clone());
     let spaces: Vec<_> = (0..20)
-        .map(|n| tokio::spawn(space_of_five(origin.clone(), n)))
+        .map(|n| tokio::spawn(space_of_five(origin.clone(), n, history)))
         .collect();
     for space in spaces {
         space.await.unwrap();
     }
     peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn members_admitted_by_link_in_many_spaces_at_once_all_read() {
+    // Under load, a creator often makes the next link before it holds the
+    // last claim's successor; the last member admitted then depends on a
+    // top-up for everything after.
+    many_spaces_at_once(HistoryMode::FromNowOn).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn members_admitted_by_link_with_history_in_many_spaces_at_once_all_read() {
+    // Claims close together cross each other: every claim is followed by a
+    // key change, which a later claim's author may not have seen, and a
+    // later successor delivers the newest state to its claimant alone. Each
+    // member still comes to hold every key change it is entitled to
+    // (keys.md, "Deliveries", item 2).
+    many_spaces_at_once(HistoryMode::WithHistory).await;
 }
 
 /// The state a successor is sealed under, by the claimant's view.
