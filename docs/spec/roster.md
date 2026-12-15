@@ -1513,7 +1513,13 @@ past.
 
 - An event **follows** checkpoint `c` when its cuts reach `c`
   ([events.md](events.md), "Cuts"); whether it does is read from its
-  envelope.
+  envelope. A replica that holds the event only as a stub
+  ([units.md](units.md), "Stubs") reads it from the cuts the stub carries,
+  as the cuts check reads that parent, so that it answers as a replica
+  that holds the event: a stub that carries no cuts follows no checkpoint.
+  A dropped event follows none (section 3.15.6, "Dropped parents"). Of an
+  event the replica neither holds, keeps the envelope of, holds a stub of
+  nor dropped, whether it follows `c` is pending, never no.
 - With `c` in effect, an event is one of: in `c`'s **past**; `c` itself;
   **after** `c`, when it follows `c`; or **late**, any other. A late event
   is void (`Late`). A late unit is refused (`Late`, with `c` as the event
