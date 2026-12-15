@@ -37,8 +37,10 @@
 //! - a key event that only delivers wraps its state for every inside device
 //!   of every member of the roster at its place entitled to it, so a
 //!   delivery there reached those devices if it carries at least that many
-//!   wraps, or as many as one event may carry where they are more (its
-//!   author then splits it over several key events), and none otherwise;
+//!   wraps, and none otherwise;
+//! - another state's delivery in an event that rotates counts as in an
+//!   event of the same kind that does not: for the named members beside a
+//!   roster event, for the entitled members in a key event;
 //! - what an invite key received, its device claimant opens as its own
 //!   (ext-invite-links.md, "Keys", receipt).
 //!
@@ -579,16 +581,8 @@ impl<'g, 'h, 's, 'a> Close<'g, 'h, 's, 'a> {
                 }
                 all.extend(devices);
             }
-            // A key event that only delivers counts for all once it carries
-            // a wrap for each, or as many as one event may carry where they
-            // are more: its author splits such a delivery over several key
-            // events, which it signs together (keys.md, "Deliveries").
-            let needed = if own || named.is_some() {
-                all.len()
-            } else {
-                all.len().min(frasil_keys::limits::MAX_WRAPS_PER_EVENT)
-            };
-            let reached = if wraps >= needed {
+            // Counted for all once it carries a wrap for each.
+            let reached = if wraps >= all.len() {
                 all
             } else if own && wraps >= own_keys.len() {
                 own_keys

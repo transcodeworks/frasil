@@ -38,13 +38,13 @@
 //!   merge. Each such key event wraps its state for every inside device of
 //!   every member entitled to it, so that every replica reads whom it
 //!   reached (`crate::healing`); where those are more than one event's
-//!   wraps, the delivery is split over full key events signed together.
-//!   One maintenance signs at most one such key event, carrying every
-//!   other due state that goes to the same devices, or the key events one
-//!   state is split over. It plans and signs them under one hold of the
-//!   device lock, so that a member removed or lowered meanwhile gains
-//!   nothing; a delivery planned earlier takes its recipients as the space
-//!   stands when it is signed (`Engine::still_inside`).
+//!   wraps, it wraps the state for the devices that lack it alone, which
+//!   no replica counts. One maintenance signs at most one such key event,
+//!   carrying every other due state that goes to the same devices. It
+//!   plans and signs it under one hold of the device lock, so that a
+//!   member removed or lowered meanwhile gains nothing; a delivery planned
+//!   earlier takes its recipients as the space stands when it is signed
+//!   (`Engine::still_inside`).
 //!
 //! [`Engine::top_up`] hands members admitted "from now on" the body keys
 //! of space events and units concurrent with their break (admission.md,
@@ -90,8 +90,7 @@ pub struct Maintained {
     pub rotation: Option<EventId>,
     /// A response that only delivers, a delivery to the devices a
     /// granted person's list added, or a key event that only delivers
-    /// states inside devices lack: the first, where one state is split
-    /// over several.
+    /// states inside devices lack.
     pub delivery: Option<EventId>,
 }
 
@@ -366,7 +365,8 @@ impl Engine {
                 // marks the devices reached, so it goes in only once they
                 // are. A delivery that fails, or that finds none of the new
                 // devices inside when it is signed, leaves the add
-                // unpublished, and the next maintenance tries again. It
+                // unpublished, and the next maintenance tries again; the
+                // other persons' adds and the rest of upkeep go on. It
                 // wraps the current state for every inside device as the
                 // space stands at signing, as upkeep's do, so that every
                 // replica reads whom it reached (identity.md, "Other
@@ -374,7 +374,7 @@ impl Engine {
                 let Some((delivery, mut wraps)) =
                     Box::pin(self.deliver_if(space, added.recipients, true)).await?
                 else {
-                    break;
+                    continue;
                 };
                 // Welcomes go to the new devices alone.
                 wraps.retain(|device, _| new.contains(device));
@@ -389,10 +389,13 @@ impl Engine {
                 Box::pin(self.publish_list(space, &added.person)).await?;
                 delivered = Some(delivery);
             }
-            return Ok(Maintained {
-                rotation: None,
-                delivery: delivered,
-            });
+            if delivered.is_some() {
+                return Ok(Maintained {
+                    rotation: None,
+                    delivery: delivered,
+                });
+            }
+            state = self.lock().await;
         }
         // Heals, after the rank delay from the first sight of the test.
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -449,12 +452,13 @@ impl Engine {
         // once to the same lacking devices while it runs.
         //
         // A lack is the state and the devices that lack it: its first
-        // sight is kept while the lack lasts, and one that ends is
-        // forgotten, so that a later lack of the same state ranks the
-        // writers again (keys.md, "The rank and the delay"). After a
-        // restart, the first sight is the newest among the view's events.
+        // sight is kept while each of those devices still lacks it, more
+        // joining them included, and is forgotten once one no longer does,
+        // so that a later lack of the same state ranks the writers again
+        // (keys.md, "The rank and the delay"). After a restart, the first
+        // sight is the first time this device finds the lack, so writers
+        // that start together still deliver one after another.
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let latest = replica.latest_sight().copied();
         let lacks: Vec<(crate::healing::Lacking, bool)> = replica
             .lacking()
             .map(|l| (l.clone(), true))
@@ -468,95 +472,100 @@ impl Engine {
             .filter(|(l, _)| replica.state_key(&l.state).is_some())
             .collect();
         let keys: BTreeSet<Vec<u8>> = lacks.iter().map(|(l, _)| lack_key(l)).collect();
+        let triggers: BTreeSet<Vec<u8>> = lacks
+            .iter()
+            .map(|(l, _)| crate::healing::trigger(&l.state))
+            .collect();
         let held = &mut *state;
-        let running = held.lack_sights.contains_key(&space);
         let sights = held.lack_sights.entry(space).or_default();
-        sights.retain(|key, _| keys.contains(key));
+        sights.retain(|trigger, _| triggers.contains(trigger));
         held.delivered_states
             .retain(|(of, key)| *of != space || keys.contains(key));
         let mut due = Vec::new();
         for (lacking, current) in lacks {
             let trigger = crate::healing::trigger(&lacking.state);
             let key = lack_key(&lacking);
-            let first = *sights.entry(key.clone()).or_insert(if running {
-                now
-            } else {
-                latest.unwrap_or(now)
-            });
+            let first = match sights.get_mut(&trigger) {
+                // A lack that only grows is the same lack.
+                Some((devices, first))
+                    if devices
+                        .iter()
+                        .all(|d| lacking.devices.binary_search(d).is_ok()) =>
+                {
+                    devices.clone_from(&lacking.devices);
+                    *first
+                }
+                _ => {
+                    sights.insert(trigger.clone(), (lacking.devices.clone(), now));
+                    now
+                }
+            };
             let ranked = rank::position(&space.0, &trigger, &lacking.candidates, &me.0)
                 .is_some_and(|position| rank::due(&first, &now, position, rotation_step()));
             if ranked && !held.delivered_states.contains(&(space, key.clone())) {
                 due.push((key, lacking, current));
             }
         }
-        // The first lack due, alone when it is the current state or when
-        // it takes several key events; otherwise with every other state due
-        // that goes to the same recipients, as many as one key event
-        // carries (keys.md, "Deliveries", item 2).
+        // The first lack due, alone when it is the current state;
+        // otherwise with every other state due that goes to the same
+        // recipients, as many as one key event carries (keys.md,
+        // "Deliveries", item 2).
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let all = self.recipients_after(replica, &[], &state.lists, &state.replicas);
         let mut chosen: Option<Planned> = None;
         for (key, lacking, current) in due {
-            let mut chunks = delivery_chunks(&lacking, all.clone());
+            let mut to = delivery_recipients(&lacking, all.clone());
             if !current {
-                for chunk in &mut chunks {
-                    earlier_state_seeds(replica, chunk);
-                }
+                earlier_state_seeds(replica, &mut to);
             }
-            if chunks.is_empty() {
+            if to.is_empty() {
                 continue;
             }
             match &mut chosen {
-                None => chosen = Some((current, vec![(key, lacking.state)], chunks)),
+                None => chosen = Some((current, vec![(key, lacking.state)], to)),
                 Some((false, states, planned))
                     if !current
-                        && planned.len() == 1
-                        && chunks.len() == 1
-                        && states.len() < writer::states_per_event(0, planned[0].len())
-                        && same_recipients(&planned[0], &chunks[0]) =>
+                        && states.len() < writer::states_per_event(0, planned.len())
+                        && same_recipients(planned, &to) =>
                 {
                     states.push((key, lacking.state));
                 }
                 Some(_) => {}
             }
         }
-        let Some((current, states, chunks)) = chosen else {
+        let Some((current, states, to)) = chosen else {
             return Ok(Maintained::default());
         };
-        state
-            .delivered_states
-            .extend(states.iter().map(|(key, _)| (space, key.clone())));
-        let delivered: Vec<frasil_keys::RotationSet> =
-            states.into_iter().map(|(_, state)| state).collect();
+        let (keys, delivered): (Vec<Vec<u8>>, Vec<frasil_keys::RotationSet>) =
+            states.into_iter().unzip();
         // Signed under the lock the plan was made in: a member removed or
         // lowered meanwhile is not among the recipients, and the state is
         // the one found lacking (keys.md, "Deliveries").
-        let mut made = Vec::new();
-        for chunk in chunks {
-            if current {
-                made.extend(
-                    Box::pin(self.deliver_current_in(
-                        &mut state,
-                        space,
-                        chunk,
-                        None,
-                        false,
-                        delivered.first(),
-                        false,
-                    ))
-                    .await?
-                    .map(|(id, _)| id),
-                );
-            } else {
-                made.extend(
-                    Box::pin(self.deliver_states_in(&mut state, space, delivered.clone(), chunk))
-                        .await?,
-                );
-            }
-        }
+        let made = if current {
+            Box::pin(self.deliver_current_in(
+                &mut state,
+                space,
+                to,
+                None,
+                false,
+                delivered.first(),
+                false,
+            ))
+            .await?
+            .map(|(id, _)| id)
+        } else {
+            Box::pin(self.deliver_states_in(&mut state, space, delivered, to))
+                .await?
+                .first()
+                .copied()
+        };
+        // Marked once signed: a delivery that failed is tried again.
+        state
+            .delivered_states
+            .extend(keys.into_iter().map(|key| (space, key)));
         Ok(Maintained {
             rotation: None,
-            delivery: made.first().copied(),
+            delivery: made,
         })
     }
 
@@ -597,23 +606,12 @@ impl Engine {
                 if !owed || !held {
                     continue;
                 }
-                let mut chunks = delivery_chunks(lacking, all.clone());
-                for chunk in &mut chunks {
-                    earlier_state_seeds(replica, chunk);
-                }
-                if chunks.is_empty() {
+                let mut to = delivery_recipients(lacking, all.clone());
+                earlier_state_seeds(replica, &mut to);
+                if to.is_empty() {
                     continue;
                 }
                 delivered.push((space, lack_key(lacking)));
-                if chunks.len() > 1 {
-                    groups.extend(
-                        chunks
-                            .into_iter()
-                            .map(|to| (vec![lacking.state.clone()], to)),
-                    );
-                    continue;
-                }
-                let to = chunks.remove(0);
                 match groups
                     .iter_mut()
                     .find(|(_, group)| same_recipients(group, &to))
@@ -623,11 +621,13 @@ impl Engine {
                 }
             }
         }
-        state.delivered_states.extend(delivered);
         let mut out = Vec::new();
         for (states, to) in groups {
             out.extend(Box::pin(self.deliver_states_in(&mut state, space, states, to)).await?);
         }
+        // Marked once signed: what a failed signing left stays owed, and
+        // this device's upkeep delivers it too.
+        state.delivered_states.extend(delivered);
         Ok(out)
     }
 
@@ -1082,62 +1082,39 @@ fn list_additions(state: &State, space: &EventId, me: &DeviceId) -> Vec<ListAddi
     out
 }
 
-/// The key events that deliver a lacking state, each with whom it wraps
-/// for (keys.md, "Deliveries", items 1 and 2): one for every device of
-/// `lacking.recipients`, as `all`, the space's recipients now, give their
-/// keys and seeds. Where those are more than one key event's wraps, as
-/// many key events as it takes for each device that lacks the state to
-/// have a wrap in one, each with the most wraps an event carries, devices
-/// that hold the state filling the rest: every replica counts each of them
-/// for all (`crate::healing`). None where no recipient is left.
-fn delivery_chunks(
+/// Whom a key event that delivers a lacking state wraps for (keys.md,
+/// "Deliveries", items 1 and 2): every device of `lacking.recipients`, as
+/// `all`, the space's recipients now, give their keys and seeds, so that
+/// every replica counts it for all (`crate::healing`). Where those are
+/// more than one key event's wraps, the devices that lack the state alone,
+/// as many as fit: no replica counts that delivery, and this device does
+/// not repeat it while it runs. None where no recipient is left.
+fn delivery_recipients(
     lacking: &crate::healing::Lacking,
     all: Vec<writer::Recipient>,
-) -> Vec<Vec<writer::Recipient>> {
+) -> Vec<writer::Recipient> {
     let limit = frasil_keys::limits::MAX_WRAPS_PER_EVENT;
     let to: BTreeSet<[u8; 32]> = lacking.recipients.iter().copied().collect();
     let full: Vec<writer::Recipient> = all
         .into_iter()
         .filter(|r| to.contains(&r.keys.device_id().0))
         .collect();
-    if full.is_empty() {
-        return Vec::new();
-    }
     if full.len() <= limit {
-        return vec![full];
+        return full;
     }
     let lacks: BTreeSet<[u8; 32]> = lacking.devices.iter().copied().collect();
-    let (missing, holding): (Vec<_>, Vec<_>) = full
-        .into_iter()
-        .partition(|r| lacks.contains(&r.keys.device_id().0));
-    missing
-        .chunks(limit)
-        .enumerate()
-        .map(|(n, chunk)| {
-            let mut out = chunk.to_vec();
-            let room = limit - out.len();
-            out.extend(holding.iter().take(room).cloned());
-            // Fewer holders than room: other lacking devices fill it.
-            let room = limit - out.len();
-            out.extend(
-                missing
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| i / limit != n)
-                    .map(|(_, r)| r.clone())
-                    .take(room),
-            );
-            out
-        })
+    full.into_iter()
+        .filter(|r| lacks.contains(&r.keys.device_id().0))
+        .take(limit)
         .collect()
 }
 
 /// A delivery upkeep planned: whether it is of the current state; each
-/// state with the key of its lack; whom each key event wraps for.
+/// state with the key of its lack; whom the key event wraps for.
 type Planned = (
     bool,
     Vec<(Vec<u8>, frasil_keys::RotationSet)>,
-    Vec<Vec<writer::Recipient>>,
+    Vec<writer::Recipient>,
 );
 
 /// The key that names a lack: its state's trigger, then the devices that
@@ -1179,75 +1156,3 @@ fn earlier_state_seeds(replica: &crate::replica::Replica, recipients: &mut [writ
 
 #[cfg(not(feature = "ext-invite-links"))]
 fn earlier_state_seeds(_replica: &crate::replica::Replica, _recipients: &mut [writer::Recipient]) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use frasil_crypto::device::{HybridKeys, IdentityKey};
-    use frasil_space::DeviceKeys;
-
-    fn recipient(n: u16) -> writer::Recipient {
-        let mut ed = [0; 32];
-        ed[..2].copy_from_slice(&n.to_be_bytes());
-        writer::Recipient {
-            keys: DeviceKeys {
-                ed: IdentityKey(ed),
-                keys: HybridKeys::from_checked(Box::new([1; 1952]), Some(Box::new([2; 1216]))),
-            },
-            writes: true,
-            propagates: false,
-        }
-    }
-
-    fn lacking(all: &[writer::Recipient], lack: usize) -> crate::healing::Lacking {
-        let mut recipients: Vec<[u8; 32]> = all.iter().map(|r| r.keys.device_id().0).collect();
-        recipients.sort_unstable();
-        let devices = recipients[..lack].to_vec();
-        crate::healing::Lacking {
-            state: frasil_keys::RotationSet::single(EventId([9; 32])),
-            devices,
-            recipients,
-            candidates: Vec::new(),
-        }
-    }
-
-    /// keys.md, 3.13 Deliveries, items 1 and 2: one key event for every
-    /// entitled device while they fit one; beyond, key events of 768 wraps
-    /// each, which together wrap for every device that lacks the state.
-    #[test]
-    fn a_delivery_too_large_for_one_key_event_is_split_into_full_ones() {
-        let limit = frasil_keys::limits::MAX_WRAPS_PER_EVENT;
-        for (devices, lack) in [
-            (150, 3),
-            (limit, limit),
-            (limit + 1, 1),
-            (limit + 40, limit + 40),
-            (2 * limit + 5, limit + 3),
-        ] {
-            let all: Vec<writer::Recipient> = (0..devices as u16).map(recipient).collect();
-            let lacking = lacking(&all, lack);
-            let chunks = delivery_chunks(&lacking, all);
-            let case = format!("{devices} devices, {lack} lacking");
-            if devices <= limit {
-                assert_eq!(chunks.len(), 1, "{case}");
-                assert_eq!(chunks[0].len(), devices, "{case}");
-                continue;
-            }
-            assert_eq!(chunks.len(), lack.div_ceil(limit), "{case}");
-            let mut reached = BTreeSet::new();
-            for chunk in &chunks {
-                let ids: BTreeSet<DeviceId> = chunk.iter().map(|r| r.keys.device_id()).collect();
-                assert_eq!(chunk.len(), limit, "{case}");
-                assert_eq!(ids.len(), limit, "{case}: distinct");
-                reached.extend(ids);
-            }
-            assert!(
-                lacking
-                    .devices
-                    .iter()
-                    .all(|d| reached.contains(&DeviceId(*d))),
-                "{case}"
-            );
-        }
-    }
-}

@@ -487,7 +487,9 @@ impl Engine {
         for (space, level) in self.spaces_granting(person).await {
             self.publish_list(space, person).await?;
             // Nothing where the member is not inside the space when the
-            // key event is signed.
+            // key event is signed. Wrapped for every inside device too, so
+            // that every replica reads whom it reached (identity.md,
+            // "Adding list members"; keys.md, "Deliveries", item 1).
             self.deliver_if(
                 space,
                 vec![Recipient {
@@ -495,7 +497,7 @@ impl Engine {
                     writes: level >= Level::Write,
                     propagates: true,
                 }],
-                false,
+                true,
             )
             .await?;
         }

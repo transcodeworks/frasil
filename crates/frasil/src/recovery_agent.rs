@@ -266,8 +266,11 @@ impl Engine {
         if recipients.is_empty() {
             return Ok(());
         }
-        // To those still inside when the key event is signed.
-        self.deliver_if(space, recipients, false).await.map(drop)
+        // To those still inside when the key event is signed, and to every
+        // other inside device, so that every replica reads whom it reached
+        // (ext-recovery-agent.md, "Adding a device through the agent",
+        // step 4; keys.md, "Deliveries", item 1).
+        self.deliver_if(space, recipients, true).await.map(drop)
     }
 
     /// Vetoes an `add` rooted in an agent to this device's own person

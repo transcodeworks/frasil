@@ -144,6 +144,10 @@ pub(crate) struct Keys {
     xwing_seed: Secret,
 }
 
+/// The devices that lack a state, as they lack it now, and this device's
+/// first sight of that lack.
+pub(crate) type LackSight = (Vec<[u8; 32]>, Reading);
+
 /// What the device holds, behind its lock.
 pub(crate) struct State {
     pub(crate) vault: Vault,
@@ -234,10 +238,10 @@ pub(crate) struct State {
     /// once while it runs and while the view calls for it.
     pub(crate) delivered_states: BTreeSet<(EventId, Vec<u8>)>,
     /// This device's first sight of each lack the view calls for, by
-    /// space, kept while the lack lasts (keys.md, "The rank and the
-    /// delay"). A space is present once maintenance has looked at its
-    /// lacks since the device started.
-    pub(crate) lack_sights: BTreeMap<EventId, BTreeMap<Vec<u8>, Reading>>,
+    /// space and by the trigger of the state lacked, with the devices that
+    /// lack it, kept while each of them still lacks it (keys.md, "The rank
+    /// and the delay").
+    pub(crate) lack_sights: BTreeMap<EventId, BTreeMap<Vec<u8>, LackSight>>,
     /// The record objects of this device's own skeleton cuts that no peer
     /// has acknowledged, and of its own checkpoints that wait for votes,
     /// by space, with each always-on peer seen to hold one whole while the

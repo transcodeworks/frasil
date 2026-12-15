@@ -43,6 +43,22 @@ impl World {
         .0
     }
 
+    /// A device on a store the test stops.
+    async fn device_on(&self, key: u8, store: &Arc<Stopping>) -> Engine {
+        Engine::create(
+            Platform::new(
+                Arc::clone(store) as Arc<dyn frasil_store::Store>,
+                Arc::new(crate::advanced::MemorySlot::new()),
+            )
+            .with_clock(self.clock.clone()),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    }
+
     /// One round of upkeep: the clock moves past every rank delay, each of
     /// `writers` runs its maintenance once, and everyone takes everyone's
     /// events. Returns what the round signed.
@@ -56,7 +72,7 @@ impl World {
         signed
     }
 
-    /// Upkeep as a running client makes it: every `rotation_step` (5
+    /// Upkeep as a running client makes it: every `rotation_step` (2
     /// seconds) each of `writers` runs its maintenance, and what it signed
     /// reaches everyone before the next step. `steps` steps; returns what
     /// they signed.
@@ -960,8 +976,8 @@ async fn a_newcomer_reads_within_one_round_after_a_device_away_during_its_join_r
         alice.heal(space).await.unwrap();
         sync(space, &here).await;
         world.upkeep(space, &here, &here).await;
-        // The laptop is back. Within one round, 20 seconds of upkeep every
-        // 5 seconds, the colleague holds its key change.
+        // The laptop is back. Within four steps of upkeep, 8 seconds, the
+        // colleague holds its key change.
         let all = [&alice, &carol, &dave];
         sync(space, &all).await;
         world.steps(space, &all, &all, 4).await;
@@ -1074,6 +1090,47 @@ async fn a_delivery_made_while_a_claimed_invite_key_was_in_the_roster_heals_only
     }
 }
 
+/// The bundle wraps of `event`, by the content state each delivery names.
+async fn wraps_by_state(
+    engine: &Engine,
+    space: EventId,
+    event: EventId,
+) -> Vec<(RotationSet, usize)> {
+    engine
+        .read(&space, |r| {
+            let Some(event) = r.log().and_then(|log| log.event(event)) else {
+                return Vec::new();
+            };
+            crate::replica::visible(event)
+                .map(|v| {
+                    v.deliveries
+                        .iter()
+                        .filter_map(|d| match &d.key_name {
+                            Some(frasil_keys::KeyName::Set(set)) => {
+                                Some((set.clone(), d.wraps.len()))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap()
+}
+
+/// Whether `engine` holds `event` with `parent` among its parents.
+async fn follows(engine: &Engine, space: EventId, event: EventId, parent: EventId) -> bool {
+    engine
+        .read(&space, |r| {
+            r.log()
+                .and_then(|log| log.event(event))
+                .is_some_and(|e| e.parents().contains(&parent))
+        })
+        .await
+        .unwrap()
+}
+
 /// The content states each delivery of `event` names, as `engine` holds it.
 async fn delivered_by(engine: &Engine, space: EventId, event: EventId) -> Vec<RotationSet> {
     engine
@@ -1101,9 +1158,26 @@ async fn delivered_by(engine: &Engine, space: EventId, event: EventId) -> Vec<Ro
 /// crossed Dave's admission and stays current: Dave lacks it, and Carol's
 /// upkeep is due to deliver it.
 async fn dave_lacks_carols_key_change(world: &World) -> (Engine, Engine, Engine, Engine, EventId) {
+    let (alice, bob, carol, dave, space) = dave_lacks_carols_key_change_unseen(world, None).await;
+    // Carol sees the lack as a running device does, and the clock passes
+    // its rank delay.
+    see_lacks(&carol, space).await;
+    world.clock.advance(200);
+    (alice, bob, carol, dave, space)
+}
+
+/// [`dave_lacks_carols_key_change`] before any writer's upkeep has looked at
+/// the lack, and before any time passes; Carol on `store` if one is given.
+async fn dave_lacks_carols_key_change_unseen(
+    world: &World,
+    store: Option<&Arc<Stopping>>,
+) -> (Engine, Engine, Engine, Engine, EventId) {
     let alice = world.device(1).await;
     let bob = world.device(2).await;
-    let carol = world.device(3).await;
+    let carol = match store {
+        Some(store) => world.device_on(3, store).await,
+        None => world.device(3).await,
+    };
     let dave = world.device(4).await;
     let space = space_with_carol(&alice, &carol, false).await;
     grant(&alice, space, &bob, Level::Write).await;
@@ -1113,7 +1187,6 @@ async fn dave_lacks_carols_key_change(world: &World) -> (Engine, Engine, Engine,
     carol.heal(space).await.unwrap();
     admit(&alice, space, &dave, By::Device).await;
     sync(space, &[&alice, &bob, &carol, &dave]).await;
-    world.clock.advance(200);
     let lacks = carol
         .read(&space, |r| r.lacking().map(|l| l.devices.clone()))
         .await
@@ -1122,9 +1195,41 @@ async fn dave_lacks_carols_key_change(world: &World) -> (Engine, Engine, Engine,
     (alice, bob, carol, dave, space)
 }
 
+/// This device's positions in the rank of every lack its view calls for.
+async fn positions(engine: &Engine, space: EventId) -> Vec<Option<u64>> {
+    let me = engine.device_id().0;
+    engine
+        .read(&space, |r| {
+            r.lacking()
+                .into_iter()
+                .chain(r.entitled_lacking().iter())
+                .map(|l| {
+                    let trigger = crate::healing::trigger(&l.state);
+                    frasil_space::keygraph::rank::position(&space.0, &trigger, &l.candidates, &me)
+                })
+                .collect()
+        })
+        .await
+        .unwrap()
+}
+
+/// `engine`'s upkeep first sees the lacks its view calls for, now, unless
+/// one of them is due at once, when its next upkeep delivers it anyway.
+async fn see_lacks(engine: &Engine, space: EventId) {
+    if !positions(engine, space).await.contains(&Some(0)) {
+        let maintained = engine.maintain(space).await.unwrap();
+        assert!(maintained.delivery.is_none(), "{maintained:?}");
+    }
+}
+
 /// Carol runs its upkeep with `events` waiting for the device behind it,
-/// or taken first.
-async fn upkeep_with(carol: &Engine, space: EventId, events: Vec<Vec<u8>>, queued: bool) {
+/// or taken first. Returns what the upkeep signed.
+async fn upkeep_with(
+    carol: &Engine,
+    space: EventId,
+    events: Vec<Vec<u8>>,
+    queued: bool,
+) -> Maintained {
     if queued {
         let guard = carol.lock().await;
         let (maintained, ingested, ()) =
@@ -1132,10 +1237,10 @@ async fn upkeep_with(carol: &Engine, space: EventId, events: Vec<Vec<u8>>, queue
                 drop(guard)
             });
         ingested.unwrap();
-        maintained.unwrap();
+        maintained.unwrap()
     } else {
         carol.ingest(space, events).await.unwrap();
-        carol.maintain(space).await.unwrap();
+        carol.maintain(space).await.unwrap()
     }
 }
 
@@ -1200,8 +1305,11 @@ async fn a_member_lowered_while_upkeep_runs_receives_no_upload_seed() {
 }
 
 /// A person's device that its list revokes while another member's upkeep
-/// runs, with the list's revocation waiting for the device behind it,
-/// reads nothing after the space's response to the revocation.
+/// runs, with the list's revocation and the space's response waiting for
+/// the device behind it: a delivery the upkeep signs of a state from the
+/// response on wraps it for exactly the devices inside as the space stands
+/// then, the revoked one not among them, and the revoked device reads
+/// nothing after the response (keys.md, 3.13 Deliveries).
 #[tokio::test]
 async fn a_persons_device_revoked_while_upkeep_runs_reads_nothing_after() {
     for queued in [false, true] {
@@ -1267,7 +1375,24 @@ async fn a_persons_device_revoked_while_upkeep_runs_reads_nothing_after() {
             world.clock.advance(200);
         }
         let cascade = cascade.expect("the cascaded rotation");
-        upkeep_with(&carol, space, alice.events(&space).await, queued).await;
+        let maintained = upkeep_with(&carol, space, alice.events(&space).await, queued).await;
+        let inside = {
+            let state = alice.lock().await;
+            let replica = state.replicas.get(&space).unwrap();
+            alice
+                .recipients_after(replica, &[], &state.lists, &state.replicas)
+                .len()
+        };
+        if queued {
+            assert!(maintained.delivery.is_some(), "the upkeep delivers");
+        }
+        if let Some(delivery) = maintained.delivery {
+            for (state, wraps) in wraps_by_state(&carol, space, delivery).await {
+                if state.contains(&cascade) {
+                    assert_eq!(wraps, inside, "queued={queued}");
+                }
+            }
+        }
         sync(space, &all).await;
         world.upkeep(space, &all, &all).await;
         let after = roster_event(&alice, space, &carol).await;
@@ -1434,4 +1559,614 @@ async fn a_grant_beside_another_members_change_is_counted_for_the_newcomer() {
     let after = roster_event(&alice, space, &carol).await;
     sync(space, &all).await;
     assert!(reads(&bob, space, after).await);
+}
+
+/// A store that refuses commits once those it still allows are spent.
+struct Stopping {
+    inner: frasil_store::MemoryStore,
+    allowed: std::sync::atomic::AtomicUsize,
+}
+
+impl Stopping {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: frasil_store::MemoryStore::new(),
+            allowed: std::sync::atomic::AtomicUsize::new(usize::MAX),
+        })
+    }
+
+    fn allow(&self, commits: usize) {
+        self.allowed
+            .store(commits, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn left(&self) -> usize {
+        self.allowed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl frasil_store::Store for Stopping {
+    fn get<'a>(
+        &'a self,
+        address: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Option<Vec<u8>>, frasil_store::StoreError>> {
+        self.inner.get(address)
+    }
+
+    fn scan<'a>(
+        &'a self,
+        prefix: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Vec<(Vec<u8>, Vec<u8>)>, frasil_store::StoreError>>
+    {
+        self.inner.scan(prefix)
+    }
+
+    fn commit<'a>(
+        &'a self,
+        commit: &'a frasil_store::Commit,
+    ) -> frasil_store::BoxFuture<'a, Result<bool, frasil_store::StoreError>> {
+        use std::sync::atomic::Ordering;
+        if self
+            .allowed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_err()
+        {
+            return Box::pin(async { Err(frasil_store::StoreError::new("stopped")) });
+        }
+        self.inner.commit(commit)
+    }
+}
+
+/// Whether `engine` holds the content key of `state`.
+async fn holds_state(engine: &Engine, space: EventId, state: &RotationSet) -> bool {
+    engine
+        .read(&space, |r| r.state_key(state).is_some())
+        .await
+        .unwrap()
+}
+
+/// Of Bob and Carol, the one later in the rank of the current state's
+/// lack, with its position.
+async fn later_in_rank<'a>(
+    bob: &'a Engine,
+    carol: &'a Engine,
+    space: EventId,
+) -> (&'a Engine, u64) {
+    let me = |engine: &Engine| engine.device_id().0;
+    let mut out = Vec::new();
+    for engine in [bob, carol] {
+        let id = me(engine);
+        let position = engine
+            .read(&space, |r| {
+                r.lacking().and_then(|l| {
+                    let trigger = crate::healing::trigger(&l.state);
+                    frasil_space::keygraph::rank::position(&space.0, &trigger, &l.candidates, &id)
+                })
+            })
+            .await
+            .unwrap()
+            .expect("a candidate");
+        out.push((engine, position));
+    }
+    out.into_iter()
+        .max_by_key(|(_, position)| *position)
+        .unwrap()
+}
+
+/// Newcomers that lack the same state keep arriving, closer together than
+/// the rank delay of the writer that runs upkeep: the lack only grows, so
+/// its first sight holds, and the writer delivers one rank delay after the
+/// first newcomer, to all of them (keys.md, 3.11 The rank and the delay).
+#[tokio::test]
+async fn a_lack_that_keeps_growing_is_delivered_one_rank_delay_after_it_began() {
+    let world = World::new();
+    let alice = world.device(1).await;
+    let bob = world.device(2).await;
+    let carol = world.device(3).await;
+    let space = space_with_carol(&alice, &carol, false).await;
+    grant(&alice, space, &bob, Level::Write).await;
+    bob.follow(space).await;
+    sync(space, &[&alice, &bob, &carol]).await;
+    let crossing = carol.heal(space).await.unwrap();
+    carry(&carol, &bob, space).await;
+    // Alice never takes Carol's key change, so every newcomer it admits
+    // lacks it. Of Bob and Carol, the later in the rank runs upkeep.
+    let mut newcomers = vec![world.device(10).await];
+    admit(&alice, space, &newcomers[0], By::Device).await;
+    carry(&alice, &bob, space).await;
+    carry(&alice, &carol, space).await;
+    let (writer, position) = later_in_rank(&bob, &carol, space).await;
+    assert!(position >= 1);
+    let step = crate::maintenance::rotation_step();
+    let mut waited = 0;
+    let mut delivered = None;
+    for key in 11..21u8 {
+        delivered = writer.maintain(space).await.unwrap().delivery;
+        if delivered.is_some() {
+            break;
+        }
+        // A newcomer every step, sooner than the writer's delay.
+        world.clock.advance(step);
+        waited += step;
+        let newcomer = world.device(key).await;
+        admit(&alice, space, &newcomer, By::Device).await;
+        carry(&alice, writer, space).await;
+        newcomers.push(newcomer);
+    }
+    assert!(delivered.is_some(), "nothing delivered in {waited} s");
+    assert!(
+        waited <= position * step,
+        "{waited} s at position {position}"
+    );
+    for newcomer in &newcomers {
+        carry(writer, newcomer, space).await;
+        assert!(holds(newcomer, space, crossing).await);
+    }
+}
+
+/// Writers that start with a lack older than every rank delay, and run
+/// their first upkeep at the same instant, deliver it once: after a start
+/// a lack is first seen when the device first finds it (keys.md, 3.11 The
+/// rank and the delay).
+#[tokio::test]
+async fn writers_that_start_with_an_old_lack_deliver_it_once() {
+    let world = World::new();
+    let (alice, bob, carol, dave, space) = dave_lacks_carols_key_change_unseen(&world, None).await;
+    let crossing = carol
+        .read(&space, |r| r.lacking().map(|l| l.state.clone()))
+        .await
+        .unwrap()
+        .expect("a lack");
+    world.clock.advance(200);
+    let all = [&alice, &bob, &carol, &dave];
+    let mut deliveries = Vec::new();
+    for writer in [&alice, &bob, &carol] {
+        for (_, maintained) in writer.maintain_all().await.unwrap() {
+            deliveries.extend(maintained.delivery);
+        }
+    }
+    assert_eq!(deliveries.len(), 1, "{deliveries:?}");
+    sync(space, &all).await;
+    assert!(holds_state(&dave, space, &crossing).await);
+    let signed = world.steps(space, &all, &all, 12).await;
+    assert!(signed.deliveries.is_empty(), "{signed:?}");
+}
+
+/// A person's device adds a recovery key, or a passkey member: the add
+/// delivers each space's current state to it in a key event wrapped for
+/// every inside device, which every replica counts, so no writer delivers
+/// it again (identity.md, 3.8 Adding list members).
+#[tokio::test]
+async fn a_recovery_key_or_a_passkey_member_is_delivered_to_once() {
+    for passkey in [false, true] {
+        let world = World::new();
+        let alice = world.device(1).await;
+        let carol = world.device(3).await;
+        let laptop = world.device(5).await;
+        let person = laptop.make_person(&[50; 32]).await.unwrap().person;
+        let space = space_with_carol(&alice, &carol, false).await;
+        for engine in [&alice, &carol] {
+            engine
+                .receive_list(laptop.list_events(&person).await)
+                .await
+                .unwrap();
+        }
+        alice
+            .grant_person(
+                space,
+                person,
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        laptop.follow(space).await;
+        let all = [&alice, &carol, &laptop];
+        sync(space, &all).await;
+        world.steps(space, &all, &all, 20).await;
+        let before = alice.events(&space).await.len();
+        if passkey {
+            laptop.add_passkey_member(&[1; 32], &[1; 32]).await.unwrap();
+        } else {
+            laptop.add_recovery_key().await.unwrap();
+        }
+        for engine in [&alice, &carol] {
+            engine
+                .receive_list(laptop.list_events(&person).await)
+                .await
+                .unwrap();
+        }
+        sync(space, &all).await;
+        assert!(
+            alice.events(&space).await.len() > before,
+            "passkey={passkey}"
+        );
+        let signed = world.steps(space, &all, &all, 20).await;
+        assert!(
+            signed.deliveries.is_empty() && signed.rotations.is_empty(),
+            "passkey={passkey}: {signed:?}"
+        );
+    }
+}
+
+/// A device an agent added, once vouched for, receives the space's current
+/// state from each member that vouches in one key event wrapped for every
+/// inside device, which every replica counts, so no upkeep delivers it
+/// again, the voucher's own included (ext-recovery-agent.md, 3.2 Adding a
+/// device through the agent, step 4).
+#[cfg(feature = "ext-recovery-agent")]
+#[tokio::test]
+async fn a_vouched_device_is_delivered_to_once() {
+    use frasil_identity::{DeviceList, Kind, MemberKeys};
+    let world = World::new();
+    let alice = world.device(1).await;
+    let bob = world.device(2).await;
+    let helped = world.device(3).await;
+    let space = alice.create_space().await.unwrap();
+    let person = bob.make_person(&[2; 32]).await.unwrap().person;
+    alice
+        .receive_list(bob.list_events(&person).await)
+        .await
+        .unwrap();
+    alice
+        .grant_person(
+            space,
+            person,
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    alice.publish_list(space, &person).await.unwrap();
+    bob.follow(space).await;
+    carry(&alice, &bob, space).await;
+    // Bob names an agent, and the agent adds the helped device.
+    let agent = MemberKeys::without_xwing(&[9; 32], &[11; 32]);
+    let (_, past) = bob
+        .name_agent(
+            agent.public(Kind::RecoveryAgent),
+            agent.prove_possession(&person, &bob.device_id(), Kind::RecoveryAgent),
+        )
+        .await
+        .unwrap();
+    let mut events = past
+        .into_iter()
+        .map(|signed| frasil_events::decode(&signed).unwrap());
+    let mut list = DeviceList::from_first(events.next().unwrap()).unwrap();
+    for event in events {
+        list.insert_event(event).unwrap();
+    }
+    let (keys, proof) = helped.list_keys(&person, agent.device_id());
+    let add = list.agent_add_device(&keys, &proof, &agent).unwrap();
+    let mut with_past = bob.list_events(&person).await;
+    with_past.push(add);
+    bob.receive_list(with_past).await.unwrap();
+    bob.relay_agent_adds(space).await.unwrap();
+    carry(&bob, &alice, space).await;
+    alice.relay_agent_adds(space).await.unwrap();
+    helped.follow(space).await;
+    let all = [&alice, &bob, &helped];
+    sync(space, &all).await;
+    // After the waiting period Alice vouches and delivers.
+    world.clock.advance(72 * 3600);
+    let before = signed_by(&alice, space).await;
+    alice.maintain_all().await.unwrap();
+    assert_eq!(alice.vouched(&space).await, vec![helped.device_id()]);
+    alice.relay_agent_adds(space).await.unwrap();
+    sync(space, &all).await;
+    let current = alice
+        .read(&space, |r| r.current().cloned())
+        .await
+        .unwrap()
+        .expect("a current state");
+    assert!(holds_state(&helped, space, &current).await);
+    let signed = world.steps(space, &all, &all, 20).await;
+    assert!(
+        signed.deliveries.is_empty() && signed.rotations.is_empty(),
+        "{signed:?}"
+    );
+    assert_eq!(signed_by(&alice, space).await, before + 1, "one key event");
+}
+
+/// How many events of `space` `engine` signed.
+#[cfg(feature = "ext-recovery-agent")]
+async fn signed_by(engine: &Engine, space: EventId) -> usize {
+    let me = engine.device_id();
+    engine
+        .read(&space, |r| {
+            r.log().map_or(0, |log| {
+                log.canonical()
+                    .into_iter()
+                    .filter(|id| log.event(*id).is_some_and(|e| *e.author() == me))
+                    .count()
+            })
+        })
+        .await
+        .unwrap()
+}
+
+/// An upkeep delivery whose key event fails to commit is made again by
+/// the same device's next upkeep (keys.md, 3.13 Deliveries).
+#[tokio::test]
+async fn an_upkeep_delivery_that_failed_to_commit_is_made_again() {
+    // The commits Carol's upkeep makes when it delivers, the key event's
+    // last.
+    let commits = {
+        let world = World::new();
+        let store = Stopping::new();
+        let (_, _, carol, _, space) =
+            dave_lacks_carols_key_change_unseen(&world, Some(&store)).await;
+        see_lacks(&carol, space).await;
+        world.clock.advance(200);
+        store.allow(1_000);
+        assert!(carol.maintain(space).await.unwrap().delivery.is_some());
+        1_000 - store.left()
+    };
+    let world = World::new();
+    let store = Stopping::new();
+    let (alice, bob, carol, dave, space) =
+        dave_lacks_carols_key_change_unseen(&world, Some(&store)).await;
+    let crossing = carol
+        .read(&space, |r| r.lacking().map(|l| l.state.clone()))
+        .await
+        .unwrap()
+        .expect("a lack");
+    see_lacks(&carol, space).await;
+    world.clock.advance(200);
+    store.allow(commits - 1);
+    assert!(carol.maintain(space).await.is_err());
+    store.allow(usize::MAX);
+    assert!(carol.maintain(space).await.unwrap().delivery.is_some());
+    sync(space, &[&alice, &bob, &carol, &dave]).await;
+    assert!(holds_state(&dave, space, &crossing).await);
+}
+
+/// A grant "with history" in a roster event that rotates owes its
+/// newcomer the states before a break, which no link reaches; when the
+/// key event that delivers them fails to commit, the granter's own upkeep
+/// delivers them (keys.md, 3.13 Deliveries, items 2 and 5).
+#[tokio::test]
+async fn what_a_grant_owed_and_failed_to_deliver_its_granter_delivers_in_upkeep() {
+    /// Alice, on `store`, Carol, Dave, the space, and the changes that
+    /// remove Bob and grant Dave.
+    async fn granted(
+        world: &World,
+        store: &Arc<Stopping>,
+    ) -> (Engine, Engine, Engine, EventId, Vec<Change>) {
+        let alice = world.device_on(1, store).await;
+        let bob = world.device(2).await;
+        let carol = world.device(3).await;
+        let dave = world.device(4).await;
+        let frank = world.device(6).await;
+        let space = space_with_carol(&alice, &carol, false).await;
+        grant(&alice, space, &bob, Level::Write).await;
+        // Frank "from now on": a break no link from after it crosses.
+        alice
+            .grant_device(
+                space,
+                frank.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let changes = vec![
+            Change::remove(MemberRef::device(bob.device_id())),
+            Change::grant_device(
+                dave.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            ),
+        ];
+        (alice, carol, dave, space, changes)
+    }
+    // The commits the grant makes, its key events' last.
+    let commits = {
+        let world = World::new();
+        let store = Stopping::new();
+        let (alice, _, _, space, changes) = granted(&world, &store).await;
+        let before = alice.events(&space).await.len();
+        store.allow(1_000);
+        alice.sign_roster(space, changes).await.unwrap();
+        assert_eq!(
+            alice.events(&space).await.len(),
+            before + 2,
+            "a key event follows"
+        );
+        1_000 - store.left()
+    };
+    let world = World::new();
+    let store = Stopping::new();
+    let (alice, carol, dave, space, changes) = granted(&world, &store).await;
+    store.allow(commits - 1);
+    alice.sign_roster(space, changes).await.unwrap();
+    store.allow(usize::MAX);
+    dave.follow(space).await;
+    let all = [&alice, &carol, &dave];
+    sync(space, &[&alice, &dave]).await;
+    assert!(!holds(&dave, space, space).await);
+    // Only Alice runs upkeep.
+    world.upkeep(space, &[&alice], &all).await;
+    assert!(holds(&dave, space, space).await);
+}
+
+/// A space where Carol's key change crossed Dave's admission and Dave's own
+/// key change merged with it, and the merged state reached every inside
+/// device: Dave lacks Carol's key change, an earlier state (keys.md, 3.13
+/// Deliveries, item 2). Carol administers when `administers`.
+async fn dave_lacks_an_earlier_state(
+    world: &World,
+    administers: bool,
+) -> (Engine, Engine, Engine, Engine, EventId, EventId) {
+    let alice = world.device(1).await;
+    let bob = world.device(2).await;
+    let carol = world.device(3).await;
+    let dave = world.device(4).await;
+    let space = space_with_carol(&alice, &carol, administers).await;
+    grant(&alice, space, &bob, Level::Write).await;
+    bob.follow(space).await;
+    carry(&alice, &bob, space).await;
+    carry(&alice, &carol, space).await;
+    let history = HistoryMode::WithHistory;
+    let admission = sign_admission(&alice, space, &dave, By::Device, history, Level::Write).await;
+    let crossing = carol.heal(space).await.unwrap();
+    take_admission(&alice, space, &dave, &admission, history).await;
+    dave.heal(space).await.unwrap();
+    let all = [&alice, &bob, &carol, &dave];
+    sync(space, &all).await;
+    let everyone = {
+        let state = carol.lock().await;
+        let replica = state.replicas.get(&space).unwrap();
+        carol.recipients_after(replica, &[], &state.lists, &state.replicas)
+    };
+    carol.deliver(space, everyone).await.unwrap();
+    sync(space, &all).await;
+    let lacks = carol
+        .read(&space, |r| {
+            r.entitled_lacking()
+                .iter()
+                .map(|l| (l.state.clone(), l.devices.clone()))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        lacks,
+        vec![(RotationSet::single(crossing), vec![dave.device_id().0])]
+    );
+    (alice, bob, carol, dave, space, crossing)
+}
+
+/// A member removed while another member's upkeep delivers it an earlier
+/// state, with the removal waiting for the device behind it, receives it
+/// only from a key event signed before the removal, and never the key the
+/// removal made (keys.md, 3.13 Deliveries).
+#[tokio::test]
+async fn a_member_removed_while_upkeep_delivers_an_earlier_state_receives_it_only_from_before() {
+    for queued in [false, true] {
+        let world = World::new();
+        let (alice, bob, carol, dave, space, crossing) =
+            dave_lacks_an_earlier_state(&world, false).await;
+        see_lacks(&carol, space).await;
+        world.clock.advance(200);
+        let removal = alice
+            .remove(space, MemberRef::device(dave.device_id()))
+            .await
+            .unwrap();
+        let maintained = upkeep_with(&carol, space, alice.events(&space).await, queued).await;
+        let all = [&alice, &bob, &carol, &dave];
+        sync(space, &all).await;
+        let case = format!("queued={queued}");
+        if queued {
+            assert!(maintained.delivery.is_some(), "{case}: the upkeep delivers");
+        }
+        let after = match maintained.delivery {
+            Some(delivery) => follows(&carol, space, delivery, removal).await,
+            None => false,
+        };
+        assert!(!(after && holds(&dave, space, crossing).await), "{case}");
+        assert!(!holds(&dave, space, removal).await, "{case}");
+    }
+}
+
+/// A member removed while its granter delivers what the grant owed it,
+/// with the removal waiting for the device behind it, receives it only
+/// from a key event signed before the removal, and never the key the
+/// removal made (keys.md, 3.13 Deliveries).
+#[tokio::test]
+async fn a_member_removed_while_its_granter_delivers_what_it_owed_receives_it_only_from_before() {
+    for queued in [false, true] {
+        let world = World::new();
+        let (alice, bob, carol, dave, space, crossing) =
+            dave_lacks_an_earlier_state(&world, true).await;
+        let removal = carol
+            .remove(space, MemberRef::device(dave.device_id()))
+            .await
+            .unwrap();
+        let events = carol.events(&space).await;
+        let newcomers = std::collections::BTreeSet::from([dave.device_id()]);
+        let made = if queued {
+            let guard = alice.lock().await;
+            let (made, ingested, ()) = tokio::join!(
+                alice.deliver_owed(space, &newcomers),
+                alice.ingest(space, events),
+                async { drop(guard) }
+            );
+            ingested.unwrap();
+            made.unwrap()
+        } else {
+            alice.ingest(space, events).await.unwrap();
+            alice.deliver_owed(space, &newcomers).await.unwrap()
+        };
+        let all = [&alice, &bob, &carol, &dave];
+        sync(space, &all).await;
+        let case = format!("queued={queued}");
+        if queued {
+            assert!(!made.is_empty(), "{case}: the granter delivers");
+        }
+        let mut after = false;
+        for delivery in made {
+            after |= follows(&alice, space, delivery, removal).await;
+        }
+        assert!(!(after && holds(&dave, space, crossing).await), "{case}");
+        assert!(!holds(&dave, space, removal).await, "{case}");
+    }
+}
+
+/// A restricted space grants a person that is outside its parent, so a
+/// delivery to the person's devices finds none of them inside when it is
+/// signed, and the list's add stays unpublished. The rest of upkeep goes
+/// on: a key change that crossed another newcomer's admission still
+/// reaches it from the one writer that runs upkeep.
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test]
+async fn a_list_add_that_reaches_no_device_inside_leaves_the_rest_of_upkeep() {
+    let world = World::new();
+    let alice = world.device(1).await;
+    let carol = world.device(3).await;
+    let dave = world.device(4).await;
+    let laptop = world.device(5).await;
+    let person = laptop.make_person(&[50; 32]).await.unwrap().person;
+    let parent = alice.create_space().await.unwrap();
+    for member in [&carol, &dave] {
+        grant(&alice, parent, member, Level::Write).await;
+        member.follow(parent).await;
+    }
+    sync(parent, &[&alice, &carol, &dave]).await;
+    let space = alice.create_restricted(parent).await.unwrap();
+    grant(&alice, space, &carol, Level::Write).await;
+    carol.follow(space).await;
+    carry(&alice, &carol, space).await;
+    alice
+        .receive_list(laptop.list_events(&person).await)
+        .await
+        .unwrap();
+    alice
+        .grant_person(
+            space,
+            person,
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    assert!(!alice.reaches_parent_of(&space, &laptop.device_id()).await);
+    // Carol's key change crosses Dave's admission.
+    let history = HistoryMode::WithHistory;
+    let admission = sign_admission(&alice, space, &dave, By::Device, history, Level::Write).await;
+    let crossing = carol.heal(space).await.unwrap();
+    take_admission(&alice, space, &dave, &admission, history).await;
+    let all = [&alice, &carol, &dave];
+    sync(space, &all).await;
+    assert!(!holds(&dave, space, crossing).await);
+    // Only Alice runs upkeep.
+    world.upkeep(space, &[&alice], &all).await;
+    assert!(holds(&dave, space, crossing).await);
 }
