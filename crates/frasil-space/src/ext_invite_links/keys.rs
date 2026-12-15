@@ -14,6 +14,14 @@
 //!   to every state its invite key is entitled to; for the grant graph, only
 //!   for an invite without `session`, which the invite key's own
 //!   entitlement already says.
+//! - **The successor as a grant:** a valid successor of an invite "with
+//!   history" is a "with history" grant of its claimant under keys.md's
+//!   rule 3, so the claimant is entitled to a key change that crossed the
+//!   invite or the claim while the successor is in force. The successor of
+//!   an invite "from now on" is none.
+//!
+//! Entitlement only decides what a writer delivers or links: no verdict
+//! reads it.
 //!
 //! The key graph reads a successor through [`EventFacts`]'s `successor`:
 //! its invite key and its claimant, as the view names them.
@@ -112,5 +120,34 @@ pub(crate) fn claimant_entitled<H: History>(
                     && s.invite != *m
                     && graph.entitled_in(valid, &Member::Roster(s.invite.clone()), state, kind)
             })
+    })
+}
+
+/// The successor as a grant: whether `x` is a successor whose claimant is
+/// `member` and that hands it an invite's "with history" state, as the
+/// roster at the successor's place holds it; for the grant graph, only one
+/// without `session`. The caller has `x` from the valid roster events.
+pub(crate) fn succeeds_with_history<H: History>(
+    graph: &KeyGraph<'_, H>,
+    valid: &BTreeSet<EventId>,
+    x: EventId,
+    member: &Member<H::Member>,
+    kind: Kind,
+) -> bool {
+    let Member::Roster(m) = member else {
+        return false;
+    };
+    let claims = graph
+        .history()
+        .facts(x)
+        .successor
+        .as_ref()
+        .is_some_and(|s| s.claimant == *m && s.invite != *m);
+    if !claims {
+        return false;
+    }
+    let place = graph.place(valid, &RotationSet::single(x));
+    graph.roster_at(&place).get(member).is_some_and(|state| {
+        state.grants.contains(&x) && state.with_history && !(kind == Kind::Grant && state.session)
     })
 }
