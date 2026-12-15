@@ -448,11 +448,11 @@ another fails as `Decrypt`. A device of a granted space tries each space
 wrap with the grant keys it holds for the rotations its space's valid
 notices name. A device tries only a delivery whose named rotations are all
 events of the log it holds, and that names a state it lacks and is entitled
-to (section 3.7). A device that holds a kept checkpoint (section 3.17) also
-tries, once, a delivery of an event after it that names a state it lacks
-whose rotations it neither holds nor can fetch: such rotations are before
-the checkpoint, and what it takes from that delivery is provisional
-(section 3.5). Within a delivery it stops at the first wrap that opens.
+to (section 3.7, with the rules the extensions it implements add). A device
+that holds a kept checkpoint (section 3.17) also tries, once, a delivery of
+an event after it that names a state it lacks whose rotations it neither
+holds nor can fetch: such rotations are before the checkpoint, and what it
+takes from that delivery is provisional (section 3.5). Within a delivery it stops at the first wrap that opens.
 A device that holds a rotation `Sealed`, lacking `k_R`, tries each of the
 rotation's own deliveries once more for a removal wrap, with the
 removal-wrap info naming itself, and stops at the first that opens.
@@ -706,8 +706,13 @@ For the grant graph, only grants that propagate count.
 counts the successor of an invite "with history" as such a grant of its
 claimant under rule 3.
 
-Entitlement is never a verdict: it decides only what an honest writer
-delivers or links (sections 3.13 and 3.14).
+Entitlement is never a verdict. It decides what an honest writer delivers
+or links (sections 3.13 and 3.14), and which deliveries a device tries
+(section 3.1, "Trial decryption"). A device tries every delivery that
+names a state it lacks and is entitled to by these rules and by those of
+the extensions it implements, so that it opens every wrap a writer makes
+for it under them; a delivery it does not try leaves it lacking that state
+and changes no verdict.
 
 **Potential holders.** The grantee of every break (an admission "from now
 on", or a notice "from now on") in a state's past counts as a holder of that
@@ -805,11 +810,14 @@ event that name the same state:
   in any other way receives nothing beside it and is not counted.
 - A delivery in a key event that only delivers reached every inside device
   of every member of the roster at its place that is entitled to its
-  state, if it carries at least that many wraps, or 768 wraps where those
-  devices are more than one event may wrap for (section 2.9); otherwise it
-  reached none. Above that limit a writer splits the delivery over several
-  key events that it signs together (section 3.13), and each of them
-  counts for all.
+  state, if it carries at least that many wraps; otherwise it reached
+  none.
+- A delivery of a state other than the event's own rotation, in an event
+  that rotates, is counted as in an event of the same kind that does not
+  rotate: beside a roster event, for the members the event grants or
+  raises and a successor's claimant; in a key event, for every inside
+  device of every member entitled to its state; in each case with at
+  least that many wraps, and otherwise for none.
 - A wrap an invite key received counts for its device claimant too
   ([ext-invite-links.md](ext-invite-links.md), section 3.5).
 
@@ -937,12 +945,17 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
 - A trigger that is a state, a heal's or a collapse's, is first seen when
   the device's view first calls for that rotation. A delivery's (section
   3.13, items 1 and 2) is first seen when the view first calls for
-  delivering that state to the devices that lack it then: once no device
-  lacks it, or other devices do, a later call is a new sight, so that the
-  rank orders the writers again. No record keeps that
-  sight at rest ([at-rest.md](at-rest.md)): after a restart, the device
-  counts from the newest first sight among the space's events it holds,
-  which is never earlier, so its wait only lengthens.
+  delivering that state to the devices that lack it then. That sight holds
+  while each of those devices still lacks the state, more devices joining
+  them included: a lack that only grows is the same lack. Once one of them
+  no longer lacks it, or none does, a later call is a new sight, so that
+  the rank orders the writers again. No record keeps these sights at rest
+  ([at-rest.md](at-rest.md)): after a restart, the device counts a heal's
+  or a collapse's from the newest first sight among the space's events it
+  holds, and a delivery's from the first time it finds that lack after the
+  restart. Neither is earlier than the sight it stands for, so its wait
+  only lengthens, and writers that start together still deliver one after
+  another.
 - A leave request ([admission.md](admission.md), 3.17 Leave requests) is
   first seen when an administering device takes it. A device need not
   keep that sight at rest: after a restart, it counts from its next taking
@@ -982,10 +995,11 @@ fires, the heal comes first: no link hangs under the condemned state.
    event that only delivers it, with a wrap for every inside device of the
    merged roster's members, those that hold it included: only a delivery
    made for all shows every replica whom it reached (section 3.9, "Whom a
-   delivery reached"). Where those devices are more than 768, the one key
-   event becomes as many as it takes for every device that lacks the state
-   to have a wrap in one of them, each with 768 wraps, devices that hold
-   the state filling the rest, signed together.
+   delivery reached"). Where those devices are more than one event may
+   wrap for (768, section 2.9), the key event wraps the state only for the
+   devices that lack it, up to that limit: every replica counts it for
+   none, and the writer does not send it again to the same lacking devices
+   while it runs.
 2. Every state a member is entitled to and lacks: every rotation of the view
    and every state an event of the view is sealed under, a unit's key
    reference or a space event's sealed state. Keys waiting for stability
@@ -1002,15 +1016,15 @@ fires, the heal comes first: no link hangs under the condemned state.
    does not derive it from what reached it, counted as section 3.9, "Whom
    a delivery reached", says. The first writer sends one key event that
    only delivers the state, with a wrap for every inside device of every
-   member entitled to it, those that hold it included, split as item 1
-   says where those devices are more than 768. Of the states a device
+   member entitled to it, those that hold it included, or, where those
+   devices are more than 768, as item 1 says. Of the states a device
    lacks, one it would derive from the others it lacks, by the view's
    links and merges, need not be sent: a device that lacks a long history
    is owed one state per merge input and per break, not one per rotation.
    A writer sends at most one such key event per space each time it runs
-   these completions, or the key events one state split over. It carries
-   in it every other state due at that writer that is wrapped for the same
-   devices, as many as the limits allow (section 2.9).
+   these completions. It carries in it every other state due at that
+   writer that is wrapped for the same devices, as many as the limits allow
+   (section 2.9).
 3. The inputs of a merge: for each rotation of a current state of several, a
    link from the current state where the gate allows, and otherwise a gap
    record and wraps.

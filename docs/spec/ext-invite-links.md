@@ -410,8 +410,10 @@ repeat:
   wraps nothing for either, would reach the claimant from no one. With it,
   any writer that holds that key delivers it ([keys.md](keys.md), section
   3.13, item 2). The successor of an invite "from now on" is no such grant,
-  and its claimant gains no key from before the invite's break. Like every
-  entitlement, this decides deliveries and links, never a verdict.
+  and its claimant gains no key from before the invite's break. The
+  claimant's devices try a delivery of such a key ([keys.md](keys.md),
+  section 3.1, "Trial decryption"). Like every entitlement, this decides
+  deliveries, links and which deliveries a device tries, never a verdict.
 - **Whom a delivery reached** ([keys.md](keys.md), section 3.9). A raced
   invite key, which receives no wrap, is left out of the count. A delivery
   beside a successor reached its claimant's devices, and a wrap that `K`

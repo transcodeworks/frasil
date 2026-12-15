@@ -702,10 +702,12 @@ adder, signs the `add`, shows the sheet, and then forgets the secret.
 
 **After adding a passkey member or a recovery key**, the device that added
 it, while it still holds the secret, publishes the `add` in the personal
-space, delivers the personal space's current keys to the new list member
-([keys.md](keys.md)), writes the list member's recovery entry (section 2.8),
-and registers its fetch key at every peer that holds the personal space
-([peers.md](peers.md)). A device of the person that starts using another
+space and in every other space that grants the person, delivers each
+space's current keys to the new list member in a key event that only
+delivers, with a wrap for every inside device of the space, as
+[keys.md](keys.md), section 3.13, item 1, sends it, writes the list
+member's recovery entry (section 2.8), and registers its fetch key at every
+peer that holds the personal space ([peers.md](peers.md)). A device of the person that starts using another
 peer for the personal space registers there every recovery entry whose list
 member is active. A revoked list member's entry ends at a peer when the
 personal space's administrators leave it out of a credentials request.

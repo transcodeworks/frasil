@@ -117,7 +117,9 @@ policy. Frasil fixes what follows.
 3. A writer that receives them checks and forwards them as units.md says,
    and section 3.5's relay applies.
 4. Once a member of a space vouches for the new device, it wraps the
-   space's current state for it and sends it a welcome, as
+   space's current state for it, in a key event that only delivers with a
+   wrap for every inside device of the space ([keys.md](keys.md), section
+   3.13, item 1), and sends it a welcome, as
    [identity.md](identity.md)'s recovery says for a space with no recovery
    entry.
 
