@@ -375,6 +375,200 @@ fn checkpoints() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The log of a newcomer that starts from the checkpoint (roster.md,
+/// 3.15.6, "Starting from a checkpoint"): it holds `held`, counts as
+/// dropped every other parent, which a peer that truncated answers
+/// `Missing` for, and holds `unit` as `stub` says when there is one.
+fn newcomer_log(full: &Log, held: &BTreeSet<EventId>, unit: EventId, stub: Option<Stub>) -> Log {
+    let mut log = Log::new(full.genesis().clone()).unwrap();
+    let mut order: Vec<(u64, EventId)> = held
+        .iter()
+        .map(|&id| (full.height(id).unwrap(), id))
+        .collect();
+    order.sort_unstable();
+    for &(_, id) in &order {
+        let event = full.event(id).unwrap();
+        for &parent in event.parents() {
+            if parent == full.id() || held.contains(&parent) {
+                continue;
+            }
+            match &stub {
+                Some(stub) if parent == unit => {
+                    log.add_stub(*stub);
+                }
+                _ => {
+                    log.mark_dropped_at(parent, full.height(parent).unwrap());
+                }
+            }
+        }
+        log.place(event.clone()).unwrap();
+    }
+    log
+}
+
+/// roster.json's `checkpoints`: W writes a unit after the checkpoint, and
+/// P's removal of W cites it as a parent other than its `prev`. A newcomer
+/// that holds the unit only as its base's stub reads whether it follows
+/// the checkpoint from the cuts the stub carries (roster.md, 3.15.1 What
+/// follows a checkpoint), so the removal is valid there, as at the replica
+/// that holds the unit; a stub that carries no cuts, and a unit it
+/// dropped, follow nothing, so the removal is `MixedCut`. Of a stub that a
+/// second one disputes, `follows` answers pending, never no; the removal
+/// was already `Pending` there, held by the cuts check.
+#[test]
+fn a_parent_held_as_a_stub_follows_the_checkpoint_by_the_cuts_it_carries() {
+    let case = family("checkpoints");
+    let fixture = Fixture::new(text(&case, "history_prefix"), &case["events"]);
+    let others = OtherLogs::none();
+    let vector = &case["checkpoint"];
+    let checkpoint = fixture.id(text(vector, "name"));
+    let plaintext = bytes(vector, "record");
+    let screened = ScreenedLog::screen(&fixture.log, &fixture.keys, &Limits::PROTOCOL, &others)
+        .expect("the genesis opens");
+    let part = screened
+        .opened(checkpoint)
+        .and_then(|opened| opened.checkpoint())
+        .expect("a checkpoint")
+        .clone();
+    let record = Arc::new(Record::read_object(&plaintext, &part).expect("the record matches"));
+    let objects: BTreeMap<EventId, Vec<u8>> = BTreeMap::from([(checkpoint, plaintext)]);
+    let none = BTreeMap::<EventId, frasil_events::Event>::new();
+    let inputs = CheckpointInputs {
+        log: &fixture.log,
+        options: options(&fixture, &others),
+        objects: &objects,
+        envelopes: &none,
+        slots: None,
+    };
+    let full = Checkpointed::new(inputs, None);
+    let all: BTreeSet<EventId> = fixture.log.canonical().into_iter().collect();
+    let judged = full.judge(&all);
+
+    let unit = fixture.id("W writes after the checkpoint");
+    let removal = fixture.id("P removes W");
+    let event = fixture.log.event(unit).unwrap();
+    assert_eq!(event.kind(), frasil_events::kind::UNIT);
+    let removal_event = fixture.log.event(removal).unwrap();
+    assert!(removal_event.parents().contains(&unit));
+    assert_ne!(removal_event.prev(), Some(unit));
+    assert_eq!(full.follows(unit, checkpoint), Ok(true));
+    assert_eq!(show(&judged.statuses[&removal]), "valid");
+
+    // What the newcomer holds: the checkpoint, the late grant kept whole,
+    // the vote and the removal; W's unit is in its base's past.
+    let held: BTreeSet<EventId> = [
+        "P checkpoints",
+        "A grants X, offline",
+        "A votes",
+        "P removes W",
+    ]
+    .iter()
+    .map(|name| fixture.id(name))
+    .collect();
+    let stub = |cuts: frasil_events::cuts::Cuts| Stub {
+        id: unit,
+        author: *event.author(),
+        seq: event.seq(),
+        height: fixture.log.height(unit).unwrap(),
+        kind: event.kind(),
+        cuts,
+    };
+    let kept = Kept {
+        checkpoint,
+        record: Arc::clone(&record),
+    };
+    let mut view = held.clone();
+    view.insert(fixture.log.id());
+    let newcomer = |log: &Log| {
+        let judged =
+            Checkpointed::new(CheckpointInputs { log, ..inputs }, Some(kept.clone())).judge(&view);
+        assert_eq!(judged.chain, vec![checkpoint]);
+        judged
+    };
+
+    // The stub carries the unit's own cuts: each event the newcomer holds
+    // here has the full replica's verdict. The removal records no height,
+    // so this does not compare seniority (roster.md, 3.15.5, "Heights"),
+    // which the unit's place outside the newcomer's world of the
+    // checkpoint can change.
+    let log = newcomer_log(
+        &fixture.log,
+        &held,
+        unit,
+        Some(stub(frasil_events::cuts::Cuts::of(event))),
+    );
+    let at = Checkpointed::new(
+        CheckpointInputs {
+            log: &log,
+            ..inputs
+        },
+        Some(kept.clone()),
+    );
+    assert_eq!(at.follows(unit, checkpoint), Ok(true));
+    let stubbed = newcomer(&log);
+    for &id in &held {
+        assert_eq!(
+            show(&stubbed.statuses[&id]),
+            show(&judged.statuses[&id]),
+            "{}",
+            fixture.event_names[&id]
+        );
+    }
+    assert_eq!(stubbed.roster, judged.roster, "one roster");
+
+    // A stub that carries no cuts stands for a unit that follows nothing.
+    let log = newcomer_log(
+        &fixture.log,
+        &held,
+        unit,
+        Some(stub(frasil_events::cuts::Cuts::NONE)),
+    );
+    let at = Checkpointed::new(
+        CheckpointInputs {
+            log: &log,
+            ..inputs
+        },
+        Some(kept.clone()),
+    );
+    assert_eq!(at.follows(unit, checkpoint), Ok(false));
+    assert_eq!(show(&newcomer(&log).statuses[&removal]), "MixedCut");
+
+    // A dropped parent other than `prev` is in the checkpoint's past: the
+    // removal stays `MixedCut` (roster.md, 3.15.6, "Dropped parents").
+    let log = newcomer_log(&fixture.log, &held, unit, None);
+    assert!(log.is_dropped(unit));
+    let at = Checkpointed::new(
+        CheckpointInputs {
+            log: &log,
+            ..inputs
+        },
+        Some(kept.clone()),
+    );
+    assert_eq!(at.follows(unit, checkpoint), Ok(false));
+    assert_eq!(show(&newcomer(&log).statuses[&removal]), "MixedCut");
+
+    // Neither held, kept, stubbed nor dropped: `follows` answers pending,
+    // never no. The removal is `Pending` either way, since the cuts check
+    // already waits for that parent; the answer guards the other readers.
+    let mut disputed = newcomer_log(
+        &fixture.log,
+        &held,
+        unit,
+        Some(stub(frasil_events::cuts::Cuts::of(event))),
+    );
+    disputed.add_stub(stub(frasil_events::cuts::Cuts::NONE));
+    assert!(disputed.stub(unit).is_none(), "two stubs that disagree");
+    let at = Checkpointed::new(
+        CheckpointInputs {
+            log: &disputed,
+            ..inputs
+        },
+        Some(kept.clone()),
+    );
+    assert_eq!(at.follows(unit, checkpoint), Err(vec![unit]));
+    assert_eq!(show(&newcomer(&disputed).statuses[&removal]), "Pending");
+}
+
 #[test]
 fn a_tampered_record_is_void() {
     let case = family("checkpoints");

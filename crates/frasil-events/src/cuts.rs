@@ -39,7 +39,8 @@
 //!   witnessed event, a kept envelope or a stub still wait for what they
 //!   name.
 //! - **Following.** An event **follows** checkpoint `c` when its cuts reach
-//!   `c` ([`follows`]).
+//!   `c` ([`follows`]). A party that holds the event only as a stub reads
+//!   it from the cuts the stub carries ([`stub_follows`]).
 //! - At most [`MAX_CUTS`] cuts: a writer that would declare more first waits
 //!   for one of the checkpoints it follows to take effect or be voided
 //!   (roster.md, "Checkpoints").
@@ -476,6 +477,25 @@ pub fn follows(
     c: EventId,
 ) -> Result<bool, Vec<EventId>> {
     reaches(held, event.cuts(), held.placed(event.id()), c)
+}
+
+/// Whether an event the party holds only as a stub follows checkpoint `c`:
+/// the cuts its stub carries reach `c` (roster.md, 3.15.1 What follows a
+/// checkpoint), as they are what that parent contributes to the cuts check.
+/// A stub that carries none follows nothing. A stub's cuts are its
+/// signer's word, so they settle nothing: a cut whose envelope the party
+/// neither holds, keeps nor dropped holds the answer pending.
+///
+/// # Errors
+///
+/// The checkpoints whose envelopes the answer waits for, when the walk has
+/// not found `c` and could not go below them.
+pub fn stub_follows(
+    held: &(impl HeldEnvelopes + ?Sized),
+    cuts: &Cuts,
+    c: EventId,
+) -> Result<bool, Vec<EventId>> {
+    reaches(held, cuts, false, c)
 }
 
 /// The maximal checkpoints among `found`, under at or before, strictly
@@ -1121,6 +1141,38 @@ mod tests {
         assert!(!forgot.is_dropped(before.id()));
         let back = Log::decode_state(&forgot.encode_state()).unwrap();
         assert_eq!(back.dropped_ids().count(), 0);
+    }
+
+    /// An event held only as a stub follows what the cuts its stub carries
+    /// reach (roster.md, 3.15.1): through the checkpoints below them, not
+    /// at all when it carries none, not through a cut the party dropped,
+    /// and pending on a cut whose envelope the party lacks, since a stub's
+    /// word settles nothing.
+    #[test]
+    fn a_stub_follows_what_the_cuts_it_carries_reach() {
+        let mut b = Builder::new();
+        let c1 = b.add(kind::SPACE, &[], &[]);
+        let c2 = b.add(kind::SPACE, &[], &[c1.id()]);
+        let cuts = |ids: &[EventId]| Cuts::new(ids).unwrap();
+        assert_eq!(stub_follows(&b.log, &cuts(&[c2.id()]), c1.id()), Ok(true));
+        assert_eq!(stub_follows(&b.log, &cuts(&[c2.id()]), c2.id()), Ok(true));
+        assert_eq!(stub_follows(&b.log, &cuts(&[c1.id()]), c2.id()), Ok(false));
+        assert_eq!(stub_follows(&b.log, &Cuts::NONE, c1.id()), Ok(false));
+
+        let mut newcomer = Log::new(b.log.genesis().clone()).unwrap();
+        assert_eq!(
+            stub_follows(&newcomer, &cuts(&[c2.id()]), c1.id()),
+            Err(vec![c2.id()])
+        );
+        assert!(newcomer.keep_envelope(c2.clone()).unwrap());
+        assert_eq!(
+            stub_follows(&newcomer, &cuts(&[c2.id()]), c1.id()),
+            Ok(true)
+        );
+
+        let mut forgot = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(forgot.mark_dropped(c1.id()));
+        assert_eq!(stub_follows(&forgot, &cuts(&[c1.id()]), c2.id()), Ok(false));
     }
 
     /// A checkpoint a placed parent declares, whose envelope the party

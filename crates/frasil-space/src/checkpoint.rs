@@ -1162,17 +1162,31 @@ impl<'a> Checkpointed<'a> {
         cuts::concurrent(&self.envelopes(), x, y)
     }
 
-    /// Whether an event follows checkpoint `c`: its cuts reach `c`.
+    /// Whether an event follows checkpoint `c`: its cuts reach `c`
+    /// (roster.md, 3.15.1 What follows a checkpoint). They are read from
+    /// its envelope, held or kept; for an event held only as a stub, from
+    /// the cuts the stub carries, as a newcomer holds the units before its
+    /// base, so that it answers as a replica that holds the event. A
+    /// dropped event follows none (roster.md, 3.15.6, "Dropped parents").
     ///
     /// # Errors
     ///
     /// The envelopes the answer waits for, when the walk has not found `c`
-    /// and could not go below them.
+    /// and could not go below them; or the event itself, when the replica
+    /// neither holds nor keeps its envelope, holds no stub of it that
+    /// counts, and did not drop it: not known yet is pending, never no.
     pub fn follows(&self, id: EventId, c: EventId) -> Result<bool, Vec<EventId>> {
         let envelopes = self.envelopes();
-        match envelopes.envelope(id) {
-            Some(event) => cuts::follows(&envelopes, event, c),
-            None => Ok(false),
+        if let Some(event) = envelopes.envelope(id) {
+            return cuts::follows(&envelopes, event, c);
+        }
+        if let Some(stub) = envelopes.stub_cuts(id) {
+            return cuts::stub_follows(&envelopes, &stub, c);
+        }
+        if envelopes.dropped(id) {
+            Ok(false)
+        } else {
+            Err(vec![id])
         }
     }
 
@@ -1488,8 +1502,10 @@ impl<'a> Checkpointed<'a> {
                 }
                 CutsCheck::Correct => {}
             }
-            // A parent whose following waits for envelopes holds the event
-            // (`Pending`), never voids it.
+            // A parent held as a stub follows by the cuts its stub carries,
+            // a dropped one follows nothing (`MixedCut`), and one whose
+            // following waits for envelopes, or that the replica does not
+            // hold yet, holds the event (`Pending`), never voids it.
             let mut mixed = false;
             let mut waiting = false;
             for &p in event.parents() {
