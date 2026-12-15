@@ -797,13 +797,19 @@ event that name the same state:
   reached the devices of the members other than persons, and no device of
   a person; with fewer wraps than those, it reached none.
 - A delivery beside a roster event that does not rotate reached the
-  devices of the members the event grants or changes, as above, and a
-  successor's reached its claimant's
-  ([ext-invite-links.md](ext-invite-links.md)); with fewer wraps than
-  those devices, it reached none.
+  devices, as above, of the members the event grants and of those it
+  raises from a level that does not write to one that does, the only
+  members such an event delivers to (section 3.3); a successor's reached
+  its claimant's ([ext-invite-links.md](ext-invite-links.md)). With fewer
+  wraps than those devices, it reached none. A member the event changes
+  in any other way receives nothing beside it and is not counted.
 - A delivery in a key event that only delivers reached every inside device
-  of every member entitled to its state, if it carries at least that many
-  wraps, and otherwise none.
+  of every member of the roster at its place that is entitled to its
+  state, if it carries at least that many wraps, or 768 wraps where those
+  devices are more than one event may wrap for (section 2.9); otherwise it
+  reached none. Above that limit a writer splits the delivery over several
+  key events that it signs together (section 3.13), and each of them
+  counts for all.
 - A wrap an invite key received counts for its device claimant too
   ([ext-invite-links.md](ext-invite-links.md), section 3.5).
 
@@ -929,7 +935,11 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   that returns after its delay has passed rotates at once if no rotation
   has arrived.
 - A trigger that is a state, a heal's or a collapse's, is first seen when
-  the device's view first calls for that rotation. No record keeps that
+  the device's view first calls for that rotation. A delivery's (section
+  3.13, items 1 and 2) is first seen when the view first calls for
+  delivering that state to the devices that lack it then: once no device
+  lacks it, or other devices do, a later call is a new sight, so that the
+  rank orders the writers again. No record keeps that
   sight at rest ([at-rest.md](at-rest.md)): after a restart, the device
   counts from the newest first sight among the space's events it holds,
   which is never earlier, so its wait only lengthens.
@@ -972,7 +982,10 @@ fires, the heal comes first: no link hangs under the condemned state.
    event that only delivers it, with a wrap for every inside device of the
    merged roster's members, those that hold it included: only a delivery
    made for all shows every replica whom it reached (section 3.9, "Whom a
-   delivery reached").
+   delivery reached"). Where those devices are more than 768, the one key
+   event becomes as many as it takes for every device that lacks the state
+   to have a wrap in one of them, each with 768 wraps, devices that hold
+   the state filling the rest, signed together.
 2. Every state a member is entitled to and lacks: every rotation of the view
    and every state an event of the view is sealed under, a unit's key
    reference or a space event's sealed state. Keys waiting for stability
@@ -989,12 +1002,15 @@ fires, the heal comes first: no link hangs under the condemned state.
    does not derive it from what reached it, counted as section 3.9, "Whom
    a delivery reached", says. The first writer sends one key event that
    only delivers the state, with a wrap for every inside device of every
-   member entitled to it, those that hold it included. Of the states a
-   device lacks, one it would derive from the others it lacks, by the
-   view's links and merges, need not be sent: a device that lacks a long
-   history is owed one state per merge input and per break, not one per
-   rotation. A writer sends at most one such key event per space each time
-   it runs these completions.
+   member entitled to it, those that hold it included, split as item 1
+   says where those devices are more than 768. Of the states a device
+   lacks, one it would derive from the others it lacks, by the view's
+   links and merges, need not be sent: a device that lacks a long history
+   is owed one state per merge input and per break, not one per rotation.
+   A writer sends at most one such key event per space each time it runs
+   these completions, or the key events one state split over. It carries
+   in it every other state due at that writer that is wrapped for the same
+   devices, as many as the limits allow (section 2.9).
 3. The inputs of a merge: for each rotation of a current state of several, a
    link from the current state where the gate allows, and otherwise a gap
    record and wraps.
@@ -1003,6 +1019,20 @@ fires, the heal comes first: no link hangs under the condemned state.
    otherwise a gap and wraps. Units sealed under them stay readable.
 5. Gap keys, to every member entitled to them. A "with history" grant
    receives them all.
+
+For items 1 and 2, a writer reads the devices it wraps for, and whether
+each writes, from the view in which it signs the key event, and delivers
+only a state it found lacking in that view; for item 1, only while that
+state is still the current one. A member removed, or lowered to `read`,
+before the key event is signed receives nothing of the state the removal
+or the lowering made, nor the upload seed it no longer holds.
+
+Items 1 and 2 cost, for each state delivered, one wrap of 1,236 bytes
+(section 2.9) per inside device entitled to it. In a space of 50 members
+with three devices each, that is about 185 kB per state; a newcomer "with
+history" that ten key changes crossed, none of which a link reaches, is
+owed ten states, about 1.85 MB in two key events, and each later newcomer
+that lacks the same states costs the same again.
 
 A "with history" newcomer receives the current state and a wrap per gap key
 it is entitled to, then follows links from every state it holds, visiting
