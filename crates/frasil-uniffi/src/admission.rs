@@ -77,6 +77,17 @@ fn nearby_level(name: &str) -> Result<frasil::Level> {
     }
 }
 
+/// A history mode by its name: `with-history` or `from-now-on`.
+fn history_mode(name: &str) -> Result<frasil::HistoryMode> {
+    match name {
+        "with-history" => Ok(frasil::HistoryMode::WithHistory),
+        "from-now-on" => Ok(frasil::HistoryMode::FromNowOn),
+        _ => Err(FrasilError::Failed {
+            reason: "history is with-history or from-now-on".into(),
+        }),
+    }
+}
+
 /// Where an invitation stands.
 enum Stage {
     /// Hosted, and no call has waited for its newcomer.
@@ -231,21 +242,40 @@ impl Space {
     /// the newcomer, whose person enters it in `Device::join`; `name` is
     /// what the newcomer's screen shows for this device, and `listener` is
     /// asked whether this device's person saw the same admission code on
-    /// both screens. The newcomer reads what is written after its
-    /// admission. A device hosts one invitation at a time; a new one
-    /// replaces the last. It fails unless this device administers the
-    /// space.
+    /// both screens. The newcomer is admitted with history: it reads what
+    /// the space held before. `inviteWith`, `invite_with` in Rust, admits
+    /// it from now on when asked. A device hosts one
+    /// invitation at a time; a new one replaces the last. It fails unless
+    /// this device administers the space.
     pub async fn invite(
         &self,
         level: String,
         name: String,
         listener: Arc<dyn AdmissionListener>,
     ) -> Result<Arc<Invitation>> {
+        self.invite_with(level, "with-history".into(), name, listener)
+            .await
+    }
+
+    /// `invite`, admitting the newcomer with `history`: `with-history`, or
+    /// `from-now-on` for a newcomer that must not read the past, which
+    /// then reads only what is written after its admission. One admitted
+    /// from now on starts from a snapshot of the space, and a document a
+    /// member edits concurrently with the admission can stop updating on
+    /// it. It fails for any other `history`, as `invite` does.
+    pub async fn invite_with(
+        &self,
+        level: String,
+        history: String,
+        name: String,
+        listener: Arc<dyn AdmissionListener>,
+    ) -> Result<Arc<Invitation>> {
         let level = nearby_level(&level)?;
+        let history = history_mode(&history)?;
         let space = self.inner.clone();
         let invitation = run(async move {
             space
-                .invite(level, &name, move |code, newcomer| {
+                .invite_with(level, history, &name, move |code, newcomer| {
                     confirmed(listener, code, newcomer, CONFIRM_WITHIN)
                 })
                 .await
@@ -303,8 +333,10 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdmissionListener, CONFIRM_WITHIN, confirmed, nearby_level};
-    use crate::{Cancellation, Device, DeviceOptions, FrasilError, Result};
+    use super::{
+        AdmissionListener, CONFIRM_WITHIN, Invitation, confirmed, history_mode, nearby_level,
+    };
+    use crate::{Cancellation, Device, DeviceOptions, FrasilError, Result, Space};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
@@ -416,6 +448,130 @@ mod tests {
             let error = nearby_level(refused).unwrap_err();
             assert!(says(&error, "read or write"), "{error}");
             assert!(says(&error, "raise"), "{error}");
+        }
+    }
+
+    /// The names of the history modes, and the refusal of every other.
+    #[test]
+    fn a_history_mode_is_with_history_or_from_now_on() {
+        assert_eq!(
+            history_mode("with-history"),
+            Ok(frasil::HistoryMode::WithHistory)
+        );
+        assert_eq!(
+            history_mode("from-now-on"),
+            Ok(frasil::HistoryMode::FromNowOn)
+        );
+        for refused in ["", "With-History", "history", "from now on"] {
+            let error = history_mode(refused).unwrap_err();
+            assert!(says(&error, "with-history or from-now-on"), "{error}");
+        }
+    }
+
+    /// `invite_with` hosts an invitation in either mode, and refuses a
+    /// mode it does not name before anything is hosted.
+    #[tokio::test]
+    async fn an_invitation_names_its_history_mode() {
+        let host = device(2).await;
+        let space = host.create_space().await.unwrap();
+        for history in ["from-now-on", "with-history"] {
+            let invitation = space
+                .invite_with(
+                    "read".into(),
+                    history.into(),
+                    "host".into(),
+                    Asked::answering(true),
+                )
+                .await
+                .unwrap();
+            invitation.cancel();
+        }
+        let refused = space
+            .invite_with(
+                "read".into(),
+                "everything".into(),
+                "host".into(),
+                Asked::answering(true),
+            )
+            .await;
+        assert!(refused.is_err_and(|error| says(&error, "with-history or from-now-on")));
+        host.shutdown().await.unwrap();
+    }
+
+    /// The history of the grant `host`'s roster of `space` holds for
+    /// `newcomer`.
+    async fn granted_history(
+        host: &Device,
+        space: &Space,
+        newcomer: &Device,
+    ) -> Option<frasil::HistoryMode> {
+        let engine = host.inner.engine();
+        let event = engine
+            .spaces()
+            .await
+            .into_iter()
+            .find(|event| event.0 == *space.inner.id().as_bytes())?;
+        let device = *newcomer.inner.id().as_bytes();
+        engine
+            .read(&event, |replica| {
+                replica
+                    .roster()
+                    .members_in()
+                    .find(|(member, _)| member.id == device)
+                    .map(|(_, state)| state.history)
+            })
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// `newcomer` pairs with `invitation`, both persons confirming.
+    async fn pairs(newcomer: &Arc<Device>, invitation: Arc<Invitation>) {
+        let joining = tokio::spawn({
+            let (newcomer, text) = (newcomer.clone(), invitation.text());
+            async move {
+                newcomer
+                    .join(text, "newcomer".into(), Asked::answering(true), None)
+                    .await
+            }
+        });
+        invitation.admitted(None).await.unwrap();
+        joining.await.unwrap().unwrap();
+    }
+
+    /// `invite` admits with history, and `invite_with` with `from-now-on`
+    /// from now on: each grant says so in the host's roster.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_invitation_admits_with_history_unless_asked_from_now_on() {
+        let host = device(61).await;
+        let space = host.create_space().await.unwrap();
+        let by_default = device(62).await;
+        let invitation = space
+            .invite("write".into(), "host".into(), Asked::answering(true))
+            .await
+            .unwrap();
+        pairs(&by_default, invitation).await;
+        assert_eq!(
+            granted_history(&host, &space, &by_default).await,
+            Some(frasil::HistoryMode::WithHistory)
+        );
+        let from_now_on = device(63).await;
+        let invitation = space
+            .invite_with(
+                "write".into(),
+                "from-now-on".into(),
+                "host".into(),
+                Asked::answering(true),
+            )
+            .await
+            .unwrap();
+        pairs(&from_now_on, invitation).await;
+        assert_eq!(
+            granted_history(&host, &space, &from_now_on).await,
+            Some(frasil::HistoryMode::FromNowOn)
+        );
+        for device in [by_default, from_now_on, host] {
+            device.shutdown().await.unwrap();
         }
     }
 

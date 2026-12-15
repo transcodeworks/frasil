@@ -64,7 +64,7 @@ async fn listing(space: &Space, files: &Blobs, blob: BlobId) -> Blobs {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guest_with_history_reads_a_file_put_before_it_joined() {
+async fn a_guest_reads_a_file_put_before_it_joined_unless_asked_otherwise() {
     let alice = device(41).await;
     let bob = device(42).await;
     let space = alice.create_space().await.unwrap();
@@ -72,7 +72,8 @@ async fn a_guest_with_history_reads_a_file_put_before_it_joined() {
     let bytes = vec![7u8; 50_000];
     let before = files.put(Some("before"), &bytes).await.unwrap();
 
-    let terms = Guest::new(Level::Read, [3; 16]).with_history();
+    // With history, as a guest is admitted unless asked otherwise.
+    let terms = Guest::new(Level::Read, [3; 16]);
     let bobs_space = invited(&space, &bob, &terms).await;
     assert_eq!(bobs_space.level().await, Some(Level::Read));
     let bobs_files = listing(&bobs_space, &files, before).await;
@@ -103,7 +104,7 @@ async fn a_guest_from_now_on_reads_only_the_files_put_after_it_joined() {
     let bytes = vec![8u8; 50_000];
     let before = files.put(Some("before"), &bytes).await.unwrap();
 
-    let terms = Guest::new(Level::Read, [4; 16]);
+    let terms = Guest::new(Level::Read, [4; 16]).from_now_on();
     let bobs_space = invited(&space, &bob, &terms).await;
     // It lists the file put before, and cannot open it.
     let bobs_files = listing(&bobs_space, &files, before).await;

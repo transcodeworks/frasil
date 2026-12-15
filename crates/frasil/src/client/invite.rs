@@ -200,7 +200,8 @@ pub(super) async fn invite<F>(
 where
     F: Future<Output = bool> + MaybeSend + 'static,
 {
-    invite_with(space, crate::pairing::default_offer(level), name, confirm).await
+    let offer = frasil_admission::Offer::new(level, space.default_history().await);
+    invite_with(space, offer, name, confirm).await
 }
 
 /// [`invite`], with the offer the newcomer is admitted on.

@@ -126,7 +126,12 @@ async fn a_person_granted_after_a_nearby_join_reaches_the_space_from_the_peer() 
     let id = EventId(*space.id().as_bytes());
     // Bob joins nearby by code: an admission from now on, a break.
     let invitation = space
-        .invite(Level::Write, "Alice's laptop", |_, _| async { true })
+        .invite_with(
+            Level::Write,
+            HistoryMode::FromNowOn,
+            "Alice's laptop",
+            |_, _| async { true },
+        )
         .await
         .unwrap();
     let _bobs = within(

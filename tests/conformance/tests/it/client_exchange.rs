@@ -357,9 +357,10 @@ async fn a_newcomer_stops_when_the_approver_cannot_finish() {
     // The approver gives up once the snapshot is not taken within a minute.
     let admitted = tokio::time::timeout(
         Duration::from_secs(90),
-        space.admit(
+        space.admit_with(
             joining.text(),
             Level::Write,
+            frasil::HistoryMode::FromNowOn,
             "Alice's laptop",
             |_, _| async { true },
         ),
@@ -588,7 +589,13 @@ async fn a_no_whose_cancel_comes_before_the_result_removes_the_grant() {
         let space = space.clone();
         async move {
             space
-                .admit(&text, Level::Write, "Alice's laptop", |_, _| async { true })
+                .admit_with(
+                    &text,
+                    Level::Write,
+                    frasil::HistoryMode::FromNowOn,
+                    "Alice's laptop",
+                    |_, _| async { true },
+                )
                 .await
         }
     });

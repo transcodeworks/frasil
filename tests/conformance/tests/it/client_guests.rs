@@ -1,10 +1,10 @@
 //! Guests end to end, through a peer on loopback (ext-guests.md): a guest
 //! admitted for a session through an exchange mailbox reads what is shared
-//! from now on and writes; ending the session removes it, and what it
-//! writes after reaches no one. A guest admitted with history reads what
-//! the space held before, its files included, and one that keeps nothing
-//! at rest is admitted through a mailbox only so. Every wait has a
-//! deadline.
+//! after its admission and writes; ending the session removes it, and what
+//! it writes after reaches no one. A guest admitted with history, as by
+//! default, reads what the space held before, its files included, and one
+//! that keeps nothing at rest is admitted through a mailbox only so. Every
+//! wait has a deadline.
 #![cfg(feature = "ext-guests")]
 
 use frasil::{Device, Error, Guest, Level, Options, Read, Storage};
@@ -62,7 +62,7 @@ async fn a_guest_is_admitted_for_a_session_and_removed_with_it() {
     let bobs_space = within(joining.joined()).await.unwrap();
     assert_eq!(bobs_space.level().await, Some(Level::Write));
 
-    // The guest reads what is shared from now on, and writes.
+    // The guest reads what is shared after its admission, and writes.
     let note = space.create_document().unwrap();
     note.edit(|doc| doc.get_text("body").insert(0, "Welcome"))
         .await
@@ -127,15 +127,16 @@ async fn a_guest_admitted_with_history_through_a_mailbox_reads_what_the_space_he
         .unwrap();
     // A guest that keeps nothing at rest, from now on, takes its snapshot
     // on a nearby connection only.
-    let from_now_on = Guest::new(Level::Read, [8; 16]).nothing_at_rest();
+    let from_now_on = Guest::new(Level::Read, [8; 16])
+        .nothing_at_rest()
+        .from_now_on();
     let refused = space
         .admit_guest(joining.text(), &from_now_on, "Alice", |_, _| async { true })
         .await;
     assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
 
-    let guest = Guest::new(Level::Read, [8; 16])
-        .nothing_at_rest()
-        .with_history();
+    // Admitted with history, as a guest is unless asked otherwise.
+    let guest = Guest::new(Level::Read, [8; 16]).nothing_at_rest();
     within(space.admit_guest(joining.text(), &guest, "Alice", |_, _| async { true }))
         .await
         .unwrap();

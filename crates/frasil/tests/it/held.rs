@@ -694,7 +694,12 @@ async fn a_newcomers_snapshot_never_reaches_the_provider() {
     // From now on: Bob starts from Alice's snapshot, handed over the
     // member connection with the body keys.
     let invitation = space
-        .invite(Level::Write, "Alice's laptop", |_, _| async { true })
+        .invite_with(
+            Level::Write,
+            frasil::HistoryMode::FromNowOn,
+            "Alice's laptop",
+            |_, _| async { true },
+        )
         .await
         .unwrap();
     let bobs_space = within(bob.join(invitation.text(), "Bob's phone", |_, _| async { true }))

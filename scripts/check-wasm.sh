@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build frasil-wasm for wasm32-unknown-unknown and run, in Node.js, the vector
-# tests of frasil-crypto, frasil-events, frasil-store and frasil-units again
-# (crates/frasil-wasm/tests/vectors.rs) and frasil-crypto's randomness test.
+# Build frasil-wasm for wasm32-unknown-unknown and run, in Node.js, its own unit
+# tests, the vector tests of frasil-crypto, frasil-events, frasil-store and
+# frasil-units again (crates/frasil-wasm/tests/vectors.rs) and frasil-crypto's
+# randomness test.
 #
 # Installs nothing system-wide. wasm-bindgen-test-runner must be the version of
 # wasm-bindgen in Cargo.lock: the one on the PATH if it is, otherwise one
@@ -48,4 +49,5 @@ cargo build --locked --target "$target" -p frasil-wasm
 echo "check-wasm: testing in Node.js $(node --version)"
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$runner"
 cargo test --locked --target "$target" -p frasil-crypto --test wasm_randomness
+cargo test --locked --target "$target" -p frasil-wasm --lib
 cargo test --locked --target "$target" -p frasil-wasm --test vectors

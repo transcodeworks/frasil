@@ -59,9 +59,14 @@ member's level, such as a raise to `administer`, admits no one: it carries
 no `via`, and the member keeps the one it was granted with
 ([roster.md](roster.md), 2.3 Changes).
 
-A client offers a person "with history", and a guest and a device member
-"from now on", and lets the administrator change it. An admission from now
-on is a break ([keys.md](keys.md)).
+A client offers "with history" to a person, a device member and a guest,
+and lets the administrator ask for "from now on" instead. In a carve-out it
+offers a device member "from now on" unless the administrator asks for
+"with history", and admits the guest "from now on" always
+([roster.md](roster.md), 2.3 Changes, "History";
+[ext-restricted-spaces.md](ext-restricted-spaces.md), 3.6 Carve-out
+administration and the guest). An admission from now on is a break
+([keys.md](keys.md)).
 
 **Replacing a person** ([roster.md](roster.md), "Replacing a person"). A
 client MUST sign a replacement only after a compared code with the new

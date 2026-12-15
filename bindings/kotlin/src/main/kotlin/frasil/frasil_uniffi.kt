@@ -1110,6 +1110,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_invite(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_invite_with(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_subscription_cancel(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
@@ -1434,6 +1436,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_wait_durable(`ptr`: Long,`with
 external fun uniffi_frasil_uniffi_fn_method_space_wait_write_ready(`ptr`: Long,`withinMs`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_invite(`ptr`: Long,`level`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`listener`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_invite_with(`ptr`: Long,`level`: RustBuffer.ByValue,`history`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`listener`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_clone_subscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1904,7 +1908,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 61101) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_space_invite() != 46348) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_invite() != 28158) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_invite_with() != 28810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {
@@ -9130,12 +9137,23 @@ public interface SpaceInterface {
      * the newcomer, whose person enters it in `Device::join`; `name` is
      * what the newcomer's screen shows for this device, and `listener` is
      * asked whether this device's person saw the same admission code on
-     * both screens. The newcomer reads what is written after its
-     * admission. A device hosts one invitation at a time; a new one
-     * replaces the last. It fails unless this device administers the
-     * space.
+     * both screens. The newcomer is admitted with history: it reads what
+     * the space held before. `inviteWith`, `invite_with` in Rust, admits
+     * it from now on when asked. A device hosts one
+     * invitation at a time; a new one replaces the last. It fails unless
+     * this device administers the space.
      */
     suspend fun `invite`(`level`: kotlin.String, `name`: kotlin.String, `listener`: AdmissionListener): Invitation
+
+    /**
+     * `invite`, admitting the newcomer with `history`: `with-history`, or
+     * `from-now-on` for a newcomer that must not read the past, which
+     * then reads only what is written after its admission. One admitted
+     * from now on starts from a snapshot of the space, and a document a
+     * member edits concurrently with the admission can stop updating on
+     * it. It fails for any other `history`, as `invite` does.
+     */
+    suspend fun `inviteWith`(`level`: kotlin.String, `history`: kotlin.String, `name`: kotlin.String, `listener`: AdmissionListener): Invitation
 
     companion object
 }
@@ -9915,10 +9933,11 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
      * the newcomer, whose person enters it in `Device::join`; `name` is
      * what the newcomer's screen shows for this device, and `listener` is
      * asked whether this device's person saw the same admission code on
-     * both screens. The newcomer reads what is written after its
-     * admission. A device hosts one invitation at a time; a new one
-     * replaces the last. It fails unless this device administers the
-     * space.
+     * both screens. The newcomer is admitted with history: it reads what
+     * the space held before. `inviteWith`, `invite_with` in Rust, admits
+     * it from now on when asked. A device hosts one
+     * invitation at a time; a new one replaces the last. It fails unless
+     * this device administers the space.
      */
     @Throws(FrasilException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -9928,6 +9947,35 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
             UniffiLib.uniffi_frasil_uniffi_fn_method_space_invite(
                 uniffiHandle,
                 FfiConverterString.lower(`level`),FfiConverterString.lower(`name`),FfiConverterTypeAdmissionListener.lower(`listener`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeInvitation.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * `invite`, admitting the newcomer with `history`: `with-history`, or
+     * `from-now-on` for a newcomer that must not read the past, which
+     * then reads only what is written after its admission. One admitted
+     * from now on starts from a snapshot of the space, and a document a
+     * member edits concurrently with the admission can stop updating on
+     * it. It fails for any other `history`, as `invite` does.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `inviteWith`(`level`: kotlin.String, `history`: kotlin.String, `name`: kotlin.String, `listener`: AdmissionListener) : Invitation {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_invite_with(
+                uniffiHandle,
+                FfiConverterString.lower(`level`),FfiConverterString.lower(`history`),FfiConverterString.lower(`name`),FfiConverterTypeAdmissionListener.lower(`listener`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_u64(future, callback, continuation) },

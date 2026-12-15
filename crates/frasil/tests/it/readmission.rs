@@ -283,6 +283,60 @@ async fn a_member_granted_read_that_took_nothing_is_refused_an_offer_at_write() 
     assert_eq!(roster(&alice, space.id()).await, before, "no roster event");
 }
 
+/// A device granted "from now on" that took nothing, its connection
+/// dropped before the welcome, is invited again with the default, "with
+/// history": the history differs from its grant's, so the host refuses
+/// (admission.md, 3.2 The approver, "A device in the roster already") and
+/// signs nothing. Invited again from now on, it is admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_granted_from_now_on_that_took_nothing_is_admitted_again_only_from_now_on() {
+    let alice = memory(1).await;
+    let bob = memory(2).await;
+    let space = alice.create_space().await.unwrap();
+    let hosting = space
+        .invite_with(
+            Level::Write,
+            HistoryMode::FromNowOn,
+            "Alice",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    drops(&alice, space.id(), &bob, hosting).await;
+    let first = grants(&alice, space.id(), bob.id()).await.unwrap();
+    let before = roster(&alice, space.id()).await;
+
+    let hosting = space
+        .invite(Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    assert_eq!(admitted.unwrap_err(), Error::Class("AlreadyMember"));
+    assert_eq!(joined.unwrap_err(), Error::Class("Cancelled"));
+    assert_eq!(grants(&alice, space.id(), bob.id()).await.unwrap(), first);
+    assert_eq!(roster(&alice, space.id()).await, before, "no roster event");
+
+    let hosting = space
+        .invite_with(
+            Level::Write,
+            HistoryMode::FromNowOn,
+            "Alice",
+            |_, _| async { true },
+        )
+        .await
+        .unwrap();
+    let (joined, admitted) = pairs(&bob, hosting).await;
+    let bobs = joined.unwrap();
+    admitted.unwrap();
+    let now = grants(&alice, space.id(), bob.id()).await.unwrap();
+    assert_eq!(now.len(), 1, "exactly one grant in force");
+    assert!(
+        now.is_disjoint(&first),
+        "the grant of the exchange that worked"
+    );
+    reads_after(&space, &bobs, "after").await;
+}
+
 /// A member that holds the space and has written there pairs again, on
 /// the same offer and on another: the host signs nothing, both sides fail
 /// with a class that says so, and the member keeps its grant and writes on.
@@ -508,7 +562,7 @@ async fn a_device_set_up_again_after_a_grant_it_never_took_is_provisioned() {
         &dave_node.ticket(TicketKind::Nearby),
         &code,
         space,
-        frasil::advanced::pairing::default_offer(Level::Write),
+        frasil_admission::Offer::new(Level::Write, HistoryMode::FromNowOn),
         "Alice's laptop",
     ))
     .await
@@ -655,7 +709,7 @@ async fn a_device_set_up_on_other_terms_than_its_grant_is_refused_and_stays_unbo
         &dave_node.ticket(TicketKind::Nearby),
         &code,
         space,
-        frasil::advanced::pairing::default_offer(Level::Write),
+        frasil_admission::Offer::new(Level::Write, HistoryMode::FromNowOn),
         "Alice's laptop",
     ))
     .await;
@@ -671,7 +725,7 @@ async fn a_device_set_up_on_other_terms_than_its_grant_is_refused_and_stays_unbo
         &dave_node.ticket(TicketKind::Nearby),
         &code,
         space,
-        frasil::advanced::pairing::default_offer(Level::Read),
+        frasil_admission::Offer::new(Level::Read, HistoryMode::FromNowOn),
         "Alice's laptop",
     ))
     .await

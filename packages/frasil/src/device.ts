@@ -971,9 +971,8 @@ export class JoiningPerson extends Handle<raw.JoiningPerson> {
 export type DeviceKeys = Uint8Array;
 
 /**
- * A guest's terms (ext-guests.md, "The guest preset"): a guest reaches one space, receives what is
- * shared from its admission on unless `history` is `with-history`, and leaves when its session
- * ends.
+ * A guest's terms (ext-guests.md, "The guest preset"): a guest reaches one space, receives what
+ * the space held before unless `history` is `from-now-on`, and leaves when its session ends.
  */
 export interface GuestTerms {
   /** `read` or `write`; a guest never administers. */
@@ -985,8 +984,9 @@ export interface GuestTerms {
   /** Whether the guest's device keeps nothing of the space at rest. */
   readonly nothingAtRest?: boolean;
   /**
-   * `from-now-on`, the default: the guest reads only what is shared after its admission, and
-   * starts from a snapshot. `with-history` hands it the space's earlier keys too.
+   * `with-history`, the default, hands the guest the space's earlier keys. `from-now-on`, for a
+   * guest that must not read the past: it reads only what is shared after its admission, and
+   * starts from a snapshot.
    */
   readonly history?: HistoryMode;
 }

@@ -593,9 +593,13 @@ async fn a_person_claims_a_link_after_a_void_roster_event() {
         .unwrap();
     until(|| async { space.is_durable().await }).await;
 
-    let link = within(space.invite_link(Level::Read, Duration::from_secs(3600)))
-        .await
-        .unwrap();
+    let link = within(space.invite_link_with(
+        Level::Read,
+        Duration::from_secs(3600),
+        HistoryMode::FromNowOn,
+    ))
+    .await
+    .unwrap();
     let bob = device(2).await;
     bob.make_person(&[12; 32]).await.unwrap();
     bob.connect(&peer.origin).await.unwrap();
@@ -694,12 +698,12 @@ async fn reads_probe(records: &frasil::Records) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claimant_admitted_beside_an_earlier_claim_reads_what_follows() {
-    // Bob claims his link through a peer Alice's device is not connected
-    // to, and Alice makes Carol's link "from now on" before she holds Bob's
-    // successor: the successor is concurrent with Carol's break, sealed
-    // under a state from before it. Carol holds it `Sealed` until a writer
-    // tops up its body key (admission.md, "Top-ups"), and with it every
-    // event after it.
+    // Bob claims his link, "from now on", through a peer Alice's device is
+    // not connected to, and Alice makes Carol's link "from now on" before
+    // she holds Bob's successor: the successor is concurrent with Carol's
+    // break, sealed under a state from before it. Carol holds it `Sealed`
+    // until a writer tops up its body key (admission.md, "Top-ups"), and
+    // with it every event after it.
     let p1 = spawn_loopback().await.unwrap();
     let p2 = spawn_loopback().await.unwrap();
     let alice = device(1).await;
@@ -714,9 +718,13 @@ async fn a_claimant_admitted_beside_an_earlier_claim_reads_what_follows() {
         .await
         .unwrap();
 
-    let link = within(space.invite_link(Level::Write, Duration::from_secs(3600)))
-        .await
-        .unwrap();
+    let link = within(space.invite_link_with(
+        Level::Write,
+        Duration::from_secs(3600),
+        HistoryMode::FromNowOn,
+    ))
+    .await
+    .unwrap();
     within(space.wait_durable(DEADLINE)).await.unwrap();
     until(|| peer_holds_all(&p2, &alice, &space)).await;
     to_p2.close();
@@ -751,9 +759,13 @@ async fn a_claimant_admitted_beside_an_earlier_claim_reads_what_follows() {
         .await
         .unwrap();
     assert!(!alice_holds, "Alice holds Bob's successor already");
-    let link = within(space.invite_link(Level::Write, Duration::from_secs(3600)))
-        .await
-        .unwrap();
+    let link = within(space.invite_link_with(
+        Level::Write,
+        Duration::from_secs(3600),
+        HistoryMode::FromNowOn,
+    ))
+    .await
+    .unwrap();
     let carol = device(3).await;
     carol.connect(&p1.origin).await.unwrap();
     let carols_space = within(carol.join(&link, "Carol's phone", |_, _| async { true }))

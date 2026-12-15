@@ -5350,12 +5350,23 @@ public protocol SpaceProtocol: AnyObject, Sendable {
      * the newcomer, whose person enters it in `Device::join`; `name` is
      * what the newcomer's screen shows for this device, and `listener` is
      * asked whether this device's person saw the same admission code on
-     * both screens. The newcomer reads what is written after its
-     * admission. A device hosts one invitation at a time; a new one
-     * replaces the last. It fails unless this device administers the
-     * space.
+     * both screens. The newcomer is admitted with history: it reads what
+     * the space held before. `inviteWith`, `invite_with` in Rust, admits
+     * it from now on when asked. A device hosts one
+     * invitation at a time; a new one replaces the last. It fails unless
+     * this device administers the space.
      */
     func invite(level: String, name: String, listener: AdmissionListener) async throws  -> Invitation
+
+    /**
+     * `invite`, admitting the newcomer with `history`: `with-history`, or
+     * `from-now-on` for a newcomer that must not read the past, which
+     * then reads only what is written after its admission. One admitted
+     * from now on starts from a snapshot of the space, and a document a
+     * member edits concurrently with the admission can stop updating on
+     * it. It fails for any other `history`, as `invite` does.
+     */
+    func inviteWith(level: String, history: String, name: String, listener: AdmissionListener) async throws  -> Invitation
 
 }
 /**
@@ -5970,10 +5981,11 @@ open func waitWriteReady(withinMs: UInt64)async throws   {
      * the newcomer, whose person enters it in `Device::join`; `name` is
      * what the newcomer's screen shows for this device, and `listener` is
      * asked whether this device's person saw the same admission code on
-     * both screens. The newcomer reads what is written after its
-     * admission. A device hosts one invitation at a time; a new one
-     * replaces the last. It fails unless this device administers the
-     * space.
+     * both screens. The newcomer is admitted with history: it reads what
+     * the space held before. `inviteWith`, `invite_with` in Rust, admits
+     * it from now on when asked. A device hosts one
+     * invitation at a time; a new one replaces the last. It fails unless
+     * this device administers the space.
      */
 open func invite(level: String, name: String, listener: AdmissionListener)async throws  -> Invitation  {
     return
@@ -5982,6 +5994,31 @@ open func invite(level: String, name: String, listener: AdmissionListener)async 
                 uniffi_frasil_uniffi_fn_method_space_invite(
                     self.uniffiCloneHandle(),
                     FfiConverterString.lower(level),FfiConverterString.lower(name),FfiConverterTypeAdmissionListener_lower(listener)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeInvitation_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * `invite`, admitting the newcomer with `history`: `with-history`, or
+     * `from-now-on` for a newcomer that must not read the past, which
+     * then reads only what is written after its admission. One admitted
+     * from now on starts from a snapshot of the space, and a document a
+     * member edits concurrently with the admission can stop updating on
+     * it. It fails for any other `history`, as `invite` does.
+     */
+open func inviteWith(level: String, history: String, name: String, listener: AdmissionListener)async throws  -> Invitation  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_invite_with(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(level),FfiConverterString.lower(history),FfiConverterString.lower(name),FfiConverterTypeAdmissionListener_lower(listener)
                 )
             },
             pollFunc: ffi_frasil_uniffi_rust_future_poll_u64,
@@ -10917,7 +10954,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 61101) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_space_invite() != 46348) {
+    if (uniffi_frasil_uniffi_checksum_method_space_invite() != 28158) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_invite_with() != 28810) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {

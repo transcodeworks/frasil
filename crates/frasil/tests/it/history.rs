@@ -523,7 +523,7 @@ async fn a_replay_walks_a_delete_and_an_insert_again() {
 
 /// A device granted with history after a nearby join by code resolves the
 /// space by plain ingest, through its person or directly. The join's
-/// admission is a break, so the newcomer holds no state that opens the
+/// admission is from now on, a break, so the newcomer holds no state that opens the
 /// genesis, which names the system stream; the genesis's body key is in a
 /// `frasil:body-keys` unit of that stream (admission.md, "The newcomer's
 /// snapshot"), which the replica takes before it knows the stream.
@@ -537,7 +537,12 @@ async fn a_grant_with_history_after_a_nearby_join_resolves() {
         let id = event_of(&space);
         if join_first {
             let invitation = space
-                .invite(Level::Write, "Alice's laptop", |_, _| async { true })
+                .invite_with(
+                    Level::Write,
+                    frasil::HistoryMode::FromNowOn,
+                    "Alice's laptop",
+                    |_, _| async { true },
+                )
                 .await
                 .unwrap();
             let _bobs = within(bob.join(invitation.text(), "Bob's phone", |_, _| async { true }))

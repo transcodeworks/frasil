@@ -937,8 +937,8 @@ impl Device {
     /// terms `{ level, session, lifetime,
     /// nothingAtRest, history }`: `"read"` or `"write"`, the session's 16
     /// bytes, the session's lifetime in seconds if it ends by itself,
-    /// whether its device keeps nothing at rest, and `"from-now-on"`, the
-    /// default, or `"with-history"`. Resolves to the roster event's ID.
+    /// whether its device keeps nothing at rest, and `"with-history"`, the
+    /// default, or `"from-now-on"`. Resolves to the roster event's ID.
     #[wasm_bindgen(js_name = grantGuest)]
     pub fn grant_guest(
         &self,
@@ -960,11 +960,7 @@ impl Device {
         let session: [u8; 16] = exact(&session, "the session")?;
         let mut preset = frasil_space::ext_guests::Preset::new(level, session);
         preset.nothing_at_rest = field(&terms, "nothingAtRest")?.is_truthy();
-        preset.history = match field(&terms, "history")?.as_string().as_deref() {
-            None | Some("from-now-on") => HistoryMode::FromNowOn,
-            Some("with-history") => HistoryMode::WithHistory,
-            Some(_) => return Err(invalid("history is \"with-history\" or \"from-now-on\".")),
-        };
+        preset.history = crate::space::history(field(&terms, "history")?.as_string())?;
         let lifetime = field(&terms, "lifetime")?;
         if !lifetime.is_undefined() {
             let seconds = lifetime

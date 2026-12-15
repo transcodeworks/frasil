@@ -74,6 +74,14 @@ mod with_guests {
         example16(name)
     }
 
+    /// The guest preset from now on, as the vectors' guests are admitted.
+    fn preset_from_now_on(level: Level, session: [u8; SESSION_BYTES]) -> Preset {
+        Preset {
+            history: HistoryMode::FromNowOn,
+            ..Preset::new(level, session)
+        }
+    }
+
     /// The vectors' names of members, by ID.
     type Names = BTreeMap<[u8; 32], String>;
 
@@ -183,13 +191,13 @@ mod with_guests {
                 mode: CapabilityMode::Extends,
             }],
             label: Some("Operator".into()),
-            ..Preset::new(Level::Write, s1)
+            ..preset_from_now_on(Level::Write, s1)
         };
         let g2 = Preset {
             expires_at: Some(1_760_014_400),
-            ..Preset::new(Level::Read, s1)
+            ..preset_from_now_on(Level::Read, s1)
         };
-        let g3 = Preset::new(Level::Write, s2);
+        let g3 = preset_from_now_on(Level::Write, s2);
         let changes = vec![preset_grant(&r, "G1", &g1), preset_grant(&r, "G2", &g2)];
         let recipients = [
             recipient(&r, "H", true),
@@ -316,7 +324,7 @@ mod with_guests {
         let s = session("guests/meet/session");
         let with = Preset {
             nothing_at_rest: true,
-            ..Preset::new(Level::Write, s)
+            ..preset_from_now_on(Level::Write, s)
         };
         let change = preset_grant(&r, "G", &with);
         r.rotate_flags(
@@ -326,7 +334,7 @@ mod with_guests {
             false,
             true,
         );
-        let change = preset_grant(&r, "G", &Preset::new(Level::Write, s));
+        let change = preset_grant(&r, "G", &preset_from_now_on(Level::Write, s));
         r.rotate_flags("K", vec![change], "K admits G", false, true);
         let keys = r.keyring();
         let others = OtherLogs::default();
@@ -435,7 +443,7 @@ mod with_guests {
         let preset = Preset {
             nothing_at_rest: true,
             label: Some("Guest".into()),
-            ..Preset::new(Level::Write, s)
+            ..preset_from_now_on(Level::Write, s)
         };
         let offer = guest_offer(&preset);
         let channel = example("guests/offgrid/exporter");
@@ -621,7 +629,7 @@ mod with_guests {
         assert_eq!(n.device("C"), p.device("C"));
         n.share_seed("M", History::seed("guests/carve/P", "M"));
         let s = session("guests/carve/session");
-        let guest_grant = preset_grant(&n, "guest", &Preset::new(Level::Write, s));
+        let guest_grant = preset_grant(&n, "guest", &preset_from_now_on(Level::Write, s));
         let p_space = MemberRef {
             kind: MemberType::Space,
             id: p.id().0,

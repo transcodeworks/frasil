@@ -11,8 +11,8 @@
 //! most once a second until the exchange ends or `expires_at` passes, and
 //! both compare the same six-digit code. `channel` is empty: the code binds
 //! no connection, and the commitment in the QR code is what keeps a party
-//! in the middle out. The newcomer is admitted "from now on", unless the
-//! administrator chooses "with history". From now on, the administrator
+//! in the middle out. The newcomer is admitted "with history", unless the
+//! administrator chooses "from now on". From now on, the administrator
 //! publishes the newcomer's snapshot at the peer and names it in the
 //! welcome, and the newcomer fetches it, then the space, with the state its
 //! welcome hands it (admission.md, "The newcomer's snapshot"). Either side

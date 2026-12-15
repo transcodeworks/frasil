@@ -542,8 +542,11 @@ const agent = {
     return (await this.joining.joined()).id;
   },
 
-  /** Admits the device whose `text` is entered, at `level`. Resolves to the six digits shown. */
-  async admit(space, text, level) {
+  /**
+   * Admits the device whose `text` is entered, at `level`, with `history` when given and the
+   * package's default when not. Resolves to the six digits shown.
+   */
+  async admit(space, text, level, history) {
     let shown;
     await (await this.device.space(space)).admit(
       text,
@@ -553,8 +556,21 @@ const agent = {
         shown = code;
         return true;
       },
+      history === undefined ? {} : { history },
     );
     return shown;
+  },
+
+  /**
+   * Reads a blob: its SHA-256 once the device holds it whole, the code of the error its read
+   * rejects with, or `null` while the device does not know its stream.
+   */
+  async blobRead(space, stream, blob) {
+    try {
+      return await this.blobDigest(space, stream, blob);
+    } catch (error) {
+      return error.code;
+    }
   },
 
   async outbox(space) {

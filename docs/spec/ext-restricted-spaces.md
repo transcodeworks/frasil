@@ -231,9 +231,9 @@ document, in this order:
    - `administer` to each other administrator device of P in the creator's
      view, "with history", `via` = `none`, with the keys and proof from P's
      grant of it;
-   - the guest's device, "from now on", with `session` set, the keys and
-     proof that its admission gave ([admission.md](admission.md)), and the
-     `via` of that admission.
+   - the guest's device, "from now on" (section 3.6), with `session` set,
+     the keys and proof that its admission gave
+     ([admission.md](admission.md)), and the `via` of that admission.
 
    The guest makes the event a break; it is not a grant rotation, and it
    names its twin ([roster.md](roster.md)). As [keys.md](keys.md)'s
@@ -286,7 +286,19 @@ paths through a space. Administering N comes only from N's own grants.
   every roster event, response and skeleton event of P that the creator
   holds, with their body keys, and the same for every space P grants, with
   the lists of every person those rosters name. The guest reads P's
-  membership history so that it can check writers in N.
+  membership history so that it can check writers in N. That is why the
+  guest is admitted "from now on" always ([roster.md](roster.md), 2.3
+  Changes, "History"): it is no member of P, and a device outside P
+  receives P's roster events and their body keys from a newcomer's snapshot
+  and after it ([admission.md](admission.md), 3.11 The newcomer's snapshot,
+  3.13 Granted rosters after the snapshot), which only an admission "from
+  now on" brings. Admitted "with history", it would hold pending every unit
+  of a writer that reaches N through P.
+- **Other device members.** A device admitted to N later may be outside P
+  too, for the same reason. A client admits a device member of N "from now
+  on" unless the administrator asks for "with history"; one that asks for
+  it admits a device that, if outside P, holds pending the units of every
+  writer that reaches N through P.
 - **The guest leaves** when an administrator of N removes it. N rotates its
   content key only; nothing else rotates, since the guest never propagated.
 

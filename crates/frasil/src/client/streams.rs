@@ -311,7 +311,11 @@ mod document {
         /// this space's administrator devices administer, takes the
         /// document, and this one ends. Invite the guest to the new space
         /// with [`Space::invite_guest`]; then, unless this device
-        /// administers this space, [`Space::step_down`] there.
+        /// administers this space, [`Space::step_down`] there. The guest is
+        /// admitted from now on whatever its terms say: it is no member of
+        /// this space, and it starts from a snapshot that carries this
+        /// space's membership history, by which it checks the writers who
+        /// reach the new space through this one.
         ///
         /// # Errors
         ///
