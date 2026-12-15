@@ -795,6 +795,12 @@ impl Engine {
         planned: Vec<Recipient>,
         full: bool,
     ) -> Vec<Recipient> {
+        // A test's stand-in for a build with a later version signs in a
+        // space this build cannot read, whose replica names no one inside:
+        // it delivers as planned, as that build would from its own reading.
+        if self.signs_later() && replica.needs_later_version() {
+            return planned;
+        }
         let mut now: std::collections::BTreeMap<DeviceId, Recipient> = self
             .recipients_after(replica, &[], &state.lists, &state.replicas)
             .into_iter()
