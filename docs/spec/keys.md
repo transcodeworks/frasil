@@ -702,7 +702,12 @@ no wraps, and its rotations and deliveries are void from the fork point.
    before it, and keys on branches concurrent with it while it is in force.
 
 For the grant graph, only grants that propagate count.
-[ext-invite-links.md](ext-invite-links.md) adds a rule for a claimant.
+[ext-invite-links.md](ext-invite-links.md) adds a rule for a claimant, and
+counts the successor of an invite "with history" as such a grant of its
+claimant under rule 3.
+
+Entitlement is never a verdict: it decides only what an honest writer
+delivers or links (sections 3.13 and 3.14).
 
 **Potential holders.** The grantee of every break (an admission "from now
 on", or a notice "from now on") in a state's past counts as a holder of that
@@ -777,6 +782,38 @@ since revoked, or whose chain has since forked, still holds every state
 wrapped at a delivery whose past, the delivery included, holds neither a
 response to the end of its path ([roster.md](roster.md), "Checks across
 logs") nor the evidence of its fork.
+
+**Whom a delivery reached.** That count never misses a holder, which the
+heal test needs, but it can name devices a delivery did not wrap for: a
+wrap names no recipient, so a delivery made for one device reads, at every
+other replica, like one made for all. To decide what a device lacks
+(section 3.13, items 1 and 2), a replica counts the bundle wraps of the
+content graph more closely, over the wraps of all the deliveries of one
+event that name the same state:
+
+- A rotation's own delivery reached every device of the roster at its
+  place, as above. Where it carries fewer wraps than those devices, its
+  author knew fewer of a person's devices than this replica does: it
+  reached the devices of the members other than persons, and no device of
+  a person; with fewer wraps than those, it reached none.
+- A delivery beside a roster event that does not rotate reached the
+  devices of the members the event grants or changes, as above, and a
+  successor's reached its claimant's
+  ([ext-invite-links.md](ext-invite-links.md)); with fewer wraps than
+  those devices, it reached none.
+- A delivery in a key event that only delivers reached every inside device
+  of every member entitled to its state, if it carries at least that many
+  wraps, and otherwise none.
+- A wrap an invite key received counts for its device claimant too
+  ([ext-invite-links.md](ext-invite-links.md), section 3.5).
+
+A member the merged roster holds but that receives no wraps
+([ext-invite-links.md](ext-invite-links.md) says which invite keys) is left
+out of each count. Space wraps, and the grant graph, are counted as for
+the heal test. The count reads a person's devices from the list as this
+replica holds it now, so it is exact only while the list has not both
+added and revoked a device since the delivery. A delivery counted for none
+costs a second delivery, never a missed one.
 
 **The heal test** fires, for the content graph or the grant graph, when:
 
@@ -932,7 +969,10 @@ fires, the heal comes first: no link hangs under the condemned state.
    merged key reveals no rotation's key, and every event sealed under it
    follows the break. The writers that derive the state wait their rank
    delay, with its `encode_set` as the trigger, and the first sends one key
-   event that only delivers to every inside device that lacks it.
+   event that only delivers it, with a wrap for every inside device of the
+   merged roster's members, those that hold it included: only a delivery
+   made for all shows every replica whom it reached (section 3.9, "Whom a
+   delivery reached").
 2. Every state a member is entitled to and lacks: every rotation of the view
    and every state an event of the view is sealed under, a unit's key
    reference or a space event's sealed state. Keys waiting for stability
@@ -942,7 +982,19 @@ fires, the heal comes first: no link hangs under the condemned state.
    rotation, often before that delay ends. Its place holds the member's
    admission, so the member is entitled to it (section 3.7, rule 1), and
    this item delivers it: without it, the events sealed under it stay
-   `Sealed` at the member, and every event after them waits.
+   `Sealed` at the member, and every event after them waits. So does a
+   single rotation whose author had not seen a "with history" admission or
+   claim: its own delivery wraps nothing for the newcomer, whether it stays
+   current or becomes an input of a merge. A device lacks a state when it
+   does not derive it from what reached it, counted as section 3.9, "Whom
+   a delivery reached", says. The first writer sends one key event that
+   only delivers the state, with a wrap for every inside device of every
+   member entitled to it, those that hold it included. Of the states a
+   device lacks, one it would derive from the others it lacks, by the
+   view's links and merges, need not be sent: a device that lacks a long
+   history is owed one state per merge input and per break, not one per
+   rotation. A writer sends at most one such key event per space each time
+   it runs these completions.
 3. The inputs of a merge: for each rotation of a current state of several, a
    link from the current state where the gate allows, and otherwise a gap
    record and wraps.
@@ -970,16 +1022,19 @@ current state, in deliveries that name no grant state, as many as fit the
 limits on deliveries and wraps (section 2.9) and a space event's size
 ([events.md](events.md), section 2.7) beside the rest of the event. The
 rest, and all of them when the grant rotates, follow in key events that
-only deliver, sealed under the current state, once the grant is committed;
-if those cannot be made, the states stay owed under items 2 and 5. A wrap
-of a state other than the current one carries the upload seed only when the
-grantee's level writes, whatever an invite key receives with the current
-state ([ext-invite-links.md](ext-invite-links.md), section 3.5). Nothing
+only deliver, sealed under the current state, once the grant is committed,
+each wrapped as item 2's are, for every inside device of every member
+entitled to its state; if those cannot be made, the states stay owed under
+items 2 and 5. A wrap of a state other than the current one carries the
+upload seed only when its recipient's level writes, whatever an invite key
+receives with the current state ([ext-invite-links.md](ext-invite-links.md),
+section 3.5). Nothing
 more is delivered at once for the grant graph, for a space granted "with
 history", which receives only its space wrap of the current state, or for
 devices the grant does not wrap for: a device later added to a granted
 person's list, and the devices of a person that claims an invite other than
-the claiming one.
+the claiming one. Items 1 and 2 reach those devices, and every state that
+a key change the granter had not seen wraps nothing for.
 
 A rotation's own delivery MUST include a wrap for the author's own device,
 so that a device restored from an older backup recovers the rotation's

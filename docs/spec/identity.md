@@ -821,7 +821,11 @@ space's peer, opens the wraps for `M` there in the same way, and publishes
 the new list events in the space. In a space with no recovery entry, the
 person's new device is reached once a member of the space receives the new
 list events by any path, publishes them there and sends the device a welcome
-([admission.md](admission.md)).
+([admission.md](admission.md)). The delivery that reaches the new device is
+a key event that only delivers the current state, with a wrap for every
+inside device of the space, as [keys.md](keys.md), section 3.13, item 1,
+sends it, so that every replica reads whom it reached and none delivers it
+again.
 
 ### 3.12 Comparing fingerprints
 

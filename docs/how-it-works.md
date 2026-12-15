@@ -530,6 +530,17 @@ Where a link cannot hang, because a possible holder is not entitled to what
 it reaches, entitled members receive the earlier key by wrap instead. See
 [keys.md](spec/keys.md).
 
+A key change can cross an admission: a writer that had not yet seen the
+newcomer rotates, and wraps the new state for every device but the
+newcomer's. Every replica reads from the key events which devices each
+delivery reached. When an entitled device was reached by none, a writer
+that holds the state delivers it after its rank delay, in one key event
+that wraps it for every inside device of every entitled member, so that
+no other writer delivers it again. A member admitted by a link with
+history is entitled as if granted, and one admitted from now on gains
+nothing from before its admission. Entitlement only decides what a writer
+delivers; no event is judged by it.
+
 ## Coming back after losing a device
 
 ```mermaid

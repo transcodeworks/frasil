@@ -1477,7 +1477,9 @@ class Graph:
                 e = self.events[x]
                 grant = ((e.kind == "grant" and e.target == m and e.history
                           and not (kind == KIND_GRANT and e.session))
-                         or (self.admits(e) and e.notice[0] == m and not e.notice[2]))
+                         or (self.admits(e) and e.notice[0] == m and not e.notice[2])
+                         or (e.kind == "succeed" and e.target == m
+                             and self.successor_with_history(V, x, kind)))
                 if grant and not self.le(x, r) and (r in self.anc[x] or x in inforce):
                     out = True
                     break
@@ -1490,6 +1492,16 @@ class Graph:
             out = all(self.le(f, r) for f in floors for r in state)
         self._memo[key] = out
         return out
+
+    def successor_with_history(self, V: frozenset, x: bytes, kind: int) -> bool:
+        """ext-invite-links.md, "Keys", the successor as a grant: whether
+        successor x is a "with history" grant of its claimant under rule 3,
+        as the invite's state it hands the claimant at its place says; for
+        the grant graph, only for an invite without session."""
+        m = self.events[x].target
+        state = self.roster_of(self.place(V, (x,))).get(m)
+        return (state is not None and x in state.grants and state.history
+                and not (kind == KIND_GRANT and state.session))
 
     def ent_before(self, V: frozenset, m: str, r: bytes, kind: int = KIND_CONTENT) -> bool:
         """keys.md, "Keys after a checkpoint", entitlement to rotation r
@@ -4083,6 +4095,58 @@ def history_invite() -> dict:
                     "of its own.", cps)
 
 
+def history_invite_crossed(history: bool) -> dict:
+    """ext-invite-links.md, "Keys", the successor as a grant: M changes the
+    key before it has seen the invite, so its own delivery wraps nothing
+    for the invite key or the claimant, and C changes the key after its
+    claim, before it has seen M's; the two merge. The successor of an invite "with
+    history" is a "with history" grant of C, so C is entitled to M's
+    rotation, the gate lets a link from the merged state reach it, and C
+    reads it (keys.md, "Deliveries", items 1 and 3). The
+    successor of an invite "from now on" is no such grant: C is entitled
+    to nothing from before the invite's break, and receives none of it."""
+    name = "invite-crossed" if history else "invite-crossed-from-now-on"
+    w, devs = _setup(name, [("P", ADMIN), ("M", WRITE)])
+    w.cross_check = False  # roster.py's own vectors test the successor
+    w.new_member("I", ["I1"])
+    w.new_member("C", ["C1"])
+    invite = {"rotates": False} if history else {}
+    w.act("P1", "grant", "P-invites-by-link", target="I", level=WRITE, history=history,
+          invite=True, **invite)
+    w.sync(["P1", "I1"])
+    m = w.act("M1", "key", "M-changes-the-key", rotates=True)
+    w.act("I1", "succeed", "C-claims", target="C")
+    w.sync(["I1", "C1"])
+    w.act("C1", "key", "C-changes-the-key", rotates=True)
+    w.sync(devs + ["I1", "C1"])
+    W, V, _ = w.view("P1")
+    assert len(w.g.current(V)) == 2, "the two key changes merge"
+    assert w.g.ent(V, "C", (m.id,)) == history, "the successor as a grant"
+    room = devs + ["I1", "C1"]
+    cps = [checkpoint(w, "M's key change crossed the invite and the claim", "P1", room, [
+        ({"C1"}, (m.id,), KIND_CONTENT, False)])]
+    w.repair(room)
+    W, V, _ = w.view("P1")
+    if history:
+        title = "the claimant reaches M's key change from the merged state"
+    else:
+        title = "the claimant of an invite from now on receives nothing from before its break"
+    cps.append(checkpoint(w, title, "P1", room, [
+        ({"C1"}, (m.id,), KIND_CONTENT, history),
+        ({"C1"}, w.g.current(V), KIND_CONTENT, True)]))
+    if history:
+        title = "a key change that crossed an invite \"with history\""
+    else:
+        title = "a key change that crossed an invite \"from now on\""
+    return _history(w, title,
+                    "ext-invite-links.md, \"Keys\", the successor as a grant; keys.md, "
+                    "\"Entitlement and the link gate\", rule 3, and \"Deliveries\", "
+                    "item 2: a key change whose author had seen neither the invite nor the "
+                    "claim wraps nothing for the claimant. The successor of an invite "
+                    "\"with history\" entitles its claimant to it, and a writer delivers "
+                    "it; the successor of an invite \"from now on\" does not.", cps)
+
+
 def history_invite_raced() -> dict:
     w, devs = _setup("invite-raced", [("P", ADMIN), ("M", WRITE)])
     w.cross_check = False
@@ -4683,9 +4747,13 @@ def invite_keys_family() -> dict:
     """ext-invite-links.json's keys: who receives what, for invite keys; a
     claim that hands its entitlement, after which the invite key is outside
     and a writer heals; a raced claim after which the invite key is outside
-    and a writer heals."""
+    and a writer heals; a key change that crossed an invite, which the
+    claimant of an invite "with history" receives and that of an invite
+    "from now on" does not."""
     who = [r for r in bundle_vectors()["who_gets_what"] if r["invite"]]
-    return {"who_gets_what": who, "histories": [history_invite(), history_invite_raced()]}
+    return {"who_gets_what": who, "histories": [history_invite(), history_invite_raced(),
+                                                history_invite_crossed(True),
+                                                history_invite_crossed(False)]}
 
 
 def self_test() -> None:
