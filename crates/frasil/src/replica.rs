@@ -3518,7 +3518,7 @@ impl Replica {
         let mut fresh = self.checkpoints.clone();
         fresh.before = None;
         fresh.facts.stable_seed.clear();
-        fresh.facts.validity_seed = (None, BTreeMap::new());
+        fresh.facts.validity_seed = crate::checkpoints::ValiditySeed::default();
         fresh.records.clear();
         let Some(judgement) = crate::checkpoints::judge(log, options, plain, &fresh, me) else {
             return Err("from scratch the view is not judged with checkpoints".into());
@@ -3988,8 +3988,9 @@ impl Replica {
             // a chain in effect the replica reads the world of its last
             // checkpoint, for its roster, its keys and its units.
             // What the judgement reads besides the log's events, so that
-            // what it judged before under the same is taken as known.
-            let mut fingerprint = inputs.clone();
+            // what it judged before under the same is taken as known: read
+            // at each pass, since a pass may have taken keys.
+            let mut fingerprint = self.refresh_inputs(me, held);
             fingerprint.extend(self.checkpoint_inputs());
             self.checkpoints.inputs = fingerprint;
             let judgement = resolved.as_ref().ok().and_then(|plain| {
@@ -8481,6 +8482,9 @@ mod key_ring_tests;
 
 #[cfg(test)]
 mod base_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod validity_seed_tests;
 
 #[cfg(test)]
 mod held_ack_tests;
