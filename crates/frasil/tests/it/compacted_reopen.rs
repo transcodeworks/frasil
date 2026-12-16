@@ -203,6 +203,38 @@ async fn the_later_of_two_snapshots_is_used_after_opening_again() {
     }
 }
 
+/// A grant before each of two compactions keeps the earlier snapshot's
+/// cover whole, so that snapshot passes its check once the device is opened
+/// again. Settling, it does not replace the later one in use, which stands
+/// for it, though the units between them are gone.
+#[tokio::test]
+async fn an_earlier_snapshot_that_settles_does_not_replace_the_later_one() {
+    let clock = clock();
+    let (alice, at) = Stored::create(1, &clock).await;
+    let (bob, _) = Stored::create(2, &clock).await;
+    let (carol, _) = Stored::create(3, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    append(&alice, space, &doc, "one").await;
+    append(&alice, space, &doc, " two").await;
+    grant(&alice, space, &bob).await;
+    alice.compact(space, doc.stream()).await.unwrap();
+    append(&alice, space, &doc, " three").await;
+    grant(&alice, space, &carol).await;
+    append(&alice, space, &doc, " four").await;
+    append(&alice, space, &doc, " five").await;
+    alice.compact(space, doc.stream()).await.unwrap();
+    durable(&alice, space).await;
+    clock.advance(8 * DAY);
+    assert!(!alice.collect(space).await.unwrap().is_empty());
+    drop(alice);
+    let alice = at.open().await;
+    assert_eq!(read(&alice, space, &doc).await, "one two three four five");
+    clock.advance(8 * DAY);
+    alice.collect(space).await.unwrap();
+    assert_eq!(read(&alice, space, &doc).await, "one two three four five");
+}
+
 /// Which edit a grant or a removal names, the compactor's device or another
 /// member's: every device reads the whole document after it is opened
 /// again, and so does a device that syncs from it.
@@ -262,6 +294,12 @@ async fn every_edit_a_membership_event_names_reads_whole_after_opening_again() {
                     "one two three four",
                     "{label}: a device that syncs from it"
                 );
+                // What each holds of the cover is what collecting leaves,
+                // so each may compact over the snapshot's state.
+                for (name, at) in [("the device", &device), ("a device that syncs", &carol)] {
+                    let compacted = at.compact(space, doc.stream()).await;
+                    assert!(compacted.is_ok(), "{label}: {name}: {compacted:?}");
+                }
             }
         }
     }
@@ -310,5 +348,63 @@ async fn a_compaction_from_a_device_that_collected_keeps_the_text_where_it_sprea
             "one two three bob",
             "edit {named}"
         );
+    }
+}
+
+/// Bob writes and compacts, Alice grants, Bob writes on, and Alice, having
+/// seen it, writes and compacts. Both collect and are opened again, and
+/// Carol syncs from them. Whichever of the two snapshots a device takes
+/// first, it uses the later one, though the units between them are gone
+/// (units.md, 3.6 "Using"): every device reads the whole text and may
+/// compact.
+#[tokio::test]
+async fn two_writers_taking_turns_read_whole_after_collecting_and_where_they_sync() {
+    // The order in which Carol takes the two snapshots differs from run to
+    // run.
+    for run in 0..6 {
+        let clock = clock();
+        let (alice, at_alice) = Stored::create(1, &clock).await;
+        let (bob, at_bob) = Stored::create(2, &clock).await;
+        let (carol, _) = Stored::create(3, &clock).await;
+        let (eve, _) = Stored::create(5, &clock).await;
+        let space = alice.create_space().await.unwrap();
+        grant(&alice, space, &bob).await;
+        grant(&alice, space, &carol).await;
+        let doc = alice.new_document().unwrap();
+        append(&alice, space, &doc, "one").await;
+        durable(&alice, space).await;
+        carry(&alice, &bob, space).await;
+        append(&bob, space, &doc, " two").await;
+        bob.compact(space, doc.stream()).await.unwrap();
+        durable(&bob, space).await;
+        carry(&bob, &alice, space).await;
+        grant(&alice, space, &eve).await;
+        durable(&alice, space).await;
+        carry(&alice, &bob, space).await;
+        append(&bob, space, &doc, " three").await;
+        durable(&bob, space).await;
+        carry(&bob, &alice, space).await;
+        append(&alice, space, &doc, " four").await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        durable(&alice, space).await;
+        carry(&alice, &bob, space).await;
+        clock.advance(8 * DAY);
+        alice.collect(space).await.unwrap();
+        bob.collect(space).await.unwrap();
+        drop((alice, bob));
+        let (alice, bob) = (at_alice.open().await, at_bob.open().await);
+        carry(&alice, &carol, space).await;
+        carry(&bob, &carol, space).await;
+        carry(&alice, &bob, space).await;
+        carry(&bob, &alice, space).await;
+        for (name, device) in [("alice", &alice), ("bob", &bob), ("carol", &carol)] {
+            assert_eq!(
+                read(device, space, &doc).await,
+                "one two three four",
+                "run {run}: {name}"
+            );
+            let compacted = device.compact(space, doc.stream()).await;
+            assert!(compacted.is_ok(), "run {run}: {name}: {compacted:?}");
+        }
     }
 }

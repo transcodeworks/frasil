@@ -6180,11 +6180,39 @@ impl Replica {
 
     /// Whether the state a stream uses stands for a snapshot unit: the
     /// snapshot in use covers it, as a later snapshot covers an earlier
-    /// one.
+    /// one. Where the units between the two are collected here, the cover
+    /// the replica walks stops short of the earlier one; the later one's
+    /// `excluded` still lists it, as every unit of its cover that applies
+    /// nothing of its own (units.md, 3.5 Compacting, item 2), and so on
+    /// down the snapshots it lists.
     fn base_stands_for(&self, stream: &StreamId, id: EventId) -> bool {
-        self.streams
+        if self
+            .streams
             .get(stream)
             .is_some_and(|runtime| runtime.base_cover().contains(&id.0))
+        {
+            return true;
+        }
+        let mut todo: Vec<EventId> = self.bases.get(stream).copied().into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(snapshot) = todo.pop() {
+            if !seen.insert(snapshot) {
+                continue;
+            }
+            let Some((_, _, excluded, _)) = self.declared_snapshots.get(&snapshot) else {
+                continue;
+            };
+            if excluded.contains(&id) {
+                return true;
+            }
+            todo.extend(
+                excluded
+                    .iter()
+                    .filter(|unit| self.declared_snapshots.contains_key(unit))
+                    .copied(),
+            );
+        }
+        false
     }
 
     /// Whether the replica holds every unit of a snapshot's cover that the
@@ -6448,11 +6476,16 @@ impl Replica {
     /// Uses a checked snapshot whose cover this replica holds (units.md,
     /// "Checking, using and settling a snapshot"): its state in place of
     /// the cover, as a replica that holds none would, so that the cover can
-    /// be collected. `true` once the stream uses it.
+    /// be collected. `true` once the stream uses it; `false` for one the
+    /// state in use already stands for.
     pub(crate) fn use_checked_snapshot(&mut self, id: EventId) -> bool {
         let Some((stream, compacts, excluded, _)) = self.checked_snapshots.get(&id).cloned() else {
             return false;
         };
+        // An earlier snapshot never replaces a later one that stands for it.
+        if self.base_stands_for(&stream, id) {
+            return false;
+        }
         let Some(log) = self.log.as_ref() else {
             return false;
         };
