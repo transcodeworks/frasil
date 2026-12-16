@@ -11,7 +11,8 @@
 //! administrator's device, which kept everything: opening it again, each
 //! unit that arrives while the world is resumed, and each unit that
 //! arrives while a third checkpoint waits for a vote, which judges the
-//! whole view again.
+//! whole view again. A writer granted before the first checkpoint, whose
+//! units are read alike either way, is the baseline.
 #![cfg(feature = "adapter-loro")]
 
 use frasil::CheckpointPolicy;
@@ -24,6 +25,7 @@ use std::time::{Duration, Instant};
 
 const UNITS: usize = 2_000;
 const SAMPLES: usize = 20;
+const OPENS: usize = 7;
 
 async fn create(platform: Platform, key: u8) -> (Engine, Vec<u8>) {
     let (device, sealed) = Engine::create(platform, &[key; 32], AdapterRegistry::with_builtins())
@@ -108,14 +110,32 @@ async fn per_unit(from: &Engine, to: &Engine, space: EventId, doc: &Opening) -> 
 #[tokio::test]
 #[ignore = "a measurement"]
 async fn units_between_two_checkpoints() {
+    measure(false).await;
+}
+
+/// The same units, of a writer granted before the first checkpoint: what
+/// the measure above compares with, the units' content being applied
+/// either way.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn units_of_a_writer_granted_before_the_first_checkpoint() {
+    measure(true).await;
+}
+
+async fn measure(granted_before: bool) {
     let platform = Platform::memory();
     let (alice, sealed) = create(platform.clone(), 1).await;
     let (dave, _) = create(Platform::memory(), 4).await;
     let space = alice.create_space().await.unwrap();
     let doc = alice.new_document().unwrap();
     write(&alice, space, &doc, "0").await;
+    if granted_before {
+        grant(&alice, space, &dave, Level::Write).await;
+    }
     alice.propose_checkpoint(space).await.unwrap();
-    grant(&alice, space, &dave, Level::Write).await;
+    if !granted_before {
+        grant(&alice, space, &dave, Level::Write).await;
+    }
     carry(&alice, &dave, space).await;
     for _ in 0..UNITS {
         write(&dave, space, &doc, " x").await;
@@ -140,7 +160,7 @@ async fn units_between_two_checkpoints() {
 
     let mut opened = Vec::new();
     let mut alice = None;
-    for _ in 0..3 {
+    for _ in 0..OPENS {
         drop(alice.take());
         let started = Instant::now();
         let device = Engine::open(
@@ -157,7 +177,8 @@ async fn units_between_two_checkpoints() {
         alice = Some(device);
     }
     let alice = alice.expect("opened");
-    println!("open: {:.1} ms", median(opened));
+    let fastest = opened.iter().min().expect("opened").as_secs_f64() * 1000.0;
+    println!("open: {:.1} ms, fastest {fastest:.1} ms", median(opened));
     println!(
         "a unit, world resumed: {:.2} ms",
         per_unit(&dave, &alice, space, &doc).await

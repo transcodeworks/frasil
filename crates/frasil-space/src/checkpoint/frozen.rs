@@ -182,12 +182,14 @@ impl Checkpointed<'_> {
         };
         let chain = &judged.chain[..=position];
         let log = self.log();
+        // Each checkpoint's past found in one walk, not one per unit.
+        let pasts: Vec<_> = chain.iter().map(|&k| log.ancestry(k)).collect();
         let mut by_view: BTreeMap<usize, Vec<EventId>> = BTreeMap::new();
         for &u in held {
             if log.event(u).is_none_or(|event| event.kind() != kind::UNIT) {
                 continue;
             }
-            if let Some(i) = chain.iter().position(|&k| log.precedes(u, k)) {
+            if let Some(i) = pasts.iter().position(|past| past.includes(u)) {
                 by_view.entry(i).or_default().push(u);
             }
         }
@@ -227,6 +229,13 @@ impl Checkpointed<'_> {
     /// of the chain, `first`, resolved with no checkpoint in effect.
     fn freeze_in_past(&self, first: EventId, units: &[EventId]) -> BTreeMap<EventId, FrozenUnit> {
         let view = self.log().past(first);
+        // The past as the judgement resolved it, when it froze its units.
+        if let Some(frozen) = self.frozen_plain(&view) {
+            return units
+                .iter()
+                .filter_map(|&u| Some((u, frozen.get(&u)?.clone())))
+                .collect();
+        }
         let presets = self.presets_outside(&view);
         match Space::resolve_checkpointed(
             self.log(),
@@ -261,6 +270,13 @@ impl Checkpointed<'_> {
             .copied()
             .filter(|&id| id == a || self.follows(id, a) == Ok(true))
             .collect();
+        // The world as the judgement resolved it, when it froze its units.
+        if let Some(frozen) = self.frozen_world(a, &members) {
+            return units
+                .iter()
+                .filter_map(|&u| Some((u, frozen.get(&u)?.clone())))
+                .collect();
+        }
         let (Ok(world), Some(record)) = (
             crate::WorldLog::new(self.log(), a, &members),
             self.record(a),

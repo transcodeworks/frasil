@@ -633,6 +633,26 @@ pub(crate) struct PastUnits {
 }
 
 impl PastUnits {
+    /// The events of `c`'s past among `held`.
+    fn past_of(log: &Log, c: EventId, held: &BTreeSet<EventId>) -> BTreeSet<EventId> {
+        log.past(c)
+            .into_iter()
+            .filter(|id| held.contains(id))
+            .collect()
+    }
+
+    /// Whether this reading was made under `inputs`, `chain`, `kept` and
+    /// `past`: then only the units' verdicts can make it stale.
+    fn under(
+        &self,
+        inputs: &[u8],
+        chain: &[EventId],
+        kept: Option<EventId>,
+        past: &BTreeSet<EventId>,
+    ) -> bool {
+        self.inputs == inputs && self.chain == chain && self.kept == kept && self.past == *past
+    }
+
     /// The units of the past of `chain`'s last checkpoint among `held`,
     /// read in the view that judged each, or `known` when it was read
     /// under the same and each unit's verdict in `statuses` is the one it
@@ -649,16 +669,9 @@ impl PastUnits {
         statuses: &BTreeMap<EventId, Status>,
     ) -> Option<PastUnits> {
         let &c = chain.last()?;
-        let past: BTreeSet<EventId> = log
-            .past(c)
-            .into_iter()
-            .filter(|id| held.contains(id))
-            .collect();
+        let past = Self::past_of(log, c, held);
         if let Some(known) = known
-            && known.inputs == inputs
-            && known.chain == chain
-            && known.kept == kept
-            && known.past == past
+            && known.under(inputs, chain, kept, &past)
             && known
                 .units
                 .iter()
@@ -880,6 +893,24 @@ pub(crate) fn judge(
         && kept.is_none()
     {
         checkpointed.seed_judged(past.clone(), before.clone());
+    }
+    // The units of the past of the last checkpoint of the chain are read
+    // in the views that judged them, which judging resolves: they are
+    // frozen as it resolves each. When the last reading is likely taken
+    // again, only in the world of the last checkpoint, which reads the
+    // past of a checkpoint that takes effect after it.
+    let again = match (&held.past_units, held.facts.chain.last()) {
+        (Some(known), Some(&c)) => known.under(
+            &held.inputs,
+            &held.facts.chain,
+            kept_now,
+            &PastUnits::past_of(log, c, &view),
+        ),
+        _ => false,
+    };
+    match held.facts.chain.last() {
+        Some(&c) if again => checkpointed.freeze_world(c),
+        _ => checkpointed.freeze_views(),
     }
     // The world the last judgement had in effect is kept, to be resumed.
     if let Some(c) = held.facts.chain.last() {

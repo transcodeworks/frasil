@@ -672,6 +672,22 @@ fn checkpoint_status() -> Status {
 /// A world's outcomes, by its root and the events it holds.
 type Worlds = BTreeMap<(EventId, BTreeSet<EventId>), Rc<Outcome>>;
 
+/// The units of a view, each frozen there ([`Checkpointed::freeze_views`]).
+type Frozen = Rc<BTreeMap<EventId, FrozenUnit>>;
+
+/// The units of a world, each frozen there, by its root and the events it
+/// holds.
+type FrozenWorlds = BTreeMap<(EventId, BTreeSet<EventId>), Frozen>;
+
+/// The views whose units a judgement freezes as it resolves them
+/// ([`Checkpointed::freeze_views`], [`Checkpointed::freeze_world`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Freezing {
+    None,
+    World(EventId),
+    Every,
+}
+
 /// A space's log judged with its checkpoints (roster.md, 3.15).
 pub struct Checkpointed<'a> {
     inputs: Inputs<'a>,
@@ -695,6 +711,12 @@ pub struct Checkpointed<'a> {
     /// ([`Self::keep_world`]), and those kept, by the events of the world.
     keep_world: Cell<Option<EventId>>,
     kept_worlds: RefCell<BTreeMap<BTreeSet<EventId>, crate::space::Resolved>>,
+    /// The views whose units are frozen as they are resolved
+    /// ([`Self::freeze_views`]), and those frozen: worlds, and pasts with
+    /// no checkpoint in effect.
+    freezing: Freezing,
+    frozen_worlds: RefCell<FrozenWorlds>,
+    frozen_plains: RefCell<BTreeMap<BTreeSet<EventId>, Frozen>>,
     /// At a replica that forgot, the events of its kept checkpoint's past
     /// that it keeps ([`Self::set_kept_past`]).
     kept_past: BTreeSet<EventId>,
@@ -727,6 +749,9 @@ impl<'a> Checkpointed<'a> {
             found_stable: RefCell::default(),
             keep_world: Cell::new(None),
             kept_worlds: RefCell::default(),
+            freezing: Freezing::None,
+            frozen_worlds: RefCell::default(),
+            frozen_plains: RefCell::default(),
             kept_past: BTreeSet::new(),
         }
     }
@@ -756,6 +781,47 @@ impl<'a> Checkpointed<'a> {
     /// judging the world again.
     pub fn keep_world(&self, c: EventId) {
         self.keep_world.set(Some(c));
+    }
+
+    /// Freezes the units of each view this judgement resolves, a world or
+    /// a past with no checkpoint in effect, as it resolves it, so that
+    /// [`Self::frozen_units`] reads them there instead of resolving that
+    /// view again.
+    pub fn freeze_views(&mut self) {
+        self.freezing = Freezing::Every;
+    }
+
+    /// Freezes the units of `c`'s world alone, as [`Self::freeze_views`]
+    /// does: for a caller that reads again what it read of the views before
+    /// `c`, and reads `c`'s world only if a checkpoint after it takes
+    /// effect.
+    pub fn freeze_world(&mut self, c: EventId) {
+        self.freezing = Freezing::World(c);
+    }
+
+    /// The units of `c`'s world over `members`, each frozen there, if this
+    /// judgement resolved that world and froze its units.
+    fn frozen_world(&self, c: EventId, members: &BTreeSet<EventId>) -> Option<Frozen> {
+        self.frozen_worlds
+            .borrow()
+            .get(&(c, members.clone()))
+            .cloned()
+    }
+
+    /// The units of `view` resolved with no checkpoint in effect, each
+    /// frozen there, if this judgement resolved it and froze its units.
+    fn frozen_plain(&self, view: &BTreeSet<EventId>) -> Option<Frozen> {
+        self.frozen_plains.borrow().get(view).cloned()
+    }
+
+    /// The units among `members`, each frozen in `space`.
+    fn frozen_in(space: &Space<'_>, members: &BTreeSet<EventId>) -> Frozen {
+        Rc::new(
+            members
+                .iter()
+                .filter_map(|&u| Some((u, space.freeze_unit(u)?)))
+                .collect(),
+        )
     }
 
     /// The resolution of `c`'s world over the events of `held` that are
@@ -1157,7 +1223,14 @@ impl<'a> Checkpointed<'a> {
                 world: None,
             },
         ) {
-            Ok(space) => Outcome::of(&space, true),
+            Ok(space) => {
+                if self.freezing == Freezing::Every {
+                    self.frozen_plains
+                        .borrow_mut()
+                        .insert(view.clone(), Self::frozen_in(&space, view));
+                }
+                Outcome::of(&space, true)
+            }
             Err(class) => unusable(view, class),
         };
         let outcome = Rc::new(outcome);
@@ -1188,6 +1261,11 @@ impl<'a> Checkpointed<'a> {
                 };
                 match world.resolve_with_skeleton(self.inputs.options, &record, presets, skeleton) {
                     Ok(space) => {
+                        if self.freezing == Freezing::Every || self.freezing == Freezing::World(c) {
+                            self.frozen_worlds
+                                .borrow_mut()
+                                .insert((c, members.clone()), Self::frozen_in(&space, &members));
+                        }
                         let mut outcome = Outcome::of(&space, false);
                         if self.inputs.options.twins == crate::Twins::Skeleton {
                             (outcome.slots, outcome.out_slots) =
