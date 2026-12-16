@@ -17,7 +17,7 @@ use frasil_keys::body::VisiblePart;
 use frasil_space::keygraph::GrantedNotices;
 use frasil_space::{
     CapabilityMode, HeldList, HistoryMode, KeyEventChecks, Keyring, Limits, MemberRef, MemberType,
-    Options, OtherLogs, Space, Standing, Status, Twins, UnitBodies, UnitBody, Valid,
+    Options, OtherLogs, Replica, Space, Standing, Status, Twins, UnitBodies, UnitBody, Valid,
 };
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -274,6 +274,7 @@ impl Fixture {
                 "the place of {id:?}"
             );
         }
+        same_lowerings(&space);
         Ok(space)
     }
 
@@ -644,4 +645,47 @@ impl UnitBodies for ModelCopies {
                 .collect(),
         )
     }
+}
+
+/// Step 4 of the write rule as roster.md, 3.10 The write rule, states it:
+/// each valid roster event other than the genesis and the root, in
+/// canonical order, whose order against `event` a walk of the log for the
+/// pair finds concurrent, when it removes a member or demotes one to
+/// `read`.
+pub fn walked_lowerings(space: &Space<'_>, event: EventId) -> Vec<(EventId, BTreeSet<MemberRef>)> {
+    let log = space.log();
+    log.canonical_in(space.valid_roster())
+        .into_iter()
+        .filter(|&x| {
+            x != log.id()
+                && x != space.root()
+                && x != event
+                && !log.precedes(x, event)
+                && !log.precedes(event, x)
+        })
+        .map(|x| (x, space.lowered(x)))
+        .filter(|(_, lowered)| !lowered.is_empty())
+        .collect()
+}
+
+/// At a full replica, every event of the view is weighed by step 4 of
+/// the write rule against the roster events [`walked_lowerings`] finds,
+/// in the same order. Returns how many events were weighed against at
+/// least one.
+pub fn same_lowerings(space: &Space<'_>) -> usize {
+    if space.replica() != Replica::Full {
+        return 0;
+    }
+    let mut weighed = 0;
+    for &id in space.view() {
+        let walked = walked_lowerings(space, id);
+        let found: Vec<(EventId, BTreeSet<MemberRef>)> = space
+            .concurrent_lowerings(id)
+            .into_iter()
+            .map(|(x, lowered)| (x, lowered.clone()))
+            .collect();
+        assert_eq!(found, walked, "the lowerings concurrent with {id:?}");
+        weighed += usize::from(!walked.is_empty());
+    }
+    weighed
 }
