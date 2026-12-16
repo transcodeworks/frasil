@@ -4742,8 +4742,8 @@ impl Replica {
 
     /// The rotations whose `key` records of kind 1 a forgetting that
     /// dropped `dropped` deletes (`frasil_store::checkpoint_state`): each
-    /// dropped one whose states seal no unit the log keeps, nor its
-    /// current state; their secrets go from memory too.
+    /// dropped one whose states seal no unit or object the replica keeps,
+    /// nor its current state; their secrets go from memory too.
     pub(crate) fn drop_rotation_keys(&mut self, dropped: &[EventId]) -> BTreeSet<[u8; 32]> {
         let Some(log) = &self.log else {
             return BTreeSet::new();
@@ -4758,6 +4758,21 @@ impl Replica {
                 }
             })
             .collect();
+        // What seals an object it keeps, named by a unit or not: the space
+        // snapshot a newcomer started from holds its streams' content from
+        // before its admission (at-rest.md, 3.4, "Forgetting before a
+        // checkpoint").
+        let objects = self.objects.values().chain(self.unlocated.values());
+        sealing.extend(
+            objects
+                .filter_map(|object| {
+                    frasil_units::objects::Header::read(object.header.as_deref()?).ok()
+                })
+                .filter_map(|header| KeyReference::read(&header.key_reference).ok())
+                .map(|reference| match reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => state,
+                }),
+        );
         sealing.extend(self.current.iter().cloned());
         sealing.extend(self.grant_current.iter().cloned());
         let dropped: BTreeSet<[u8; 32]> = dropped.iter().map(|id| id.0).collect();

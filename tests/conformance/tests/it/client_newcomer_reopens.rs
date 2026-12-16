@@ -593,6 +593,54 @@ async fn a_newcomer_lists_and_reads_files_after_opening_again() {
     joined.close().await;
 }
 
+/// A newcomer that started from a checkpoint forgets under the next one:
+/// the state that sealed the snapshot it fetched through the peer seals no
+/// unit it keeps, and forgetting keeps its secrets all the same (at-rest.md,
+/// 3.4, "Forgetting before a checkpoint"). Opened again, it finds the
+/// snapshot, and the note holds what was written before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newcomer_that_forgot_finds_the_snapshot_it_fetched_after_opening_again() {
+    let mut joined = Joined::with("forgot", Route::Mailbox, false, true).await;
+    joined.alice_writes(", after").await;
+    let id = event_of(&joined.space);
+    until(|| async { joined.space.is_durable().await && joined.carols.is_durable().await }).await;
+    let second = within(async {
+        loop {
+            match joined.space.propose_checkpoint().await {
+                Ok(checkpoint) => break checkpoint,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await;
+    until(|| async {
+        in_effect(&joined.carols).await == Some(second)
+            && joined.carols.checkpoints().await.is_ok_and(|c| c.forgot)
+            && joined
+                .carol
+                .engine()
+                .read(&id, |replica| {
+                    replica
+                        .log()
+                        .is_some_and(|log| log.dropped_ids().count() > 0)
+                })
+                .await
+                .unwrap()
+    })
+    .await;
+    joined.carol_opens_again().await;
+    let missing = joined
+        .carol
+        .engine()
+        .read(&id, |replica| replica.snapshot_missing())
+        .await
+        .unwrap();
+    assert!(!missing);
+    let shown = text(&joined.carols, joined.note).await.unwrap();
+    assert!(shown.starts_with("before"), "{shown:?}");
+    joined.close().await;
+}
+
 /// Carol, admitted to `space` through the peer's exchange mailbox.
 #[cfg(feature = "ext-restricted-spaces")]
 async fn admitted(space: &Space, carol: &Device, origin: &str, history: HistoryMode) -> Space {
