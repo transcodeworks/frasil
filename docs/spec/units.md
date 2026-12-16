@@ -699,11 +699,21 @@ collected it. A snapshot unit found valid by the write rule and refused
 later keeps its stubs: they counted from a judged source (section 3.9),
 and events were placed on them. Each event they stand for that the
 replica later holds in full replaces its stub, and the replica computes
-again the heights of the events placed on it.
+again the heights of the events placed on it. A replica that uses a
+snapshot it did not check ("Using") checks it once it holds the stream
+past of `s`; one that fails then is reported as any other, no longer
+used, and the replica drops its state and rebuilds (section 3.8).
 
 **Using.** A replica MAY load a snapshot's state in place of the units it
 covers if the snapshot unit is valid, its content is not refused, and the
-replica checked it or holds nothing it covers. Its content counts as not
+replica checked it, or holds nothing it covers, or the snapshot is settled
+and the replica cannot check it while part of its cover is gone: neither
+held nor stood for by the state it uses. What is left of a cover collected
+here or where the units came from, such as the parents of space events
+(section 3.7), cannot rebuild the stream, and the snapshot's state stands
+for it. A replica collects nothing by a snapshot it did not check. Of two
+snapshots one of which covers the other, it uses the later, whichever it
+takes first. Its content counts as not
 refused only once the stream's adapter has accepted it: not a unit that
 fails `WrongStream` or the stream check (section 3.2), nor one whose content
 is ignored (`UnknownAdapter`, `UnknownContentVersion`), nor one refused by
@@ -753,8 +763,10 @@ snapshot it checked and uses, except:
   now uses for the stream does not include, whatever another snapshot's
   state holds: the replica hands that unit to its adapter over the state
   (section 3.6, "Using");
-- a unit that an event it holds outside the cover names as a parent, while
-  it holds no signed stub for that unit;
+- a unit that an event it holds and does not collect names as a parent,
+  while it holds no signed stub for that unit: what it keeps, it can still
+  place when it opens again, and serve to a device that asks for the
+  parents of what it served (section 3.14, "Sync", item 4);
 - a unit that a space event it holds outside the cover names as a parent
   (below, "Parents of space events").
 
@@ -783,8 +795,10 @@ that event only against the unit in full or a confirmed stub (section 3.9,
 catch-up serves the unit by ID ([peers.md](peers.md)). The unit is kept as
 an event alone: it stays replaced, so it references no object and keeps no
 hold live ([ext-libraries.md](ext-libraries.md)), and the snapshot's state
-stands for its content. A peer keeps its own stub of each parent of such a
-unit that it collects, for its own placement, so that it serves the unit.
+stands for its content (section 3.6, "Using"). A replica also keeps the
+units of the cover it rests on that no signed stub stands for (above). A
+peer keeps its own stub of each parent of such a unit that it collects,
+for its own placement, so that it serves the unit.
 
 **Objects.** An object is **referenced** while a stored unit that is
 neither replaced nor released lists it in `objects`; each such unit and
@@ -1877,8 +1891,11 @@ stands.
 - **A false snapshot** is attributed to its compactor, a writer who could
   write the same content as units. Replicas that hold the cover never use
   or collect it. A member that starts from it uses it until a correct one
-  arrives. A peer collects nothing until the snapshot is stable at the peer
-  or `T` passes.
+  arrives, or until it holds the cover and the check fails. So does a
+  replica that holds only part of the cover, the rest gone, once the
+  snapshot settles; a compactor can bring that about by withholding a unit
+  of its own, and the replica then collects nothing by the snapshot. A peer
+  collects nothing until the snapshot is stable at the peer or `T` passes.
 - **Stubs** decide heights, and heights decide canonical order. One lying
   sender cannot reorder the space events a replica judges, because each
   stub under a space event is confirmed by a second writer or the event
