@@ -855,8 +855,19 @@ pub struct Replica {
     /// passed, with their declaration, `excluded` and parents: each may be
     /// used once settled, so that its cover can be collected.
     checked_snapshots: BTreeMap<EventId, SnapshotCandidate>,
-    /// Checked or used snapshot units that are stable in the merged view.
+    /// Used snapshots whose state this replica loaded without checking
+    /// them: it collects nothing by them, and checks each again as more of
+    /// its past arrives (units.md, 3.6 "Using").
+    unchecked_snapshots: BTreeSet<EventId>,
+    /// Checked, used or candidate snapshot units that are stable in the
+    /// merged view.
     stable_snapshots: BTreeSet<EventId>,
+    /// The declaration, `excluded` and parents of every snapshot unit
+    /// handed over valid, used or not.
+    declared_snapshots: BTreeMap<EventId, SnapshotCandidate>,
+    /// The device's reading at the last settling, by which a snapshot
+    /// settles after `gap_key_timeout`.
+    settle_reading: Option<Reading>,
     /// Valid snapshot units not yet used or refused: their declaration,
     /// `excluded` and parents.
     snapshot_candidates: BTreeMap<EventId, SnapshotCandidate>,
@@ -1369,7 +1380,10 @@ impl Replica {
             used_snapshots: BTreeSet::new(),
             bases: BTreeMap::new(),
             checked_snapshots: BTreeMap::new(),
+            unchecked_snapshots: BTreeSet::new(),
             stable_snapshots: BTreeSet::new(),
+            declared_snapshots: BTreeMap::new(),
+            settle_reading: None,
             snapshot_candidates: BTreeMap::new(),
             statements: BTreeMap::new(),
             stated_asked: BTreeSet::new(),
@@ -4543,6 +4557,7 @@ impl Replica {
                 let pending: Vec<EventId> = self
                     .checked_snapshots
                     .keys()
+                    .chain(self.snapshot_candidates.keys())
                     .chain(self.used_snapshots.iter())
                     .copied()
                     .filter(|id| !self.stable_snapshots.contains(id))
@@ -4552,14 +4567,20 @@ impl Replica {
                         self.stable_snapshots.insert(id);
                     }
                 }
-                let (checked, used) = (&self.checked_snapshots, &self.used_snapshots);
-                self.stable_snapshots
-                    .retain(|id| checked.contains_key(id) || used.contains(id));
+                let (checked, candidates, used) = (
+                    &self.checked_snapshots,
+                    &self.snapshot_candidates,
+                    &self.used_snapshots,
+                );
+                self.stable_snapshots.retain(|id| {
+                    checked.contains_key(id) || candidates.contains_key(id) || used.contains(id)
+                });
                 #[cfg(feature = "ext-guests")]
                 if space.policy().bounded_window.is_some() {
                     self.guests = crate::guests::facts(&space, &me.device, &self.first_sight);
                 }
                 units = self.units_of(&space, log, &unit_keys, Some(&added), None, None);
+                stable_snapshot_units(&space, &units, &mut self.stable_snapshots);
                 let kept = (
                     plain.into_resolved(),
                     judged.into_resolved_world(),
@@ -4616,6 +4637,7 @@ impl Replica {
                 let pending: Vec<EventId> = self
                     .checked_snapshots
                     .keys()
+                    .chain(self.snapshot_candidates.keys())
                     .chain(self.used_snapshots.iter())
                     .copied()
                     .filter(|id| !self.stable_snapshots.contains(id))
@@ -4625,14 +4647,20 @@ impl Replica {
                         self.stable_snapshots.insert(id);
                     }
                 }
-                let (checked, used) = (&self.checked_snapshots, &self.used_snapshots);
-                self.stable_snapshots
-                    .retain(|id| checked.contains_key(id) || used.contains(id));
+                let (checked, candidates, used) = (
+                    &self.checked_snapshots,
+                    &self.snapshot_candidates,
+                    &self.used_snapshots,
+                );
+                self.stable_snapshots.retain(|id| {
+                    checked.contains_key(id) || candidates.contains_key(id) || used.contains(id)
+                });
                 #[cfg(feature = "ext-guests")]
                 if space.policy().bounded_window.is_some() {
                     self.guests = crate::guests::facts(&space, &me.device, &self.first_sight);
                 }
                 units = self.units_of(&space, log, &unit_keys, Some(&added), None, None);
+                stable_snapshot_units(&space, &units, &mut self.stable_snapshots);
                 carried_on = space.into_resolved().map(|resolved| Appendable {
                     resolved,
                     placed: log.placed_count(),
@@ -4857,6 +4885,7 @@ impl Replica {
             self.stable_snapshots = self
                 .checked_snapshots
                 .keys()
+                .chain(self.snapshot_candidates.keys())
                 .chain(self.used_snapshots.iter())
                 .copied()
                 .filter(|id| space.stable(&[*id]))
@@ -5237,6 +5266,7 @@ impl Replica {
                 ),
                 (None, _) => self.units_of(&space, log, &unit_keys, None, None, None),
             };
+            stable_snapshot_units(&space, &units, &mut self.stable_snapshots);
             // Kept for the next refresh, unless a list copy waits for the
             // device. A view judged with its checkpoints keeps its world's
             // resolutions beside the plain one, while nothing but units
@@ -5875,8 +5905,6 @@ impl Replica {
         if !appended {
             self.restricted.clear_units();
         }
-        #[cfg(not(feature = "ext-restricted-spaces"))]
-        let _ = appended;
         for opened in units {
             #[cfg(feature = "ext-restricted-spaces")]
             if opened.valid
@@ -6028,7 +6056,14 @@ impl Replica {
             }
         }
         self.drop_refused_snapshots();
+        if !appended {
+            self.declared_snapshots.clear();
+        }
         for (id, stream, compacts, excluded, parents) in snapshots {
+            self.declared_snapshots.insert(
+                id,
+                (stream, compacts.clone(), excluded.clone(), parents.clone()),
+            );
             if !self.used_snapshots.contains(&id)
                 && !self.bad_compactions.contains(&id)
                 && self.snapshot_accepted(&id)
@@ -6041,14 +6076,21 @@ impl Replica {
     }
 
     /// Checks the valid snapshot units a refresh handed over, and uses the
-    /// state of one whose cover the stream holds none of (units.md,
-    /// "Checking, using and settling a snapshot"). Only a snapshot unit
-    /// whose content its stream accepted is a candidate ("Using": "its
-    /// content is not refused"), and a seed never replaces a snapshot
-    /// whose cover is not empty.
+    /// state of one whose cover the stream cannot rebuild (units.md,
+    /// "Checking, using and settling a snapshot"): it holds none of the
+    /// cover, or, once the snapshot settles, part of the cover is gone and
+    /// what is left cannot be checked. Only a snapshot unit whose content
+    /// its stream accepted is a candidate ("Using": "its content is not
+    /// refused"), a seed never replaces a snapshot whose cover is not
+    /// empty, and one the state in use already stands for, an earlier
+    /// snapshot, is not used. Snapshots are taken in the order of the log,
+    /// so that the later of two is the state in use whichever arrives first.
+    /// A snapshot used unchecked is checked again first, as more of its
+    /// past arrives.
     /// Runs again once more objects are held.
     pub(crate) fn take_snapshots(&mut self) {
-        let candidates: Vec<_> = self
+        self.check_unchecked_snapshots();
+        let mut candidates: Vec<_> = self
             .snapshot_candidates
             .iter()
             .map(|(id, (stream, compacts, excluded, parents))| {
@@ -6061,6 +6103,7 @@ impl Replica {
                 )
             })
             .collect();
+        candidates.sort_by_key(|(id, ..)| (self.log.as_ref().and_then(|log| log.height(*id)), *id));
         for (id, stream, compacts, excluded, parents) in candidates {
             if self.oversized_states.contains(&compacts.object) {
                 self.bad_compactions.insert(id);
@@ -6068,6 +6111,7 @@ impl Replica {
             if self.used_snapshots.contains(&id)
                 || self.bad_compactions.contains(&id)
                 || !self.may_use_snapshot(&id, &stream, &compacts)
+                || self.base_stands_for(&stream, id)
             {
                 self.snapshot_candidates.remove(&id);
                 continue;
@@ -6107,19 +6151,150 @@ impl Replica {
                 self.bad_compactions.insert(id);
                 continue;
             }
-            // A replica that holds units of the cover rebuilds from them,
-            // and may use the snapshot once it settles; one that holds none
-            // loads the snapshot's state in their place.
+            // A replica that holds the units of the cover rebuilds from
+            // them, and may use the snapshot once it settles; one that holds
+            // none loads the snapshot's state in their place. One that holds
+            // part, the rest gone, collected here or where the units came
+            // from, and that cannot check the snapshot, loads its state once
+            // it settles: what is left, such as the parents of space events
+            // ("Parents of space events"), cannot rebuild the stream.
             if cover.iter().any(|x| log.event(EventId(*x)).is_some()) {
-                if let Some(candidate) = self.snapshot_candidates.remove(&id)
-                    && checked == Some(true)
-                {
-                    self.checked_snapshots.insert(id, candidate);
+                let held = checked.is_some() || self.holds_cover(&stream, &compacts);
+                if held {
+                    if let Some(candidate) = self.snapshot_candidates.remove(&id)
+                        && checked == Some(true)
+                    {
+                        self.checked_snapshots.insert(id, candidate);
+                    }
+                    continue;
                 }
-                continue;
+                if !self.candidate_settled(&id) {
+                    continue;
+                }
             }
-            self.load_snapshot(id, stream, &compacts, &excluded, cover);
+            if self.load_snapshot(id, stream, &compacts, &excluded, cover) {
+                self.unchecked_snapshots.insert(id);
+            }
         }
+    }
+
+    /// Whether the state a stream uses stands for a snapshot unit: the
+    /// snapshot in use covers it, as a later snapshot covers an earlier
+    /// one.
+    fn base_stands_for(&self, stream: &StreamId, id: EventId) -> bool {
+        self.streams
+            .get(stream)
+            .is_some_and(|runtime| runtime.base_cover().contains(&id.0))
+    }
+
+    /// Whether the replica holds every unit of a snapshot's cover that the
+    /// state its stream uses does not stand for
+    /// ([`crate::compaction::holds_cover`]).
+    fn holds_cover(&self, stream: &StreamId, compacts: &frasil_units::body::Compacts) -> bool {
+        let Some(log) = self.log.as_ref() else {
+            return false;
+        };
+        let based = self
+            .streams
+            .get(stream)
+            .map(|runtime| runtime.base_cover())
+            .unwrap_or_default();
+        let base = self
+            .bases
+            .get(stream)
+            .and_then(|base| self.declared_snapshots.get(base))
+            .map(|(_, compacts, _, _)| compacts);
+        crate::compaction::holds_cover(log, stream, compacts, base, &based)
+    }
+
+    /// Whether a candidate snapshot unit is settled (units.md, "Settling"):
+    /// stable, or `gap_key_timeout` past its first sight at the last
+    /// settling.
+    fn candidate_settled(&self, id: &EventId) -> bool {
+        let stable = self.stable_snapshots.contains(id);
+        match (self.first_sight.get(id), self.settle_reading.as_ref()) {
+            (Some(first), Some(now)) => {
+                frasil_units::decisions::settled(stable, first, now, self.policy().gap_key_timeout)
+            }
+            _ => stable,
+        }
+    }
+
+    /// Records the device's reading at a settling, by which snapshots
+    /// settle after `gap_key_timeout`.
+    pub(crate) fn set_settle_reading(&mut self, reading: Reading) {
+        self.settle_reading = Some(reading);
+    }
+
+    /// Checks again each snapshot used without a check, once the replica
+    /// holds its past (units.md, 3.6 "Checking"): one that passes is
+    /// checked, and may be collected by; one that fails is
+    /// `BadCompaction`, no longer used, and its stream drops its state and
+    /// rebuilds from the earlier snapshots it used and the units it holds.
+    fn check_unchecked_snapshots(&mut self) {
+        let Some(log) = self.log.as_ref() else {
+            return;
+        };
+        let mut passed = Vec::new();
+        let mut failed = Vec::new();
+        for id in &self.unchecked_snapshots {
+            let Some(event) = log.event(*id) else {
+                continue;
+            };
+            let Ok(unit) = Unit::from_event(event.clone()) else {
+                continue;
+            };
+            match crate::compaction::check(log, &unit, event.parents()) {
+                Some(true) => passed.push(*id),
+                Some(false) => failed.push(*id),
+                None => {}
+            }
+        }
+        for id in passed {
+            self.unchecked_snapshots.remove(&id);
+        }
+        for id in failed {
+            self.unchecked_snapshots.remove(&id);
+            self.used_snapshots.remove(&id);
+            self.stable_snapshots.remove(&id);
+            self.bad_compactions.insert(id);
+            let based: Vec<StreamId> = self
+                .bases
+                .iter()
+                .filter(|(_, base)| **base == id)
+                .map(|(stream, _)| *stream)
+                .collect();
+            for stream in based {
+                self.bases.remove(&stream);
+                if let Some(runtime) = self.streams.get_mut(&stream) {
+                    runtime.drop_snapshot();
+                }
+                // The earlier snapshots the stream used are taken again.
+                let earlier: Vec<EventId> = self
+                    .used_snapshots
+                    .iter()
+                    .copied()
+                    .filter(|used| {
+                        self.declared_snapshots
+                            .get(used)
+                            .is_some_and(|(of, ..)| *of == stream)
+                    })
+                    .collect();
+                for used in earlier {
+                    self.used_snapshots.remove(&used);
+                    self.unchecked_snapshots.remove(&used);
+                    if let Some(declared) = self.declared_snapshots.get(&used) {
+                        self.snapshot_candidates.insert(used, declared.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The used snapshots this replica loaded without checking them, and
+    /// collects nothing by.
+    pub(crate) fn unchecked_snapshots(&self) -> &BTreeSet<EventId> {
+        &self.unchecked_snapshots
     }
 
     /// Loads a snapshot's state in place of its cover: `true` once the
@@ -6253,6 +6428,7 @@ impl Replica {
         for id in refused {
             self.used_snapshots.remove(&id);
             self.checked_snapshots.remove(&id);
+            self.unchecked_snapshots.remove(&id);
             self.stable_snapshots.remove(&id);
             let based: Vec<StreamId> = self
                 .bases
@@ -9393,3 +9569,14 @@ thread_local! {
 
 #[cfg(test)]
 mod mark_tests;
+
+/// Adds the snapshot units among `units` that are stable in the merged
+/// view, so that a candidate settles by stability at the refresh that hands
+/// it over (units.md, "Settling").
+fn stable_snapshot_units(space: &Space<'_>, units: &[OpenedUnit], stable: &mut BTreeSet<EventId>) {
+    for unit in units {
+        if unit.snapshot.is_some() && !stable.contains(&unit.id) && space.stable(&[unit.id]) {
+            stable.insert(unit.id);
+        }
+    }
+}

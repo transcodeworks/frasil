@@ -1,0 +1,314 @@
+//! A snapshot whose cover was collected but for a unit a space event names
+//! (units.md, 3.7 "Parents of space events"): the snapshot's state stands
+//! for the cover, after the device is opened again and at a device that
+//! syncs from one that collected (3.6 "Using").
+#![cfg(feature = "adapter-loro")]
+
+use frasil::CheckpointPolicy;
+use frasil::advanced::{
+    Acknowledger, AdapterRegistry, Clock, Engine, ManualClock, MemorySlot, MemoryStore, Platform,
+};
+use frasil_events::EventId;
+use frasil_space::{HistoryMode, Level, MemberRef, Via};
+use frasil_store::{DeviceBoundSlot, Store};
+use frasil_units::stream::Opening;
+use std::sync::Arc;
+
+const DAY: u64 = 86_400;
+
+/// A device with a store of its own on a shared clock, which it can be
+/// opened again from.
+pub(crate) struct Stored {
+    platform: Platform,
+    sealed: Vec<u8>,
+    key: u8,
+}
+
+impl Stored {
+    pub(crate) async fn create(key: u8, clock: &Arc<ManualClock>) -> (Engine, Self) {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+        let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
+        let platform = Platform::new(store, slot).with_clock(clock.clone() as Arc<dyn Clock>);
+        let (engine, sealed) = Engine::create(
+            platform.clone(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        engine.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+        let stored = Self {
+            platform,
+            sealed: sealed.to_vec(),
+            key,
+        };
+        (engine, stored)
+    }
+
+    pub(crate) async fn open(&self) -> Engine {
+        let engine = Engine::open(
+            self.platform.clone(),
+            &self.sealed,
+            &[self.key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        engine.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+        engine
+    }
+}
+
+pub(crate) fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(100, Some(1_800_000_000)))
+}
+
+pub(crate) async fn append(engine: &Engine, space: EventId, doc: &Opening, word: &str) {
+    engine
+        .edit_document(space, doc, |d| {
+            let body = d.get_text("body");
+            body.insert(body.len_unicode(), word).unwrap();
+        })
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn read(engine: &Engine, space: EventId, doc: &Opening) -> String {
+    engine
+        .document(&space, &doc.stream())
+        .await
+        .map(|d| d.get_text("body").to_string())
+        .unwrap_or_else(|e| format!("<{e}>"))
+}
+
+pub(crate) async fn grant(by: &Engine, space: EventId, other: &Engine) {
+    by.grant_device(
+        space,
+        other.public_keys().clone(),
+        Level::Write,
+        HistoryMode::WithHistory,
+        Via::Code,
+    )
+    .await
+    .unwrap();
+}
+
+/// Everything `from` holds, then what `to` asks for by ID, as a member
+/// connection serves it: what `from` no longer holds is truncated there.
+pub(crate) async fn carry(from: &Engine, to: &Engine, space: EventId) {
+    to.follow(space).await;
+    let signed = from.events(&space).await;
+    let by_id: std::collections::BTreeMap<EventId, Vec<u8>> = signed
+        .iter()
+        .filter_map(|s| frasil_events::decode(s).ok().map(|e| (e.id(), s.clone())))
+        .collect();
+    to.ingest(space, signed).await.unwrap();
+    for _ in 0..20 {
+        objects(from, to, space).await;
+        let wanted: Vec<EventId> = to.read(&space, |r| r.wanted()).await.unwrap();
+        if wanted.is_empty() {
+            break;
+        }
+        let (have, lack): (Vec<_>, Vec<_>) =
+            wanted.into_iter().partition(|id| by_id.contains_key(id));
+        if !have.is_empty() {
+            to.ingest(space, have.iter().map(|id| by_id[id].clone()).collect())
+                .await
+                .unwrap();
+        }
+        if !lack.is_empty() {
+            to.take_truncated(space, &lack).await.unwrap();
+        }
+    }
+    objects(from, to, space).await;
+}
+
+async fn objects(from: &Engine, to: &Engine, space: EventId) {
+    for locator in to.missing_objects(&space).await {
+        if let Some(stored) = from.stored_object(&space, &locator).await {
+            let _ = to.receive_object(space, &locator, &stored).await;
+        }
+    }
+}
+
+/// A peer acknowledges every event waiting in the outbox.
+pub(crate) async fn durable(engine: &Engine, space: EventId) {
+    let sent = engine.outbox(&space).await;
+    engine
+        .acknowledge(space, Acknowledger::Peer([1; 32]), &sent)
+        .await
+        .unwrap();
+}
+
+/// A grant names the first edit as its parent, so a device keeps that edit
+/// when it collects the rest of the cover. The snapshot's state stands for
+/// all of it: after the device is opened again, and at a device that syncs
+/// from it, which collects nothing by a snapshot it could not check.
+#[tokio::test]
+async fn a_snapshot_stands_for_a_cover_of_which_a_grant_keeps_one_unit() {
+    let clock = clock();
+    let (alice, at) = Stored::create(1, &clock).await;
+    let (bob, _) = Stored::create(2, &clock).await;
+    let space = alice.create_space().await.unwrap();
+    grant(&alice, space, &bob).await;
+    let doc = alice.new_document().unwrap();
+    append(&alice, space, &doc, "one").await;
+    let (carol, _) = Stored::create(3, &clock).await;
+    grant(&alice, space, &carol).await;
+    append(&alice, space, &doc, " two").await;
+    append(&alice, space, &doc, " three").await;
+    alice.compact(space, doc.stream()).await.unwrap();
+    append(&alice, space, &doc, " four").await;
+    durable(&alice, space).await;
+    assert_eq!(alice.collect(space).await.unwrap().len(), 2);
+    drop(alice);
+
+    let alice = at.open().await;
+    assert_eq!(read(&alice, space, &doc).await, "one two three four");
+    carry(&alice, &bob, space).await;
+    assert_eq!(read(&bob, space, &doc).await, "one two three four");
+    assert!(bob.collect(space).await.unwrap().is_empty());
+    // It writes on the whole document, and its compaction keeps it whole
+    // where it is used.
+    append(&bob, space, &doc, " bob").await;
+    bob.compact(space, doc.stream()).await.unwrap();
+    carry(&bob, &carol, space).await;
+    assert_eq!(read(&carol, space, &doc).await, "one two three four bob");
+}
+
+/// A grant names the earlier of two snapshots of a stream: that snapshot is
+/// kept, and the later one, which covers it, is the state in use whichever
+/// the device takes first when it is opened again.
+#[tokio::test]
+async fn the_later_of_two_snapshots_is_used_after_opening_again() {
+    // The order of the snapshots' IDs differs from run to run.
+    for _ in 0..6 {
+        let clock = clock();
+        let (alice, at) = Stored::create(1, &clock).await;
+        let (other, _) = Stored::create(9, &clock).await;
+        let space = alice.create_space().await.unwrap();
+        let doc = alice.new_document().unwrap();
+        append(&alice, space, &doc, "one").await;
+        append(&alice, space, &doc, " two").await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        grant(&alice, space, &other).await;
+        append(&alice, space, &doc, " three").await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        append(&alice, space, &doc, " four").await;
+        durable(&alice, space).await;
+        assert!(!alice.collect(space).await.unwrap().is_empty());
+        drop(alice);
+        let alice = at.open().await;
+        assert_eq!(read(&alice, space, &doc).await, "one two three four");
+    }
+}
+
+/// Which edit a grant or a removal names, the compactor's device or another
+/// member's: every device reads the whole document after it is opened
+/// again, and so does a device that syncs from it.
+#[tokio::test]
+async fn every_edit_a_membership_event_names_reads_whole_after_opening_again() {
+    for removal in [false, true] {
+        for named in 0..=3usize {
+            for compactor in [true, false] {
+                let clock = clock();
+                let (alice, at_alice) = Stored::create(1, &clock).await;
+                let (bob, at_bob) = Stored::create(2, &clock).await;
+                let (eve, _) = Stored::create(9, &clock).await;
+                let (carol, _) = Stored::create(3, &clock).await;
+                let space = alice.create_space().await.unwrap();
+                grant(&alice, space, &bob).await;
+                grant(&alice, space, &carol).await;
+                if removal {
+                    grant(&alice, space, &eve).await;
+                }
+                let doc = alice.new_document().unwrap();
+                for (i, word) in ["one", " two", " three"].into_iter().enumerate() {
+                    append(&alice, space, &doc, word).await;
+                    if i + 1 == named {
+                        if removal {
+                            alice
+                                .remove(space, MemberRef::device(eve.device_id()))
+                                .await
+                                .unwrap();
+                        } else {
+                            grant(&alice, space, &eve).await;
+                        }
+                    }
+                }
+                carry(&alice, &bob, space).await;
+                alice.compact(space, doc.stream()).await.unwrap();
+                append(&alice, space, &doc, " four").await;
+                carry(&alice, &bob, space).await;
+                let (device, at) = if compactor {
+                    (alice, at_alice)
+                } else {
+                    (bob, at_bob)
+                };
+                durable(&device, space).await;
+                clock.advance(8 * DAY);
+                device.collect(space).await.unwrap();
+                drop(device);
+                let device = at.open().await;
+                let label = format!("removal {removal}, edit {named}, compactor {compactor}");
+                assert_eq!(
+                    read(&device, space, &doc).await,
+                    "one two three four",
+                    "{label}"
+                );
+                carry(&device, &carol, space).await;
+                assert_eq!(
+                    read(&carol, space, &doc).await,
+                    "one two three four",
+                    "{label}: a device that syncs from it"
+                );
+            }
+        }
+    }
+}
+
+/// A device that was short of the cover compacted, and a device that holds
+/// every unit received that compaction and collected by it: the text stays
+/// whole at both, opened again.
+#[tokio::test]
+async fn a_compaction_from_a_device_that_collected_keeps_the_text_where_it_spreads() {
+    for named in 1..=3usize {
+        let clock = clock();
+        let (alice, at_alice) = Stored::create(1, &clock).await;
+        let (bob, at_bob) = Stored::create(2, &clock).await;
+        let (eve, _) = Stored::create(9, &clock).await;
+        let space = alice.create_space().await.unwrap();
+        let doc = alice.new_document().unwrap();
+        grant(&alice, space, &bob).await;
+        for (i, word) in ["one", " two", " three"].into_iter().enumerate() {
+            append(&alice, space, &doc, word).await;
+            if i + 1 == named {
+                grant(&alice, space, &eve).await;
+            }
+        }
+        carry(&alice, &bob, space).await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        carry(&alice, &bob, space).await;
+        durable(&bob, space).await;
+        durable(&alice, space).await;
+        clock.advance(8 * DAY);
+        bob.collect(space).await.unwrap();
+        drop(bob);
+        let bob = at_bob.open().await;
+        append(&bob, space, &doc, " bob").await;
+        bob.compact(space, doc.stream()).await.unwrap();
+        carry(&bob, &alice, space).await;
+        clock.advance(8 * DAY);
+        durable(&alice, space).await;
+        alice.collect(space).await.unwrap();
+        alice.collect(space).await.unwrap();
+        assert_eq!(read(&alice, space, &doc).await, "one two three bob");
+        drop(alice);
+        let alice = at_alice.open().await;
+        assert_eq!(
+            read(&alice, space, &doc).await,
+            "one two three bob",
+            "edit {named}"
+        );
+    }
+}
