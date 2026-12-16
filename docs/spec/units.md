@@ -713,9 +713,12 @@ here or where the units came from, such as the parents of space events
 (section 3.7), cannot rebuild the stream, and the snapshot's state stands
 for it. A replica collects nothing by a snapshot it did not check. Of two
 snapshots one of which covers the other, it uses the later, whichever it
-takes first. Its content counts as not
-refused only once the stream's adapter has accepted it: not a unit that
-fails `WrongStream` or the stream check (section 3.2), nor one whose content
+takes first: the later one's cover holds the earlier one, and where the
+units between them are gone, its `excluded` still lists the earlier
+snapshot unit, which applies nothing of its own (section 3.5). Its content
+counts as not refused only once the stream's adapter has accepted it: not
+a unit that fails `WrongStream` or the stream check (section 3.2), nor one
+whose content
 is ignored (`UnknownAdapter`, `UnknownContentVersion`), nor one refused by
 the adapter's own or capability checks, nor one whose content waits or is
 refused because its author's capabilities were not found (section 3.17). A seed covers nothing, so its
@@ -764,11 +767,26 @@ snapshot it checked and uses, except:
   state holds: the replica hands that unit to its adapter over the state
   (section 3.6, "Using");
 - a unit that an event it holds and does not collect names as a parent,
-  while it holds no signed stub for that unit: what it keeps, it can still
-  place when it opens again, and serve to a device that asks for the
-  parents of what it served (section 3.14, "Sync", item 4);
+  while it keeps no signed stub for that unit: the events it keeps, it can
+  still place when it opens again, and serve to a device that asks for the
+  parents of what it served (section 3.14, "Sync", item 4). The signed
+  stubs it keeps are those of its base (section 3.10) and of the snapshot
+  units it keeps;
+- a snapshot unit whose stub stands for a unit it collected already that
+  an event it keeps names as a parent: that event places on the stub when
+  the replica opens again ("Where stubs come from");
 - a unit that a space event it holds outside the cover names as a parent
   (below, "Parents of space events").
+
+An event can name as a parent a unit that the replica collected before it
+held the event, while no signed stub stands for that unit because nothing
+named it when the snapshot was written: an edit a writer made offline over
+the unit, or the next edit of the writer whose last unit it was, this
+device's own included, made after the replica collected it. Once the
+replica no longer holds the unit, as after it opens again, that event
+waits until a member that holds the unit serves it (section 3.14, "Sync",
+item 3). Where every member collected the unit before the event reached
+it, none serves it, and the event waits at each.
 
 A refused unit is collected only once both its snapshot has settled and
 roster.md lets the replica drop it. A unit refused by the write rule or
@@ -1894,8 +1912,10 @@ stands.
   arrives, or until it holds the cover and the check fails. So does a
   replica that holds only part of the cover, the rest gone, once the
   snapshot settles; a compactor can bring that about by withholding a unit
-  of its own, and the replica then collects nothing by the snapshot. A peer
-  collects nothing until the snapshot is stable at the peer or `T` passes.
+  of its own. That replica collects nothing by the snapshot and keeps
+  the units of the cover it holds, but it reads the snapshot's state, and a
+  snapshot it writes over that state carries it. A peer collects nothing
+  until the snapshot is stable at the peer or `T` passes.
 - **Stubs** decide heights, and heights decide canonical order. One lying
   sender cannot reorder the space events a replica judges, because each
   stub under a space event is confirmed by a second writer or the event
