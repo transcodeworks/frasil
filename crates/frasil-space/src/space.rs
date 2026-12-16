@@ -1579,15 +1579,11 @@ impl<'a> Space<'a> {
             .log
             .canonical_in(&self.valid_roster)
             .into_iter()
-            .filter(|&x| {
-                x != self.log.id()
-                    && x != self.root()
-                    && x != u
-                    && !self.precedes(x, u)
-                    && !self.precedes(u, x)
-            })
+            .filter(|&x| x != self.log.id() && x != self.root() && x != u)
             .map(|x| (x, self.lowered(x)))
-            .filter(|(_, lowered)| !lowered.is_empty())
+            .filter(|(x, lowered)| {
+                !lowered.is_empty() && !self.precedes(*x, u) && !self.precedes(u, *x)
+            })
             .collect();
         let remaining: Vec<MemberRef> = paths
             .iter()
