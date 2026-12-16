@@ -252,9 +252,12 @@ impl Space {
     /// person), when the device is a guest there, when its grant there has
     /// no effect or the device forked there, when this space reaches the
     /// device already, and when it is restricted and its parent does not
-    /// reach the device; [`Error::Unhosted`] in an unhosted space, in a
-    /// build without member connections (no `iroh` feature), where no
-    /// welcome reaches the device.
+    /// reach the device; [`Error::SyncBeforeWriting`] until this device
+    /// has synced the space, as after a restore, or when it must first see
+    /// again a change of members it may have seen;
+    /// [`Error::Unhosted`] in an unhosted space, in a build without member
+    /// connections (no `iroh` feature), where no welcome reaches the
+    /// device.
     pub async fn admit_member(
         &self,
         known_space: SpaceId,
@@ -334,7 +337,10 @@ impl Space {
     /// [`Error::Invalid`] when no member has this ID, or for `administer`,
     /// which [`Space::raise`] gives at a rank;
     /// [`Error::NotAllowed`] unless this device administers the space;
-    /// `AdministerNotDevice` for `administer` on a person or a space.
+    /// [`Error::SyncBeforeWriting`] until this device has synced the space,
+    /// as after a restore, or when it must first see again a change of
+    /// members it may have seen; `AdministerNotDevice` for
+    /// `administer` on a person or a space.
     pub async fn set_level(&self, member: MemberId, level: Level) -> Result<()> {
         let member = self.member_ref(member).await?;
         self.device

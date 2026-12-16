@@ -504,7 +504,7 @@ impl Engine {
 
     async fn resubmit(&self, space: EventId, refused: bool) -> Result<Vec<EventId>> {
         let mut state = self.lock_to_write().await;
-        if Self::check_may_sign(&state, &space).is_err() {
+        if Self::check_may_write_units(&state, &space).is_err() {
             return Ok(Vec::new());
         }
         let me = self.device_id();
@@ -625,7 +625,7 @@ impl Engine {
             if state.erasing.contains_key(&space) {
                 return Ok(Vec::new());
             }
-            if Self::check_may_sign(&state, &space).is_err() {
+            if Self::check_may_write_units(&state, &space).is_err() {
                 return Ok(Vec::new());
             }
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;

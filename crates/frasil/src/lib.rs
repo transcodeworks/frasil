@@ -199,6 +199,16 @@
 //! may, [`Space::observe_write_ready`] observes it, and
 //! [`Event::WriteReady`] reports each space as it becomes writable.
 //!
+//! A partial device keeps at rest the units it only witnessed that its
+//! space events rest on. After a restart, any device may hold a space event
+//! of an author that administered that it cannot place yet, which may be
+//! one it had placed. Until a sync with a peer, or a member that holds its
+//! parents, places it, the device reads and writes in its documents, and
+//! [`Space::is_write_ready`] stays `true`, but what changes members or
+//! keys there, or in a space whose keys reach that space's members, fails
+//! with [`Error::SyncBeforeWriting`] (units.md, 3.15 Partial replicas,
+//! "Keeping what it placed").
+//!
 //! # Held objects
 //!
 //! An application that keeps files of its own, and reads them through
@@ -333,6 +343,8 @@ pub mod index;
 mod intake;
 #[cfg(feature = "ext-invite-links")]
 mod invite_links;
+#[cfg(all(test, feature = "partial-replicas", feature = "adapter-loro"))]
+mod keeping_placed_tests;
 mod key_sets;
 mod known_members;
 #[cfg(test)]

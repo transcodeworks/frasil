@@ -78,6 +78,28 @@ pub const MAX_PENDING_EVENTS: usize = 8_192;
 /// place (events.md, "Placement and order").
 pub const MAX_PENDING_BYTES: usize = 64 << 20;
 
+/// The most witnesses a partial replica keeps at rest in one log, as
+/// events kept alone (units.md, 3.15 Partial replicas, "Keeping what it
+/// placed"; at-rest.md, the `event` table, state 6), those a space event
+/// names first. One past the bound is held in memory only.
+pub const MAX_WITNESSES_AT_REST: usize = 8_192;
+
+/// The most bytes of signed events a partial replica keeps at rest in one
+/// log as witnesses ([`MAX_WITNESSES_AT_REST`]).
+pub const MAX_WITNESS_BYTES_AT_REST: usize = 64 << 20;
+
+/// What a partial replica's store holds of its witnesses changes so
+/// ([`Replica::witness_changes`]).
+#[derive(Default)]
+pub(crate) struct WitnessChanges {
+    /// The witnesses to keep, each as an `event` record in state 6.
+    pub put: Vec<Event>,
+    /// The witnesses no longer kept, whose records go.
+    pub delete: Vec<EventId>,
+    /// The witnesses placed since, whose records take their verdicts.
+    pub placed: Vec<EventId>,
+}
+
 /// This device, as the replica engine needs it: its device ID and the
 /// X-Wing seed it opens wraps with.
 pub(crate) struct Me {
@@ -861,6 +883,49 @@ pub struct Replica {
     /// What a partial replica's last resolution fetches by ID to learn the
     /// heights of contested roster events ("Heights").
     heights_wanted: Vec<EventId>,
+    /// At a partial replica, the units of streams it holds that it
+    /// witnessed before it opened their stream and has not placed yet:
+    /// each is placed once its parents are, and stays a witness until then,
+    /// so that what was placed on it stays placed (units.md, 3.15 Partial
+    /// replicas, "Keeping what it placed").
+    witnessed_held: BTreeSet<EventId>,
+    /// The space events, by author, that this replica may have placed
+    /// before and does not place now: at load, every space event its
+    /// store held that is not placed once its witnesses are back; at a
+    /// forgetting or a base discarded, those taken back. The device signs
+    /// no roster or key event in the space while one by an author that
+    /// administered is not placed ([`Replica::waits_again`]); the pending
+    /// limits neither drop such an event nor count it
+    /// ([`Replica::limit_pending`]).
+    waiting: BTreeMap<EventId, DeviceId>,
+    /// The devices that administered in the replica's view: the founder,
+    /// the administrators a checkpoint's record names, and each device a
+    /// valid roster event names at `administer`, removed since or not.
+    /// Worked out at each resolution that does not wait for heights while
+    /// an event waits; `None` while none does, and from the moment one
+    /// does until such a resolution, every author then counting.
+    administered: Option<BTreeSet<DeviceId>>,
+    /// The events the replica holds pending whose records its store keeps:
+    /// those read at load, those taken back from the log, and those a
+    /// settle stored while the store's share for pending events had room
+    /// ([`keeps_pending_at_rest`](Self::keeps_pending_at_rest)).
+    pending_at_rest: BTreeSet<EventId>,
+    /// The count and bytes of [`pending_at_rest`](Self::pending_at_rest),
+    /// as [`count_pending_at_rest`](Self::count_pending_at_rest) last
+    /// worked them out and each event stored since added.
+    pending_at_rest_size: (usize, usize),
+    /// At a partial replica, the witnesses its store holds as `event`
+    /// records in state 6 (at-rest.md), by ID.
+    witnesses_at_rest: BTreeSet<EventId>,
+    /// Whether to look again for witnesses that nothing the log holds
+    /// rests on, which the store no longer keeps: after a load, a
+    /// forgetting, a base discarded or pending events dropped.
+    witnesses_unrooted_due: bool,
+    /// When last looked at: the witnesses a space event names as a
+    /// parent, those that nothing the log holds rested on, and the log's
+    /// placed and pending counts and revision then. Once the log holds
+    /// other events, one may rest on a witness that nothing did.
+    witnesses_unrooted: (BTreeSet<EventId>, BTreeSet<EventId>, (usize, usize, u64)),
     /// The `Path`s a partial replica's last resolution asks for, as
     /// `(from, to)`: the orders that pending units wait on.
     paths_wanted: BTreeSet<(EventId, EventId)>,
@@ -1287,6 +1352,14 @@ impl Replica {
             partial: None,
             undecided: Vec::new(),
             heights_wanted: Vec::new(),
+            witnessed_held: BTreeSet::new(),
+            waiting: BTreeMap::new(),
+            administered: None,
+            pending_at_rest: BTreeSet::new(),
+            pending_at_rest_size: (0, 0),
+            witnesses_at_rest: BTreeSet::new(),
+            witnesses_unrooted_due: false,
+            witnesses_unrooted: (BTreeSet::new(), BTreeSet::new(), (0, 0, 0)),
             paths_wanted: BTreeSet::new(),
             carried: BTreeMap::new(),
             carried_stubs: Vec::new(),
@@ -1633,6 +1706,19 @@ impl Replica {
             .flat_map(Log::pending)
             .chain(self.staged.values())
         {
+            // The space events that keep the device from signing (units.md,
+            // 3.15 Partial replicas, "Keeping what it placed") are never
+            // dropped, since a view without one may be older than one the
+            // device held, and take no room from the events that arrive
+            // later, a removal among them. They came from the store, or
+            // were placed here before: what the store keeps pending does
+            // not grow with each restart, as a new pending event is kept in
+            // memory only once the store's share is full
+            // ([`keeps_pending_at_rest`](Self::keeps_pending_at_rest)). Any
+            // other event waiting is dropped like any pending event.
+            if self.keeps_waiting(event.id()) {
+                continue;
+            }
             let size = event.signed_len();
             by_author
                 .entry(*event.author())
@@ -1697,7 +1783,11 @@ impl Replica {
     /// The events dropped by [`limit_pending`](Self::limit_pending) since
     /// the last call, whose records the device deletes.
     pub(crate) fn take_dropped_pending(&mut self) -> Vec<EventId> {
-        std::mem::take(&mut self.dropped_pending)
+        let dropped = std::mem::take(&mut self.dropped_pending);
+        if !dropped.is_empty() {
+            self.witnesses_unrooted_due = true;
+        }
+        dropped
     }
 
     /// An event the replica holds, placed or pending.
@@ -1843,6 +1933,7 @@ impl Replica {
         if let Some(log) = &mut self.log {
             placed.extend(log.confirm_held());
         }
+        placed.extend(self.place_witnessed_held());
         placed.extend(self.place_on_own_stubs());
         self.limit_pending();
         (placed, self.wanted())
@@ -1906,8 +1997,12 @@ impl Replica {
     }
 
     /// Opens a stream at a partial replica: its units are placed from now
-    /// on, and those it witnessed are placed at once, by a log rebuilt
-    /// from its genesis. Returns the events newly placed.
+    /// on, and each one it witnessed is placed in the log as it stands,
+    /// once its parents are placed (units.md, 3.15 Partial replicas,
+    /// "Keeping what it placed"). A witnessed unit whose parents have not
+    /// arrived stays a witness meanwhile, so that no event placed on it is
+    /// taken back; the replica fetches those parents
+    /// ([`wanted`](Self::wanted)). Returns the events newly placed.
     #[cfg(feature = "partial-replicas")]
     pub(crate) fn hold_stream(&mut self, stream: StreamId) -> Vec<EventId> {
         let Some(held) = &mut self.partial else {
@@ -1919,9 +2014,8 @@ impl Replica {
         let Some(log) = &self.log else {
             return Vec::new();
         };
-        let witnessed: Vec<Event> = log.witnesses().cloned().collect();
-        let opened: Vec<EventId> = witnessed
-            .iter()
+        let opened: Vec<EventId> = log
+            .witnesses()
             .filter(|event| {
                 event.kind() == kind::UNIT
                     && Unit::from_event((*event).clone()).is_ok_and(|u| u.body.stream == stream)
@@ -1931,44 +2025,378 @@ impl Replica {
         if opened.is_empty() {
             return Vec::new();
         }
-        self.rebuild_log(witnessed);
-        opened
-            .into_iter()
-            .filter(|id| self.log.as_ref().is_some_and(|log| log.contains(*id)))
-            .collect()
-    }
-
-    /// Builds the log again from its genesis, with every event it placed,
-    /// every pending one and `witnessed`, each placed or witnessed as the
-    /// replica's frame and streams now say.
-    fn rebuild_log(&mut self, witnessed: Vec<Event>) {
-        let Some(log) = self.log.take() else {
-            return;
-        };
-        let genesis = log.genesis().clone();
-        let mut events: Vec<Event> = log
-            .canonical()
-            .into_iter()
-            .filter(|id| *id != genesis.id())
-            .filter_map(|id| log.event(id).cloned())
-            .collect();
-        events.extend(log.pending().cloned());
-        events.extend(witnessed);
-        let Ok(mut rebuilt) = Log::new(genesis) else {
-            self.log = Some(log);
-            return;
-        };
-        if let Some(base) = &self.base {
-            for stub in base.stubs.values() {
-                rebuilt.add_stub(stub.event_stub());
-            }
-        }
-        // A new log: nothing kept of the old one's resolution applies.
+        self.witnessed_held.extend(opened);
+        // The frame holds one stream more: nothing kept of the last
+        // resolution applies.
         self.appendable = None;
         self.citable = None;
         self.walked = None;
-        self.log = Some(rebuilt);
-        self.place(events);
+        self.place_witnessed_held()
+    }
+
+    /// Discards the stubs of a base (units.md, "A base") from the log as
+    /// it stands: each event placed on one is pending again, with what was
+    /// placed on it, and nothing else changes. The space events taken back
+    /// wait again ([`waits_again`](Self::waits_again)).
+    fn retract_base_stubs(&mut self, stubs: impl IntoIterator<Item = EventId>) {
+        let Some(log) = self.log.as_mut() else {
+            return;
+        };
+        let gone = log.retract_stubs(stubs);
+        if gone.is_empty() {
+            return;
+        }
+        self.witnesses_unrooted_due = true;
+        // A view without them: nothing kept of the last resolution applies.
+        self.appendable = None;
+        self.citable = None;
+        self.walked = None;
+        for id in gone {
+            // It keeps its record.
+            self.pending_at_rest.insert(id);
+            if let Some(event) = log.pending_event(id)
+                && event.kind() == kind::SPACE
+            {
+                self.waiting.insert(id, *event.author());
+            }
+        }
+    }
+
+    /// Places each unit of a stream the replica holds that it witnessed
+    /// before it opened the stream, once each of its parents is placed,
+    /// stubbed or dropped, or witnessed and outside the replica's streams.
+    /// Returns the events placed.
+    fn place_witnessed_held(&mut self) -> Vec<EventId> {
+        let mut placed = Vec::new();
+        let Some(log) = self.log.as_mut() else {
+            return placed;
+        };
+        loop {
+            self.witnessed_held
+                .retain(|id| log.witnessed(*id).is_some());
+            let ready: Vec<Event> = self
+                .witnessed_held
+                .iter()
+                .filter_map(|id| log.witnessed(*id))
+                .filter(|event| {
+                    event.parents().iter().all(|parent| {
+                        !self.witnessed_held.contains(parent)
+                            && (log.height(*parent).is_some() || log.is_dropped(*parent))
+                    })
+                })
+                .cloned()
+                .collect();
+            if ready.is_empty() {
+                return placed;
+            }
+            for event in ready {
+                self.witnessed_held.remove(&event.id());
+                if let Ok(Placement::Placed(ids)) = log.place(event) {
+                    placed.extend(ids);
+                }
+            }
+        }
+    }
+
+    /// Whether the replica fetches by ID what no `Heads` brings it: the
+    /// parents of the units of its streams it witnessed before it opened
+    /// them, and those of the space events that wait again
+    /// ([`waits_again`](Self::waits_again)).
+    pub(crate) fn fetches_by_id(&self) -> bool {
+        !self.witnessed_held.is_empty() || self.waits_again()
+    }
+
+    /// Whether the log places an event, or holds it as dropped. A stub of
+    /// it does neither: a stub stands for an event the view does not hold,
+    /// and a carrier's stub may come from a view older than this one
+    /// (units.md, 3.15 Partial replicas, "Keeping what it placed").
+    fn settled_in(log: &Log, id: EventId) -> bool {
+        log.contains(id) || log.is_dropped(id)
+    }
+
+    /// Whether a space event this replica may have placed before, by an
+    /// author that administered in its view, is not placed now (units.md,
+    /// 3.15 Partial replicas, "Keeping what it placed"): its view may then
+    /// be older than one it held, and the device signs no roster or key
+    /// event in the space until each such event is placed, valid or void.
+    /// Read from the log each time it is asked, so that it ends however
+    /// the event comes to be placed: by its parents, a witness, a `Path`
+    /// or a `Missing`; and so that an author that administers only once
+    /// another such event is placed counts from then on.
+    pub(crate) fn waits_again(&self) -> bool {
+        let Some(log) = &self.log else {
+            return false;
+        };
+        self.waiting
+            .keys()
+            .any(|id| !Self::settled_in(log, *id) && self.keeps_waiting(*id))
+    }
+
+    /// Whether an event is one of those [`waits_again`](Self::waits_again)
+    /// counts while the log does not settle it.
+    fn keeps_waiting(&self, id: EventId) -> bool {
+        self.waiting.get(&id).is_some_and(|author| {
+            self.administered
+                .as_ref()
+                .is_none_or(|administered| administered.contains(author))
+        })
+    }
+
+    /// Notes that the store keeps a record of each event the replica holds
+    /// pending now: at load, where it read them all from the store.
+    pub(crate) fn note_pending_at_rest(&mut self) {
+        self.pending_at_rest = self
+            .log
+            .iter()
+            .flat_map(Log::pending)
+            .chain(self.staged.values())
+            .map(Event::id)
+            .collect();
+    }
+
+    /// Works out what the store keeps of the events the replica holds
+    /// pending, for [`keeps_pending_at_rest`](Self::keeps_pending_at_rest):
+    /// once per commit, before the events it stores.
+    pub(crate) fn count_pending_at_rest(&mut self) {
+        let mut size = (0usize, 0usize);
+        let staged = &self.staged;
+        let log = self.log.as_ref();
+        self.pending_at_rest.retain(|id| {
+            let Some(event) = staged
+                .get(id)
+                .or_else(|| log.and_then(|log| log.pending_event(*id)))
+            else {
+                return false;
+            };
+            size.0 += 1;
+            size.1 = size.1.saturating_add(event.signed_len());
+            true
+        });
+        self.pending_at_rest_size = size;
+    }
+
+    /// Whether the store keeps a record of a pending event the device is
+    /// about to store: yes for one it keeps already, and for a new one
+    /// while what it keeps of pending events stays within
+    /// [`MAX_PENDING_EVENTS`] and [`MAX_PENDING_BYTES`]. Past them the event
+    /// is kept in memory only (units.md, 3.15 Partial replicas, "Keeping
+    /// what it placed"): the space events the store held that keep the
+    /// device from signing after a load are not dropped, so what it keeps
+    /// pending must not grow with each restart. Such an event was never
+    /// placed, and a sync brings it again after a stop; once placed, it is
+    /// stored as any placed event is.
+    pub(crate) fn keeps_pending_at_rest(&mut self, id: EventId) -> bool {
+        if self.pending_at_rest.contains(&id) {
+            return true;
+        }
+        let Some(size) = self.event(id).map(Event::signed_len) else {
+            return false;
+        };
+        let (count, bytes) = self.pending_at_rest_size;
+        if count >= MAX_PENDING_EVENTS || bytes.saturating_add(size) > MAX_PENDING_BYTES {
+            return false;
+        }
+        self.pending_at_rest.insert(id);
+        self.pending_at_rest_size = (count + 1, bytes.saturating_add(size));
+        true
+    }
+
+    /// Takes, at load and before the log's events are placed, the space
+    /// events its store holds, by author, so that the pending limit keeps
+    /// each one that waits ([`limit_pending`](Self::limit_pending)). Once
+    /// the events and the witnesses kept at rest are placed,
+    /// [`keep_waiting`](Self::keep_waiting) keeps of them those still not
+    /// placed.
+    pub(crate) fn note_stored_space_events(
+        &mut self,
+        events: impl IntoIterator<Item = (EventId, DeviceId)>,
+    ) {
+        self.waiting.extend(events);
+    }
+
+    /// Keeps, of the space events [`note_stored_space_events`](Self::note_stored_space_events)
+    /// took, those the log does not place: the store may have held them
+    /// placed, as it does not say whether an event pending at rest was
+    /// placed once, so they wait again, and the device fetches their
+    /// parents by ID.
+    pub(crate) fn keep_waiting(&mut self) {
+        let Some(log) = &self.log else {
+            self.waiting.clear();
+            return;
+        };
+        self.waiting.retain(|id, _| !Self::settled_in(log, *id));
+    }
+
+    /// Takes, at load, the witnesses the store kept as `event` records in
+    /// state 6 (units.md, 3.15 Partial replicas, "Keeping what it placed"):
+    /// a partial replica witnesses each one again, a witness's witnessed
+    /// parents first, and places what rests on them; one of a stream it
+    /// holds is placed once its parents are, as when it opened the stream.
+    /// A full replica, such as one opened from a partial replica's store,
+    /// fetches those units whole, and its store drops the records; the
+    /// space events that rest on them wait meanwhile
+    /// ([`waits_again`](Self::waits_again)). Returns the events placed.
+    pub(crate) fn restore_witnesses(&mut self, units: Vec<Event>) -> Vec<EventId> {
+        self.witnesses_at_rest = units.iter().map(Event::id).collect();
+        self.witnesses_unrooted_due = true;
+        if self.partial.is_none() || self.log.is_none() {
+            return Vec::new();
+        }
+        let held: BTreeSet<EventId> = units
+            .iter()
+            .filter(|event| self.in_frame(event) == Some(true))
+            .map(Event::id)
+            .collect();
+        let Some(log) = self.log.as_mut() else {
+            return Vec::new();
+        };
+        let mut rest: BTreeMap<EventId, Event> = units
+            .into_iter()
+            .filter(|event| !log.contains(event.id()) && log.witnessed(event.id()).is_none())
+            .map(|event| (event.id(), event))
+            .collect();
+        let mut placed = Vec::new();
+        while !rest.is_empty() {
+            let mut ready: Vec<EventId> = rest
+                .values()
+                .filter(|event| event.parents().iter().all(|p| !rest.contains_key(p)))
+                .map(Event::id)
+                .collect();
+            if ready.is_empty() {
+                ready = rest.keys().copied().collect();
+            }
+            for id in ready {
+                if let Some(event) = rest.remove(&id) {
+                    placed.extend(log.witness(event).unwrap_or_default());
+                }
+            }
+        }
+        self.witnessed_held.extend(held);
+        placed.extend(self.place_witnessed_held());
+        if !placed.is_empty() {
+            self.appendable = None;
+            self.citable = None;
+            self.walked = None;
+        }
+        placed
+    }
+
+    /// The witnesses that a space event the log places or holds pending
+    /// names as a parent; and those that no event it places or holds
+    /// pending rests on, directly or through other witnesses.
+    fn witness_roots(&self) -> (BTreeSet<EventId>, BTreeSet<EventId>) {
+        let Some(log) = &self.log else {
+            return (BTreeSet::new(), BTreeSet::new());
+        };
+        let witnesses: BTreeMap<EventId, &Event> =
+            log.witnesses().map(|event| (event.id(), event)).collect();
+        if witnesses.is_empty() {
+            return (BTreeSet::new(), BTreeSet::new());
+        }
+        let mut cited = BTreeSet::new();
+        let mut stack = Vec::new();
+        for event in log.events().chain(log.pending()) {
+            for parent in event.parents() {
+                if witnesses.contains_key(parent) {
+                    if event.kind() == kind::SPACE {
+                        cited.insert(*parent);
+                    }
+                    stack.push(*parent);
+                }
+            }
+        }
+        let mut rooted = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if rooted.insert(id)
+                && let Some(event) = witnesses.get(&id)
+            {
+                stack.extend(
+                    event
+                        .parents()
+                        .iter()
+                        .copied()
+                        .filter(|parent| witnesses.contains_key(parent)),
+                );
+            }
+        }
+        let unrooted = witnesses
+            .into_keys()
+            .filter(|id| !rooted.contains(id))
+            .collect();
+        (cited, unrooted)
+    }
+
+    /// What the store must change to keep, as `event` records in state 6,
+    /// the witnesses of a partial replica that something the log holds
+    /// rests on (units.md, 3.15 Partial replicas, "Keeping what it
+    /// placed"), within `bound` records and [`MAX_WITNESS_BYTES_AT_REST`]:
+    /// first those a space event names as a parent, then the others, and
+    /// of each those kept already first, so that a witness a space event
+    /// names takes the place of one that only units rest on. The record of
+    /// one placed since takes its verdict; the others go. With `store`
+    /// false, or at a full replica, it keeps none. Taken as the store will
+    /// be once the caller commits.
+    pub(crate) fn witness_changes(&mut self, store: bool, bound: usize) -> WitnessChanges {
+        let mut out = WitnessChanges::default();
+        let store = store && self.partial.is_some();
+        let Some(log) = self.log.as_ref() else {
+            return out;
+        };
+        if self.witnesses_at_rest.is_empty() && !(store && log.has_witnesses()) {
+            return out;
+        }
+        // Looked at again after a change that can leave a witness with
+        // nothing resting on it, and once the log holds other events, which
+        // may rest on one that nothing did (units.md, 3.15).
+        let seen = (log.len(), log.pending_count(), log.revision());
+        if std::mem::take(&mut self.witnesses_unrooted_due) || self.witnesses_unrooted.2 != seen {
+            let (cited, unrooted) = self.witness_roots();
+            self.witnesses_unrooted = (cited, unrooted, seen);
+        }
+        let Some(log) = self.log.as_ref() else {
+            return out;
+        };
+        let (cited, unrooted, _) = &self.witnesses_unrooted;
+        let mut keep = BTreeSet::new();
+        if store {
+            let mut ranked: Vec<(bool, bool, &Event)> = log
+                .witnesses()
+                .filter(|event| !unrooted.contains(&event.id()))
+                .map(|event| {
+                    (
+                        !cited.contains(&event.id()),
+                        !self.witnesses_at_rest.contains(&event.id()),
+                        event,
+                    )
+                })
+                .collect();
+            ranked.sort_by_key(|(other, new, _)| (*other, *new));
+            let (mut count, mut bytes) = (0usize, 0usize);
+            for (_, _, event) in ranked {
+                let size = event.signed_len();
+                if count >= bound || bytes.saturating_add(size) > MAX_WITNESS_BYTES_AT_REST {
+                    continue;
+                }
+                count += 1;
+                bytes += size;
+                keep.insert(event.id());
+                if !self.witnesses_at_rest.contains(&event.id()) {
+                    out.put.push(event.clone());
+                }
+            }
+        }
+        for id in &self.witnesses_at_rest {
+            if keep.contains(id) {
+                continue;
+            }
+            if log.contains(*id) {
+                out.placed.push(*id);
+            } else {
+                out.delete.push(*id);
+            }
+        }
+        self.witnesses_at_rest = keep;
+        out
     }
 
     /// Takes a `Path` (units.md, "Sync messages") from `from` down to `to`:
@@ -1980,10 +2408,13 @@ impl Replica {
         to: EventId,
         path: Vec<Event>,
     ) -> Vec<EventId> {
-        self.log
+        let mut placed = self
+            .log
             .as_mut()
             .and_then(|log| log.add_path(from, to, path).ok().flatten())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        placed.extend(self.place_witnessed_held());
+        placed
     }
 
     /// The `Path`s a partial replica asks for: for each unit pending on an
@@ -4352,6 +4783,17 @@ impl Replica {
                     })
                     .collect();
             }
+            // Who administered in this view, for the space events that wait
+            // again, worked out only while one waits: a roster that waits
+            // for heights holds every verdict, and says nothing of it
+            // (units.md, 3.15 Partial replicas, "Keeping what it placed").
+            // Unknown, every author counts, until the next resolution.
+            self.waiting.retain(|id, _| !Self::settled_in(log, *id));
+            if self.waiting.is_empty() {
+                self.administered = None;
+            } else if !space.held_for_heights() {
+                self.administered = Some(administered(&space));
+            }
             if self.partial.is_some() {
                 self.heights_wanted = space.heights_wanted().to_vec();
                 self.paths_wanted = paths_wanted(&space, log);
@@ -6042,8 +6484,8 @@ impl Replica {
     }
 
     /// Discards the base a space snapshot gave, and what came with it, and
-    /// waits for a member's snapshot again: the log is built again from
-    /// the events it holds, without the base's stubs; the streams loaded
+    /// waits for a member's snapshot again: the base's stubs leave the log,
+    /// and what was placed on them is pending again; the streams loaded
     /// from the snapshot's entries drop that state; the entries not yet
     /// loaded are forgotten.
     pub(crate) fn discard_base(&mut self) {
@@ -6053,9 +6495,9 @@ impl Replica {
         self.awaited_snapshot = None;
         self.wants_snapshot = true;
         self.snapshot_missing = false;
-        if self.base.take().is_none() {
+        let Some(base) = self.base.take() else {
             return;
-        }
+        };
         self.contradicted_base.clear();
         self.pending_streams.clear();
         for stream in std::mem::take(&mut self.snapshot_streams) {
@@ -6063,7 +6505,7 @@ impl Replica {
                 runtime.drop_snapshot();
             }
         }
-        self.rebuild_log(Vec::new());
+        self.retract_base_stubs(base.stubs.into_keys());
         self.base_discarded = true;
     }
 
@@ -6584,21 +7026,62 @@ impl Replica {
         // A dropped parent of a kept event keeps its height, and nothing
         // else (events.md, "Placement and order").
         let mut heights: BTreeMap<EventId, u64> = BTreeMap::new();
-        for (_, id) in &order {
-            let event = log.event(*id)?;
-            for parent in event.parents() {
-                if kept.contains(parent) || stubs.contains_key(parent) {
-                    continue;
-                }
-                let Some(height) = log.event(*parent).and(log.height(*parent)) else {
-                    continue;
-                };
-                let height = height.max(1);
-                new.mark_dropped_at(*parent, height);
-                heights.insert(*parent, height);
+        let dropped_height = |parent: &EventId| {
+            if kept.contains(parent) || stubs.contains_key(parent) {
+                return None;
             }
+            log.event(*parent)
+                .and(log.height(*parent))
+                .map(|height| height.max(1))
+        };
+        for (_, id) in &order {
+            for parent in log.event(*id)?.parents() {
+                if let Some(height) = dropped_height(parent) {
+                    new.mark_dropped_at(*parent, height);
+                    heights.insert(*parent, height);
+                }
+            }
+        }
+        // A partial replica's witnesses stay witnessed, each dropped parent
+        // of one at its height, so that what it placed on them stays placed
+        // at the heights it was judged at (units.md, 3.15 Partial replicas,
+        // "Keeping what it placed"). Those heights are held in memory only:
+        // a `dropped` record keeps one only for a parent of a kept event.
+        let witnesses: Vec<Event> = log.witnesses().cloned().collect();
+        for witness in &witnesses {
+            for parent in witness.parents() {
+                if let Some(height) = dropped_height(parent) {
+                    new.mark_dropped_at(*parent, height);
+                }
+            }
+        }
+        for witness in witnesses {
+            let _ = new.witness(witness);
+        }
+        for (_, id) in &order {
+            let _ = new.place(log.event(*id)?.clone());
+        }
+        // What waited for a parent waits on.
+        for event in log.pending() {
             let _ = new.place(event.clone());
         }
+        // Every kept event is placed again, as it was; a space event that
+        // is not waits again (units.md, 3.15 Partial replicas, "Keeping
+        // what it placed").
+        let lost: Vec<(EventId, DeviceId)> = order
+            .iter()
+            .filter(|(_, id)| !new.contains(*id))
+            .filter_map(|(_, id)| new.pending_event(*id))
+            .filter(|event| event.kind() == kind::SPACE)
+            .map(|event| (event.id(), *event.author()))
+            .collect();
+        // Those it takes back keep their records.
+        self.pending_at_rest.extend(
+            order
+                .iter()
+                .filter(|(_, id)| !new.contains(*id) && new.pending_event(*id).is_some())
+                .map(|(_, id)| *id),
+        );
         for id in &reached {
             if let Some(event) = log.event(*id)
                 && !kept.contains(id)
@@ -6628,6 +7111,9 @@ impl Replica {
             self.opened_bodies.remove(id);
         }
         self.log = Some(new);
+        self.waiting.extend(lost);
+        // The witnesses only what it forgot rested on are kept no longer.
+        self.witnesses_unrooted_due = true;
         self.appendable = None;
         self.citable = None;
         self.walked = None;
@@ -7418,6 +7904,19 @@ impl Replica {
                         .iter()
                         .filter(|id| !log.contains(**id) && log.witnessed(**id).is_none()),
                 );
+                // The parents not yet here of the units of its streams it
+                // witnessed before it opened them.
+                wanted.extend(
+                    self.witnessed_held
+                        .iter()
+                        .filter_map(|id| log.witnessed(*id))
+                        .flat_map(|event| event.parents().iter().copied())
+                        .filter(|parent| {
+                            log.height(*parent).is_none()
+                                && !log.is_pending(*parent)
+                                && !log.is_dropped(*parent)
+                        }),
+                );
                 // The carriers of stubs a `Missing` named, and not the
                 // events they stub, which the other side cannot serve.
                 wanted.retain(|id| !self.carried.values().any(|ids| ids.contains(id)));
@@ -7759,6 +8258,37 @@ impl Taken {
     fn is_empty(&self) -> bool {
         self.rotations.is_empty() && self.states.is_empty()
     }
+}
+
+/// The devices that administered in a view: its founder, or with a
+/// checkpoint's world the administrators its record names, and each device
+/// that a valid roster event names at `administer`, removed since or not
+/// (units.md, 3.15 Partial replicas, "Keeping what it placed").
+fn administered(space: &Space<'_>) -> BTreeSet<DeviceId> {
+    use frasil_space::{Change, Op};
+    let named = |change: &Change| {
+        change
+            .member
+            .filter(|member| {
+                member.kind == MemberType::Device
+                    && matches!(change.op, Op::Grant | Op::Change)
+                    && change.level == Some(Level::Administer)
+            })
+            .map(|member| DeviceId(member.id))
+    };
+    let mut out = BTreeSet::new();
+    out.insert(*space.log().genesis().author());
+    if let Some(world) = space.world() {
+        out.extend(world.changes.iter().filter_map(named));
+    }
+    for id in space.view() {
+        if space.status(*id).is_some_and(Status::is_valid)
+            && let Some(opened) = space.opened(*id)
+        {
+            out.extend(opened.changes().iter().filter_map(named));
+        }
+    }
+    out
 }
 
 /// The `Path`s a partial replica asks for (units.md, "Partial replicas",
