@@ -1299,3 +1299,229 @@ mod unchecked_tests {
         assert_eq!(dave.collect(space).await.unwrap().len(), 3);
     }
 }
+
+/// A snapshot whose compactor withheld a unit of its cover: a device that
+/// holds every other unit cannot check it, uses it once it settles, and
+/// collects nothing by it (units.md, 3.6 "Using"). No public call withholds
+/// a unit, so these tests write the snapshot as a writer's engine would.
+#[cfg(all(test, feature = "adapter-loro"))]
+mod withheld_tests {
+    use super::*;
+    use crate::advanced::{Acknowledger, AdapterRegistry, Clock, ManualClock, Platform};
+    use frasil_space::{HistoryMode, Level, Via};
+    use frasil_units::stream::Opening;
+    use std::sync::Arc;
+
+    const WEEK: u64 = 8 * 86_400;
+
+    async fn device(clock: &Arc<ManualClock>) -> Engine {
+        Engine::create(
+            Platform::memory().with_clock(clock.clone() as Arc<dyn Clock>),
+            &[7; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    }
+
+    async fn write(engine: &Engine, space: EventId, doc: &Opening, word: &str) -> EventId {
+        engine
+            .edit_document(space, doc, |d| {
+                let body = d.get_text("body");
+                body.insert(body.len_unicode(), word).unwrap();
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn text(engine: &Engine, space: EventId, doc: &Opening) -> String {
+        engine
+            .document(&space, &doc.stream())
+            .await
+            .unwrap()
+            .get_text("body")
+            .to_string()
+    }
+
+    /// Every event `from` holds but `without`, and the objects `to` lacks.
+    async fn hand(from: &Engine, to: &Engine, space: EventId, without: &[EventId]) {
+        let signed: Vec<Vec<u8>> = from
+            .events(&space)
+            .await
+            .into_iter()
+            .filter(|s| frasil_events::decode(s).is_ok_and(|e| !without.contains(&e.id())))
+            .collect();
+        to.ingest(space, signed).await.unwrap();
+        for locator in to.missing_objects(&space).await {
+            if let Some(stored) = from.stored_object(&space, &locator).await {
+                to.receive_object(space, &locator, &stored).await.unwrap();
+            }
+        }
+    }
+
+    async fn holds(engine: &Engine, space: EventId, units: &[EventId]) -> bool {
+        let held: BTreeSet<EventId> = engine
+            .events(&space)
+            .await
+            .iter()
+            .filter_map(|s| frasil_events::decode(s).ok())
+            .map(|e| e.id())
+            .collect();
+        units.iter().all(|unit| held.contains(unit))
+    }
+
+    /// A snapshot unit of `doc` over `writer`'s heads, its cover and stubs
+    /// as a compactor's, whose state is `from`'s units `state`.
+    async fn write_snapshot(
+        writer: &Engine,
+        space: EventId,
+        doc: &Opening,
+        from: &Opening,
+        state: &[EventId],
+    ) -> EventId {
+        let mut locked = writer.lock().await;
+        let replica = locked.replicas.get(&space).unwrap();
+        let log = replica.log().unwrap();
+        let (_, prev) = Engine::next(&locked, &space, &writer.device_id());
+        let parents = replica.parents(prev);
+        let pairs = covers(log, |id| stream_of(log, id), &parents, &doc.stream());
+        let cover = cover_set(log, |id| stream_of(log, id), &pairs, &doc.stream());
+        let stubs = boundary_stubs(log, &cover, &parents, &[]);
+        let units: BTreeSet<[u8; 32]> = state.iter().map(|id| id.0).collect();
+        let compaction = replica
+            .stream(&from.stream())
+            .unwrap()
+            .compact(&units)
+            .expect("the document compacts");
+        let (reference, key) = writer.sealing(&locked, &space).unwrap();
+        let plaintext = StreamSnapshot {
+            type_: doc.type_.clone(),
+            stream: doc.stream(),
+            history_free: false,
+            state: compaction.state,
+            moved: None,
+        }
+        .encode();
+        let object = seal_object(&space, &key, &reference, &plaintext).unwrap();
+        let parts = parts_of(&object.locator, &object.bytes).unwrap();
+        writer
+            .write_parts(
+                &mut locked,
+                space,
+                doc.stream(),
+                Some(doc.clone()),
+                &doc.type_,
+                |_, _, _| {
+                    Ok(UnitParts {
+                        content: compaction.metadata,
+                        objects: vec![object.locator],
+                        compacts: Some(Compacts {
+                            object: object.locator,
+                            covers: pairs,
+                            stubs,
+                        }),
+                        stored: parts,
+                        ..UnitParts::default()
+                    })
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Alice writes a document and Bob holds it. Returns them, the space,
+    /// the document and Alice's units.
+    async fn written(clock: &Arc<ManualClock>) -> (Engine, Engine, EventId, Opening, Vec<EventId>) {
+        let (alice, bob) = (device(clock).await, device(clock).await);
+        let space = alice.create_space().await.unwrap();
+        alice
+            .grant_device(
+                space,
+                bob.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        bob.follow(space).await;
+        let doc = alice.new_document().unwrap();
+        let mut units = Vec::new();
+        for word in ["one", " two", " three"] {
+            units.push(write(&alice, space, &doc, word).await);
+        }
+        hand(&alice, &bob, space, &[]).await;
+        let sent = alice.outbox(&space).await;
+        alice
+            .acknowledge(space, Acknowledger::Peer([1; 32]), &sent)
+            .await
+            .unwrap();
+        (alice, bob, space, doc, units)
+    }
+
+    /// Bob writes a unit he never sends and a snapshot over it whose state
+    /// is another document's. Alice holds every other unit: once the
+    /// snapshot settles she uses its state unchecked, and she collects
+    /// nothing by it, nor by a snapshot she writes over it, so the units she
+    /// holds stay in her store.
+    #[tokio::test]
+    async fn a_device_that_holds_the_rest_of_a_withheld_cover_keeps_its_units() {
+        let clock = Arc::new(ManualClock::new(100, Some(1_800_000_000)));
+        let (alice, bob, space, doc, units) = written(&clock).await;
+        let other = bob.new_document().unwrap();
+        let state = write(&bob, space, &other, "other").await;
+        let withheld = write(&bob, space, &doc, " four").await;
+        let snapshot = write_snapshot(&bob, space, &doc, &other, &[state]).await;
+        hand(&bob, &alice, space, &[withheld]).await;
+        assert_eq!(text(&alice, space, &doc).await, "one two three");
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        let (used, unchecked) = alice
+            .read(&space, |r| {
+                (
+                    r.used_snapshots().contains(&snapshot),
+                    r.unchecked_snapshots().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(used && unchecked, "used {used}, unchecked {unchecked}");
+        assert!(holds(&alice, space, &units).await);
+        write(&alice, space, &doc, " five").await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        assert!(holds(&alice, space, &units).await);
+    }
+
+    /// A true snapshot whose compactor's last unit is late: Alice uses it
+    /// unchecked once it settles, and collects nothing by it; once the unit
+    /// arrives the snapshot passes its check, and she collects by it.
+    #[tokio::test]
+    async fn a_snapshot_used_unchecked_over_a_cover_held_in_part_collects_once_checked() {
+        let clock = Arc::new(ManualClock::new(100, Some(1_800_000_000)));
+        let (alice, bob, space, doc, units) = written(&clock).await;
+        let late = write(&bob, space, &doc, " four").await;
+        let mut state = units.clone();
+        state.push(late);
+        let snapshot = write_snapshot(&bob, space, &doc, &doc, &state).await;
+        hand(&bob, &alice, space, &[late]).await;
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        assert_eq!(text(&alice, space, &doc).await, "one two three four");
+        hand(&bob, &alice, space, &[]).await;
+        let (used, unchecked) = alice
+            .read(&space, |r| {
+                (
+                    r.used_snapshots().contains(&snapshot),
+                    r.unchecked_snapshots().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(used && !unchecked, "used {used}, unchecked {unchecked}");
+        assert_eq!(alice.collect(space).await.unwrap().len(), 4);
+        assert_eq!(text(&alice, space, &doc).await, "one two three four");
+    }
+}
