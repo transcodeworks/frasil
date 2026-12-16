@@ -873,10 +873,13 @@ impl<'a> Checkpointed<'a> {
     }
 
     /// Takes the final validity verdicts of checkpoints an earlier
-    /// judgement of the same log, with the same kept checkpoint, found: a
-    /// checkpoint is judged on its own past alone (roster.md, 3.15.2), and
-    /// a final verdict does not change as events arrive. Held verdicts are
-    /// left out, and judged again.
+    /// judgement of the same log found, with the same kept checkpoint and
+    /// under the same keys, other logs, record objects and envelopes: a
+    /// checkpoint is judged on its own past alone (roster.md, 3.15.2), so
+    /// its verdict does not change as events arrive. It may once one of
+    /// those does, since a verdict reached while its predecessor, or an
+    /// event of its past, is held reads less than its past. Held verdicts
+    /// are left out, and judged again.
     pub fn seed_validity(&mut self, known: impl IntoIterator<Item = (EventId, Status)>) {
         let mut held = self.validity.borrow_mut();
         for (c, status) in known {

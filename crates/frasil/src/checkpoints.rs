@@ -223,6 +223,19 @@ pub(crate) struct Proposal {
     pub standing: Vec<frasil_peers::body::StandingEntry>,
 }
 
+/// Validity verdicts taken as known by a judgement made with the same kept
+/// checkpoint and the same inputs besides the log. A checkpoint's past is
+/// fixed, and what a replica reads of it is not: while a record object, a
+/// key or another log is missing, the checkpoint before it is held, or
+/// events of its past are, and a verdict of a final class reached then may
+/// change once that arrives.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ValiditySeed {
+    kept: Option<EventId>,
+    inputs: Vec<u8>,
+    verdicts: BTreeMap<EventId, Status>,
+}
+
 /// What the last judgement of a replica's view says of its checkpoints.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
@@ -273,8 +286,9 @@ pub(crate) struct Facts {
     /// next judgement takes as known (`Checkpointed::seed_stable`).
     pub stable_seed: BTreeMap<EventId, BTreeSet<EventId>>,
     /// The final validity verdicts of checkpoints, with the kept checkpoint
-    /// they were reached under (`Checkpointed::seed_validity`).
-    pub validity_seed: (Option<EventId>, BTreeMap<EventId, Status>),
+    /// and the inputs ([`Held::inputs`]) they were reached under
+    /// (`Checkpointed::seed_validity`).
+    pub validity_seed: ValiditySeed,
     /// Rivals of the kept checkpoint (roster.md, 3.15.6): while one is held,
     /// every event is pending until the device holds the rival's past.
     pub rivals: Vec<EventId>,
@@ -778,11 +792,13 @@ pub(crate) fn judge(
         checkpointed.seed_stable(held.facts.stable_seed.clone());
     }
     // The records read before, and the final validity verdicts reached
-    // with the same kept checkpoint, are not read and judged again.
+    // with the same kept checkpoint under the same inputs, are not read and
+    // judged again.
     checkpointed.seed_records(held.records.clone());
     let kept_now = kept.as_ref().map(|kept| kept.checkpoint);
-    if held.facts.validity_seed.0 == kept_now {
-        checkpointed.seed_validity(held.facts.validity_seed.1.clone());
+    let known = &held.facts.validity_seed;
+    if known.kept == kept_now && known.inputs == held.inputs {
+        checkpointed.seed_validity(known.verdicts.clone());
     }
     // The past of the first checkpoint of the chain, judged before under
     // the same inputs, is not judged again.
@@ -1125,7 +1141,11 @@ pub(crate) fn judge(
         withheld,
         contests,
         stable_seed,
-        validity_seed: (kept_now, checkpointed.final_validity()),
+        validity_seed: ValiditySeed {
+            kept: kept_now,
+            inputs: held.inputs.clone(),
+            verdicts: checkpointed.final_validity(),
+        },
         rivals,
         rival_wanted: rival_wanted.into_iter().collect(),
         backdated,
