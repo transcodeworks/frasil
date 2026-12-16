@@ -135,6 +135,14 @@ impl Space {
         promise(async move { Ok(JsValue::from_bool(space.keeps_nothing_at_rest().await)) })
     }
 
+    /// Whether this device no longer finds the space snapshot it started
+    /// from (at-rest.md, 2.8 Held objects): resolves to a boolean.
+    #[wasm_bindgen(js_name = snapshotMissing)]
+    pub fn snapshot_missing(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move { Ok(JsValue::from_bool(space.snapshot_missing().await)) })
+    }
+
     /// This device's level in the space (`"read"`, `"write"` or
     /// `"administer"`); `undefined` once it is no member.
     pub fn level(&self) -> Promise {

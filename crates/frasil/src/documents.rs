@@ -406,13 +406,43 @@ async fn off_the_engine<T: Send + 'static>(
     }
 }
 
-/// The Loro state of a stream, if the replica reads it.
+/// The Loro state of a stream, if the replica reads it. A replica that
+/// misses the space snapshot it started from
+/// ([`Replica::snapshot_missing`]) does not read a document that holds
+/// operations it cannot apply: what they rest on came in that snapshot.
 pub fn loro_state<'r>(replica: &'r Replica, stream: &StreamId) -> Option<&'r State> {
+    let state = held_loro_state(replica, stream)?;
+    (!replica.snapshot_missing() || state.awaited_peers().is_empty()).then_some(state)
+}
+
+/// The Loro state of a stream the replica reads ([`loro_state`]).
+///
+/// # Errors
+///
+/// `Error::Class("Missing")` for a document the replica holds but does not
+/// read, as its earlier state came in a space snapshot the device no
+/// longer finds ([`Replica::snapshot_missing`]); [`Error::UnknownStream`]
+/// for one it does not hold.
+pub(crate) fn read_loro<'r>(replica: &'r Replica, stream: &StreamId) -> Result<&'r State> {
+    match loro_state(replica, stream) {
+        Some(state) => Ok(state),
+        None if held_loro_state(replica, stream).is_some() => Err(Error::Class("Missing")),
+        None => Err(Error::UnknownStream),
+    }
+}
+
+fn held_loro_state<'r>(replica: &'r Replica, stream: &StreamId) -> Option<&'r State> {
     replica
         .stream(stream)?
         .as_any()
         .downcast_ref::<Stream<Loro>>()
         .map(Stream::state)
+}
+
+/// Whether the replica holds this Loro document but does not read it, as
+/// [`loro_state`] says: an edit would rest on nothing of what came before.
+pub(crate) fn lacks_its_past(replica: &Replica, stream: &StreamId) -> bool {
+    held_loro_state(replica, stream).is_some() && loro_state(replica, stream).is_none()
 }
 
 impl Engine {
@@ -666,13 +696,14 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownSpace`]; [`Error::UnknownStream`].
+    /// [`Error::UnknownSpace`]; [`Error::UnknownStream`]; `Missing` for a
+    /// document whose earlier state came in a space snapshot the device no
+    /// longer finds ([`Replica::snapshot_missing`]).
     pub async fn document(&self, space: &EventId, stream: &StreamId) -> Result<LoroDoc> {
         self.read(space, |replica| {
-            loro_state(replica, stream).map(|state| state.doc().fork())
+            read_loro(replica, stream).map(|state| state.doc().fork())
         })
         .await?
-        .ok_or(Error::UnknownStream)
     }
 
     /// Begins a live incarnation of this device in a Loro document
@@ -698,6 +729,9 @@ impl Engine {
         let state = self.lock().await;
         let (next, _) = Self::next(&state, &space, &DeviceId(author));
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+        if lacks_its_past(replica, &stream) {
+            return Err(Error::Class("Missing"));
+        }
         let loro = loro_state(replica, &stream);
         let doc = loro.map_or_else(LoroDoc::new, |state| state.doc().fork());
         let vv = doc.oplog_vv();
@@ -755,7 +789,7 @@ impl Engine {
         if !replica.open_stream(stream, &document.type_, registry) {
             return Err(Error::Adapter("no adapter for the document".into()));
         }
-        let loro = loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+        let loro = read_loro(replica, &stream)?;
         let vv = loro.doc().oplog_vv();
         let suggested: BTreeSet<u64> = loro
             .layer()
@@ -813,7 +847,7 @@ impl Engine {
             .ok_or(Error::UnknownStream)?;
         let (next, _) = Self::next(&state, &space, &DeviceId(author));
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let loro = loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+        let loro = read_loro(replica, &stream)?;
         let vv = loro.doc().oplog_vv();
         let suggested: BTreeSet<u64> = loro
             .layer()
@@ -878,7 +912,7 @@ impl Engine {
             .get(&(space, stream))
             .ok_or(Error::UnknownStream)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let loro = loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+        let loro = read_loro(replica, &stream)?;
         let doc = loro.doc().clone();
         let peer = entry.incarnation.peer();
         if doc.peer_id() != peer {
@@ -945,7 +979,7 @@ impl Engine {
         loop {
             let pending = {
                 let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-                let loro = loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+                let loro = read_loro(replica, &stream)?;
                 let doc_end = loro.doc().oplog_vv().get(&peer).copied().unwrap_or(0);
                 doc_end > loro.committed_end(peer).max(written)
             };
@@ -962,7 +996,7 @@ impl Engine {
                     Some(entry.opening.clone()),
                     &entry.opening.type_,
                     |replica, _, _| {
-                        let loro = loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+                        let loro = read_loro(replica, &stream)?;
                         let from = loro.committed_end(peer).max(written);
                         let (blob, span) = export_unit(loro.doc(), peer, from)
                             .map_err(|e| Error::Adapter(e.to_string()))?

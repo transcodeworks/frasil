@@ -1076,6 +1076,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_space_set_dormant(uint64_t ptr, RustBuff
 uint64_t uniffi_frasil_uniffi_fn_method_space_set_rank(uint64_t ptr, RustBuffer member, uint8_t rank
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_SNAPSHOT_MISSING
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_SNAPSHOT_MISSING
+uint64_t uniffi_frasil_uniffi_fn_method_space_snapshot_missing(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_DURABLE
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_DURABLE
 uint64_t uniffi_frasil_uniffi_fn_method_space_wait_durable(uint64_t ptr, uint64_t within_ms
@@ -2082,6 +2087,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_space_set_dormant(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SET_RANK
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SET_RANK
 uint16_t uniffi_frasil_uniffi_checksum_method_space_set_rank(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SNAPSHOT_MISSING
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SNAPSHOT_MISSING
+uint16_t uniffi_frasil_uniffi_checksum_method_space_snapshot_missing(void
 
 );
 #endif

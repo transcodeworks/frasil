@@ -708,6 +708,9 @@ pub struct Replica {
     /// A newcomer's snapshot was never used, and its locator is lost: the
     /// replica places nothing new until a member hands it one.
     wants_snapshot: bool,
+    /// The replica started from a space snapshot that the device did not
+    /// find again, or could not open, when it opened its store.
+    snapshot_missing: bool,
     /// The administrator slots of the merged view.
     slots: crate::skeleton::Slots,
     /// The keys every opened record of the log names, valid or void, by
@@ -1225,6 +1228,7 @@ impl Replica {
             adopted_snapshot: None,
             awaited_snapshot: None,
             wants_snapshot: false,
+            snapshot_missing: false,
             slots: crate::skeleton::Slots::default(),
             found_keys: KeyRing::new(),
             awaits_keys: false,
@@ -2138,6 +2142,7 @@ impl Replica {
     /// Starts from a base: its heads and stubs (units.md, "A base").
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         self.wants_snapshot = false;
+        self.snapshot_missing = false;
         let base = self.base.get_or_insert_with(Base::default);
         base.heads = heads;
         for stub in stubs {
@@ -2935,8 +2940,8 @@ impl Replica {
             .collect()
     }
 
-    /// Notes the space snapshot this replica adopted and stores for
-    /// itself, which no unit names (units.md, "The space snapshot", "Using
+    /// Notes the space snapshot this replica adopted and stores, which it
+    /// takes again at each open (units.md, "The space snapshot", "Using
     /// it", step 6).
     pub(crate) fn set_adopted_snapshot(&mut self, locator: Locator) {
         self.adopted_snapshot = Some(locator);
@@ -2958,6 +2963,76 @@ impl Replica {
         self.base.is_some()
     }
 
+    /// Whether the replica started from a snapshot taken at these heads.
+    pub(crate) fn is_base(&self, heads: &[EventId]) -> bool {
+        self.base.as_ref().is_some_and(|base| {
+            base.heads.iter().collect::<BTreeSet<_>>() == heads.iter().collect()
+        })
+    }
+
+    /// The space snapshot this replica started from was not found again
+    /// at open, or did not open. The replica misses it only when what it
+    /// handed is not held otherwise: when the base names by its stub a unit
+    /// the log does not hold whole, whose content came in the snapshot
+    /// alone. A base whose every stub's unit the log holds, or that has
+    /// none, such as a log another space's snapshot carried along its
+    /// grant path and that no unit was cited in, misses nothing.
+    pub(crate) fn miss_snapshot(&mut self) {
+        self.snapshot_missing = self.base.as_ref().is_some_and(|base| {
+            base.stubs
+                .keys()
+                .any(|id| self.log.as_ref().is_none_or(|log| log.event(*id).is_none()))
+        });
+    }
+
+    /// The space snapshot this replica started from was found again.
+    pub(crate) fn found_snapshot(&mut self) {
+        self.snapshot_missing = false;
+    }
+
+    /// How many of a space snapshot's stream entries the replica can load:
+    /// each names a stream snapshot object the store holds whole, under a
+    /// state whose key the replica holds.
+    pub(crate) fn loadable_entries(&self, entries: &[StreamEntry]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| {
+                self.stored_parts(&entry.object).is_some() && self.object_key(&entry.key).is_some()
+            })
+            .count()
+    }
+
+    /// How many keys the replica holds that open what it stores: content
+    /// keys of rotations and of merged states, and for a restricted space
+    /// its parent's as of the last refresh. It only grows while a store is
+    /// opened, so the device refreshes again only while it grows.
+    pub(crate) fn keys_held(&self) -> usize {
+        let own = self
+            .secrets
+            .values()
+            .filter(|secrets| secrets.content.is_some())
+            .count()
+            + self.states.len();
+        #[cfg(feature = "ext-restricted-spaces")]
+        let own = own
+            + self.restricted.parent_keys.rotations.len()
+            + self.restricted.parent_keys.states.len();
+        own
+    }
+
+    /// Whether the replica started from a space snapshot that the device
+    /// did not find again, or could not open, when it opened its store,
+    /// while its base names units whose content only that snapshot
+    /// carried. The documents whose state it handed are then incomplete:
+    /// a Loro document that holds operations it cannot apply is neither
+    /// read nor edited (`Error::Class("Missing")`), and the device
+    /// compacts nothing, makes no snapshot for another newcomer, and admits
+    /// no member "from now on", each of which would sign an incomplete
+    /// state under its name.
+    pub fn snapshot_missing(&self) -> bool {
+        self.snapshot_missing
+    }
+
     /// Keeps an adopted space snapshot until the device stores it.
     pub(crate) fn keep_snapshot_until_sealed(&mut self, signed: Vec<u8>) {
         self.snapshot_to_keep = Some(signed);
@@ -2973,20 +3048,29 @@ impl Replica {
         self.snapshot_to_keep = None;
     }
 
-    /// The objects the store holds whole whose locator the replica does
-    /// not know yet, by ID, with each one's plaintext size, smallest first.
-    pub(crate) fn unlocated_whole(&self) -> Vec<([u8; 32], u64)> {
-        let mut out: Vec<([u8; 32], u64)> = self
-            .unlocated
+    /// The objects the store holds whole, sealed, with each one's
+    /// plaintext size, smallest first: by locator, or by ID padded with
+    /// zeros where the replica does not know the locator yet.
+    pub(crate) fn stored_whole(&self) -> Vec<(Locator, u64)> {
+        let unlocated = self.unlocated.iter().map(|(id, object)| {
+            let mut locator = [0; 64];
+            locator[..32].copy_from_slice(id);
+            (locator, object)
+        });
+        let located = self
+            .objects
             .iter()
-            .filter(|(_, object)| object.is_whole())
-            .filter_map(|(id, object)| {
+            .map(|(locator, object)| (*locator, object));
+        let mut out: Vec<(Locator, u64)> = unlocated
+            .chain(located)
+            .filter(|(_, object)| !object.held && object.is_whole())
+            .filter_map(|(locator, object)| {
                 let header = object.header.as_deref()?;
                 let read = frasil_units::objects::Header::read(header).ok()?;
-                Some((*id, read.size))
+                Some((locator, read.size))
             })
             .collect();
-        out.sort_unstable_by_key(|(id, size)| (*size, *id));
+        out.sort_unstable_by_key(|(locator, size)| (*size, *locator));
         out
     }
 
@@ -5886,6 +5970,7 @@ impl Replica {
         self.snapshot_to_keep = None;
         self.awaited_snapshot = None;
         self.wants_snapshot = true;
+        self.snapshot_missing = false;
         if self.base.take().is_none() {
             return;
         }

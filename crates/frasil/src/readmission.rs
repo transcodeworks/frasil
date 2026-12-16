@@ -146,6 +146,11 @@ impl Engine {
         if device == me {
             return Err(Error::Class("SelfGrant"));
         }
+        // Refused before a removal is signed for it, as it is when signed.
+        self.read(&space, |replica| {
+            crate::device::refuses_from_now_on(replica, std::slice::from_ref(&grant))
+        })
+        .await??;
         let decision = self
             .read(&space, |replica| decide(replica, &me, &device, &grant))
             .await?;

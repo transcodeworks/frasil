@@ -129,6 +129,7 @@ difference: admission by code is not available in browsers yet (see
 | `space.checkpoints()`, `space.proposeCheckpoint()`, `space.lateChanges()` | the space's checkpoints: the one in effect, those waiting for votes with `waitingFor`, and the verdicts they gave (`withheld`, `rivals`, `backdated` and the rest); a checkpoint now; this device's membership changes a checkpoint made late, for the administrator to make again |
 | `device.setCheckpointPolicy(policy)`, `device.checkpointPolicy()`, `device.listCheckpoints()`, `device.proposeListCheckpoint()` | what the device does about checkpoints by itself (`PROPOSE_AT_ROSTER_EVENTS`, `PROPOSE_AT_FRAME_BYTES`), and the checkpoints of its person's device list |
 | `space.keepsNothingAtRest()` | whether this device keeps the space in memory only (a guest that keeps nothing at rest): cache none of it at rest either |
+| `space.snapshotMissing()` | whether this device joined "from now on" and no longer finds the space snapshot it started from: documents begun before it joined then reject with `missing`, or read as empty when not written since |
 | `space.leave()`, `space.forget()` | leave the space and drop it from this device, or only drop it here; a space forgotten while the roster still grants the device stays forgotten until an administrator grants it again. A member's leave requests go through the peers it knows for the space, as a browser opens no member connection: one that knows none leaves only while an administering device is connected to take them, and is otherwise refused with `connection`, signing nothing |
 | `space.leaveActedOn()` | whether the space's administering devices answered this device's leave requests, or removed it, and have not granted it again |
 | `device.forgottenSpaces()`, `device.unblockForgotten(id)` | the spaces this device forgot while their rosters granted it, oldest first, and taking one off that list so that the next welcome of it, collected from the device's mailbox at a peer, brings it back |
@@ -611,6 +612,14 @@ Every operation throws or rejects with a `FrasilError`:
 - `class`: for a failed check of the specification, the class as the
   specification names it (`Malformed`);
 - `whatToDo`: what to do about it, in a sentence you can show or log.
+
+A document this device holds but cannot read whole, because its state from
+before the device's admission "from now on" came in a space snapshot the
+device no longer finds, rejects reads and edits with the code `missing`
+(class `Missing`): it never reads as empty. A document begun before the
+admission and not written since is not held on that device at all, and
+reads as empty, as a new one does; `space.snapshotMissing()` says whether
+the space is in this state.
 
 After an internal panic every call fails with `panicked`, and the page must
 reload. Bytes from another writer that would make the document engine
