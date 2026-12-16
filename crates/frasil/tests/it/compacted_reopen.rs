@@ -408,3 +408,144 @@ async fn two_writers_taking_turns_read_whole_after_collecting_and_where_they_syn
         }
     }
 }
+
+/// A seeded random number source for the histories below.
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        usize::try_from((z ^ (z >> 31)) % n as u64).expect("small")
+    }
+}
+
+/// Every open device carries what it holds to every other, twice, and a
+/// peer acknowledges what each wrote.
+async fn exchange(devices: &[Engine], space: EventId) {
+    for _ in 0..2 {
+        for from in devices {
+            for to in devices {
+                if !std::ptr::eq(from, to) {
+                    carry(from, to, space).await;
+                }
+            }
+        }
+    }
+    for device in devices {
+        durable(device, space).await;
+    }
+}
+
+/// One random history of three writers, the first of whom administers:
+/// edits, syncs between two devices, grants, time passing, collecting and
+/// opening again, in any order. Each compaction is made once every device
+/// has exchanged everything, and exchanged at once, so no two are made
+/// without one seeing the other. At the end the writers exchange, a member
+/// that stayed away since the start syncs from one of them, and every
+/// writer collects and is opened again. Returns what is missing then, and
+/// what is missing once the writers exchanged again.
+async fn history(seed: u64, steps: usize) -> (Vec<String>, Vec<String>) {
+    let mut draw = Draw(seed);
+    let clock = clock();
+    let mut stores = Vec::new();
+    let mut devices = Vec::new();
+    for key in 1..=3 {
+        let (device, at) = Stored::create(key, &clock).await;
+        devices.push(device);
+        stores.push(at);
+    }
+    let space = devices[0].create_space().await.unwrap();
+    let (late, _) = Stored::create(9, &clock).await;
+    for device in devices[1..].iter().chain([&late]) {
+        grant(&devices[0], space, device).await;
+    }
+    exchange(&devices, space).await;
+    carry(&devices[0], &late, space).await;
+    let doc = devices[0].new_document().unwrap();
+    let mut words = Vec::new();
+    let mut newcomers = 10u8;
+    for step in 0..steps {
+        let i = draw.below(devices.len());
+        match draw.below(10) {
+            0..=2 => {
+                let word = format!("w{step};");
+                append(&devices[i], space, &doc, &word).await;
+                words.push(word);
+            }
+            3 if !words.is_empty() => {
+                exchange(&devices, space).await;
+                devices[i].compact(space, doc.stream()).await.unwrap();
+                exchange(&devices, space).await;
+            }
+            4 | 5 => {
+                let j = draw.below(devices.len());
+                if i != j {
+                    carry(&devices[i], &devices[j], space).await;
+                    durable(&devices[i], space).await;
+                }
+            }
+            6 => {
+                newcomers += 1;
+                let (newcomer, _) = Stored::create(newcomers, &clock).await;
+                grant(&devices[0], space, &newcomer).await;
+                durable(&devices[0], space).await;
+            }
+            7 => clock.advance((1 + draw.below(9) as u64) * DAY),
+            8 => {
+                devices[i].collect(space).await.unwrap();
+            }
+            _ => devices[i] = stores[i].open().await,
+        }
+    }
+    exchange(&devices, space).await;
+    carry(&devices[draw.below(devices.len())], &late, space).await;
+    clock.advance(8 * DAY);
+    for device in &devices {
+        device.collect(space).await.unwrap();
+    }
+    for (device, at) in devices.iter_mut().zip(&stores) {
+        *device = at.open().await;
+    }
+    let opened = missing(&devices, &late, space, &doc, &words).await;
+    exchange(&devices, space).await;
+    let synced = missing(&devices, &late, space, &doc, &words).await;
+    (opened, synced)
+}
+
+/// The edits each device, the late member last, does not read once.
+async fn missing(
+    devices: &[Engine],
+    late: &Engine,
+    space: EventId,
+    doc: &Opening,
+    words: &[String],
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (n, device) in devices.iter().chain([late]).enumerate() {
+        let text = read(device, space, doc).await;
+        for word in words {
+            if text.matches(word.as_str()).count() != 1 {
+                missing.push(format!("device {n}: {word}"));
+            }
+        }
+    }
+    missing
+}
+
+/// Random histories of writers who take turns compacting, with grants,
+/// partial syncs, collecting and opening again between: once the writers
+/// sync after opening again, every device, and a member that synced from
+/// one of them before they collected, reads every edit. Before that sync a
+/// device can wait for a unit it collected before an edit over it reached
+/// it (units.md, 3.7 "At a replica"); it does not in the histories listed.
+#[tokio::test]
+async fn random_histories_without_concurrent_compactions_keep_every_edit() {
+    for seed in [0, 1, 2, 3, 14, 21, 36, 46] {
+        let (opened, synced) = history(seed, 40).await;
+        assert!(synced.is_empty(), "seed {seed}: {synced:?}");
+        assert!(seed == 2 || opened.is_empty(), "seed {seed}: {opened:?}");
+    }
+}

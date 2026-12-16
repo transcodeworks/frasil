@@ -865,6 +865,9 @@ pub struct Replica {
     /// The declaration, `excluded` and parents of every snapshot unit
     /// handed over valid, used or not.
     declared_snapshots: BTreeMap<EventId, SnapshotCandidate>,
+    /// The units collected from the store since this replica loaded,
+    /// which its log may still hold until it opens again.
+    collected: BTreeSet<EventId>,
     /// The device's reading at the last settling, by which a snapshot
     /// settles after `gap_key_timeout`.
     settle_reading: Option<Reading>,
@@ -1383,6 +1386,7 @@ impl Replica {
             unchecked_snapshots: BTreeSet::new(),
             stable_snapshots: BTreeSet::new(),
             declared_snapshots: BTreeMap::new(),
+            collected: BTreeSet::new(),
             settle_reading: None,
             snapshot_candidates: BTreeMap::new(),
             statements: BTreeMap::new(),
@@ -4703,6 +4707,8 @@ impl Replica {
                     .is_some_and(Status::is_valid)
             };
             self.carried_stubs = carried_stubs(log, reads, &self.carried, valid);
+            self.carried_stubs
+                .extend(snapshot_stubs(log, reads, &log.wanted(), valid));
             // Body keys that units of the system stream hand over.
             let handed = take_body_keys(log, reads, &unit_keys, self.system_stream.as_ref());
             let new_bodies: Vec<(EventId, [u8; 32])> = handed
@@ -6317,6 +6323,30 @@ impl Replica {
                 }
             }
         }
+    }
+
+    /// Takes note of units collected from the store (units.md, 3.7 "At a
+    /// replica").
+    pub(crate) fn note_collected(&mut self, ids: impl IntoIterator<Item = EventId>) {
+        self.collected.extend(ids);
+    }
+
+    /// Whether the replica no longer stores an event: its log never held
+    /// it, or it was collected.
+    pub(crate) fn gone(&self, id: &EventId) -> bool {
+        self.collected.contains(id)
+            || self
+                .log
+                .as_ref()
+                .is_none_or(|log| !log.contains(*id) && !log.is_pending(*id))
+    }
+
+    /// Whether the base this replica started from, a space snapshot's,
+    /// holds a stub for an event: a stub it keeps, opened again.
+    pub(crate) fn base_stubs(&self, id: &EventId) -> bool {
+        self.base
+            .as_ref()
+            .is_some_and(|base| base.stubs.contains_key(id))
     }
 
     /// The used snapshots this replica loaded without checking them, and
@@ -8726,6 +8756,43 @@ pub(crate) enum SnapshotCheck {
     Verified,
     /// Its ML-DSA-65 half fails: it was never its sender's.
     Failed,
+}
+
+/// The stubs that snapshot units placed and `valid` hold for `wanted`, the
+/// parents pending events wait for, each with its signer (units.md, "Where
+/// stubs come from"): an event kept after its parent was collected, such as
+/// a unit written over that parent before the collection, places on the
+/// stub of the snapshot that covers the parent.
+fn snapshot_stubs(
+    log: &Log,
+    reads: &UnitReads,
+    wanted: &[EventId],
+    valid: impl Fn(EventId) -> bool,
+) -> Vec<(DeviceId, frasil_units::Stub)> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let wanted: BTreeSet<EventId> = wanted.iter().copied().collect();
+    let mut out = Vec::new();
+    for event in log.events() {
+        if event.kind() != kind::UNIT || !valid(event.id()) {
+            continue;
+        }
+        let Ok(unit) = reads.unit(event) else {
+            continue;
+        };
+        let Some(compacts) = unit.body.compacts.as_ref() else {
+            continue;
+        };
+        out.extend(
+            compacts
+                .stubs
+                .iter()
+                .filter(|stub| wanted.contains(&stub.id))
+                .map(|stub| (*event.author(), *stub)),
+        );
+    }
+    out
 }
 
 /// The stubs that snapshot units a `Missing` named carry (units.md,

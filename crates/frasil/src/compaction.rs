@@ -35,7 +35,7 @@ use frasil_units::limits::MAX_SUPERSESSIONS;
 use frasil_units::objects::seal_object;
 use frasil_units::snapshot::StreamSnapshot;
 use frasil_units::stream::StreamId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 thread_local! {
@@ -300,101 +300,15 @@ impl Engine {
         let Some(log) = replica.log() else {
             return Ok(Vec::new());
         };
-        let mut collected: BTreeSet<EventId> = BTreeSet::new();
-        for snapshot in replica.used_snapshots().clone() {
-            // A snapshot used without a check stands for what is gone, and
-            // nothing more is collected by it (units.md, 3.6 "Using").
-            if !settled(replica, &snapshot) || replica.unchecked_snapshots().contains(&snapshot) {
-                continue;
-            }
-            let Some(unit) = log
-                .event(snapshot)
-                .and_then(|e| Unit::from_event(e.clone()).ok())
-            else {
-                continue;
-            };
-            let Some(compacts) = unit.body.compacts.as_ref() else {
-                continue;
-            };
-            let stream = unit.body.stream;
-            let cover: BTreeSet<EventId> =
-                cover_set(log, |id| stream_of(log, id), &compacts.covers, &stream)
-                    .into_iter()
-                    .collect();
-            let stubbed: BTreeSet<EventId> = compacts.stubs.iter().map(|s| s.id).collect();
-            // What the state the stream uses now includes, which may be
-            // another snapshot's than this one.
-            let in_use = replica
-                .stream(&stream)
-                .map(|runtime| runtime.base_cover())
-                .unwrap_or_default();
-            for id in &cover {
-                let Some(event) = log.event(*id) else {
-                    continue;
-                };
-                let refused = replica.status(id).is_some_and(|s| !s.is_valid());
-                // A unit the state in use does not include is handed to
-                // the adapter over it, whatever this snapshot or another
-                // made of it: one whose content the replica applies, or
-                // holds waiting, is gone once its bytes are. One refused,
-                // by the write rule or as content, is collected.
-                let left_out = !in_use.contains(&id.0)
-                    && matches!(
-                        replica.content_outcome(id),
-                        Some(
-                            crate::adapters::ContentOutcome::Applied
-                                | crate::adapters::ContentOutcome::Waiting(_)
-                        )
-                    );
-                if (event.author() == &me && refused)
-                    || replica.forked(event.author())
-                    || left_out
-                    || outbox.contains(id)
-                {
-                    continue;
-                }
-                let named_outside = log
-                    .events()
-                    .filter(|other| !cover.contains(&other.id()) && other.parents().contains(id))
-                    .map(frasil_events::Event::kind)
-                    .collect::<BTreeSet<u8>>();
-                if !named_outside.is_empty() && !stubbed.contains(id) && log.stub(*id).is_none() {
-                    continue;
-                }
-                if named_outside.contains(&kind::SPACE) {
-                    continue;
-                }
-                collected.insert(*id);
-            }
-        }
-        // What the replica keeps it can still place, opened again or at a
-        // device that syncs from it (units.md, 3.7 "At a replica"): a unit
-        // that an event it keeps names as a parent stays, unless it holds a
-        // signed stub for it, and so on along the parents.
-        let stubbed: BTreeSet<EventId> = log
-            .events()
-            .filter(|e| e.kind() == kind::UNIT && !collected.contains(&e.id()))
-            .filter_map(|e| Unit::from_event(e.clone()).ok())
-            .filter_map(|unit| unit.body.compacts)
-            .flat_map(|compacts| compacts.stubs.into_iter().map(|stub| stub.id))
-            .chain(log.stubs().map(|stub| stub.id))
+        // A snapshot used without a check stands for what is gone, and
+        // nothing more is collected by it (units.md, 3.6 "Using").
+        let by: Vec<EventId> = replica
+            .used_snapshots()
+            .iter()
+            .copied()
+            .filter(|id| settled(replica, id) && !replica.unchecked_snapshots().contains(id))
             .collect();
-        let mut kept: Vec<EventId> = log
-            .events()
-            .chain(log.pending())
-            .map(frasil_events::Event::id)
-            .filter(|id| !collected.contains(id))
-            .collect();
-        while let Some(id) = kept.pop() {
-            let Some(event) = log.event(id).or_else(|| log.pending_event(id)) else {
-                continue;
-            };
-            for parent in event.parents() {
-                if !stubbed.contains(parent) && collected.remove(parent) {
-                    kept.push(*parent);
-                }
-            }
-        }
+        let collected = collectable(replica, log, &by, Some(&me), &outbox);
         if collected.is_empty() {
             return Ok(Vec::new());
         }
@@ -405,6 +319,9 @@ impl Engine {
                 .delete(&mut batch, &space.0, frasil_store::Table::Event, &id.0);
         }
         state.vault.commit(batch).await?;
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.note_collected(collected.iter().copied());
+        }
         Ok(collected.into_iter().collect())
     }
 
@@ -666,6 +583,155 @@ pub(crate) fn stream_of(log: &frasil_events::Log, id: EventId) -> Option<StreamI
         .filter(|event| event.kind() == kind::UNIT)
         .and_then(|event| Unit::from_event(event.clone()).ok())
         .map(|unit| unit.body.stream)
+}
+
+/// The units the replica holds of the covers of `snapshots` that collecting
+/// by them takes (units.md, 3.7 "At a replica"): every unit of a cover it
+/// holds, except a refused unit of its own (`me`), a unit of a forked
+/// device, a unit in `outbox`, a unit whose content the replica applies or
+/// holds waiting and that the state its stream uses does not include, a
+/// unit that an event outside the cover names as a parent while no signed
+/// stub stands for it, and a unit that a space event outside the cover
+/// names as a parent ("Parents of space events");
+/// and, along the parents, every unit that an event it keeps rests on,
+/// unless a signed stub it keeps stands for it, and every snapshot unit
+/// whose stub stands for such a parent it collected already, so that what
+/// it keeps it can still place after opening again and serve to a device
+/// that syncs from it. Units it collected since it loaded count as gone.
+pub(crate) fn collectable(
+    replica: &crate::replica::Replica,
+    log: &frasil_events::Log,
+    snapshots: &[EventId],
+    me: Option<&DeviceId>,
+    outbox: &BTreeSet<EventId>,
+) -> BTreeSet<EventId> {
+    let mut collected: BTreeSet<EventId> = BTreeSet::new();
+    let mut covers: BTreeSet<EventId> = BTreeSet::new();
+    for snapshot in snapshots {
+        let Some(unit) = log
+            .event(*snapshot)
+            .and_then(|e| Unit::from_event(e.clone()).ok())
+        else {
+            continue;
+        };
+        let Some(compacts) = unit.body.compacts.as_ref() else {
+            continue;
+        };
+        let stream = unit.body.stream;
+        let cover: BTreeSet<EventId> =
+            cover_set(log, |id| stream_of(log, id), &compacts.covers, &stream)
+                .into_iter()
+                .collect();
+        let stubbed: BTreeSet<EventId> = compacts.stubs.iter().map(|s| s.id).collect();
+        // What the state the stream uses now includes, which may be another
+        // snapshot's than this one.
+        let in_use = replica
+            .stream(&stream)
+            .map(|runtime| runtime.base_cover())
+            .unwrap_or_default();
+        for id in &cover {
+            let Some(event) = log.event(*id).filter(|_| !replica.gone(id)) else {
+                continue;
+            };
+            let refused = replica.status(id).is_some_and(|s| !s.is_valid());
+            // A unit the state in use does not include is handed to the
+            // adapter over it, whatever this snapshot or another made of
+            // it: one whose content the replica applies, or holds waiting,
+            // is gone once its bytes are. One refused, by the write rule or
+            // as content, is collected.
+            let left_out = !in_use.contains(&id.0)
+                && matches!(
+                    replica.content_outcome(id),
+                    Some(
+                        crate::adapters::ContentOutcome::Applied
+                            | crate::adapters::ContentOutcome::Waiting(_)
+                    )
+                );
+            if (Some(event.author()) == me && refused)
+                || replica.forked(event.author())
+                || left_out
+                || outbox.contains(id)
+            {
+                continue;
+            }
+            let named_outside = log
+                .events()
+                .filter(|other| {
+                    !cover.contains(&other.id())
+                        && other.parents().contains(id)
+                        && !replica.gone(&other.id())
+                })
+                .map(frasil_events::Event::kind)
+                .collect::<BTreeSet<u8>>();
+            if !named_outside.is_empty() && !stubbed.contains(id) && log.stub(*id).is_none() {
+                continue;
+            }
+            if named_outside.contains(&kind::SPACE) {
+                continue;
+            }
+            collected.insert(*id);
+        }
+        covers.extend(cover);
+    }
+    // What the replica keeps it can still place, opened again or at a
+    // device that syncs from it (units.md, 3.7 "At a replica"): a unit
+    // that an event it keeps names as a parent stays, unless a signed stub
+    // it keeps stands for it, and so on along the parents. The stubs it
+    // keeps are those of its base and of the snapshot units that stay; a
+    // stub placed from a snapshot unit it collects is gone once it opens
+    // again. A parent gone already places on the stub of a snapshot unit
+    // that stays: the snapshot unit whose stub stands for it stays too.
+    let mut sources: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    for event in log.events().filter(|e| e.kind() == kind::UNIT) {
+        let Some(compacts) = Unit::from_event(event.clone())
+            .ok()
+            .and_then(|unit| unit.body.compacts)
+        else {
+            continue;
+        };
+        for stub in compacts.stubs {
+            sources.entry(stub.id).or_default().push(event.id());
+        }
+    }
+    let stubbed: BTreeSet<EventId> = sources
+        .iter()
+        .filter(|(_, from)| {
+            from.iter()
+                .any(|id| !collected.contains(id) && !replica.gone(id))
+        })
+        .map(|(id, _)| *id)
+        .chain(
+            log.stubs()
+                .map(|stub| stub.id)
+                .filter(|id| replica.base_stubs(id)),
+        )
+        .collect();
+    let mut kept: Vec<EventId> = log
+        .events()
+        .chain(log.pending())
+        .map(frasil_events::Event::id)
+        .filter(|id| !collected.contains(id) && !replica.gone(id))
+        .collect();
+    while let Some(id) = kept.pop() {
+        let Some(event) = log.event(id).or_else(|| log.pending_event(id)) else {
+            continue;
+        };
+        for parent in event.parents() {
+            if stubbed.contains(parent) {
+                continue;
+            }
+            if collected.remove(parent) {
+                kept.push(*parent);
+            } else if replica.gone(parent) {
+                for source in sources.get(parent).into_iter().flatten() {
+                    if collected.remove(source) {
+                        kept.push(*source);
+                    }
+                }
+            }
+        }
+    }
+    collected
 }
 
 /// The `seq` of an event the log holds, placed or pending, or of one that a
