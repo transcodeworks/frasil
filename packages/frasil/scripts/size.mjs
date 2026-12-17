@@ -47,7 +47,10 @@ const budgets = {
   // raised.
   // 12,468,619 and 3,765,619 on 2026-12-05, within the budget, key sets among them:
   // SLH-DSA-SHA2-192s to derive and check the continuity key, statements and pins.
-  module: { raw: 13_166_370, gzip: 3_961_819 },
+  // 13,172,668 and 3,940,325 on 2026-12-18, each budget a tenth above: feature statements and the
+  // update state took the raw size over its budget; the rest came after 2026-12-05 with the
+  // checkpoint and key fixes, before any budget was raised.
+  module: { raw: 14_489_935, gzip: 4_334_358 },
   // 118,346 and 17,923 on 2026-10-27 (85,780 and 14,309 on 2026-10-22): the glue of the root API's
   // bindings with those extensions; 2,721 and 520 of the growth are the space-files bindings.
   // 132,346 and 20,036 on 2026-11-04, each budget a tenth above: the drive's versions, conflicts,

@@ -94,6 +94,21 @@ export interface BackdatedCheckpoint {
   readonly removal: string;
 }
 
+/**
+ * What a space needs of a later version of Frasil than this build ({@link Space.updateState}).
+ * `"soon"`: an administrator announced that the space is going to need features this build
+ * lacks; reading and writing go on. `"now"`: the space already uses something this build lacks;
+ * each write fails with `needs_later_version`.
+ */
+export interface UpdateState {
+  /** How soon: `"none"`, `"soon"` or `"now"`. */
+  readonly need: "none" | "soon" | "now";
+  /** The feature numbers announced that this build lacks, ascending; may be empty with `"now"`. */
+  readonly missing: number[];
+  /** The administrators' devices that asked for a missing feature. */
+  readonly askedBy: MemberId[];
+}
+
 /** A space's checkpoints, as this device holds them ({@link Space.checkpoints}). */
 export interface CheckpointStatus {
   /** The last checkpoint in effect; `null` with none. */
@@ -371,6 +386,16 @@ export class Space extends Handle<raw.Space> {
    */
   lateChanges(): Promise<LateChange[]> {
     return callAsync(() => this.#raw().lateChanges() as Promise<LateChange[]>);
+  }
+
+  /**
+   * What the space needs of a later version of Frasil than this build, now or soon. Show `"soon"` as
+   * a notice and `"now"` as a document that can only be read, and keep text whose write was refused.
+   * An app that is already the newest version available should not ask for an update. The
+   * `updateStateChanged` event reports each change. Rejects with `unknown_space`.
+   */
+  updateState(): Promise<UpdateState> {
+    return callAsync(() => this.#raw().updateState() as Promise<UpdateState>);
   }
 
   /** The space's streams that this device holds a change of. */

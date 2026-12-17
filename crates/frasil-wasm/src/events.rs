@@ -153,6 +153,10 @@ fn event_out(event: &Event) -> JsValue {
             .set("kind", "needsLaterVersion")
             .set("space", space.to_string())
             .build(),
+        Event::UpdateStateChanged { space } => Obj::new()
+            .set("kind", "updateStateChanged")
+            .set("space", space.to_string())
+            .build(),
         Event::RequestSignedAgain { space, request } => Obj::new()
             .set("kind", "requestSignedAgain")
             .set("space", space.to_string())

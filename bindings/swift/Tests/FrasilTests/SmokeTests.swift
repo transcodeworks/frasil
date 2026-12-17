@@ -157,6 +157,8 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
     let before = try await space.checkpoints()
     #expect(before.inEffect == nil)
     #expect(before.pending.isEmpty)
+    // No administrator announced a feature this build lacks.
+    #expect(try await space.updateState() == UpdateState(need: "none", missing: [], askedBy: []))
 
     // Alone in the space, its administrator votes by the checkpoint itself.
     let checkpoint = try await space.proposeCheckpoint()

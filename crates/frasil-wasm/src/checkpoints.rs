@@ -8,7 +8,7 @@ use crate::convert::{Obj, array, field, unsigned_in};
 use crate::error::invalid;
 use frasil::{
     BackdatedCheckpoint, CheckpointId, CheckpointPolicy, CheckpointStatus, LateChange,
-    LateChangeKind, ListCheckpointStatus, PendingCheckpoint, PendingListCheckpoint,
+    LateChangeKind, ListCheckpointStatus, PendingCheckpoint, PendingListCheckpoint, UpdateState,
 };
 use wasm_bindgen::JsValue;
 
@@ -93,6 +93,20 @@ pub(crate) fn late_change_out(change: &LateChange) -> JsValue {
                 .level
                 .map_or(JsValue::NULL, |level| JsValue::from_str(level.name())),
         )
+        .build()
+}
+
+/// What a space needs of a later version, as `Space.updateState` resolves
+/// to it: `{ need, missing, askedBy }`, `need` `"none"`, `"soon"` or
+/// `"now"`.
+pub(crate) fn update_state_out(state: &UpdateState) -> JsValue {
+    Obj::new()
+        .set("need", state.need.name())
+        .set(
+            "missing",
+            array(&state.missing, |number| JsValue::from(*number)),
+        )
+        .set("askedBy", ids(&state.asked_by))
         .build()
 }
 

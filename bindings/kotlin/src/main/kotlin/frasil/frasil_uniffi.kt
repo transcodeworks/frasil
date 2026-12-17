@@ -1106,6 +1106,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_snapshot_missing(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_update_state(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_wait_durable(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(
@@ -1434,6 +1436,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_set_dormant(`ptr`: Long,`membe
 external fun uniffi_frasil_uniffi_fn_method_space_set_rank(`ptr`: Long,`member`: RustBuffer.ByValue,`rank`: Byte,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_snapshot_missing(`ptr`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_update_state(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_wait_durable(`ptr`: Long,`withinMs`: Long,
 ): Long
@@ -1909,6 +1913,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_snapshot_missing() != 15949) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_update_state() != 1997) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2248,6 +2255,33 @@ public object FfiConverterUByte: FfiConverter<UByte, Byte> {
 
     override fun write(value: UByte, buf: ByteBuffer) {
         buf.put(value.toByte())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUShort: FfiConverter<UShort, Short> {
+    override fun lift(value: Short): UShort {
+        return value.toUShort()
+    }
+
+    fun lift(value: Int): UShort {
+        return value.toUShort()
+    }
+
+    override fun read(buf: ByteBuffer): UShort {
+        return lift(buf.getShort())
+    }
+
+    override fun lower(value: UShort): Short {
+        return value.toShort()
+    }
+
+    override fun allocationSize(value: UShort) = 2UL
+
+    override fun write(value: UShort, buf: ByteBuffer) {
+        buf.putShort(value.toShort())
     }
 }
 
@@ -9135,6 +9169,13 @@ public interface SpaceInterface {
     suspend fun `snapshotMissing`(): kotlin.Boolean
 
     /**
+     * What the space needs of a later version of Frasil than this build,
+     * now or soon. Show `soon` as a notice and `now` as a document that
+     * can only be read, and keep text whose write was refused.
+     */
+    suspend fun `updateState`(): UpdateState
+
+    /**
      * Waits at most `within_ms` milliseconds until every change this
      * device made in the space is durable.
      */
@@ -9914,6 +9955,32 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
         { FfiConverterBoolean.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * What the space needs of a later version of Frasil than this build,
+     * now or soon. Show `soon` as a notice and `now` as a document that
+     * can only be read, and keep text whose write was refused.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `updateState`() : UpdateState {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_update_state(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeUpdateState.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
     )
     }
 
@@ -12301,6 +12368,65 @@ public object FfiConverterTypeReadOptions: FfiConverterRustBuffer<ReadOptions> {
 
 
 /**
+ * What a space needs of a later version of Frasil than this build, now or
+ * soon (units.md, 3.11 "Feature statements").
+ */
+data class UpdateState (
+    /**
+     * `none`; `soon`: an administrator announced features this build
+     * lacks, and reading and writing go on; or `now`: each write fails
+     * with `NeedsLaterVersion`.
+     */
+    var `need`: kotlin.String
+    ,
+    /**
+     * The feature numbers announced that this build lacks, ascending; may
+     * be empty with `now`.
+     */
+    var `missing`: List<kotlin.UShort>
+    ,
+    /**
+     * The administrators' devices that asked for a missing feature.
+     */
+    var `askedBy`: List<kotlin.String>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUpdateState: FfiConverterRustBuffer<UpdateState> {
+    override fun read(buf: ByteBuffer): UpdateState {
+        return UpdateState(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceUShort.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: UpdateState) = (
+            FfiConverterString.allocationSize(value.`need`) +
+            FfiConverterSequenceUShort.allocationSize(value.`missing`) +
+            FfiConverterSequenceString.allocationSize(value.`askedBy`)
+    )
+
+    override fun write(value: UpdateState, buf: ByteBuffer) {
+            FfiConverterString.write(value.`need`, buf)
+            FfiConverterSequenceUShort.write(value.`missing`, buf)
+            FfiConverterSequenceString.write(value.`askedBy`, buf)
+    }
+}
+
+
+
+/**
  * A decline of a held space the device keeps (`Device::declines`).
  */
 data class WelcomeDecline (
@@ -12937,6 +13063,25 @@ sealed class CheckpointReport {
     }
 
     /**
+     * What the space needs of a later version changed: `Space.updateState`
+     * gives it. Reported each time it changes, to `soon`, to `now` (after
+     * `NeedsLaterVersion`), back to `none`, or in the features missing or
+     * who asked; a subscription made while a space needs anything reports
+     * it first.
+     */
+    data class UpdateStateChanged(
+        /**
+         * The space's ID.
+         */
+        val `space`: kotlin.String) : CheckpointReport()
+
+    {
+
+
+        companion object
+    }
+
+    /**
      * A request of this device's that a checkpoint made late (an erasure,
      * or a release or restore of a document) was signed again after the
      * checkpoint: the late one counts for nothing. Reported once per
@@ -13270,59 +13415,62 @@ public object FfiConverterTypeCheckpointReport : FfiConverterRustBuffer<Checkpoi
             10 -> CheckpointReport.NeedsLaterVersion(
                 FfiConverterString.read(buf),
                 )
-            11 -> CheckpointReport.RequestSignedAgain(
+            11 -> CheckpointReport.UpdateStateChanged(
+                FfiConverterString.read(buf),
+                )
+            12 -> CheckpointReport.RequestSignedAgain(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            12 -> CheckpointReport.ErasedWhileLate(
+            13 -> CheckpointReport.ErasedWhileLate(
                 FfiConverterString.read(buf),
                 FfiConverterOptionalString.read(buf),
                 )
-            13 -> CheckpointReport.ErasureUnanswered(
+            14 -> CheckpointReport.ErasureUnanswered(
                 FfiConverterString.read(buf),
                 FfiConverterSequenceString.read(buf),
                 )
-            14 -> CheckpointReport.ErasureLateAtPeer(
+            15 -> CheckpointReport.ErasureLateAtPeer(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            15 -> CheckpointReport.PeerNeedsVersion(
+            16 -> CheckpointReport.PeerNeedsVersion(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            16 -> CheckpointReport.PeerError(
+            17 -> CheckpointReport.PeerError(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterByteArray.read(buf),
                 )
-            17 -> CheckpointReport.ErasureCheckpoint(
+            18 -> CheckpointReport.ErasureCheckpoint(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterUByte.read(buf),
                 )
-            18 -> CheckpointReport.ErasureAwaitingWelcome(
+            19 -> CheckpointReport.ErasureAwaitingWelcome(
                 FfiConverterString.read(buf),
                 )
-            19 -> CheckpointReport.ErasureCannotErase(
+            20 -> CheckpointReport.ErasureCannotErase(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
-            20 -> CheckpointReport.SlotHeld(
+            21 -> CheckpointReport.SlotHeld(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterBoolean.read(buf),
                 FfiConverterOptionalString.read(buf),
                 )
-            21 -> CheckpointReport.ErasureVoid(
+            22 -> CheckpointReport.ErasureVoid(
                 FfiConverterString.read(buf),
                 )
-            22 -> CheckpointReport.ListPending(
+            23 -> CheckpointReport.ListPending(
                 FfiConverterString.read(buf),
                 FfiConverterSequenceString.read(buf),
                 )
-            23 -> CheckpointReport.ListRival(
+            24 -> CheckpointReport.ListRival(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -13409,6 +13557,13 @@ public object FfiConverterTypeCheckpointReport : FfiConverterRustBuffer<Checkpoi
             )
         }
         is CheckpointReport.NeedsLaterVersion -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`space`)
+            )
+        }
+        is CheckpointReport.UpdateStateChanged -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
@@ -13591,45 +13746,50 @@ public object FfiConverterTypeCheckpointReport : FfiConverterRustBuffer<Checkpoi
                 FfiConverterString.write(value.`space`, buf)
                 Unit
             }
-            is CheckpointReport.RequestSignedAgain -> {
+            is CheckpointReport.UpdateStateChanged -> {
                 buf.putInt(11)
+                FfiConverterString.write(value.`space`, buf)
+                Unit
+            }
+            is CheckpointReport.RequestSignedAgain -> {
+                buf.putInt(12)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`request`, buf)
                 Unit
             }
             is CheckpointReport.ErasedWhileLate -> {
-                buf.putInt(12)
+                buf.putInt(13)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterOptionalString.write(value.`by`, buf)
                 Unit
             }
             is CheckpointReport.ErasureUnanswered -> {
-                buf.putInt(13)
+                buf.putInt(14)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterSequenceString.write(value.`peers`, buf)
                 Unit
             }
             is CheckpointReport.ErasureLateAtPeer -> {
-                buf.putInt(14)
-                FfiConverterString.write(value.`space`, buf)
-                FfiConverterString.write(value.`peer`, buf)
-                Unit
-            }
-            is CheckpointReport.PeerNeedsVersion -> {
                 buf.putInt(15)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`peer`, buf)
                 Unit
             }
-            is CheckpointReport.PeerError -> {
+            is CheckpointReport.PeerNeedsVersion -> {
                 buf.putInt(16)
+                FfiConverterString.write(value.`space`, buf)
+                FfiConverterString.write(value.`peer`, buf)
+                Unit
+            }
+            is CheckpointReport.PeerError -> {
+                buf.putInt(17)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`peer`, buf)
                 FfiConverterByteArray.write(value.`answer`, buf)
                 Unit
             }
             is CheckpointReport.ErasureCheckpoint -> {
-                buf.putInt(17)
+                buf.putInt(18)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`peer`, buf)
                 FfiConverterString.write(value.`checkpoint`, buf)
@@ -13637,18 +13797,18 @@ public object FfiConverterTypeCheckpointReport : FfiConverterRustBuffer<Checkpoi
                 Unit
             }
             is CheckpointReport.ErasureAwaitingWelcome -> {
-                buf.putInt(18)
+                buf.putInt(19)
                 FfiConverterString.write(value.`space`, buf)
                 Unit
             }
             is CheckpointReport.ErasureCannotErase -> {
-                buf.putInt(19)
+                buf.putInt(20)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`peer`, buf)
                 Unit
             }
             is CheckpointReport.SlotHeld -> {
-                buf.putInt(20)
+                buf.putInt(21)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`holding`, buf)
                 FfiConverterString.write(value.`holder`, buf)
@@ -13657,18 +13817,18 @@ public object FfiConverterTypeCheckpointReport : FfiConverterRustBuffer<Checkpoi
                 Unit
             }
             is CheckpointReport.ErasureVoid -> {
-                buf.putInt(21)
+                buf.putInt(22)
                 FfiConverterString.write(value.`space`, buf)
                 Unit
             }
             is CheckpointReport.ListPending -> {
-                buf.putInt(22)
+                buf.putInt(23)
                 FfiConverterString.write(value.`checkpoint`, buf)
                 FfiConverterSequenceString.write(value.`waitingFor`, buf)
                 Unit
             }
             is CheckpointReport.ListRival -> {
-                buf.putInt(23)
+                buf.putInt(24)
                 FfiConverterString.write(value.`checkpoint`, buf)
                 Unit
             }
@@ -14652,6 +14812,34 @@ public object FfiConverterOptionalTypeWelcomePolicy: FfiConverterRustBuffer<Welc
         } else {
             buf.put(1)
             FfiConverterTypeWelcomePolicy.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceUShort: FfiConverterRustBuffer<List<kotlin.UShort>> {
+    override fun read(buf: ByteBuffer): List<kotlin.UShort> {
+        val len = buf.getInt()
+        return List<kotlin.UShort>(len) {
+            FfiConverterUShort.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.UShort>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterUShort.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.UShort>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterUShort.write(it, buf)
         }
     }
 }
