@@ -14,6 +14,21 @@
 //!   change in its sealed refs and carries a notice for C's grant rotation.
 //!   A candidate stands down only when a principal of that rotation is in
 //!   force, so a response whose notice fails does not stop it.
+//! - **Collapses.** A granted space whose grant state holds several
+//!   rotations, after two changes beside each other, cannot be noticed, so
+//!   no space that grants it responds. A writer of the granted space that
+//!   propagates there and could respond in a space granting it collapses
+//!   that state with a grant rotation, after its rank delay over the
+//!   granted space's writers that propagate, with the state as the
+//!   trigger; the granting spaces then respond to the collapse. It does
+//!   not when its event would miss a rotation of the state or follow a
+//!   checkpoint that waits for votes. When collapses crossed, their
+//!   authors come first, and with each collapse since the change the step
+//!   doubles and every candidate waits a step more. While the changes
+//!   cost a granting space a device, that space makes no heal and no
+//!   delivery but to a person's new device, and a device that can make the
+//!   collapse writes nothing there, until six collapses have crossed; a
+//!   space's own collapse goes on meanwhile, and answers what it owes.
 //! - **Heals.** When the heal test fires, every candidate waits its rank
 //!   delay, with the healed state's `encode_set` as the trigger, from its
 //!   first sight of the test firing; a rotation that follows the healed
@@ -54,7 +69,7 @@ use crate::device::{Engine, State};
 use crate::error::{Error, Result};
 use crate::replica::RotationSecrets;
 use crate::writer::{self, Sealing, SpaceEventPlan, SpacePrincipal};
-use frasil_base::time::{Reading, Timer};
+use frasil_base::time::{Reading, Timer, lower};
 use frasil_crypto::device::DeviceId;
 use frasil_events::{EventId, Ref};
 use frasil_keys::body::Notice;
@@ -106,6 +121,161 @@ struct ListAdditions {
     adds: Vec<EventId>,
 }
 
+/// The principals of `granted` in force in `replica`, by their rotations,
+/// and the devices they stood for that the space no longer reaches.
+fn lost_through(
+    replica: &crate::replica::Replica,
+    other: &crate::replica::Replica,
+    granted: EventId,
+    reached: &BTreeSet<[u8; 32]>,
+) -> (Vec<EventId>, BTreeSet<[u8; 32]>) {
+    let in_force: Vec<EventId> = replica
+        .principals()
+        .iter()
+        .filter(|(t, ..)| *t == granted)
+        .map(|(_, r, ..)| *r)
+        .collect();
+    let mut lost: BTreeSet<[u8; 32]> = BTreeSet::new();
+    if let Some(facts) = other.facts() {
+        for r in &in_force {
+            lost.extend(
+                facts
+                    .grant_holders(*r)
+                    .into_iter()
+                    .filter(|d| !reached.contains(d)),
+            );
+        }
+    }
+    (in_force, lost)
+}
+
+/// The spaces `space` grants whose grant state holds several rotations,
+/// after changes there that cost `space` a device: no response can notice
+/// such a state until it is collapsed, and until then `space` makes no
+/// heal and no delivery.
+fn collapses_awaited(state: &State, space: &EventId) -> Vec<EventId> {
+    let Some(replica) = state.replicas.get(space) else {
+        return Vec::new();
+    };
+    let reached: BTreeSet<[u8; 32]> = replica.devices().into_iter().map(|(d, _)| d.0).collect();
+    replica
+        .roster()
+        .members_in()
+        .filter(|(member, _)| member.kind == MemberType::Space)
+        .map(|(member, _)| EventId(member.id))
+        .filter(|granted| {
+            state.replicas.get(granted).is_some_and(|other| {
+                other.grant_current().is_some_and(|g| g.ids().len() > 1)
+                    && !lost_through(replica, other, *granted, &reached)
+                        .1
+                        .is_empty()
+            })
+        })
+        .collect()
+}
+
+/// The authors of the collapses among the rotations of `merged`, one per
+/// collapse: its rotations that are no roster event. Each followed a state
+/// of several rotations and crossed another rotation.
+fn crossed(replica: &crate::replica::Replica, merged: &frasil_keys::RotationSet) -> Vec<[u8; 32]> {
+    merged
+        .ids()
+        .iter()
+        .filter(|id| !replica.is_roster(id))
+        .filter_map(|id| replica.event(*id).map(|e| e.author().0))
+        .collect()
+}
+
+/// The most collapses since a change that the delay of a collapse counts
+/// (keys.md, 3.12 Collapsing, "Collapses that cross"). After as many, no
+/// device holds back writing in a granting space for the collapse.
+const COLLAPSES_COUNTED: u64 = 6;
+
+/// The collapses since the last change, at most [`COLLAPSES_COUNTED`]: the
+/// rotations that are no roster event among `merged` and its past, back to
+/// the roster events, which end the walk, or to the newest of them that
+/// every other rotation the walk meets, roster events included, follows or
+/// precedes. That one crossed nothing: the state had settled there, and it
+/// is not counted.
+fn collapses_since_change(
+    replica: &crate::replica::Replica,
+    merged: &frasil_keys::RotationSet,
+) -> u64 {
+    let mut seen = BTreeSet::new();
+    let mut walk: Vec<EventId> = merged.ids().to_vec();
+    let mut found = Vec::new();
+    let mut met = Vec::new();
+    while let Some(id) = walk.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(event) = replica.event(id) else {
+            continue;
+        };
+        let rotates = crate::replica::visible(event).is_some_and(|v| v.rotation().is_some());
+        if rotates {
+            met.push(id);
+        }
+        if replica.is_roster(&id) {
+            continue;
+        }
+        if rotates {
+            found.push(id);
+        }
+        walk.extend(event.parents().iter().copied());
+    }
+    let Some(log) = replica.log() else {
+        return (found.len() as u64).min(COLLAPSES_COUNTED);
+    };
+    // Newest first, so that the search stops at the newest that settled,
+    // or once more than are counted lie after it.
+    found.sort_by_key(|id| std::cmp::Reverse(log.height(*id)));
+    for (newer, x) in found.iter().enumerate() {
+        if newer as u64 >= COLLAPSES_COUNTED {
+            break;
+        }
+        let settled = met
+            .iter()
+            .all(|y| x == y || log.precedes(*x, *y) || log.precedes(*y, *x));
+        if settled {
+            return found.iter().filter(|y| log.precedes(*x, **y)).count() as u64;
+        }
+    }
+    (found.len() as u64).min(COLLAPSES_COUNTED)
+}
+
+/// This device's delay, in seconds, for a collapse of `merged` (keys.md,
+/// 3.11 The rank and the delay, and 3.12 Collapsing, "Collapses that
+/// cross"). When `merged` holds collapses, their authors come first, by
+/// ascending device ID. With `k` collapses since the last change, at most
+/// [`COLLAPSES_COUNTED`], the step doubles with each and every candidate
+/// waits `k` steps more: so that collapses that crossed are not signed
+/// beside each other again and again when key events are slow to arrive,
+/// and the first author gathers more of them before it collapses again.
+fn collapse_delay(
+    space: &EventId,
+    replica: &crate::replica::Replica,
+    merged: &frasil_keys::RotationSet,
+    candidates: &[[u8; 32]],
+    me: &[u8; 32],
+) -> Option<u64> {
+    let trigger = crate::healing::trigger(merged);
+    let order = rank::rank_order(&space.0, &trigger, candidates);
+    let mut authors: Vec<[u8; 32]> = crossed(replica, merged)
+        .into_iter()
+        .filter(|author| order.contains(author))
+        .collect();
+    authors.sort_unstable();
+    authors.dedup();
+    let position = authors
+        .iter()
+        .chain(order.iter().filter(|c| !authors.contains(c)))
+        .position(|c| c == me)? as u64;
+    let k = collapses_since_change(replica, merged);
+    let step = rotation_step() << k;
+    Some(rank::delay(position, step).saturating_add(k * rotation_step()))
+}
+
 /// `rotation_step`, in seconds.
 pub(crate) fn rotation_step() -> u64 {
     Timer::RotationStep.spec().default.unwrap_or(5)
@@ -134,29 +304,25 @@ impl Engine {
             let [rotation] = grant_state.ids() else {
                 continue;
             };
-            let in_force: Vec<EventId> = replica
-                .principals()
-                .iter()
-                .filter(|(t, ..)| *t == granted)
-                .map(|(_, r, ..)| *r)
-                .collect();
+            let (in_force, lost) = lost_through(replica, other, granted, &reached);
             if in_force.contains(rotation) {
                 continue;
             }
-            // The devices the principals in force stood for that the space
-            // no longer reaches.
-            let mut lost: BTreeSet<[u8; 32]> = BTreeSet::new();
-            if let Some(facts) = other.facts() {
-                for r in &in_force {
-                    lost.extend(
-                        facts
-                            .grant_holders(*r)
-                            .into_iter()
-                            .filter(|d| !reached.contains(d)),
-                    );
-                }
-            }
-            let breaks = breaks_at(other, rotation);
+            // A break for every admission "from now on" in C since the
+            // principals in force, not only at the rotation answered: one
+            // beside another change, or before a change, reaches this
+            // response only through its past (keys.md, 3.10 Cascades).
+            // With no principal in force there is no answer to count from.
+            let breaks = breaks_at(other, rotation)
+                || !in_force.is_empty()
+                    && other.log().is_some_and(|log| {
+                        log.canonical().into_iter().any(|r| {
+                            r != *rotation
+                                && log.precedes(r, *rotation)
+                                && !in_force.iter().any(|p| *p == r || log.precedes(r, *p))
+                                && breaks_at(other, &r)
+                        })
+                    });
             // A grant rotation of C that is no roster event heals, collapses
             // or cascades C's grant key: the spaces C reaches rotate.
             let heals = !in_force.is_empty() && !other.is_roster(rotation);
@@ -213,10 +379,80 @@ impl Engine {
         out
     }
 
+    /// The grant state of `space` this device collapses, if any: one of
+    /// several rotations, while the device writes and propagates there,
+    /// may sign there, draws grant keys there, and could respond in a space
+    /// that grants this one, whose notice names a single grant rotation;
+    /// and only when the rotation it would sign has every rotation of the
+    /// state in its past and follows no checkpoint that waits for votes,
+    /// after which it would not count until the vote (keys.md, 3.12
+    /// Collapsing, "A grant state under a grant").
+    fn grant_collapse(&self, state: &State, space: &EventId) -> Option<frasil_keys::RotationSet> {
+        let me = self.device_id();
+        let replica = state.replicas.get(space)?;
+        if replica.level_of(&me) < Some(Level::Write)
+            || Self::check_may_sign(state, space).is_err()
+            || !replica.propagates(&me)
+            || !Self::draws_grant(replica)
+        {
+            return None;
+        }
+        // A claimant signs no key change until its successor is durable
+        // (ext-invite-links.md, "Claiming", step 11).
+        #[cfg(feature = "ext-invite-links")]
+        if crate::invite_links::claim_unpublished(state, space) {
+            return None;
+        }
+        let merged = replica.grant_current().filter(|g| g.ids().len() > 1)?;
+        let responds = state.replicas.iter().any(|(id, above)| {
+            id != space
+                && above.level_of(&me) >= Some(Level::Write)
+                && above.propagates(&me)
+                && above
+                    .roster()
+                    .members_in()
+                    .any(|(m, _)| m.kind == MemberType::Space && m.id == space.0)
+        });
+        if !responds {
+            return None;
+        }
+        let log = replica.log()?;
+        let (_, prev) = Self::next(state, space, &me);
+        let parents = replica.parents(prev);
+        let follows = merged.ids().iter().all(|rotation| {
+            parents
+                .iter()
+                .any(|parent| parent == rotation || log.precedes(*rotation, *parent))
+        });
+        let after_waiting = replica.checkpoint_facts().pending.iter().any(|waiting| {
+            parents.iter().any(|parent| {
+                *parent == waiting.checkpoint || log.precedes(waiting.checkpoint, *parent)
+            })
+        });
+        (follows && !after_waiting).then(|| merged.clone())
+    }
+
     /// Whether a change that cost `space` a device waits for its cascaded
     /// rotation: until then this device writes nothing to the space.
+    ///
+    /// A granted space whose grant state holds several rotations owes no
+    /// response until it is collapsed, since no notice can name it. While
+    /// the changes that made it cost the space a device, a device that can
+    /// make the collapse itself now waits, until the space has answered;
+    /// any other device writes on, as it did before the changes. So does
+    /// every device once [`COLLAPSES_COUNTED`] collapses have crossed: a
+    /// writer of the granted space that keeps signing rotations beside the
+    /// others' would otherwise keep every one of them from writing (keys.md,
+    /// 3.12 Collapsing, "Writing meanwhile").
     pub(crate) fn cascade_waits(&self, state: &State, space: &EventId) -> bool {
         self.owed(state, space).iter().any(|o| !o.lost.is_empty())
+            || collapses_awaited(state, space).iter().any(|granted| {
+                self.grant_collapse(state, granted).is_some_and(|merged| {
+                    state.replicas.get(granted).is_some_and(|other| {
+                        collapses_since_change(other, &merged) < COLLAPSES_COUNTED
+                    })
+                })
+            })
     }
 
     /// The spaces granted by `space` that owe a response, as this device
@@ -303,7 +539,11 @@ impl Engine {
                 delivery: None,
             });
         }
-        if !due.is_empty() {
+        // A collapse of the space's own grant state that this device can
+        // make comes first, and answers these too: a response that only
+        // delivers may be owed again at every pass, as after a checkpoint
+        // of the granted space, and would keep the collapse from coming.
+        if !due.is_empty() && self.grant_collapse(&state, &space).is_none() {
             let id = Box::pin(self.deliver_responses(&mut state, space, &due)).await?;
             return Ok(Maintained {
                 rotation: None,
@@ -311,21 +551,30 @@ impl Engine {
             });
         }
         // While a change that cost the space a device waits for its
-        // response, this device writes nothing else to the space: no
-        // delivery to a person's new device, which the cascaded rotation
-        // reaches anyway, and no heal, which is left to the cascade's
-        // candidates, ranked by the change (a heal would also seal again to
-        // the principal the change put out of date).
-        if !owed.is_empty() || self.cascade_waits(&state, &space) {
-            return Ok(Maintained::default());
-        }
+        // response, or for the collapse of a space it grants, this device
+        // makes nothing else in the space: no delivery to a person's new
+        // device, which the cascaded rotation reaches anyway, and no heal,
+        // which is left to the cascade's candidates, ranked by the change.
+        // Only its own collapse goes on, below: a space it grants may wait
+        // for that collapse in turn. While a collapse in a granted space is
+        // awaited, which may take as long as every candidate is away, a
+        // person's new device is still delivered to, by a device that may
+        // write to the space meanwhile (keys.md, 3.12 Collapsing, "A grant
+        // state under a grant").
+        let owing =
+            !owed.is_empty() || self.owed(&state, &space).iter().any(|o| !o.lost.is_empty());
+        let held = owing || !collapses_awaited(&state, &space).is_empty();
         // A person's new devices, which this device's copy of the list holds
         // and the space's list copies do not (identity.md, "Other spaces";
         // admission.md, "A person's new device"): after the rank delay from
         // the add's first sight, the current state goes to the devices, the
         // list to the space, and a welcome to each device.
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let found = list_additions(&state, &space, &me);
+        let found = if owing || held && self.cascade_waits(&state, &space) {
+            Vec::new()
+        } else {
+            list_additions(&state, &space, &me)
+        };
         // The candidates: the space's writer devices that propagate, other
         // than the new devices, which hold nothing to deliver.
         let new: BTreeSet<DeviceId> = found
@@ -401,7 +650,7 @@ impl Engine {
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let mut heal_due = false;
         let mut sights = Vec::new();
-        for heal in replica.heals() {
+        for heal in replica.heals().iter().filter(|_| !held) {
             let trigger = crate::healing::trigger(&heal.state);
             // A heal's trigger is a state, which has no event record: its
             // first sight is kept while the device runs, and after a
@@ -419,6 +668,30 @@ impl Engine {
             };
             heal_due |= rank::due(&first, &now, position, rotation_step());
         }
+        // A grant state of several rotations, which no space granting this
+        // one can notice: collapsed by a writer that propagates and could
+        // respond there, after the rank delay over the writers that
+        // propagate, with the state as the trigger (keys.md, 3.12
+        // Collapsing, "A grant state under a grant"). A heal due at the
+        // same time is a grant rotation too and collapses it.
+        if !heal_due && let Some(merged) = self.grant_collapse(&state, &space) {
+            let trigger = crate::healing::trigger(&merged);
+            let first = state
+                .heal_sights
+                .get(&(space, trigger.clone()))
+                .copied()
+                .or_else(|| replica.latest_sight().copied())
+                .unwrap_or(now);
+            sights.push(((space, trigger.clone()), first));
+            let candidates: Vec<[u8; 32]> = replica
+                .devices()
+                .into_iter()
+                .filter(|(d, level)| *level >= Level::Write && replica.propagates(d))
+                .map(|(d, _)| d.0)
+                .collect();
+            heal_due = collapse_delay(&space, replica, &merged, &candidates, &me.0)
+                .is_some_and(|delay| lower(&first, &now) >= delay);
+        }
         for (key, first) in sights {
             state.heal_sights.entry(key).or_insert(first);
         }
@@ -431,13 +704,19 @@ impl Engine {
             heal_due = false;
         }
         if heal_due {
-            let id = Box::pin(self.rotate(&mut state, space, &owed, false)).await?;
+            // A collapse made while responses are owed answers those this
+            // device can make, and breaks where one of them does.
+            let breaks = owed.iter().any(|o| o.breaks);
+            let id = Box::pin(self.rotate(&mut state, space, &owed, breaks)).await?;
             drop(state);
             Box::pin(self.after_rotation(space, &owed)).await?;
             return Ok(Maintained {
                 rotation: Some(id),
                 delivery: None,
             });
+        }
+        if held {
+            return Ok(Maintained::default());
         }
         // The current state, to inside devices that derive none, then every
         // other state inside devices are entitled to and derive none

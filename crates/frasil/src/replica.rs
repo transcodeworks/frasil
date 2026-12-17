@@ -8141,6 +8141,8 @@ impl Replica {
     #[cfg(test)]
     pub(crate) fn hold_status(&mut self, id: &EventId) {
         self.statuses.remove(id);
+        self.citable = None;
+        self.walked = None;
     }
 
     /// Holds a stub of an event the log does not hold, as a replica that
