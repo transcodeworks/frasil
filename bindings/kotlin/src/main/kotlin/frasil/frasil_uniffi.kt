@@ -12919,7 +12919,10 @@ sealed class CheckpointReport {
      * a checkpoint record or a roster event of a later document's type.
      * The device holds what uses it, and everything after, and signs
      * nothing more in the space; each write there fails. Ask the person to
-     * update the application. Reported once per space.
+     * update the application. Reported each time the space comes to need
+     * one, as when a checkpoint's record arrives after the checkpoint; a
+     * subscription made while a space needs one already, as after the
+     * device opens, reports it first.
      */
     data class NeedsLaterVersion(
         /**

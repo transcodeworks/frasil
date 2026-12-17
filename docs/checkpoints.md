@@ -168,7 +168,10 @@ on it, does not start from it when a snapshot names it, and treats one that
 rivals its own checkpoint as a rival it can never decide. It reads what it
 judged before and signs nothing more in the space: each write there fails
 with `Error::NeedsLaterVersion` (`"needs_later_version"`).
-`Event::NeedsLaterVersion` (`"needsLaterVersion"`) reports it once, and
+`Event::NeedsLaterVersion` (`"needsLaterVersion"`) reports it each time a
+space comes to need it, whatever brings that about, such as a checkpoint's
+record that arrives after the checkpoint. A stream of events made while a
+space needs it already, as after the device opens, reports it first.
 `Space::needs_later_version` gives the current answer; ask the person to
 update the application.
 
