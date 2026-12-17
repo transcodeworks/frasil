@@ -15,6 +15,7 @@ use frasil::{
 };
 use frasil_conformance::spawn_loopback;
 use frasil_events::{EventId, kind};
+use frasil_peers::body::StorageBody;
 use frasil_relay::testing::TestPeer;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -88,6 +89,24 @@ async fn append(document: &frasil::Document, words: &str) {
         })
         .await
         .expect("an edit");
+}
+
+/// Waits until `device`, which administers the space, has signed its
+/// acknowledgement of the checkpoint for the peer, and the peer holds it.
+/// Signed later, it would follow the edits a test makes next, and the next
+/// grant would cite it in their place.
+async fn acknowledged(device: &Device, space: &Space) {
+    let id = event_of(space);
+    until(|| async {
+        device.engine().events(&id).await.iter().any(|signed| {
+            frasil_events::decode(signed).is_ok_and(|event| {
+                event.kind() == kind::STORAGE
+                    && StorageBody::read(event.unverified_body()) == Ok(StorageBody::Ack)
+            })
+        })
+    })
+    .await;
+    until(|| async { space.is_durable().await }).await;
 }
 
 /// Waits until the device's copy of a document reads `expected`.
@@ -188,7 +207,8 @@ async fn edited_after_the_checkpoint() -> Edited {
 
     let c = within(space.propose_checkpoint()).await.unwrap();
     until(|| async { in_effect(&carols).await == Some(c) }).await;
-    until(|| async { space.is_durable().await && carols.is_durable().await }).await;
+    acknowledged(&alice, &space).await;
+    until(|| async { carols.is_durable().await }).await;
 
     append(&note, ", Alice").await;
     reads(&carols, note.id(), "before, Alice").await;
@@ -325,7 +345,7 @@ async fn an_administrator_admitted_after_the_checkpoint_admits_a_newcomer_from_n
     let note = space.create_document().unwrap();
     append(&note, "before").await;
     let c = within(space.propose_checkpoint()).await.unwrap();
-    until(|| async { space.is_durable().await }).await;
+    acknowledged(&alice, &space).await;
 
     // Carol is admitted to administer after the checkpoint.
     let carol = device(3).await;
