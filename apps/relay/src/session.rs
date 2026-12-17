@@ -342,20 +342,23 @@ impl Session {
                     // of a credential refused `no_library`, as after a
                     // create, is checked whatever the refusals' count.
                     let rates = &self.shared.settings.rates;
+                    if !self
+                        .presents
+                        .room(now.timeline, 60, rates.presents_per_minute)
+                    {
+                        return Ok(vec![refused(present.request, "rate_limited")]);
+                    }
                     let shown: Shown = (present.space, present.credential, present.public.clone());
                     let unhosted = self
                         .unhosted
                         .remove(&shown)
                         .filter(|&at| now.timeline.saturating_sub(at) < 60);
-                    if !self
-                        .presents
-                        .room(now.timeline, 60, rates.presents_per_minute)
-                        || (unhosted.is_none()
-                            && !self.refused_presents.room(
-                                now.timeline,
-                                60,
-                                rates.refused_presents_per_minute,
-                            ))
+                    if unhosted.is_none()
+                        && !self.refused_presents.room(
+                            now.timeline,
+                            60,
+                            rates.refused_presents_per_minute,
+                        )
                     {
                         return Ok(vec![refused(present.request, "rate_limited")]);
                     }

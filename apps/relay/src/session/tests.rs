@@ -1034,3 +1034,29 @@ async fn a_create_leaves_nothing_on_the_count_of_refused_presents() {
         .await;
     assert_eq!(answer_of(&answer).1.as_deref(), Some("rate_limited"));
 }
+
+/// The further present a refusal `no_library` allows is used up only once
+/// it is checked: one refused at the rate of all presents keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_present_refused_unchecked_keeps_its_further_present() {
+    let (shared, clock) = open(rates(3, 1));
+    let (space, _founder) = created(&shared).await;
+    let mut device = Client::connect(&shared, Purpose::SpaceTraffic, "198.51.100.7").await;
+    for (credential, seed) in [
+        (Credential::Read, read_seed()),
+        (Credential::Upload, upload_seed()),
+    ] {
+        let answer = device.present(space, credential, &seed).await;
+        assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    }
+    clock.advance(30);
+    // Refused and counted, then refused unchecked at the rate of all
+    // presents; once the grants have left that rate, checked again.
+    for (after, code) in [(0, "no_library"), (0, "rate_limited"), (30, "no_library")] {
+        clock.advance(after);
+        let answer = device
+            .present(EventId([60; 32]), Credential::Read, &[1; 32])
+            .await;
+        assert_eq!(answer_of(&answer).1.as_deref(), Some(code));
+    }
+}
