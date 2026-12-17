@@ -881,6 +881,10 @@ connection after a wait.
 - Once the peer grants a credential at the device's current state of a
   space, a present of that credential at another state that waits is
   dropped: it would only follow the newer one.
+- The peer may grant the upload key while the read credential waits. The
+  device's `Heads` sent then is dropped, since the connection may not read,
+  so the device starts its sync of the space again once the read
+  credential is granted.
 - The queue belongs to the connection. A space the device no longer
   carries on the connection leaves it, and a new connection starts with
   none and presents every space again.
