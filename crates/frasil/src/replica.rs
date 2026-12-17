@@ -408,6 +408,40 @@ pub(crate) static CHECK_REFRESHES: std::sync::atomic::AtomicBool =
 static REFRESH_CHECKS_PAUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// A feature statement a replica read: its unit's device and `seq`, and
+/// the features it says the space is going to need (units.md, 3.11
+/// "Feature statements").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadStatement {
+    /// The unit's author.
+    pub(crate) device: DeviceId,
+    /// The unit's `seq`.
+    pub(crate) seq: u64,
+    /// Key 2: the features the space is going to need.
+    pub(crate) needs: Vec<frasil_units::features::Feature>,
+}
+
+/// The `frasil:features` units a replica found, and how far it looked
+/// (units.md, 3.11 "Feature statements").
+#[derive(Debug, Default)]
+struct FeatureUnits {
+    /// The generation of the keys that open units, the system stream, and
+    /// how many times the log took placed events back, as the units were
+    /// found.
+    mark: Option<(u64, StreamId, u64)>,
+    /// How many of the log's placed events were looked at.
+    placed: usize,
+    /// The log's revision when the placed events whose event the log did
+    /// not hold were last looked at.
+    revision: u64,
+    /// Those placed events, looked at again when the log changes other
+    /// than by placing one.
+    absent: BTreeSet<EventId>,
+    /// The statements found whose content reads, by unit. A unit whose
+    /// content is ignored is not kept: it holds no statement.
+    statements: BTreeMap<EventId, ReadStatement>,
+}
+
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1025,6 +1059,9 @@ pub struct Replica {
     visible_parts: VisibleParts,
     /// What the replica read of each unit.
     unit_reads: UnitReads,
+    /// The feature statements found: see
+    /// [`Replica::feature_statements`].
+    feature_units: std::sync::Mutex<FeatureUnits>,
     /// What other replicas read of this one changed since the device last
     /// asked: its granted facts, keys or grant seeds, or a space event.
     changed_for_others: bool,
@@ -1463,6 +1500,7 @@ impl Replica {
             provisional_verdicts: BTreeMap::new(),
             visible_parts: VisibleParts::default(),
             unit_reads: UnitReads::default(),
+            feature_units: std::sync::Mutex::default(),
             changed_for_others: false,
             changed_log: false,
             holds_back: false,
@@ -2763,7 +2801,8 @@ impl Replica {
 
     /// The generation of the keys the replica holds that open units: the
     /// rotations whose content secrets it holds, the states whose keys it
-    /// holds, and the body keys it holds. Each change to that set takes a
+    /// holds, the body keys it holds, and for a restricted space the
+    /// rotations and states of its parent's it holds. Each change to that set takes a
     /// generation no replica held before while the process runs, so a
     /// changed generation is when a unit it could not open may open, and
     /// reading it costs nothing.
@@ -5015,6 +5054,20 @@ impl Replica {
                 if parent != self.restricted.parent {
                     self.restricted.parent = parent;
                     continue;
+                }
+                // The parent's keys open this space's units too: new ones
+                // take a new generation, so that what could not be opened
+                // is looked at again.
+                if parent_keyring
+                    .rotations
+                    .keys()
+                    .ne(self.restricted.parent_keys.rotations.keys())
+                    || parent_keyring
+                        .states
+                        .keys()
+                        .ne(self.restricted.parent_keys.states.keys())
+                {
+                    self.opening_generation = next_opening_generation();
                 }
                 self.restricted.parent_keys = parent_keyring.clone();
                 self.restricted.administered = crate::restricted::administered(&space);
@@ -7345,7 +7398,7 @@ impl Replica {
         ids: impl IntoIterator<Item = EventId>,
         type_: &str,
     ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
-        self.system_units_where(ids, type_, Status::is_valid)
+        self.system_units_where(ids, type_, |status| status.is_some_and(Status::is_valid))
     }
 
     /// [`Self::system_units_split`], of the units of any verdict the
@@ -7357,14 +7410,76 @@ impl Replica {
         ids: impl IntoIterator<Item = EventId>,
         type_: &str,
     ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
-        self.system_units_where(ids, type_, |_| true)
+        self.system_units_where(ids, type_, |status| status.is_some())
+    }
+
+    /// The feature statements of the `frasil:features` units this replica
+    /// holds and opens, of any verdict or none yet, those whose content
+    /// reads (units.md, 3.11 "Feature statements"). Each unit's content is
+    /// read once, and only its device, `seq` and needs are kept: only the
+    /// events placed since are looked at, and those whose event the log
+    /// did not hold once the log changes otherwise, until the replica
+    /// holds keys that may open more, or the log took placed events back
+    /// or was made anew, when it looks at every event again. A unit no
+    /// longer in the log is left out.
+    pub(crate) fn feature_statements(&self) -> Vec<(EventId, ReadStatement)> {
+        let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
+            return Vec::new();
+        };
+        let mark = (self.opening_generation, system, log.taken_back());
+        let mut found = lock(&self.feature_units);
+        if found.mark != Some(mark) || found.placed > log.placed_count() {
+            *found = FeatureUnits {
+                mark: Some(mark),
+                revision: log.revision(),
+                ..FeatureUnits::default()
+            };
+        }
+        let mut look: Vec<EventId> = log.placed_since(found.placed).to_vec();
+        found.placed = log.placed_count();
+        if found.revision != log.revision() {
+            found.revision = log.revision();
+            look.extend(std::mem::take(&mut found.absent));
+        }
+        let (held, absent): (Vec<EventId>, Vec<EventId>) =
+            look.into_iter().partition(|id| log.event(*id).is_some());
+        found.absent.extend(absent);
+        let (opened, _) = self.system_units_where(held, frasil_units::types::FEATURES, |_| true);
+        for (id, content) in opened {
+            let (Some(event), Ok(statement)) = (
+                log.event(id),
+                frasil_units::features::FeatureStatement::read(&content),
+            ) else {
+                continue;
+            };
+            found.statements.insert(
+                id,
+                ReadStatement {
+                    device: *event.author(),
+                    seq: event.seq(),
+                    needs: statement.needs,
+                },
+            );
+        }
+        found
+            .statements
+            .iter()
+            .filter(|(id, _)| log.event(**id).is_some())
+            .map(|(id, statement)| (*id, statement.clone()))
+            .collect()
+    }
+
+    /// The log, to change it as a test needs.
+    #[cfg(test)]
+    pub(crate) fn log_for_tests(&mut self) -> Option<&mut Log> {
+        self.log.as_mut()
     }
 
     fn system_units_where(
         &self,
         ids: impl IntoIterator<Item = EventId>,
         type_: &str,
-        verdict: impl Fn(&Status) -> bool,
+        verdict: impl Fn(Option<&Status>) -> bool,
     ) -> (Vec<(EventId, Vec<u8>)>, Vec<EventId>) {
         let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
             return (Vec::new(), Vec::new());
@@ -7382,7 +7497,7 @@ impl Replica {
         let mut out = Vec::new();
         let mut unopened = Vec::new();
         for id in ids {
-            if !self.status(&id).is_some_and(&verdict) {
+            if !verdict(self.status(&id)) {
                 continue;
             }
             let Some(event) = log.event(id) else {
@@ -7753,6 +7868,8 @@ impl Replica {
             self.opened_bodies.remove(id);
         }
         self.log = Some(new);
+        // A log made anew: its placed events are counted from the start.
+        *lock(&self.feature_units) = FeatureUnits::default();
         self.waiting.extend(lost);
         self.never_placed.clear();
         // The witnesses only what it forgot rested on are kept no longer.

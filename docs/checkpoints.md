@@ -198,6 +198,32 @@ space needs it already, as after the device opens, reports it first.
 `Space::needs_later_version` gives the current answer; ask the person to
 update the application.
 
+### Soon and now
+
+`Space::update_state` (`space.updateState()`) says whether a space needs a
+later version, and how soon:
+
+| `need` | What it means | What the application does |
+|---|---|---|
+| `None` (`"none"`) | Nothing this build lacks is used or announced. | Nothing. |
+| `Soon` (`"soon"`) | An administrator's device announced that the space is going to need features this build lacks: `missing` lists their numbers, `asked_by` the administrators' devices. Reading and writing go on exactly as before. | Show a notice, such as "An update will be needed to keep editing this space." |
+| `Now` (`"now"`) | The space uses something this build lacks: exactly when `needs_later_version` is true. Each write fails with `Error::NeedsLaterVersion`. | Make the document read-only, say "Update to keep editing. You can still read what is here.", and keep any text whose write was refused. |
+
+`Soon` only informs: nothing is refused, held, delayed or reordered because
+of it. Only an administrator's announcement counts, and it stops counting
+when that device withdraws it or no longer administers the space. A device
+that is already the newest version available should not ask for an
+update: name the administrator that asked instead. Frasil keeps every
+change it accepted, an edit made offline before the space stopped
+included; a write it refused under `Now` was never accepted, and only the
+application holds that text.
+
+`Event::UpdateStateChanged` (`"updateStateChanged"`) reports each change of
+the state, back to `None` included, and a stream of events made while a
+space needs anything reports it first. `Event::NeedsLaterVersion` still
+comes, first, when the state becomes `Now`. A space the device forgets is
+reported no more.
+
 ### A checkpoint the device keeps out of
 
 A checkpoint can drop this device as an administrator while the device's

@@ -234,6 +234,8 @@ pub struct Log {
     pub(crate) frame: BTreeSet<(u64, EventId)>,
     /// How many times the log changed other than by placing an event.
     pub(crate) revision: u64,
+    /// How many times placed events were taken back.
+    pub(crate) taken_back: u64,
     /// The ML-DSA-65 verdicts reached under each event's author's keys
     /// ([`Log::verify_hybrid_remembered`]).
     pub(crate) verdicts: HybridVerdicts,
@@ -354,6 +356,7 @@ impl Log {
             placed: Vec::new(),
             frame: BTreeSet::new(),
             revision: 0,
+            taken_back: 0,
             verdicts: HybridVerdicts::default(),
             kept: BTreeMap::new(),
             dropped: BTreeSet::new(),
@@ -576,8 +579,9 @@ impl Log {
             .map(|witness| &witness.event)
     }
 
-    /// How many events were ever placed: a mark for
-    /// [`placed_since`](Log::placed_since).
+    /// How many events are placed: a mark for
+    /// [`placed_since`](Log::placed_since), which holds while no placed
+    /// event is taken back ([`taken_back`](Log::taken_back)).
     pub fn placed_count(&self) -> usize {
         self.placed.len()
     }
@@ -594,6 +598,13 @@ impl Log {
     /// sees the same log, plus what was placed since.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// How many times placed events were taken back, each time shortening
+    /// the events placed: a mark of [`placed_count`](Log::placed_count) is
+    /// one of the same log only while this stays the same.
+    pub fn taken_back(&self) -> u64 {
+        self.taken_back
     }
 
     /// Whether a witness was ever added: the past then follows witnessed
@@ -1819,6 +1830,9 @@ impl Log {
                 }
             }
             events.push(node.event);
+        }
+        if !events.is_empty() {
+            self.taken_back += 1;
         }
         self.placed.retain(|id| !gone.contains(id));
         for event in &events {

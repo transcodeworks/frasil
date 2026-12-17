@@ -1125,7 +1125,7 @@ async fn derive_own(engine: WeakEngine, held: Option<Pin>) -> Result<Derived> {
 
 /// Whether the replica keeps `event`: it is not dropped as a stranger's,
 /// and, pending, its author is named (roster.md, "Strangers' events").
-fn kept(replica: &Replica, event: &Event) -> bool {
+pub(crate) fn kept(replica: &Replica, event: &Event) -> bool {
     let id = event.id();
     let dropped = frasil_space::RosterClass::from(ErrorClass::Dropped);
     let is_dropped = replica

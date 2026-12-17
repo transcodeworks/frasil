@@ -458,6 +458,8 @@ mod unacknowledged_cut_tests;
 #[cfg(all(test, feature = "ext-unhosted-spaces", feature = "adapter-blobs"))]
 mod unhosted_tests;
 mod unjudged;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod update_state_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
 #[cfg(all(test, feature = "adapter-loro"))]
@@ -600,6 +602,7 @@ pub use holding::{MAX_HELD, WelcomeHold, WelcomePolicy};
 /// opens it.
 #[cfg(feature = "ext-invite-links")]
 pub use invite_links::Claimant;
+pub use later_version::{UpdateNeed, UpdateState};
 #[cfg(feature = "adapter-loro")]
 pub use text::{LineEnding, TextStyle};
 /// Space files (ext-space-files.md): what [`SpaceFile`] exports, imports
