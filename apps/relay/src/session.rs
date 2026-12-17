@@ -629,6 +629,11 @@ impl SpaceSession {
                         .ok_or_else(malformed)?;
                     return Ok(vec![refused(request, "credential_refused")]);
                 };
+                if !self.grants.contains_key(&EventId(present.space))
+                    && let Some(code) = crate::testing::present_refused(&present.space)
+                {
+                    return Ok(vec![refused(present.request, code)]);
+                }
                 if present.credential == u64::from(frasil_transport::peer::Credential::Read.code())
                 {
                     crate::testing::present_held(&present.space).await;

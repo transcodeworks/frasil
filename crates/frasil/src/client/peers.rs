@@ -490,6 +490,16 @@ pub struct PeerStatus {
     pub other_revision: bool,
     /// The spaces the peer keeps and syncs on this connection.
     pub spaces: Vec<SpaceId>,
+    /// Spaces still waiting to connect: the peer refused a present of each
+    /// for now, `rate_limited` or `busy`, or it waits behind such a
+    /// refusal. The device presents them again after a wait until the peer
+    /// takes them: after `rate_limited` one space at a time, those it has
+    /// changes waiting in taking every other turn, and after `busy` each
+    /// space on its own (transport.md, "A present refused for now").
+    /// Until then the peer neither stores nor syncs them on this
+    /// connection, or, for a space also among [`spaces`](Self::spaces),
+    /// does not store its changes yet.
+    pub waiting: Vec<SpaceId>,
     /// Spaces the peer refused, with its reason code. A space refused
     /// `moved` was handed over to another peer, and is no longer presented
     /// on this connection (peers.md, "Refusal codes").
@@ -591,6 +601,7 @@ impl Peer {
                 .is_some_and(crate::peer::is_other_revision),
             closed: raw.closed,
             spaces: raw.granted.keys().map(|id| SpaceId::of(*id)).collect(),
+            waiting: raw.waiting.iter().map(|id| SpaceId::of(*id)).collect(),
             refused: raw
                 .refused
                 .into_iter()

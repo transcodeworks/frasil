@@ -24,11 +24,13 @@ impl Peer {
     }
 
     /// What the connection has done: `{ connected, reconnecting,
-    /// reconnects, closed, spaces, refused, refusedChanges, recoveryEntries,
-    /// withheld, rolledBack }`. `reconnecting` is whether it is connecting again because the peer
+    /// reconnects, closed, spaces, waiting, refused, refusedChanges,
+    /// recoveryEntries, withheld, rolledBack }`. `reconnecting` is whether it is connecting again because the peer
     /// asked it to, which is no error, and `reconnects` how many times it
     /// has; `closed` is why it ended, or
-    /// `null`; `spaces` the IDs of the spaces the peer keeps; `refused` lists
+    /// `null`; `spaces` the IDs of the spaces the peer keeps; `waiting` the
+    /// IDs of the spaces still waiting to connect, whose presents the peer
+    /// refused for now and which the device presents again; `refused` lists
     /// `{ space, code }`; `recoveryEntries` counts the fetch keys the peer
     /// registered on this connection; `withheld` and `rolledBack` the IDs
     /// of the spaces in which the peer served less than the device knows
@@ -47,6 +49,10 @@ impl Peer {
             .set(
                 "spaces",
                 array(status.spaces, |space| JsValue::from(space.to_string())),
+            )
+            .set(
+                "waiting",
+                array(status.waiting, |space| JsValue::from(space.to_string())),
             )
             .set(
                 "refused",

@@ -377,6 +377,50 @@ pub(crate) async fn present_held(space: &[u8; 32]) {
     }
 }
 
+type RefusedPresents = std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EventRefusals>>>;
+
+fn refused_presents() -> &'static RefusedPresents {
+    static REFUSED: std::sync::OnceLock<RefusedPresents> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(RefusedPresents::default)
+}
+
+/// Has every peer of the process refuse with `code` the next `times`
+/// presents of `space` on a connection that holds no grant there, as a
+/// peer answers `busy` while the machine that serves the space changes,
+/// before it checks them. [`EventRefusals::refused`] names the space once
+/// per refusal.
+pub fn refuse_presents(space: [u8; 32], code: &'static str, times: usize) -> Arc<EventRefusals> {
+    let refusals = Arc::new(EventRefusals {
+        code,
+        remaining: std::sync::atomic::AtomicUsize::new(times),
+        refused: std::sync::Mutex::new(Vec::new()),
+    });
+    refused_presents()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(space, refusals.clone());
+    refusals
+}
+
+/// The code a test has a present of `space` refused with, if any.
+pub(crate) fn present_refused(space: &[u8; 32]) -> Option<&'static str> {
+    use std::sync::atomic::Ordering;
+    let refused = refused_presents()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let refusals = refused.get(space)?;
+    refusals
+        .remaining
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .ok()?;
+    refusals
+        .refused
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(*space);
+    Some(refusals.code)
+}
+
 /// Makes each page of a move between libraries hold one record or copy,
 /// in every node of the process, so that a test's small move spans
 /// several pages.
