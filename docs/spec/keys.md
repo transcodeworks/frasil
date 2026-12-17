@@ -582,8 +582,8 @@ A planted notice would have every later rotation seal this space's whole
 bundle, grant seed included, to its author. So a notice names one grant
 rotation `R` of the granted space T, never a merged state, since only a
 single rotation commits to its grant key. When T's grant state holds
-several rotations, the responder first publishes a collapse in T, and
-notices that.
+several rotations, a collapse in T comes first (section 3.12, "A grant
+state under a grant"), and the response notices the collapse.
 
 A notice's checks read T's log, which a replica MAY lack, and which can
 change after the event. So they never decide the verdict of the event that
@@ -887,6 +887,12 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   a key event that rotates. It is a grant rotation, carries `break` when it
   breaks for an admission "from now on", and links back to X's previous
   state or carries the gap records of a break.
+- While a principal of C is in force in X, a response breaks for every
+  admission "from now on" in C that it is the first answer to: one at a
+  grant rotation of C that those principals neither are nor follow, and
+  that the rotation it notices follows. So an admission beside a removal,
+  or one that a later change in C follows before X has answered it, breaks
+  too.
 - When X loses nothing, the response only delivers: a notice for C's new
   grant rotation and a space wrap of X's current state to it.
 - Every response to a change in a space X grants carries a notice for C's
@@ -908,8 +914,10 @@ merge.
 **Before the cascade.** Until X has rotated after a change that cost it a
 device, a device that knows of the change MUST NOT write to X: no unit, not
 even the `frasil:list` copy that carries a list's revocation, no key event
-other than the rotation, and no ephemeral message. The copy follows the
-rotation.
+other than the rotation or X's own collapse (section 3.12), and no
+ephemeral message. The copy follows the rotation. While a collapse of C's
+grant state is awaited first, only the devices that section 3.12 names
+hold back ("Writing meanwhile").
 
 **Limits.** A client warns when a change would cascade into more than 1,024
 spaces; a peer, which sees no grants, cannot count them. Only a writer of X
@@ -933,10 +941,11 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
 ```
 
 - The candidates are those of the device's own view: for a content heal or
-  a collapse, every writer device; for a grant heal, every writer device
-  that propagates; for a cascade, section 3.10's; for a leave request,
-  the administering devices that may remove its member
-  ([admission.md](admission.md), 3.17 Leave requests, "Who acts").
+  a collapse of the content state, every writer device; for a grant heal
+  or a collapse of the grant state, every writer device that propagates;
+  for a cascade, section 3.10's; for a leave request, the administering
+  devices that may remove its member ([admission.md](admission.md), 3.17
+  Leave requests, "Who acts").
 - The delay counts from the device's first sight of the trigger, on the
   lower estimate ([overview.md](overview.md), section 6). First sight never
   moves, except across a restart as the next two items say, so a device
@@ -977,6 +986,72 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
 - A collapse is an ordinary rotation that links back to `S`. It is a grant
   rotation when its author propagates and the grant state holds more than 8
   rotations, or holds several when a notice of it is needed.
+- **A grant state under a grant.** A space X that grants T notices one
+  grant rotation of T (section 3.4), so while T's grant state `G` holds
+  several rotations, X cannot respond to a change in T, and changes
+  nothing for it until T's grant state is a single rotation again: no
+  response, and, while the change cost X a device, no heal in X and no
+  delivery there but to a person's new device ([admission.md](admission.md),
+  "A person's new device"), which only a device that may write to X
+  meanwhile makes ("Writing meanwhile", below).
+  A collapse of `G` is then due at each writer device of T that propagates
+  there and that is a writer of a space granting T that propagates there
+  and holds its log: a device that could respond. It waits its rank delay
+  over T's writer devices that propagate, with `encode_set(G)` as the
+  trigger, and drops its collapse if a grant rotation that follows every
+  member of `G` arrives first. The collapse is a grant rotation, and has
+  every rotation of `G` in its past; a device whose event would not, such
+  as one that builds on no event of a checkpoint between them, leaves the
+  collapse to the other candidates. A device whose event would follow a
+  checkpoint of T that waits for votes ([roster.md](roster.md), 3.15.4
+  Votes and effect) does not collapse either, since a replica does not
+  count what follows such a checkpoint before it takes effect, and the
+  collapse would leave `G` as it is; the collapse comes once the
+  checkpoint is in effect or void. One collapse serves every space that
+  grants T, and each of them then responds to it as to a heal of T's
+  grant key (section 3.10). A device that holds no log of a space granting
+  T does not know that a notice is needed and does not collapse for it,
+  though it counts among the candidates; a candidate after it waits
+  longer.
+- **Writing meanwhile.** Of the devices that know of a change in T that
+  cost X a device, while `G` holds several rotations, one that can make
+  the collapse itself, a candidate above whose event would count, MUST NOT
+  write to X (section 3.10, "Before the cascade") until X has rotated: its
+  own collapse, after its delay at the latest, lets X respond. Any other
+  device writes to X as before the change, since it cannot end the wait,
+  and refusing would hold its writing back for as long as every candidate
+  is away. Once `G` and its past hold 6 collapses, the most that `k`
+  counts below, no device holds back for `G`: each writes to X as before
+  the change, so that collapses that keep crossing do not hold writing
+  back without end. Once `G` is a single rotation, section 3.10 holds for
+  every device again.
+- **A space's own collapse.** A space's own collapse never waits for a
+  response it owes, and carries every response its author owes there: a
+  device that can make it makes no response there that only delivers
+  before it. Two spaces that grant each other each collapse their own
+  grant state, then respond to each other's.
+- **Collapses that cross.** Two collapses beside each other, or a collapse
+  beside another grant rotation of T, leave `G` with several rotations
+  again, and a collapse of that state is due in turn. A **collapse** here
+  is a rotation of T that is no roster event. When `G` holds collapses,
+  their authors come first among the candidates, by ascending device ID,
+  followed by the others in rank order. With `k` the number of collapses
+  among `G` and its past, back to T's roster events or to the newest
+  collapse that every other rotation met on the way, roster events
+  included, follows or precedes, which had settled the state and is not
+  counted, at most 6 counted, a candidate's delay is
+
+  ```text
+  delay(d) = min(position(d), rotation_rank_cap) × rotation_step × 2^k
+             + k × rotation_step
+  ```
+
+  So one of the devices whose collapses crossed collapses again first,
+  after it has waited for more of the collapses on their way, and every
+  candidate waits longer each time collapses cross, until one collapse
+  reaches the others before the next is due. After changes that are roster
+  events alone, `k` is 0 and the delay is section 3.11's. Each new `G` is
+  a new trigger, so its delay starts again.
 
 ### 3.13 Deliveries
 
