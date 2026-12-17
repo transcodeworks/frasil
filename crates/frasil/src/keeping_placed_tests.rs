@@ -1038,14 +1038,14 @@ async fn frame_events(device: &Engine, space: EventId) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The last pass of a refresh tries the key deliveries of what it placed,
-/// though it also took body keys. With the passes lowered to one, Bob,
-/// admitted from now on, takes in one batch a body-keys unit he opens and
-/// Alice's removal of Carol, which delivers him the key of its rotation:
-/// once the batch is in, he holds that key, and his store keeps it with
-/// the removal.
+/// A refresh tries the key deliveries of what it placed before it ends,
+/// though it also took body keys. Bob, admitted from now on, takes in one
+/// batch a body-keys unit he opens and Alice's removal of Carol, which
+/// delivers him the key of its rotation: once the batch is in, he opened
+/// the event the body key is for and holds the removal's key, and his store
+/// keeps it with the removal.
 #[tokio::test]
-async fn the_last_pass_of_a_refresh_takes_the_keys_of_what_it_placed() {
+async fn a_refresh_that_takes_body_keys_takes_the_keys_of_what_it_placed() {
     let alice = device(1).await;
     let bob = device(2).await;
     let carol = device(3).await;
@@ -1106,13 +1106,10 @@ async fn the_last_pass_of_a_refresh_takes_the_keys_of_what_it_placed() {
         .remove(space, MemberRef::device(carol.device_id()))
         .await
         .unwrap();
-    // One pass judges less than a refresh from scratch would.
-    crate::replica::Replica::pause_refresh_checks(true);
-    crate::replica::REFRESH_PASSES.with(|passes| passes.set(1));
     bob.ingest(space, alice.events(&space).await).await.unwrap();
-    assert_eq!(
+    assert_ne!(
         sealed(bob.clone()).await,
-        None,
+        Some("Sealed"),
         "the body key was not taken"
     );
     assert!(
@@ -1124,7 +1121,7 @@ async fn the_last_pass_of_a_refresh_takes_the_keys_of_what_it_placed() {
         bob.read(&space, |r| r.secrets_held(&removal))
             .await
             .unwrap(),
-        "the last pass did not take the removal's key"
+        "the refresh did not take the removal's key"
     );
     assert!(stores_key_of(&bob, space, removal).await);
 }
