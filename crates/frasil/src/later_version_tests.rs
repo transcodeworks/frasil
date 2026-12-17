@@ -111,3 +111,209 @@ async fn a_checkpoint_of_a_later_documents_record_is_reported_and_signs_nothing(
     signs_nothing(&alice, &bob, space).await;
     told(&mut events, space).await;
 }
+
+/// A device on a directory of its own, so that it opens again.
+async fn device_at(dir: &std::path::Path, key: u8) -> Device {
+    Device::open_with(
+        Storage::directory(dir),
+        &[key; 32],
+        Options::new().never_restored(),
+    )
+    .await
+    .expect("a device")
+}
+
+/// A fresh directory for a test's device.
+fn fresh_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("frasil-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Hands `to` every event `from` holds in `space`, as a sync does: the
+/// events first, and with `objects`, then the objects they name that `to`
+/// misses, a checkpoint's record object among them.
+async fn carry(from: &Device, to: &Device, space: EventId, objects: bool) {
+    let (from, to) = (from.engine(), to.engine());
+    to.ingest(space, from.events(&space).await).await.unwrap();
+    if !objects {
+        return;
+    }
+    for locator in to.missing_objects(&space).await {
+        if let Some(stored) = from.stored_object(&space, &locator).await {
+            to.receive_object(space, &locator, &stored).await.unwrap();
+        }
+    }
+}
+
+/// How many times `events` reports that `space` needs a later version,
+/// until it has given nothing for a second.
+async fn reports(events: &mut Events, space: EventId) -> usize {
+    let mut told = 0;
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < end {
+        match tokio::time::timeout(Duration::from_secs(1), events.next()).await {
+            Ok(Some(Event::NeedsLaterVersion { space: at })) if at.event() == space => told += 1,
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    told
+}
+
+/// Alice's space, with Bob granted `write` and holding all of it.
+async fn shared_space(alice: &Device, bob: &Device) -> EventId {
+    let space = alice.engine().create_space().await.unwrap();
+    alice
+        .engine()
+        .grant_device(
+            space,
+            bob.engine().public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    bob.engine().follow(space).await;
+    carry(alice, bob, space, true).await;
+    let me = bob.engine().device_id();
+    let level = bob
+        .engine()
+        .read(&space, |replica| replica.level_of(&me))
+        .await
+        .unwrap();
+    assert_eq!(level, Some(Level::Write), "bob is a member");
+    space
+}
+
+/// Alice proposes a checkpoint whose record carries record key 9, as a
+/// device of a later version would.
+async fn later_checkpoint(alice: &Device, space: EventId) {
+    let engine = alice.engine();
+    let me = engine.device_id();
+    LATER_RECORD_KEY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(me);
+    let proposed = engine.propose_checkpoint(space).await;
+    LATER_RECORD_KEY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&me);
+    proposed.unwrap();
+}
+
+/// Bob is closed while Alice's space moves to a checkpoint of a later
+/// version. Opened again, he receives the checkpoint, and its record
+/// object a moment later: only the record shows that a later version is
+/// needed, and nothing new is placed as it arrives. He is told once, and
+/// once more after a restart while the space still needs one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_offline_across_a_later_checkpoint_is_told_once_and_again_after_a_restart() {
+    let dir = fresh_dir("later-offline");
+    let alice = device(65).await;
+    let bob = device_at(&dir, 66).await;
+    let space = shared_space(&alice, &bob).await;
+    bob.close().await.unwrap();
+    drop(bob);
+
+    later_checkpoint(&alice, space).await;
+
+    let bob = device_at(&dir, 66).await;
+    let mut events = bob.events();
+    carry(&alice, &bob, space, false).await;
+    assert!(
+        !bob.engine().needs_later_version(&space).await.unwrap(),
+        "the checkpoint alone does not show it"
+    );
+    assert_eq!(reports(&mut events, space).await, 0, "not yet");
+    carry(&alice, &bob, space, true).await;
+    assert!(bob.engine().needs_later_version(&space).await.unwrap());
+    assert_eq!(reports(&mut events, space).await, 1, "told once");
+    // More of the space arrives: no second report.
+    carry(&alice, &bob, space, true).await;
+    assert_eq!(reports(&mut events, space).await, 0, "told only once");
+    // An edit is refused, and nothing is signed.
+    let held = bob.engine().events(&space).await.len();
+    let doc = bob.engine().new_document().unwrap();
+    let refused = bob
+        .engine()
+        .edit_document(space, &doc, |d| {
+            let _ = d.get_text("body").insert(0, "b");
+        })
+        .await;
+    assert_eq!(refused.err(), Some(Error::NeedsLaterVersion));
+    assert_eq!(bob.engine().events(&space).await.len(), held);
+    bob.close().await.unwrap();
+    drop(events);
+    drop(bob);
+
+    // Opened again, still stopped: told once more.
+    let bob = device_at(&dir, 66).await;
+    assert!(bob.engine().needs_later_version(&space).await.unwrap());
+    let mut events = bob.events();
+    assert_eq!(
+        reports(&mut events, space).await,
+        1,
+        "told again after a restart"
+    );
+    bob.close().await.unwrap();
+    drop(events);
+    drop(bob);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The device that holds the record object as its checkpoint is placed,
+/// here the one that made it, is told once, and not again as more of the
+/// space arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_holding_the_record_as_the_checkpoint_is_placed_is_told_once() {
+    let alice = device(71).await;
+    let bob = device(72).await;
+    let space = shared_space(&alice, &bob).await;
+    let mut events = alice.events();
+    later_checkpoint(&alice, space).await;
+    assert!(alice.engine().needs_later_version(&space).await.unwrap());
+    assert_eq!(reports(&mut events, space).await, 1, "told once");
+    carry(&bob, &alice, space, true).await;
+    assert_eq!(reports(&mut events, space).await, 0, "told only once");
+}
+
+/// Bob is open as the later checkpoint is made, and receives it, then its
+/// record object once his events were read: he is told once, as the
+/// record arrives, and not again as more of the space arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_arriving_after_its_checkpoint_tells_the_device_once() {
+    let alice = device(67).await;
+    let bob = device(68).await;
+    let space = shared_space(&alice, &bob).await;
+    let mut events = bob.events();
+    later_checkpoint(&alice, space).await;
+    carry(&alice, &bob, space, false).await;
+    assert_eq!(reports(&mut events, space).await, 0, "not yet");
+    carry(&alice, &bob, space, true).await;
+    assert!(bob.engine().needs_later_version(&space).await.unwrap());
+    assert_eq!(reports(&mut events, space).await, 1, "told once");
+    carry(&alice, &bob, space, true).await;
+    assert_eq!(reports(&mut events, space).await, 0, "told only once");
+}
+
+/// An ordinary checkpoint needs no later version: nobody is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_checkpoint_tells_nobody_of_a_later_version() {
+    let alice = device(69).await;
+    let bob = device(70).await;
+    let mut alices = alice.events();
+    let space = shared_space(&alice, &bob).await;
+    let mut bobs = bob.events();
+    alice.engine().propose_checkpoint(space).await.unwrap();
+    carry(&alice, &bob, space, false).await;
+    assert_eq!(reports(&mut bobs, space).await, 0);
+    carry(&alice, &bob, space, true).await;
+    carry(&bob, &alice, space, true).await;
+    assert!(!bob.engine().needs_later_version(&space).await.unwrap());
+    assert_eq!(reports(&mut bobs, space).await, 0);
+    assert_eq!(reports(&mut alices, space).await, 0);
+}

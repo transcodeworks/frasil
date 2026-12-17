@@ -389,7 +389,12 @@ pub enum Event {
     /// after, as `ExtensionRequired`, and signs nothing more in the space:
     /// each write there fails with
     /// [`Error::NeedsLaterVersion`](crate::Error::NeedsLaterVersion).
-    /// Ask the person to update the application. Reported once per space;
+    /// Ask the person to update the application. Reported each time the
+    /// space comes to need one, whatever brings that about: events placed,
+    /// a checkpoint's record object that arrives after its checkpoint, or
+    /// a judgement made again. A holder made while a space needs one
+    /// already, as after the device opens, reports it first. A space held
+    /// for the application is reported once it is the device's own.
     /// [`Space::needs_later_version`](super::Space::needs_later_version)
     /// gives the current answer.
     NeedsLaterVersion {
@@ -720,6 +725,46 @@ async fn next_key_set(
     }
 }
 
+/// What the next change of whether a space needs a later version brought.
+enum LaterChange {
+    /// The change.
+    News(crate::later_version::LaterNews),
+    /// The holder fell behind: some changes were skipped.
+    Skipped,
+}
+
+/// The next change of whether a space needs a later version; pending
+/// forever once the device stopped sending them.
+async fn next_later(
+    news: &mut Option<broadcast::Receiver<crate::later_version::LaterNews>>,
+) -> LaterChange {
+    loop {
+        let Some(receiver) = news.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(news) => return LaterChange::News(news),
+            Err(broadcast::error::RecvError::Lagged(_)) => return LaterChange::Skipped,
+            Err(broadcast::error::RecvError::Closed) => *news = None,
+        }
+    }
+}
+
+/// The spaces a holder told need a later version, and what it read of
+/// them.
+#[derive(Debug, Default)]
+struct Later {
+    /// The number of the last change this holder took into account;
+    /// `None` until it reads the spaces that need one, and again once it
+    /// fell behind.
+    seen: Option<u64>,
+    /// The spaces it reported, while they still need one.
+    told: BTreeSet<frasil_events::EventId>,
+    /// The spaces that need one that are no space of the device's own
+    /// yet, reported once they are.
+    hidden: BTreeSet<frasil_events::EventId>,
+}
+
 /// What became of the next welcome the device took.
 async fn next_welcome(
     welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
@@ -760,6 +805,11 @@ pub struct Events {
     welcomes: Option<broadcast::Receiver<crate::device::WelcomeNews>>,
     /// What the device finds of key sets, while it sends it.
     key_sets: Option<broadcast::Receiver<crate::key_sets::KeySetNews>>,
+    /// Changes of whether a space needs a later version, while the device
+    /// sends them.
+    later_news: Option<broadcast::Receiver<crate::later_version::LaterNews>>,
+    /// The spaces that need a later version, as this holder reported them.
+    later: Later,
     /// The spaces the device reported moved, read once `moved` fell behind.
     reported: Reported,
     /// Those spaces, to give again.
@@ -788,7 +838,10 @@ impl Events {
         let acted = Some(engine.leave_acted());
         let welcomes = Some(engine.subscribe_welcomes());
         let key_sets = Some(engine.key_set_news());
+        let later_news = Some(engine.later_news());
         Self {
+            later_news,
+            later: Later::default(),
             losses,
             ready,
             acted,
@@ -819,6 +872,12 @@ impl Events {
             if let Some(event) = self.refused.1.pop_front() {
                 return Some(event);
             }
+            // First, and again once this holder fell behind: the spaces
+            // that need a later version now.
+            if self.later.seen.is_none() {
+                self.read_later().await;
+                continue;
+            }
             let notice = tokio::select! {
                 notice = self.notices.recv() => notice,
                 space = next_moved(&mut self.moved, &self.reported, &mut self.again) => {
@@ -828,6 +887,17 @@ impl Events {
                 loss = next_loss(&mut self.losses) => return Some(loss),
                 ready = next_ready(&mut self.ready) => return Some(ready),
                 news = next_key_set(&mut self.key_sets) => return Some(news),
+                change = next_later(&mut self.later_news) => {
+                    match change {
+                        LaterChange::News(news) => {
+                            if let Some(event) = self.later_changed(news).await {
+                                return Some(event);
+                            }
+                        }
+                        LaterChange::Skipped => self.later.seen = None,
+                    }
+                    continue;
+                }
                 acted = next_acted(&mut self.acted) => {
                     // An acknowledgement taken just before the removal
                     // may arrive here after it: once this holder reported
@@ -886,6 +956,16 @@ impl Events {
                 // application (admission.md, 3.10 Welcomes).
                 Ok(notice) if self.engine.is_hidden(&notice.space).await => {}
                 Ok(notice) => {
+                    // A space that needs a later version, which has become
+                    // the device's own, as by accepting its welcome.
+                    if self.later.hidden.remove(&notice.space)
+                        && self.engine.lock().await.later.needs(&notice.space)
+                        && self.later.told.insert(notice.space)
+                    {
+                        self.queued.push_back(Event::NeedsLaterVersion {
+                            space: SpaceId::of(notice.space),
+                        });
+                    }
                     let count = self.engine.outbox(&notice.space).await.len() as u64;
                     if self.counts.insert(notice.space, count) != Some(count) {
                         self.queued.push_back(Event::PendingChanges {
@@ -915,6 +995,59 @@ impl Events {
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
+    }
+
+    /// Reads the spaces that need a later version now, and queues a report
+    /// of each this holder has not reported, or whose report it forgot
+    /// since; the changes that follow are those numbered after them.
+    async fn read_later(&mut self) {
+        let (spaces, hidden, generation) = {
+            let state = self.engine.lock().await;
+            let (spaces, generation) = state.later.now();
+            let hidden: BTreeSet<frasil_events::EventId> = spaces
+                .iter()
+                .filter(|space| state.hidden(space))
+                .copied()
+                .collect();
+            (spaces, hidden, generation)
+        };
+        self.later.told.retain(|space| spaces.contains(space));
+        self.later.hidden.clear();
+        for space in spaces {
+            if hidden.contains(&space) {
+                self.later.hidden.insert(space);
+            } else if self.later.told.insert(space) {
+                self.queued.push_back(Event::NeedsLaterVersion {
+                    space: SpaceId::of(space),
+                });
+            }
+        }
+        self.later.seen = Some(generation);
+    }
+
+    /// The report a change of whether a space needs a later version
+    /// brings: one each time a space of the device's own comes to need
+    /// one. A change the holder already read with the rest is skipped.
+    async fn later_changed(&mut self, news: crate::later_version::LaterNews) -> Option<Event> {
+        if self.later.seen.is_some_and(|seen| news.generation <= seen) {
+            return None;
+        }
+        self.later.seen = Some(news.generation);
+        if !news.needs {
+            self.later.told.remove(&news.space);
+            self.later.hidden.remove(&news.space);
+            return None;
+        }
+        if self.engine.is_hidden(&news.space).await {
+            self.later.hidden.insert(news.space);
+            return None;
+        }
+        self.later
+            .told
+            .insert(news.space)
+            .then(|| Event::NeedsLaterVersion {
+                space: SpaceId::of(news.space),
+            })
     }
 
     /// Whether the view gives this device a level in the space.
@@ -1064,9 +1197,6 @@ impl Events {
                         erasure_waiting,
                         peer: None,
                     });
-                }
-                if replica.needs_later_version() {
-                    out.push(Event::NeedsLaterVersion { space: id });
                 }
                 let mut mine: std::collections::BTreeSet<frasil_crypto::device::DeviceId> =
                     std::collections::BTreeSet::from([me]);

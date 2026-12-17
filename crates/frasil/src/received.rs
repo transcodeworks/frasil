@@ -699,6 +699,7 @@ impl Engine {
         for log in logs {
             state.checking.remove(log);
             state.replicas.remove(log);
+            state.note_later_version(log);
             state.outboxes.remove(log);
             state.pseudonyms.remove(log);
             self.links().forget_welcomes(log);

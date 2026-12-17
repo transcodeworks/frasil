@@ -541,6 +541,7 @@ impl Engine {
                 state.holding.remove(&log);
                 state.checking.remove(&log);
                 state.replicas.remove(&log);
+                state.note_later_version(&log);
                 if state.vault.has_log(&log.0) {
                     left.push(log);
                 }

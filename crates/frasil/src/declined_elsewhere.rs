@@ -554,6 +554,7 @@ impl Engine {
                 state.holding.remove(&log);
                 state.checking.remove(&log);
                 state.replicas.remove(&log);
+                state.note_later_version(&log);
             }
         }
         Ok(Some(space))

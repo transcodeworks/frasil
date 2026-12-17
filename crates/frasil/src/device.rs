@@ -286,6 +286,9 @@ pub(crate) struct State {
     /// The open readers of the device's objects, which hear of the parts
     /// kept.
     pub(crate) readers: Arc<crate::reading::Readers>,
+    /// The spaces that need a later version than this build, as last
+    /// judged.
+    pub(crate) later: crate::later_version::LaterVersions,
 }
 
 /// Every key the device holds, by its hash: its ring, then each list's
@@ -474,6 +477,9 @@ struct Shared {
     leave_acted: broadcast::Sender<EventId>,
     /// What the device finds of key sets (crypto.md, 2.7 and 3.12).
     key_set_news: broadcast::Sender<crate::key_sets::KeySetNews>,
+    /// Each change of whether a space needs a later version than this
+    /// build, sent as [`State::later`] records it.
+    later_news: broadcast::Sender<crate::later_version::LaterNews>,
     /// This device's key-set statement, once derived off the engine's
     /// lock (crypto.md, 2.7 Key sets, "Checking the derivation").
     own_key_set: Arc<tokio::sync::OnceCell<crate::key_sets::Derived>>,
@@ -661,6 +667,7 @@ impl Engine {
         let (notices, _) = broadcast::channel(1024);
         let (arrivals, _) = broadcast::channel(1024);
         let (wholes, _) = broadcast::channel(1024);
+        let (later_news, _) = broadcast::channel(256);
         // A device whose replicas are partial from its first resolution on
         // (units.md, 3.15 Partial replicas): the load resolves each space
         // as one.
@@ -759,6 +766,7 @@ impl Engine {
                     held: crate::held::HeldObjects::default(),
                     retained: crate::retention::Retained::default(),
                     readers,
+                    later: crate::later_version::LaterVersions::new(later_news.clone()),
                 }),
                 notices,
                 welcome_news: broadcast::channel(256).0,
@@ -768,6 +776,7 @@ impl Engine {
                 write_ready: broadcast::channel(256).0,
                 leave_acted: broadcast::channel(256).0,
                 key_set_news: broadcast::channel(256).0,
+                later_news,
                 own_key_set: Arc::default(),
                 lost: std::sync::Mutex::new(BTreeSet::new()),
                 links: std::sync::Mutex::new(crate::links::Links::default()),
@@ -1679,6 +1688,12 @@ impl Engine {
             .collect()
     }
 
+    /// Each change, from now on, of whether a space needs a later version
+    /// than this build, numbered as [`State::later`] numbers it.
+    pub(crate) fn later_news(&self) -> broadcast::Receiver<crate::later_version::LaterNews> {
+        self.shared.later_news.subscribe()
+    }
+
     /// The spaces this device may sign in again after a restore, from now
     /// on, each once it has synced the space (at-rest.md, 3.6 "After a
     /// restore", step 2). A space it may already sign in is never sent.
@@ -2559,6 +2574,10 @@ impl Engine {
         for replica in state.replicas.values_mut() {
             replica.release_chunks();
         }
+        // What the load judged: the spaces that need a later version.
+        for space in &spaces {
+            state.note_later_version(space);
+        }
         // The secrets the refreshes took from what the store held, kept at
         // rest before anything else is: one an event placed here first
         // brought counts as placed after the next restart too (units.md,
@@ -3133,6 +3152,7 @@ impl Engine {
         state.checking.remove(space);
         state.holding.remove(space);
         state.replicas.remove(space);
+        state.note_later_version(space);
         state.outboxes.remove(space);
         state.pseudonyms.remove(space);
         state.erasing.remove(space);
@@ -3585,6 +3605,7 @@ impl Engine {
         earlier.absorb(refreshed);
         let refreshed = earlier;
         state.replicas.insert(space, replica);
+        state.note_later_version(&space);
         // A guest asked to keep nothing at rest keeps the space in memory
         // only (ext-guests.md, "Nothing at rest").
         #[cfg(feature = "ext-guests")]

@@ -1391,7 +1391,9 @@ export interface CheckpointRivalEvent {
  * The space needs a later version of Frasil than this build: its descriptor, a checkpoint's
  * record or a roster event uses a hook a later document defines. The device holds what uses it,
  * and everything after, and signs nothing more in the space: each write there fails with
- * `needs_later_version`. Ask the person to update the app. Reported once per space.
+ * `needs_later_version`. Ask the person to update the app. Reported each time the space comes to
+ * need one, as when a checkpoint's record arrives after the checkpoint; a stream of events made
+ * while a space needs one already, as after the device opens, reports it first.
  */
 export interface NeedsLaterVersionEvent {
   readonly kind: "needsLaterVersion";
