@@ -35,9 +35,21 @@ pub enum Error {
     /// it is not a member, or its level does not allow it. Nothing was
     /// signed.
     NotAllowed(&'static str),
-    /// The device was restored, and has not synced this log since, so it
-    /// must not sign there yet (at-rest.md, "After a restore"; events.md,
-    /// "Restored devices sync before writing").
+    /// The device must sync before it signs this. Either it was restored,
+    /// and has not synced this log since, and writes nothing there until
+    /// it has (at-rest.md, "After a restore"; events.md, "Restored devices
+    /// sync before writing"). Or, after a restart, its store holds a change
+    /// of members it may have seen placed before and cannot place yet, and
+    /// it changes no members or keys until it can: no admission, grant,
+    /// invite link, rotation, key delivery or removal of another member.
+    /// That change may be in this space, or in another space whose members
+    /// this space's keys reach: the parent of a restricted space, the space
+    /// a carve-out was made from, or a space granted to one of these, in
+    /// turn. It reads and edits meanwhile, and
+    /// [`Space::is_write_ready`](crate::Space::is_write_ready) stays
+    /// `true`. A sync with a peer, or with a member that holds what that
+    /// change rests on, ends it (units.md, 3.15 Partial replicas, "Keeping
+    /// what it placed"). Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, and the
     /// space has not rotated since: it writes nothing there until it has
@@ -180,7 +192,7 @@ impl Error {
                 "ask a member who administers the space for the level this needs"
             }
             Self::SyncBeforeWriting => {
-                "connect to a peer or another member and let the space sync, then write again"
+                "connect to a peer or another member and let the device sync, then try again"
             }
             Self::RotationDue => {
                 "stay connected: the space rotates its keys by itself, then writes go through"
@@ -224,9 +236,10 @@ impl core::fmt::Display for Error {
             Self::UnknownSpace => f.write_str("this device does not hold the space"),
             Self::UnknownStream => f.write_str("this device does not hold the stream"),
             Self::NotAllowed(why) => write!(f, "not allowed: {why}"),
-            Self::SyncBeforeWriting => {
-                f.write_str("the device was restored and must sync this space before it writes")
-            }
+            Self::SyncBeforeWriting => f.write_str(
+                "this device must sync before it changes members or keys in this space, \
+                     or, after a restore, before it writes there",
+            ),
             Self::RotationDue => f.write_str("the space must rotate before this device writes"),
             Self::Adapter(message) => write!(f, "the adapter refused the change: {message}"),
             Self::OperationTooLarge(message) => {

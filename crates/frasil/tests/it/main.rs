@@ -51,6 +51,7 @@ mod member_ack;
 mod object_intake;
 mod object_source;
 mod object_sources;
+mod partial_open;
 mod partial_order;
 mod pending_changes;
 mod pending_limits;

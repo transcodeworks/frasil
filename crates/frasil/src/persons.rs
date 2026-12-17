@@ -896,9 +896,10 @@ impl Engine {
             return Ok(Vec::new());
         }
         self.publish_own_lists(state, space).await?;
-        if !state.vault.head().may_sign(&space.0) {
-            return Err(Error::SyncBeforeWriting);
-        }
+        // Not after a restore before a sync, nor while a space event this
+        // device had placed is not placed (units.md, 3.15 Partial
+        // replicas, "Keeping what it placed").
+        Self::check_may_sign(state, &space)?;
         let recipients = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             self.still_inside(state, replica, recipients, false)
@@ -1103,9 +1104,10 @@ impl Engine {
             return Err(Error::UnknownSpace);
         }
         self.publish_own_lists(state, space).await?;
-        if !state.vault.head().may_sign(&space.0) {
-            return Err(Error::SyncBeforeWriting);
-        }
+        // Not after a restore before a sync, nor while a space event this
+        // device had placed is not placed (units.md, 3.15 Partial
+        // replicas, "Keeping what it placed").
+        Self::check_may_sign(state, &space)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("key events need write"));
