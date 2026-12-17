@@ -166,6 +166,8 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "record_objects",
             "stubs_with_cuts",
             "snapshot_checkpoint",
+            "feature_statements",
+            "feature_needs",
         ],
     ),
     (

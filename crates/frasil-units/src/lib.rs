@@ -64,6 +64,7 @@ pub mod decisions;
 pub mod ext_guests;
 #[cfg(feature = "ext-restricted-spaces")]
 pub mod ext_restricted_spaces;
+pub mod features;
 pub mod frozen;
 mod ids;
 pub mod inner;

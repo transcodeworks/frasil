@@ -25,6 +25,9 @@ units.json messages
 units.json settled
 units.json held_acknowledgements
 units.json partial_replica
+# units.md, 2.12 and 3.11, feature statements: tests/it/formats.rs
+units.json feature_statements
+units.json feature_needs
 # ext-restricted-spaces.md, sections 2.4 and 3.7: the move record, late
 # writes and their re-application: tests/it/ext_restricted_spaces.rs
 [ext-restricted-spaces] ext-restricted-spaces.json move_records

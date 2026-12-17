@@ -1,7 +1,7 @@
 //! `units.json`: `fixtures`, `parameters`, `units`, `list_events`,
 //! `unit_refusals`, `handed_body_keys`, `stream_types`, `system_stream`,
-//! `objects` and `object_refusals` (units.md, sections 2.1 to 2.8, 2.12,
-//! 3.1 to 3.3 and 3.11).
+//! `objects`, `object_refusals`, `feature_statements` and `feature_needs`
+//! (units.md, sections 2.1 to 2.8, 2.12, 3.1 to 3.3 and 3.11).
 
 use crate::common;
 
@@ -659,5 +659,122 @@ fn supersessions() {
     for case in f["refusals"].as_array().unwrap() {
         let refused = class_name(Unit::check_at_peer(&bytes(&case["signed"])));
         assert_eq!(refused, text(&case["class"]), "{}", text(&case["name"]));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// feature_statements, feature_needs (units.md, 2.12 and 3.11)
+
+#[test]
+fn feature_statement_parameters() {
+    use frasil_units::features::*;
+    let p = family("parameters");
+    assert_eq!(
+        p["max_features_content"].as_u64(),
+        Some(MAX_FEATURES_CONTENT as u64)
+    );
+    assert_eq!(
+        p["feature_numbers_per_array"],
+        serde_json::json!([0, MAX_FEATURE_NUMBERS])
+    );
+    assert_eq!(p["feature_numbers"], serde_json::json!([1, u16::MAX]));
+    assert_eq!(
+        p["features_numbered"],
+        serde_json::json!([INVITE_LINKS, RESTRICTED_SPACES, UNHOSTED_SPACES])
+    );
+    assert_eq!(p["feature_for_tests"].as_u64(), Some(u64::from(FOR_TESTS)));
+}
+
+fn feature_numbers(value: &Json) -> Vec<u16> {
+    value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|n| u16::try_from(n.as_u64().expect("a number")).expect("a feature"))
+        .collect()
+}
+
+#[test]
+fn feature_statements() {
+    use frasil_units::features::FeatureStatement;
+    let cases = family("feature_statements");
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 20);
+    for case in cases {
+        let note = text(&case["note"]);
+        let read = FeatureStatement::read(&bytes(&case["content"]));
+        match text(&case["outcome"]) {
+            "accepted" => {
+                let statement = read.unwrap_or_else(|_| panic!("{note}: read"));
+                let has = (!case["has"].is_null()).then(|| feature_numbers(&case["has"]));
+                assert_eq!(statement.has, has, "{note}");
+                assert_eq!(statement.needs, feature_numbers(&case["needs"]), "{note}");
+            }
+            "ignored" => {
+                assert_eq!(text(&case["class"]), "Malformed", "{note}");
+                assert!(read.is_err(), "{note}: ignored whole");
+            }
+            other => panic!("{note}: {other}"),
+        }
+    }
+}
+
+#[test]
+fn feature_needs() {
+    use frasil_units::features::{Needs, StatementUnit};
+    let cases = family("feature_needs");
+    for case in cases.as_array().unwrap() {
+        let note = text(&case["note"]);
+        let contents: Vec<Vec<u8>> = case["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|unit| bytes(&unit["content"]))
+            .collect();
+        let units =
+            case["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(&contents)
+                .map(|(unit, content)| StatementUnit {
+                    device: array::<32>(&unit["device"]),
+                    seq: unit["seq"].as_u64().unwrap(),
+                    content,
+                    administers: unit["administers"].as_bool().unwrap(),
+                    forked: unit["forked"].as_bool().unwrap(),
+                });
+        let needs = Needs::of(units);
+        let expected: Vec<(u16, Vec<[u8; 32]>)> = case["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| {
+                (
+                    u16::try_from(pair[0].as_u64().unwrap()).unwrap(),
+                    pair[1]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(array::<32>)
+                        .collect(),
+                )
+            })
+            .collect();
+        let got: Vec<(u16, Vec<[u8; 32]>)> = needs
+            .needs
+            .iter()
+            .map(|(n, devices)| (*n, devices.iter().copied().collect()))
+            .collect();
+        assert_eq!(got, expected, "{note}");
+        let (missing, asked_by) = needs.lacking(&feature_numbers(&case["implemented"]));
+        assert_eq!(missing, feature_numbers(&case["missing"]), "{note}");
+        let expected: Vec<[u8; 32]> = case["asked_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(array::<32>)
+            .collect();
+        assert_eq!(asked_by.into_iter().collect::<Vec<_>>(), expected, "{note}");
     }
 }
