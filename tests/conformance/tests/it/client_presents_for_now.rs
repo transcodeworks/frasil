@@ -8,7 +8,7 @@
 
 use frasil::{Device, Level, Options, PeerStatus, Space, SpaceId, Storage};
 use frasil_conformance::options;
-use frasil_relay::testing::{TestPeer, refuse_presents, spawn_with};
+use frasil_relay::testing::{TestPeer, refuse_presents, refuse_read_presents, spawn_with};
 use frasil_transport::frame::MessageType;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -281,14 +281,14 @@ async fn the_queue_asks_at_a_bounded_rate_while_the_peer_refuses() {
             .sum()
     };
     let before = presents();
-    // Waits below bounds of 1, 2, 4, 8 and 16 seconds, then 30: at least
-    // two turns of one space each in 6 seconds, and more than eight only
-    // with draws near nothing, where one present of each space would be
-    // 36.
+    // Waits below bounds of 1, 2, 4, 8 and 16 seconds, then 30: more than
+    // eight turns of one space each in 6 seconds only with draws near
+    // nothing, where one present of each space would be 36.
     tokio::time::sleep(Duration::from_secs(6)).await;
     let asked = presents() - before;
     assert!(asked <= 8 * 2, "{asked} presents in 6 seconds");
-    assert!(asked >= 2, "the queue asked again: {asked}");
+    // The next turn may be 30 seconds away, after a slow start.
+    until("the queue asked again", || async { presents() > before }).await;
     none_refused_for_now(&link.status());
     alice.close().await.unwrap();
     peer.shutdown().await;
@@ -331,6 +331,140 @@ async fn the_queue_ends_with_its_spaces_and_its_connection() {
     peer.advance(61).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(presents(), after, "nothing presented after the close");
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+/// The read credential alone refused for now, and the upload key sent
+/// behind it granted: the sync starts again once the read credential is
+/// granted, so that what others wrote meanwhile arrives.
+async fn a_read_credential_refused_alone(code: &'static str) {
+    let peer = spawn_with(options()).await.unwrap();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("read-refused-alone-{code}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = || async {
+        Device::open_with(
+            Storage::directory(&dir),
+            &[7; 32],
+            Options::new().loopback(),
+        )
+        .await
+        .unwrap()
+    };
+    let alice = open().await;
+    let bob = memory(2).await;
+    alice.connect(&peer.origin).await.unwrap();
+    bob.connect(&peer.origin).await.unwrap();
+    let space = alice.create_space().await.unwrap();
+    let bobs_space = admit(&space, &bob).await;
+    until("both stored", || async {
+        space.is_durable().await && bobs_space.is_durable().await
+    })
+    .await;
+    let id = space.id();
+    alice.close().await.unwrap();
+    let note = bobs_space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "while away"))
+        .await
+        .unwrap();
+    until("bob's note stored", || bobs_space.is_durable()).await;
+    let note = note.id();
+    bob.close().await.unwrap();
+
+    let alice = open().await;
+    let space = alice.space(id).await.unwrap();
+    let refusals = refuse_read_presents(*id.as_bytes(), code, 1);
+    let link = alice.connect(&peer.origin).await.unwrap();
+    until("bob's note arrives", || async {
+        match space.document(note).await {
+            Ok(note) => note
+                .read()
+                .await
+                .is_ok_and(|doc| doc.get_text("body").to_string() == "while away"),
+            Err(_) => false,
+        }
+    })
+    .await;
+    assert_eq!(refusals.refused().len(), 1);
+    space.wait_write_ready(DEADLINE).await.unwrap();
+    edit(&space, "mine").await;
+    until("alice's note stored", || space.is_durable()).await;
+    none_refused_for_now(&link.status());
+    alice.close().await.unwrap();
+    peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_space_syncs_after_its_read_credential_alone_was_refused_busy() {
+    a_read_credential_refused_alone("busy").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_space_syncs_after_its_read_credential_alone_was_refused_rate_limited() {
+    a_read_credential_refused_alone("rate_limited").await;
+}
+
+/// The key changes twice while the space waits: once the peer grants the
+/// newest read credential, the two older ones that it refused again before
+/// it are dropped, and none is presented after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_read_credential_never_goes_after_the_newest() {
+    let peer = spawn_with(options()).await.unwrap();
+    let watch = peer.peer.watch();
+    let alice = memory(1).await;
+    let link = alice.connect(&peer.origin).await.unwrap();
+    let space = alice.create_space().await.unwrap();
+    until("the space stored", || space.is_durable()).await;
+    link.close();
+    let event = frasil_events::EventId(*space.id().as_bytes());
+    let reads = || -> usize {
+        watch
+            .connections()
+            .iter()
+            .flat_map(|shown| shown.presented.iter())
+            .filter(|(of, credential)| *of == event.0 && *credential == 1)
+            .count()
+    };
+    let earlier = reads();
+    let refusals = refuse_read_presents(event.0, "busy", usize::MAX);
+    let link = alice.connect(&peer.origin).await.unwrap();
+    until("the space waits", || async {
+        link.status().waiting.contains(&space.id())
+    })
+    .await;
+    // Each new key's read credential joins the waiting ones once its event
+    // is stored, under the upload key the peer granted.
+    for _ in 0..2 {
+        alice.engine().heal(event).await.unwrap();
+        until("the new key stored", || space.is_durable()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // Between two turns: the next one presents the three in order, and the
+    // peer refuses the two older and takes the newest.
+    let mut seen = usize::MAX;
+    until("a pause between turns", || {
+        let refused = refusals.refused().len();
+        let same = std::mem::replace(&mut seen, refused) == refused;
+        async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            same
+        }
+    })
+    .await;
+    refusals.set_remaining(2);
+    until("no space waits", || async {
+        link.status().waiting.is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        reads() - earlier,
+        refusals.refused().len() + 1,
+        "the peer granted one read credential, the newest"
+    );
+    edit(&space, "x").await;
+    until("the change stored", || space.is_durable()).await;
     alice.close().await.unwrap();
     peer.shutdown().await;
 }

@@ -4288,6 +4288,14 @@ impl Driver {
         let caught_up = !attached.rights.contains(&Right::Fetch)
             && attached.rights.contains(&Right::CatchUp)
             && rights.contains(&Right::Fetch);
+        // The store right alone started the sync, as when the peer refused
+        // the read credential for now and granted the upload key sent
+        // behind it: the peer dropped the heads sent then, since the
+        // connection could not read, and the sync starts again.
+        let reads = |right: &Right| matches!(right, Right::Fetch | Right::CatchUp);
+        if attached.started && !attached.rights.iter().any(reads) && rights.iter().any(reads) {
+            attached.started = false;
+        }
         attached.rights.extend(rights.iter().copied());
         if caught_up {
             attached.started = false;
