@@ -639,6 +639,84 @@ async fn a_newcomer_starts_from_the_checkpoint_without_the_history_before_it() {
     );
 }
 
+/// What `from` holds that `to` neither holds, dropped nor keeps the
+/// envelope of: an ordinary sync to a device that forgot.
+async fn carry_new(from: &Engine, to: &Engine, space: EventId) {
+    let events = from.events(&space).await;
+    let new = to
+        .read(&space, |r| {
+            let log = r.log().expect("a log");
+            events
+                .into_iter()
+                .filter(|signed| {
+                    let id = frasil_events::decode(signed).expect("an event").id();
+                    !log.contains(id) && !log.is_dropped(id) && log.kept_envelope_of(id).is_none()
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("a space");
+    to.ingest(space, new).await.expect("ingested");
+    for locator in to.missing_objects(&space).await {
+        if let Some(stored) = from.stored_object(&space, &locator).await {
+            to.receive_object(space, &locator, &stored)
+                .await
+                .expect("an object");
+        }
+    }
+}
+
+/// A newcomer admitted from now on holds what was written before it only in
+/// the space snapshot it stores. Forgetting keeps the secrets of the state
+/// that sealed it, though no unit is sealed under that state (at-rest.md,
+/// 3.4, "Forgetting before a checkpoint"): opened again, the device finds
+/// the snapshot, and the document holds what was written before it.
+#[tokio::test]
+async fn a_newcomer_that_forgot_reads_its_snapshot_after_opening_again() {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let (bob, sealed) = Engine::create(platform.clone(), &[5; 32], registry.clone())
+        .await
+        .unwrap();
+    bob.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    let alice = device().await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "before").await;
+    alice.propose_checkpoint(space).await.unwrap();
+    let admitting = alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.follow(space).await;
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&alice, &bob, space).await;
+    alice.acknowledge_checkpoint(space).await.unwrap();
+    let second = alice.propose_checkpoint(space).await.unwrap();
+    write(&alice, space, &doc, ", after").await;
+    carry_new(&alice, &bob, space).await;
+    assert_eq!(in_effect(&bob, &space).await, Some(second.0));
+    durable(&bob, space).await;
+    assert!(bob.forget_before_checkpoint(space).await.unwrap() > 0);
+    drop(bob);
+
+    let bob = Engine::open(platform, &sealed, &[5; 32], registry)
+        .await
+        .unwrap();
+    assert!(!bob.read(&space, |r| r.snapshot_missing()).await.unwrap());
+    let shown = text(&bob.document(&space, &doc.stream()).await.unwrap());
+    assert!(shown.starts_with("before"), "{shown:?}");
+}
+
 #[tokio::test]
 async fn an_administrator_proposes_by_itself_at_a_lowered_threshold() {
     let alice = device().await;

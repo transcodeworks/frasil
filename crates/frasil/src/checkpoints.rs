@@ -550,6 +550,11 @@ pub(crate) struct Held {
     /// the inputs it was made under: taken as known by the next judgement
     /// under the same ([`Checkpointed::seed_judged`]).
     pub before: Option<(Vec<u8>, BTreeSet<EventId>, frasil_space::Judged)>,
+    /// The units of the past of the last checkpoint of the chain, each as
+    /// the view that judged it reads it, with what they were read under:
+    /// taken as known by the next judgement under the same
+    /// ([`Judgement::past_units`]).
+    pub past_units: Option<PastUnits>,
     /// What each always-on peer the device reaches is known to hold: an
     /// administrator votes for a pending checkpoint only once each holds its
     /// cut (peers.md, "The administrator's duties"), and meanwhile builds on
@@ -611,8 +616,89 @@ pub(crate) fn start_fetches(log: &Log, held: &Held) -> Vec<EventId> {
         .unwrap_or_default()
 }
 
+/// The units of the past of a checkpoint `c`, each read in the view that
+/// judged it ([`Checkpointed::frozen_units`]), with what that reading is a
+/// function of: the judgement's inputs besides the log, the chain up to
+/// `c`, the kept checkpoint of a replica that forgot, and the events of
+/// `c`'s past it holds. A reading under the same, whose units still have
+/// the verdicts it read them with, is the reading again.
+#[derive(Debug, Clone)]
+pub(crate) struct PastUnits {
+    inputs: Vec<u8>,
+    chain: Vec<EventId>,
+    kept: Option<EventId>,
+    past: BTreeSet<EventId>,
+    /// Each unit, read.
+    pub units: Arc<BTreeMap<EventId, frasil_space::FrozenUnit>>,
+}
+
+impl PastUnits {
+    /// The events of `c`'s past among `held`.
+    fn past_of(log: &Log, c: EventId, held: &BTreeSet<EventId>) -> BTreeSet<EventId> {
+        log.past(c)
+            .into_iter()
+            .filter(|id| held.contains(id))
+            .collect()
+    }
+
+    /// Whether this reading was made under `inputs`, `chain`, `kept` and
+    /// `past`: then only the units' verdicts can make it stale.
+    fn under(
+        &self,
+        inputs: &[u8],
+        chain: &[EventId],
+        kept: Option<EventId>,
+        past: &BTreeSet<EventId>,
+    ) -> bool {
+        self.inputs == inputs && self.chain == chain && self.kept == kept && self.past == *past
+    }
+
+    /// The units of the past of `chain`'s last checkpoint among `held`,
+    /// read in the view that judged each, or `known` when it was read
+    /// under the same and each unit's verdict in `statuses` is the one it
+    /// was read with.
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        known: Option<&PastUnits>,
+        log: &Log,
+        checkpointed: &Checkpointed<'_>,
+        inputs: &[u8],
+        chain: &[EventId],
+        kept: Option<EventId>,
+        held: &BTreeSet<EventId>,
+        statuses: &BTreeMap<EventId, Status>,
+    ) -> Option<PastUnits> {
+        let &c = chain.last()?;
+        let past = Self::past_of(log, c, held);
+        if let Some(known) = known
+            && known.under(inputs, chain, kept, &past)
+            && known
+                .units
+                .iter()
+                .all(|(id, unit)| statuses.get(id) == Some(&unit.status))
+        {
+            return Some(known.clone());
+        }
+        let units = Arc::new(checkpointed.frozen_units(held, c));
+        Some(PastUnits {
+            inputs: inputs.to_vec(),
+            chain: chain.to_vec(),
+            kept,
+            past,
+            units,
+        })
+    }
+}
+
 /// A judgement of a view with its checkpoints.
 pub(crate) struct Judgement {
+    /// The units of the past of the last checkpoint of the chain, each with
+    /// what the view that judged it reads at its place: its author's
+    /// reach, its attribution and the events that void it (roster.md,
+    /// 3.15.5, "Verdicts"; units.md, 3.17 "The past of a kept checkpoint").
+    /// What a replica that forgets freezes of them, so that one that keeps
+    /// everything shows what it shows.
+    pub past_units: Option<PastUnits>,
     /// The facts.
     pub facts: Facts,
     /// Every event's verdict.
@@ -807,6 +893,24 @@ pub(crate) fn judge(
         && kept.is_none()
     {
         checkpointed.seed_judged(past.clone(), before.clone());
+    }
+    // The units of the past of the last checkpoint of the chain are read
+    // in the views that judged them, which judging resolves: they are
+    // frozen as it resolves each. When the last reading is likely taken
+    // again, only in the world of the last checkpoint, which reads the
+    // past of a checkpoint that takes effect after it.
+    let again = match (&held.past_units, held.facts.chain.last()) {
+        (Some(known), Some(&c)) => known.under(
+            &held.inputs,
+            &held.facts.chain,
+            kept_now,
+            &PastUnits::past_of(log, c, &view),
+        ),
+        _ => false,
+    };
+    match held.facts.chain.last() {
+        Some(&c) if again => checkpointed.freeze_world(c),
+        _ => checkpointed.freeze_views(),
     }
     // The world the last judgement had in effect is kept, to be resumed.
     if let Some(c) = held.facts.chain.last() {
@@ -1116,12 +1220,31 @@ pub(crate) fn judge(
         }
     }
     let world = checkpointed.key_world(&view);
+    let past_units = PastUnits::read(
+        held.past_units.as_ref(),
+        log,
+        &checkpointed,
+        &held.inputs,
+        &judged.chain,
+        kept_now,
+        &view,
+        &judged.statuses,
+    );
     // What forgetting the past of `held.freeze` will keep of each unit
-    // there, read in the view that judged it.
-    let frozen_units = held.freeze.filter(|c| judged.chain.contains(c)).map(|c| {
-        let all: BTreeSet<EventId> = plain.view().iter().copied().collect();
-        (c, checkpointed.frozen_units(&all, c))
-    });
+    // there, read in the view that judged it: the reading above, when the
+    // replica holds every event of the view.
+    let frozen_units =
+        held.freeze
+            .filter(|c| judged.chain.contains(c))
+            .map(|c| match &past_units {
+                Some(read) if frozen.is_empty() && judged.chain.last() == Some(&c) => {
+                    (c, (*read.units).clone())
+                }
+                _ => {
+                    let all: BTreeSet<EventId> = plain.view().iter().copied().collect();
+                    (c, checkpointed.frozen_units(&all, c))
+                }
+            });
     let facts = Facts {
         active: true,
         frozen_units,
@@ -1155,6 +1278,7 @@ pub(crate) fn judge(
     let mut statuses = judged.statuses.clone();
     statuses.extend(frozen.iter().map(|(id, status)| (*id, *status)));
     Some(Judgement {
+        past_units,
         facts,
         kept,
         statuses,

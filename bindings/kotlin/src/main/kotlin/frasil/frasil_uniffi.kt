@@ -1104,6 +1104,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_set_rank(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_snapshot_missing(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_wait_durable(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(
@@ -1430,6 +1432,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_resume_sync(`ptr`: Long,uniffi
 external fun uniffi_frasil_uniffi_fn_method_space_set_dormant(`ptr`: Long,`member`: RustBuffer.ByValue,`dormant`: Byte,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_set_rank(`ptr`: Long,`member`: RustBuffer.ByValue,`rank`: Byte,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_snapshot_missing(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_wait_durable(`ptr`: Long,`withinMs`: Long,
 ): Long
@@ -1900,6 +1904,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_set_rank() != 57764) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_snapshot_missing() != 15949) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {
@@ -9118,6 +9125,16 @@ public interface SpaceInterface {
     suspend fun `setRank`(`member`: kotlin.String, `rank`: kotlin.UByte)
 
     /**
+     * Whether this device joined the space "from now on" and no longer
+     * finds the space snapshot it started from (at-rest.md, 2.8 Held
+     * objects): a document holding operations it cannot apply then fails
+     * as missing, and one begun before it joined and not written since
+     * reads as empty, as a new one does. The members that hold the space
+     * whole read them whole.
+     */
+    suspend fun `snapshotMissing`(): kotlin.Boolean
+
+    /**
      * Waits at most `within_ms` milliseconds until every change this
      * device made in the space is durable.
      */
@@ -9869,6 +9886,34 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
 
         // Error FFI converter
         FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Whether this device joined the space "from now on" and no longer
+     * finds the space snapshot it started from (at-rest.md, 2.8 Held
+     * objects): a document holding operations it cannot apply then fails
+     * as missing, and one begun before it joined and not written since
+     * reads as empty, as a new one does. The members that hold the space
+     * whole read them whole.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `snapshotMissing`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_snapshot_missing(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 

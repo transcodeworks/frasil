@@ -2859,8 +2859,9 @@ impl Driver {
             session.expect(self.device.fetches());
         }
         // This device's own skeleton events go on administration
-        // connections only (peers.md, "Administration connections").
-        session.withhold(self.device.own_skeleton(&space).await);
+        // connections only (peers.md, "Administration connections"): the
+        // engine names its pseudonyms whenever the session chooses events.
+        session.withhold(BTreeSet::new());
         self.spaces.insert(
             space,
             Attached {
@@ -4248,11 +4249,9 @@ impl Driver {
             return Ok(());
         }
         self.follow_streams(space).await?;
-        let own = self.device.own_skeleton(&space).await;
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
-        attached.session.withhold(own);
         if attached.started {
             let messages = self
                 .device

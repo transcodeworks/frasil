@@ -172,14 +172,17 @@ fn restricted_parent() {
             notices: None,
         };
         let got: BTreeMap<String, String> = match Space::resolve(&log, None, options) {
-            Ok(space) => names
-                .iter()
-                .map(|(n, &i)| {
-                    let status = space.status(i).unwrap();
-                    let shown = status.class().map_or("valid", Class::name);
-                    (n.clone(), shown.to_owned())
-                })
-                .collect(),
+            Ok(space) => {
+                common::space::same_lowerings(&space);
+                names
+                    .iter()
+                    .map(|(n, &i)| {
+                        let status = space.status(i).unwrap();
+                        let shown = status.class().map_or("valid", Class::name);
+                        (n.clone(), shown.to_owned())
+                    })
+                    .collect()
+            }
             // A replica that cannot judge the genesis judges no event of
             // the space.
             Err(class) => names
@@ -599,6 +602,7 @@ fn carve_out() {
         notices: None,
     };
     let n = Space::resolve(&log, None, options).unwrap();
+    common::space::same_lowerings(&n);
     assert_eq!(c["valid_by_roster_py"], true);
     for event in &events {
         assert!(n.is_valid(event.id()), "{:?}", n.status(event.id()));

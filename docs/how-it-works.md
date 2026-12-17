@@ -129,14 +129,25 @@ sequenceDiagram
 
 A newcomer is admitted "with history" unless the administrator asks for
 "from now on" (`Space::invite_with`, `Space::admit_with`,
-`Space::invite_link_with`, `Guest::from_now_on`). With history, it receives
-the earlier keys and builds each document from its units. From now on, it
-reads only what is written after its admission and starts from a
-history-free snapshot of the space taken at the admission; a member's edit
-made concurrently with the admission can rest on what that snapshot leaves
-out, and the document it edits can then stop updating on the newcomer. Ask
-for "from now on" only for a newcomer that must not read the past. See
-[roster.md](spec/roster.md), 2.3 Changes, "History".
+`Space::invite_link_with`, `Guest::from_now_on`). With history, it
+receives the earlier keys and builds each document from its units. From
+now on, it reads only what is written after its admission and starts from
+a history-free snapshot of the space taken at the admission; a member's
+edit made concurrently with the admission can rest on what that snapshot
+leaves out, and the document it edits can then stop updating on the
+newcomer. The newcomer keeps that snapshot and reads from it again each
+time it opens. A device that no longer finds it, while it holds nothing
+else of what the snapshot carried, reads none of the documents that hold
+edits it cannot apply: `Document::text`, `Document::read`,
+`Document::live` and edits fail with the class `Missing`, never an empty
+or partial document. A document begun before its admission and not written
+since is not held there at all, and reads as empty, as a new one does:
+`Space::snapshot_missing` tells the application that the space is in this
+state. The device then compacts nothing, moves and carves out no document,
+answers no other member's request for a snapshot, and admits no one "from
+now on". If the snapshot was published, the device finds it when it
+arrives. Ask for "from now on" only for a newcomer that must not read the
+past. See [roster.md](spec/roster.md), 2.3 Changes, "History".
 
 A space carved out of a larger one (`Document::carve_out`) is the
 exception: there `Space::invite`, `Space::admit` and `Space::invite_link`

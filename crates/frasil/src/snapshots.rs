@@ -79,7 +79,9 @@ impl Engine {
     ///
     /// [`Error::UnknownSpace`]; [`Error::NotAllowed`] while the device holds
     /// no current state, or when a document's adapter refuses its
-    /// history-free export, as past the limits of what a replica loads.
+    /// history-free export, as past the limits of what a replica loads, or
+    /// while the replica misses the space snapshot it started from
+    /// ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)).
     pub async fn newcomer_snapshot(
         &self,
         space: &EventId,
@@ -116,6 +118,12 @@ impl Engine {
         if replica.snapshot_unconfirmed() {
             return Err(Error::NotAllowed(
                 "the space snapshot this replica started from is not yet attributed",
+            ));
+        }
+        // Nor an incomplete state.
+        if replica.snapshot_missing() {
+            return Err(Error::NotAllowed(
+                "the space snapshot this replica started from is missing",
             ));
         }
         let log = replica.log().ok_or(Error::UnknownSpace)?;
@@ -420,11 +428,30 @@ impl Engine {
     }
 
     /// At open, finds the space snapshot a replica that started from one
-    /// adopted, among the objects the store holds whole and no unit names,
-    /// smallest first, and takes its stream entries and system stream
-    /// again (units.md, "The space snapshot", "Using it", step 6): only the
-    /// snapshot names how each stream's history-free state loads. Whether
-    /// one was found.
+    /// adopted, among the objects the store holds whole, and takes its
+    /// stream entries and system stream again (units.md, "The space
+    /// snapshot", "Using it", step 6): only the snapshot names how each
+    /// stream's history-free state loads. Whether one was found. The device
+    /// looks again after each refresh while one is not found, and marks
+    /// the replica as missing it once it gives up
+    /// ([`Replica::miss_snapshot`](crate::replica::Replica::miss_snapshot)).
+    ///
+    /// A snapshot qualifies when it was taken at the replica's base, under
+    /// the signature of the sender the `key` records of kind 3 name for
+    /// each body key it handed (at-rest.md, "Tables"), which the device
+    /// wrote as it adopted it. Whether a unit names the object does not
+    /// matter: one that came through a peer is named by the unit that
+    /// published it. A snapshot another member signed, at the same base or
+    /// not, never qualifies. One that hands no body key qualifies only
+    /// when no unit names it: the device stored it itself.
+    ///
+    /// The base and the sender do not tell apart two snapshots one sender
+    /// signed at the same base, so among those that qualify the device
+    /// takes the copy it stored itself, which no unit names, smallest
+    /// first. Else, among those a unit of their sender published, the one
+    /// whose stream entries name the most stream snapshot objects the
+    /// store holds whole under a key the replica holds, then the one the
+    /// sender's earliest unit names (at-rest.md, 2.8 Held objects).
     ///
     /// # Errors
     ///
@@ -439,48 +466,137 @@ impl Engine {
         if !replica.has_base() {
             return Ok(false);
         }
-        let named: BTreeSet<[u8; 32]> = crate::objects::named_objects(replica)
+        let (named, published) = published_objects(replica);
+        let candidates: Vec<(Locator, u64)> = replica.stored_whole();
+        // Who handed each body key a snapshot handed.
+        let mut handed: std::collections::BTreeMap<[u8; 32], [u8; 32]> =
+            std::collections::BTreeMap::new();
+        for (item, value) in state.vault.scan(&space.0, Table::Key).await? {
+            if let TableValue::Key(KeyValue::BodyKey(body)) = value
+                && item.first() == Some(&StoredKeyKind::BodyKey.code())
+                && let Ok(id) = <[u8; 32]>::try_from(&item[1..])
+                && let Some(by) = body.handed_by
+            {
+                handed.insert(id, by);
+            }
+        }
+        // The copy the device stored itself, smallest first.
+        for (locator, _) in candidates
             .iter()
-            .map(|locator| {
-                let mut id = [0; 32];
-                id.copy_from_slice(&locator[..32]);
-                id
-            })
-            .collect();
-        let candidates: Vec<[u8; 32]> = replica
-            .unlocated_whole()
+            .filter(|(locator, _)| !named.contains(&object_id(locator)))
+        {
+            if let Some((locator, snapshot)) = Self::stored_snapshot(state, space, locator).await?
+                && Self::is_adopted(state, space, &snapshot, &handed, false)
+            {
+                Self::take_again(state, space, locator, snapshot);
+                return Ok(true);
+            }
+        }
+        // Else, of those a sender a kind 3 record names published, the one
+        // whose stream states the device holds and opens most of, then the
+        // one its earliest unit names.
+        let senders: BTreeSet<[u8; 32]> = handed.values().copied().collect();
+        let stored: std::collections::BTreeMap<[u8; 32], (u64, Locator)> = candidates
             .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !named.contains(id))
+            .map(|(locator, size)| (object_id(&locator), (size, locator)))
             .collect();
-        for id in candidates {
-            let mut by_id = [0; 64];
-            by_id[..32].copy_from_slice(&id);
-            let Some((locator, bytes)) =
-                crate::device::Engine::stored_located(state, &space, &by_id).await?
-            else {
+        let mut best: Option<((std::cmp::Reverse<usize>, u64), Locator, SpaceSnapshot)> = None;
+        for (author, seq, objects) in published {
+            if !senders.contains(&author.0) {
                 continue;
-            };
-            let Some(replica) = state.replicas.get_mut(&space) else {
-                return Ok(false);
-            };
-            let Ok(plaintext) = crate::objects::open_stored(replica, &space, &locator, &bytes)
-            else {
-                continue;
-            };
-            // Read again at load, as it was adopted: only what it hands is
-            // used, and was used provisionally then.
-            let Ok(read) = SpaceSnapshot::read(&plaintext, &space, &()) else {
-                continue;
-            };
-            let snapshot = read.into_unverified();
+            }
+            // The unit names one space snapshot, with the stream snapshot
+            // objects it names: smallest first, the first that reads as one.
+            let mut held: Vec<(u64, Locator)> = objects
+                .into_iter()
+                .filter_map(|id| stored.get(&id).copied())
+                .collect();
+            held.sort_unstable();
+            for (_, locator) in held {
+                let Some((locator, snapshot)) =
+                    Self::stored_snapshot(state, space, &locator).await?
+                else {
+                    continue;
+                };
+                if snapshot.sender.device_id() == author
+                    && Self::is_adopted(state, space, &snapshot, &handed, true)
+                {
+                    let loadable = state
+                        .replicas
+                        .get(&space)
+                        .map_or(0, |replica| replica.loadable_entries(&snapshot.streams));
+                    let rank = (std::cmp::Reverse(loadable), seq);
+                    if best.as_ref().is_none_or(|(kept, ..)| rank < *kept) {
+                        best = Some((rank, locator, snapshot));
+                    }
+                }
+                break;
+            }
+        }
+        let Some((_, locator, snapshot)) = best else {
+            return Ok(false);
+        };
+        Self::take_again(state, space, locator, snapshot);
+        Ok(true)
+    }
+
+    /// A space snapshot the store holds whole under this locator, or this
+    /// object ID padded with zeros, opened and read; `None` for an object
+    /// that does not open, or is not one.
+    async fn stored_snapshot(
+        state: &mut crate::device::State,
+        space: EventId,
+        locator: &Locator,
+    ) -> Result<Option<(Locator, SpaceSnapshot)>> {
+        let Some((locator, bytes)) =
+            crate::device::Engine::stored_located(state, &space, locator).await?
+        else {
+            return Ok(None);
+        };
+        let Some(replica) = state.replicas.get(&space) else {
+            return Ok(None);
+        };
+        let Ok(plaintext) = crate::objects::open_stored(replica, &space, &locator, &bytes) else {
+            return Ok(None);
+        };
+        // Read again at load, as it was adopted: only what it hands is
+        // used, and was used provisionally then.
+        Ok(SpaceSnapshot::read(&plaintext, &space, &())
+            .ok()
+            .map(|read| (locator, read.into_unverified())))
+    }
+
+    /// Whether `snapshot` qualifies as the one the replica adopted
+    /// ([`Engine::recover_snapshot`]).
+    fn is_adopted(
+        state: &crate::device::State,
+        space: EventId,
+        snapshot: &SpaceSnapshot,
+        handed: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+        named: bool,
+    ) -> bool {
+        state
+            .replicas
+            .get(&space)
+            .is_some_and(|replica| replica.is_base(&snapshot.base))
+            && adopted_here(snapshot, handed, named)
+    }
+
+    /// Takes the adopted snapshot's system stream, lists and stream
+    /// entries again.
+    fn take_again(
+        state: &mut crate::device::State,
+        space: EventId,
+        locator: Locator,
+        snapshot: SpaceSnapshot,
+    ) {
+        if let Some(replica) = state.replicas.get_mut(&space) {
             replica.set_system_stream(snapshot.system_stream);
             replica.set_base_lists(&snapshot.placed);
             replica.keep_stream_entries(snapshot.streams);
             replica.set_adopted_snapshot(locator);
-            return Ok(true);
+            replica.found_snapshot();
         }
-        Ok(false)
     }
 
     /// Takes what a space snapshot carries besides its space (admission.md,
@@ -979,6 +1095,68 @@ fn named_lists(
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// An object's ID: its locator's first 32 bytes.
+fn object_id(locator: &Locator) -> [u8; 32] {
+    let mut id = [0; 32];
+    id.copy_from_slice(&locator[..32]);
+    id
+}
+
+/// The objects the log's units name, by object ID; and the objects each
+/// unit names, with the unit's author and `seq`, in the order of `seq`:
+/// a unit that publishes a space snapshot names it with the stream
+/// snapshot objects it names (units.md, "The space snapshot"). Once the
+/// system stream is known, only its units publish one.
+#[allow(clippy::type_complexity)]
+fn published_objects(
+    replica: &crate::replica::Replica,
+) -> (
+    BTreeSet<[u8; 32]>,
+    Vec<(frasil_crypto::device::DeviceId, u64, Vec<[u8; 32]>)>,
+) {
+    let mut named = BTreeSet::new();
+    let mut published = Vec::new();
+    let Some(log) = replica.log() else {
+        return (named, published);
+    };
+    let system = replica.system_stream();
+    for event in log.events() {
+        if event.kind() != kind::UNIT {
+            continue;
+        }
+        let Ok(unit) = Unit::from_event(event.clone()) else {
+            continue;
+        };
+        let ids: Vec<[u8; 32]> = unit.body.objects.iter().map(object_id).collect();
+        named.extend(ids.iter().copied());
+        if !ids.is_empty() && system.is_none_or(|system| system == unit.body.stream) {
+            published.push((*event.author(), event.seq(), ids));
+        }
+    }
+    published.sort_by_key(|a| (a.1, a.0.0));
+    (named, published)
+}
+
+/// Whether `snapshot`, taken at the replica's base, is the one the device
+/// adopted: its sender handed every body key it carries, as the `key`
+/// records the device wrote at adoption say (`handed`, each body key's
+/// event ID to who handed it); or, with no body key, the device stored it
+/// itself, so no unit names it.
+fn adopted_here(
+    snapshot: &SpaceSnapshot,
+    handed: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    named: bool,
+) -> bool {
+    let sender = snapshot.sender.device_id().0;
+    if snapshot.body_keys.is_empty() {
+        return !named && (handed.is_empty() || handed.values().any(|by| *by == sender));
+    }
+    snapshot
+        .body_keys
+        .iter()
+        .all(|(event, _)| handed.get(&event.0) == Some(&sender))
 }
 
 /// Puts a body key handed over as a `key` record of kind 3. A key a space

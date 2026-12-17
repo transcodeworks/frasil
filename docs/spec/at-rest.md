@@ -479,7 +479,7 @@ device reads them from the tips and nowhere else.
 |---|---|---|
 | 1, rotation | rotation ID (32) | a bundle ([keys.md](keys.md)) of the rotation's secrets, verified against its commitments or drawn by this device |
 | 2, state received whole | `encode_set(S)`, at least two rotations | a bundle of a merged state's secrets received by wrap; provisional; deleted once derived from verified inputs |
-| 3, body key | event ID (32) of a space event or a unit | `u8(1) \|\| key (32)` when this device opened or derived it; `u8(2) \|\| key (32) \|\| unit ID (32)` when a unit handed it, which makes it provisional |
+| 3, body key | event ID (32) of a space event or a unit | `u8(1) \|\| key (32)` when this device opened or derived it; `u8(2) \|\| key (32) \|\| unit ID (32)` when a unit handed it, and `u8(2) \|\| key (32) \|\| device ID (32)` of its sender when a space snapshot this device adopted handed it ([units.md](units.md), "The space snapshot"), either of which makes it provisional. A record that names a snapshot's sender is written as the device adopts the snapshot, and stays as it is while the base the snapshot set stands: the device finds the snapshot again by it (section 2.8). Adopting another snapshot sets another base, and writes the record of each body key that one carries |
 | 4, gap key | `u8(gap kind) \|\| encode_set(B)` | a bundle |
 | 5, record key | event ID (32) of a checkpoint | `u8(1) \|\| key (32)` when this device derived the key of the checkpoint's record object from secrets it holds; `u8(2) \|\| key (32)` when a space snapshot handed it ([units.md](units.md), "The space snapshot"), which makes it provisional until the record object opens and matches its digest |
 
@@ -532,6 +532,50 @@ it opens the device or later, by giving the object provider below.
   it names ([units.md](units.md), sections 2.9 and 2.11), are read by
   Frasil and never by the application: a device stores them sealed under
   either policy. Every other object of the space follows the policy.
+- At open, a replica that started from a space snapshot takes the stream
+  entries again from the snapshot it adopted, since only they name how
+  each stream's history-free state loads ([units.md](units.md), "The
+  space snapshot", "Using it", step 6). A space snapshot the log stores
+  whole, whether a unit names it or not, qualifies when it was taken at
+  the base the `state` record keeps, under the signature of the sender
+  that the `key` records of kind 3 name for every body key it carries;
+  one that carries no body key qualifies only when no unit names it, as
+  the device stored it itself, and only when such a record names its
+  sender or there is none. A snapshot of another sender never
+  qualifies, whatever its base. Its key may rest on another space's
+  keys, as a restricted space's rests on its parent's
+  ([ext-restricted-spaces.md](ext-restricted-spaces.md)), so a device
+  that has not found it looks again each time it derived more keys while
+  it opens.
+- The base and the sender do not tell apart two snapshots one sender
+  signed at the same base. Of those that qualify, the device takes one no
+  unit names, the smallest first. Else, of those a unit of their sender
+  names, it takes the one whose stream entries name the most stream
+  snapshot objects the store holds whole under a state whose key the
+  device holds, then the one the sender's unit with the lowest `seq`
+  names. A sender that signs a second snapshot at a newcomer's base,
+  naming at least as many of those objects, and publishes it before the
+  one it hands the newcomer, can therefore have it taken in its place at
+  a later open, where the newcomer took its snapshot through a peer, or
+  stored its own copy as the very object the sender published. That
+  sender could have handed the second one at the admission; no other
+  member's snapshot is taken.
+- A replica that finds none, or cannot open it, loads no entry. It
+  misses the snapshot when its base names by a stub a unit the log does
+  not hold whole, whose content came in the snapshot alone; a base with
+  no such stub misses nothing, as one a space snapshot carried along its
+  grant path ([units.md](units.md), "The space snapshot") once the device
+  holds that log's units with history. It looks again when an object
+  arrives whole: a snapshot its sender published can reach the device
+  after it opened. A replica that misses its
+  snapshot reads no document that holds operations it cannot apply
+  ([adapter-loro.md](adapter-loro.md)), and the device signs nothing
+  that would rest on what the snapshot handed: no compaction
+  ([units.md](units.md), "Compacting"), no move or carve-out of a
+  document ([ext-restricted-spaces.md](ext-restricted-spaces.md)), no
+  space snapshot for another
+  newcomer, so that it answers a `SnapshotWant` with none, and no grant
+  "from now on", which it refuses before signing anything.
 
 **The object provider** is the application's:
 

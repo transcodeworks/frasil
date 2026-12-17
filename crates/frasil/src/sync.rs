@@ -204,10 +204,13 @@ pub struct SyncSession {
     /// The streams a partial replica's `Heads` named: of units, only
     /// theirs are sent in answer.
     their_streams: Option<Vec<StreamId>>,
-    /// Events this side never sends on this session: on a space-traffic
-    /// connection, this device's own skeleton events (peers.md,
-    /// "Administration connections").
-    withheld: BTreeSet<EventId>,
+    /// On a space-traffic connection, this device's own administrator
+    /// pseudonyms: a skeleton event one of them signed never goes on this
+    /// session (peers.md, "Administration connections"). Read again each
+    /// time events are chosen, under the lock they are chosen under, so
+    /// that an event signed a moment ago is withheld too. `None` toward a
+    /// member, which is sent them.
+    withheld: Option<BTreeSet<DeviceId>>,
     /// Whether this side acknowledges what it stores: toward a member, not
     /// toward a peer.
     acknowledges: bool,
@@ -272,7 +275,7 @@ impl SyncSession {
             refused: BTreeSet::new(),
             snapshot: SnapshotAsk::NotAsked,
             their_streams: None,
-            withheld: BTreeSet::new(),
+            withheld: None,
             acknowledges: true,
             acked: BTreeSet::new(),
             held: Vec::new(),
@@ -793,11 +796,29 @@ impl SyncSession {
         (self.wants(locator, wants), ended)
     }
 
-    /// Withholds these events from the other side: this device's own
-    /// skeleton events, which travel only on administration connections
-    /// (peers.md, "Administration connections").
-    pub fn withhold(&mut self, events: BTreeSet<EventId>) {
-        self.withheld = events;
+    /// Withholds from the other side the skeleton events these
+    /// pseudonyms signed, the root aside: this device's own, which travel
+    /// only on administration connections (peers.md, "Administration
+    /// connections"). The root goes with the genesis, since a peer knows
+    /// no pseudonym of the space before it, and the founder's connection
+    /// has shown the genesis.
+    pub(crate) fn withhold(&mut self, pseudonyms: BTreeSet<DeviceId>) {
+        self.withheld = Some(pseudonyms);
+    }
+
+    /// Whether this session withholds this device's own skeleton events:
+    /// it is one toward a peer.
+    pub(crate) fn withholds(&self) -> bool {
+        self.withheld.is_some()
+    }
+
+    /// Whether an event is one this session withholds.
+    fn is_withheld(&self, log: &Log, id: EventId) -> bool {
+        self.withheld.as_ref().is_some_and(|own| {
+            log.event(id)
+                .is_some_and(|event| own.contains(event.author()))
+                && !crate::device::is_root(log, id)
+        })
     }
 
     /// The space.
@@ -1236,7 +1257,10 @@ impl SyncSession {
                     id = before;
                 }
                 ids.reverse();
-                if ids.iter().all(|id| self.may_serve(replica, *id)) {
+                if ids
+                    .iter()
+                    .all(|id| self.may_serve(replica, *id) && !self.is_withheld(log, *id))
+                {
                     ids.truncate(MAX_MESSAGE_ITEMS);
                     events = ids
                         .iter()
@@ -1350,7 +1374,7 @@ impl SyncSession {
                     self.may_serve(replica, *id)
                 }
             })
-            .filter(|id| !self.withheld.contains(id))
+            .filter(|id| !self.is_withheld(log, *id))
             .collect();
         let mut actions = Vec::new();
         let mut batch: Vec<Vec<u8>> = Vec::new();
