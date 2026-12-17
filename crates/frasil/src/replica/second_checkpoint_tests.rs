@@ -880,7 +880,10 @@ async fn refusals_stay_across_the_second_checkpoint() {
 /// A compaction written by a replica that did not apply Dave's text lists
 /// his unit as left out while it covers it. A replica that applies it keeps
 /// it when it collects, at once and once opened again, and still applies
-/// it; the units refused by the write rule or as content are collected.
+/// it. Alice's edit after it rests on it, so the state leaves that out too,
+/// and it names the units refused by the write rule and as content as
+/// parents: they stay with it, so that it is placed and read once opened
+/// again, and are collected once a state includes it.
 #[tokio::test]
 async fn units_a_compaction_left_out_but_the_replica_applies_are_not_collected() {
     let clock = Arc::new(ManualClock::new(100, Some(1_800_000_000)));
@@ -926,7 +929,7 @@ async fn units_a_compaction_left_out_but_the_replica_applies_are_not_collected()
         assert!(!collected.contains(unit), "Dave's {unit:?} collected");
     }
     for unit in &refused {
-        assert!(collected.contains(unit), "refused {unit:?} kept");
+        assert!(!collected.contains(unit), "refused {unit:?} collected");
     }
     assert_eq!(text(&w.alice, w.space, &w.doc).await, "0 dave z a");
     let World {
@@ -946,7 +949,15 @@ async fn units_a_compaction_left_out_but_the_replica_applies_are_not_collected()
             Some(ContentOutcome::Applied)
         );
     }
-    assert!(text(&alice, space, &doc).await.contains(" dave"));
+    assert_eq!(text(&alice, space, &doc).await, "0 dave z a");
+    // Compacted as usual, the state includes every unit the text needs.
+    write(&alice, space, &doc, " b").await;
+    alice.compact(space, doc.stream()).await.unwrap();
+    let collected = collect_settled(&alice, space, &clock).await;
+    for unit in daves.iter().chain(&refused) {
+        assert!(collected.contains(unit), "{unit:?} kept");
+    }
+    assert_eq!(text(&alice, space, &doc).await, "0 dave z a b");
 }
 
 /// One stored log read with the past of the checkpoint in effect in the
@@ -1094,9 +1105,10 @@ async fn collect_settled(
     clock: &ManualClock,
 ) -> std::collections::BTreeSet<EventId> {
     durable(device, space).await;
-    device.collect(space).await.unwrap();
+    let mut collected = device.collect(space).await.unwrap();
     clock.advance(8 * 86_400);
-    device.collect(space).await.unwrap().into_iter().collect()
+    collected.extend(device.collect(space).await.unwrap());
+    collected.into_iter().collect()
 }
 
 /// A compaction leaves Dave's unit out of its state, and the replica keeps
