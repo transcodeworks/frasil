@@ -123,7 +123,7 @@ async fn spaces_created_past_the_rate_are_stored_once_it_allows() {
     .await;
     none_refused_for_now(&link.status());
     until_minutes_pass(&peer, "every space stored", || all_durable(&spaces)).await;
-    until("no space waits", || async {
+    until_minutes_pass(&peer, "no space waits", || async {
         link.status().waiting.is_empty()
     })
     .await;
@@ -190,7 +190,7 @@ async fn a_device_with_more_spaces_than_the_rate_syncs_them_all_at_each_start() 
             link.status().spaces.len() == 10
         })
         .await;
-        until("no space waits", || async {
+        until_minutes_pass(&peer, "no space waits", || async {
             link.status().waiting.is_empty()
         })
         .await;
