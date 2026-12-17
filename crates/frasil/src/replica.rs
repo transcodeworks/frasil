@@ -921,6 +921,12 @@ pub struct Replica {
     /// an event waits; `None` while none does, and from the moment one
     /// does until such a resolution, every author then counting.
     administered: Option<BTreeSet<DeviceId>>,
+    /// Whether an event kept the device waiting
+    /// ([`Replica::waits_again`]) as the last refresh left it. While one
+    /// does, the pending limits leave every event of `waiting` alone: the
+    /// event that waits may be the grant that makes the author of another
+    /// an administrator.
+    spares_waiting: bool,
     /// Of the events in `waiting`, those the replica can tell it never
     /// placed ([`Replica::waits_again`]): worked out at each refresh, and
     /// none from the moment an event joins `waiting` until the next.
@@ -1385,6 +1391,7 @@ impl Replica {
             witnessed_held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             administered: None,
+            spares_waiting: false,
             never_placed: BTreeSet::new(),
             own_wraps: BTreeMap::new(),
             keys_unstored: BTreeSet::new(),
@@ -1747,9 +1754,15 @@ impl Replica {
             // were placed here before: what the store keeps pending does
             // not grow with each restart, as a new pending event is kept in
             // memory only once the store's share is full
-            // ([`keeps_pending_at_rest`](Self::keeps_pending_at_rest)). Any
-            // other event waiting is dropped like any pending event.
-            if self.keeps_waiting(event.id()) {
+            // ([`keeps_pending_at_rest`](Self::keeps_pending_at_rest)).
+            // While one of them waits, no other event waiting is dropped
+            // either: it may be by an author whose own grant still waits.
+            // Once none does, the rest are dropped like any pending event.
+            if self.keeps_waiting(event.id())
+                || (self.spares_waiting
+                    && self.waiting.contains_key(&event.id())
+                    && !self.tells_never_placed(event.id()))
+            {
                 continue;
             }
             let size = event.signed_len();
@@ -2172,13 +2185,19 @@ impl Replica {
     /// counts while the log does not settle it.
     fn keeps_waiting(&self, id: EventId) -> bool {
         self.waiting.get(&id).is_some_and(|author| {
-            let never_placed = self.never_placed.contains(&id) && !self.holds_key_of(id);
-            !never_placed
+            !self.tells_never_placed(id)
                 && self
                     .administered
                     .as_ref()
                     .is_none_or(|administered| administered.contains(author))
         })
+    }
+
+    /// Whether the replica can tell it never placed a waiting event
+    /// ([`note_never_placed`](Self::note_never_placed)), and holds no key of
+    /// its rotation by now.
+    fn tells_never_placed(&self, id: EventId) -> bool {
+        self.never_placed.contains(&id) && !self.holds_key_of(id)
     }
 
     /// Whether the replica holds a key of a rotation: its content key, or
@@ -4905,6 +4924,7 @@ impl Replica {
             } else if !space.held_for_heights() {
                 self.administered = Some(administered(&space));
             }
+            self.spares_waiting = self.waits_again();
             if self.partial.is_some() {
                 self.heights_wanted = space.heights_wanted().to_vec();
                 self.paths_wanted = paths_wanted(&space, log);

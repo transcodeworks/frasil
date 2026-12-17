@@ -1128,3 +1128,142 @@ async fn the_last_pass_of_a_refresh_takes_the_keys_of_what_it_placed() {
     );
     assert!(stores_key_of(&bob, space, removal).await);
 }
+
+/// What passes the pending limits at Carol while Erin's grant waits.
+#[cfg(feature = "partial-replicas")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Past {
+    /// 64 MiB of events Bob signed, whom Erin removes: the limit in all.
+    Bob,
+    /// More events of Erin's own than one author may have pending.
+    Erin,
+}
+
+/// Alice makes Erin an administrator and Erin removes Bob; Carol, a partial
+/// device whose store keeps no witnesses, places both and restarts, so that
+/// the grant and the removal wait again and no record names Erin. Events
+/// past a pending limit drop neither: after a second restart, Alice's unit
+/// alone places the grant, and Carol still waits for the removal.
+#[cfg(feature = "partial-replicas")]
+async fn a_removal_whose_authors_grant_waits_is_kept(past: Past) {
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let erin = device(6).await;
+    let platform = Platform::memory().holding_streams_only();
+    let (carol, sealed) =
+        Engine::create(platform.clone(), &[3; 32], AdapterRegistry::with_builtins())
+            .await
+            .unwrap();
+    let sealed = sealed.to_vec();
+    carol.keep_witnesses_in_memory(true);
+    let space = alice.create_space().await.unwrap();
+    let grant = async |to: &Engine, level, rank| {
+        alice
+            .grant_device_at(
+                space,
+                to.public_keys().clone(),
+                level,
+                rank,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    };
+    let write = async |device: &Engine, document: &_| {
+        device
+            .edit_document(space, document, |d| {
+                d.get_text("body").insert(0, "1").unwrap();
+            })
+            .await
+            .unwrap()
+    };
+    grant(&bob, Level::Write, None).await;
+    grant(&carol, Level::Administer, Some(10)).await;
+    for other in [&bob, &carol, &erin] {
+        carry(&alice, other, space).await;
+    }
+    let carols = carol.new_document().unwrap();
+    write(&carol, &carols).await;
+    carry(&carol, &alice, space).await;
+    let alices = alice.new_document().unwrap();
+    let unit = write(&alice, &alices).await;
+    grant(&erin, Level::Administer, Some(10)).await;
+    carry(&alice, &erin, space).await;
+    if past == Past::Erin {
+        // In the document Carol has open, whose units she holds whole. The
+        // check of each refresh against a full one takes most of the time
+        // of a thousand edits.
+        crate::replica::Replica::pause_refresh_checks(true);
+        for _ in 0..=crate::replica::MAX_PENDING_PER_AUTHOR {
+            write(&erin, &carols).await;
+        }
+        crate::replica::Replica::pause_refresh_checks(false);
+    }
+    let erins = erin.new_document().unwrap();
+    write(&erin, &erins).await;
+    let removal = erin
+        .remove(space, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    carry(&alice, &carol, space).await;
+    carry(&erin, &carol, space).await;
+    let placed = async |carol: &Engine| {
+        carol
+            .read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    };
+    assert!(placed(&carol).await);
+
+    drop(carol);
+    let carol = reopened(platform.clone(), &sealed, 3).await;
+    carol.keep_witnesses_in_memory(true);
+    assert!(!placed(&carol).await);
+    assert!(!carol.may_sign(&space).await);
+    if past == Past::Bob {
+        carol
+            .ingest(space, unplaceable(bob.signer(), space, 50))
+            .await
+            .unwrap();
+    }
+    // An edit Carol cannot place yet: the limits are kept as it arrives.
+    let later = write(&alice, &alices).await;
+    carol
+        .ingest(space, only(&alice, space, &[later]).await)
+        .await
+        .unwrap();
+    assert!(stores_event(&carol, space, removal).await);
+
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    carol.keep_witnesses_in_memory(true);
+    carol
+        .ingest(space, only(&alice, space, &[unit]).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        carol
+            .read(&space, |r| r.level_of(&erin.device_id()))
+            .await
+            .unwrap(),
+        Some(Level::Administer)
+    );
+    assert!(!placed(&carol).await);
+    assert_eq!(
+        carol.heal(space).await.map(|_| ()),
+        Err(Error::SyncBeforeWriting)
+    );
+}
+
+#[cfg(feature = "partial-replicas")]
+#[tokio::test]
+async fn a_removed_members_events_drop_no_removal_whose_authors_grant_waits() {
+    a_removal_whose_authors_grant_waits_is_kept(Past::Bob).await;
+}
+
+#[cfg(feature = "partial-replicas")]
+#[tokio::test]
+async fn an_administrators_own_events_drop_no_removal_while_its_grant_waits() {
+    a_removal_whose_authors_grant_waits_is_kept(Past::Erin).await;
+}
