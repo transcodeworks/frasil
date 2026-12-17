@@ -64,7 +64,23 @@ pub(crate) struct Session {
     purpose: Option<Purpose>,
     /// The server binding: grants carry transfer tokens.
     server: bool,
+    /// Its presents the peer checked, in their minute (peers.md, 3.20
+    /// Quotas and rates).
     presents: Window,
+    /// Those of them the peer refused, other than `busy`, and those of a
+    /// credential the connection had proved before: what a connection
+    /// learns by guessing at credentials, and what it makes the peer check
+    /// again for nothing.
+    refused_presents: Window,
+    /// Each credential a present of the connection proved: its space, its
+    /// kind and its public half.
+    proved: BTreeSet<Shown>,
+    /// The credentials whose present the peer refused `no_library` within
+    /// the last minute, with when it counted: the next present of each is
+    /// checked whatever the count of refused presents, and once the
+    /// connection proves it, having created the space, the refusal is
+    /// taken off the count.
+    unhosted: BTreeMap<Shown, u64>,
     /// The rate of its `Ephemeral` frames (ext-ephemeral.md, 3.7 Relaying).
     ephemeral: Bucket,
     source: String,
@@ -229,6 +245,9 @@ impl Session {
                 purpose: None,
                 server,
                 presents: Window::default(),
+                refused_presents: Window::default(),
+                proved: BTreeSet::new(),
+                unhosted: BTreeMap::new(),
                 ephemeral: Bucket::default(),
                 source,
                 spaces: None,
@@ -313,13 +332,35 @@ impl Session {
         let checked = self.side.on_message(message)?;
         let now = self.shared.clock.now();
         let mut token = None;
+        // A present checked: its request, and the credential it shows.
+        let mut presented = None;
         match message.kind {
             MessageType::Present => match checked {
                 Checked::Present(present) => {
-                    let limit = self.shared.settings.rates.presents_per_minute;
-                    if !self.presents.admit(now.timeline, 60, limit) {
+                    // Past either rate, the peer refuses it unchecked
+                    // (peers.md, 3.20 Quotas and rates); the second present
+                    // of a credential refused `no_library`, as after a
+                    // create, is checked whatever the refusals' count.
+                    let rates = &self.shared.settings.rates;
+                    let shown: Shown = (present.space, present.credential, present.public.clone());
+                    let unhosted = self
+                        .unhosted
+                        .remove(&shown)
+                        .filter(|&at| now.timeline.saturating_sub(at) < 60);
+                    if !self
+                        .presents
+                        .room(now.timeline, 60, rates.presents_per_minute)
+                        || (unhosted.is_none()
+                            && !self.refused_presents.room(
+                                now.timeline,
+                                60,
+                                rates.refused_presents_per_minute,
+                            ))
+                    {
                         return Ok(vec![refused(present.request, "rate_limited")]);
                     }
+                    self.presents.count(now.timeline);
+                    presented = Some((present.request, shown, unhosted));
                     if self.server {
                         token =
                             Some(*frasil_crypto::random_bytes::<32>().map_err(|_| malformed())?);
@@ -480,8 +521,79 @@ impl Session {
                 None => {}
             }
         }
+        if let Some((request, credential, unhosted)) = presented {
+            self.count_present(request, credential, unhosted, &answer, now.timeline);
+        }
         Ok(answer)
     }
+
+    /// Counts a present the peer answered toward the rate of refused
+    /// presents when it was refused, other than `busy`, or showed a
+    /// credential the connection had proved before (peers.md, 3.20 Quotas
+    /// and rates). The first present of a credential the peer grants
+    /// counts toward no such rate, so that a device presents each of its
+    /// spaces at once. One refused `no_library` counts, and is taken off
+    /// the count when the next present of the same credential, in its
+    /// minute, is granted: a device that creates a space here presents its
+    /// credentials before and after its genesis. `unhosted` is when that
+    /// refusal counted, for such a next present.
+    fn count_present(
+        &mut self,
+        request: u64,
+        credential: Shown,
+        unhosted: Option<u64>,
+        answer: &[Outgoing],
+        now: u64,
+    ) {
+        let repeated = self.proved.contains(&credential);
+        match answer_to(request, answer) {
+            Some(Ok(())) if !repeated => {
+                if let Some(counted) = unhosted {
+                    self.refused_presents.uncount(counted);
+                }
+                self.proved.insert(credential);
+            }
+            Some(Err(code)) if !repeated && code == frasil_peers::Code::Busy.name() => {}
+            // Once per credential: a second refusal of it counts alone.
+            Some(Err(code))
+                if !repeated
+                    && unhosted.is_none()
+                    && code == frasil_peers::Code::NoLibrary.name() =>
+            {
+                self.refused_presents.count(now);
+                self.unhosted.retain(|_, at| now.saturating_sub(*at) < 60);
+                self.unhosted.insert(credential, now);
+            }
+            _ => self.refused_presents.count(now),
+        }
+    }
+}
+
+/// A credential a present shows: its space, its kind and its public half.
+type Shown = ([u8; 32], u64, Vec<u8>);
+
+/// The answer to request `request` among a message's answers: `Ok` for a
+/// `Granted`, the code of a `Refused`; `None` for neither.
+fn answer_to(request: u64, answer: &[Outgoing]) -> Option<Result<(), String>> {
+    answer.iter().find_map(|out| {
+        let Outgoing::Control(bytes) = out else {
+            return None;
+        };
+        let message = crate::server::read(bytes, crate::Extensions::NONE)
+            .ok()
+            .flatten()?;
+        match message.kind {
+            MessageType::Granted => frasil_transport::messages::Granted::read(&message)
+                .ok()
+                .filter(|granted| granted.request == request)
+                .map(|_| Ok(())),
+            MessageType::Refused => frasil_transport::messages::Refused::read(&message)
+                .ok()
+                .filter(|refused| refused.request == request)
+                .map(|refused| Err(refused.code)),
+            _ => None,
+        }
+    })
 }
 
 impl Session {

@@ -904,3 +904,133 @@ async fn a_grant_that_ended_leaves_no_exemption() {
         vec![(MessageType::Refused, Some("rate_limited".into()))]
     );
 }
+
+fn rates(presents: usize, refused: usize) -> Settings {
+    Settings {
+        rates: crate::config::Rates {
+            presents_per_minute: presents,
+            refused_presents_per_minute: refused,
+            ..crate::config::Rates::DEFAULT
+        },
+        ..Settings::open_core()
+    }
+}
+
+/// The first present of each credential the peer grants counts toward
+/// no rate of refusals, so that a device presents every space at once;
+/// a credential presented again, and one refused, count. Past the rate
+/// of refusals any present is refused `rate_limited` unchecked, until the
+/// minute passes (peers.md, 3.20 Quotas and rates).
+#[tokio::test(flavor = "multi_thread")]
+async fn first_grants_count_toward_no_rate_of_refused_presents() {
+    let (shared, clock) = open(rates(64, 2));
+    let (space, _founder) = created(&shared).await;
+    let mut device = Client::connect(&shared, Purpose::SpaceTraffic, "198.51.100.7").await;
+    for (credential, seed) in [
+        (Credential::Read, read_seed()),
+        (Credential::Upload, upload_seed()),
+    ] {
+        let answer = device.present(space, credential, &seed).await;
+        assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    }
+    // The same credential again: granted, and counted.
+    let answer = device.present(space, Credential::Read, &read_seed()).await;
+    assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    // A key no entry holds: refused, and counted.
+    let answer = device.present(space, Credential::Read, &[9; 32]).await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("credential_refused"));
+    // Two counted: the next is refused unchecked, valid or not.
+    let answer = device
+        .present(space, Credential::Upload, &upload_seed())
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("rate_limited"));
+    // A second connection has its own count: it presents at once.
+    let mut other = Client::connect(&shared, Purpose::SpaceTraffic, "198.51.100.7").await;
+    let answer = other.present(space, Credential::Read, &read_seed()).await;
+    assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    clock.advance(60);
+    let answer = device.present(space, Credential::Read, &[8; 32]).await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("credential_refused"));
+}
+
+/// Every present the peer checks counts toward the presents of the
+/// connection, grants among them: past that rate a present is refused
+/// `rate_limited` unchecked.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_present_checked_counts_toward_the_presents_rate() {
+    let (shared, clock) = open(rates(3, 64));
+    let (space, _founder) = created(&shared).await;
+    let mut device = Client::connect(&shared, Purpose::SpaceTraffic, "198.51.100.7").await;
+    let answer = device.present(space, Credential::Read, &read_seed()).await;
+    assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    let answer = device
+        .present(EventId([50; 32]), Credential::Read, &[1; 32])
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("no_library"));
+    let answer = device
+        .present(space, Credential::Upload, &upload_seed())
+        .await;
+    assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    let answer = device
+        .present(EventId([51; 32]), Credential::Read, &[1; 32])
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("rate_limited"));
+    clock.advance(60);
+    let answer = device
+        .present(EventId([51; 32]), Credential::Read, &[1; 32])
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("no_library"));
+}
+
+/// A create leaves nothing on the count of refused presents: the
+/// credentials presented before the genesis are refused `no_library` and
+/// counted, the same credentials presented after it are checked whatever
+/// the count, and their grant takes the refusals off it. A credential
+/// refused `no_library` twice counts twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_leaves_nothing_on_the_count_of_refused_presents() {
+    let (shared, _clock) = open(rates(64, 2));
+    let events = history();
+    let space = id_of(&events[0].1);
+    let mut device = Client::connect(&shared, Purpose::SpaceTraffic, "198.51.100.7").await;
+    for (credential, seed) in [
+        (Credential::Read, read_seed()),
+        (Credential::Upload, upload_seed()),
+    ] {
+        let answer = device.present(space, credential, &seed).await;
+        assert_eq!(answer_of(&answer).1.as_deref(), Some("no_library"));
+    }
+    // The count is full: a present of anything else is refused unchecked.
+    let answer = device
+        .present(EventId([60; 32]), Credential::Read, &[1; 32])
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("rate_limited"));
+    assert!(acknowledged(
+        &device.store(space, &[events[0].1.clone()]).await
+    ));
+    for (credential, seed) in [
+        (Credential::Read, read_seed()),
+        (Credential::Upload, upload_seed()),
+    ] {
+        let answer = device.present(space, credential, &seed).await;
+        assert_eq!(answer_of(&answer).0, MessageType::Granted);
+    }
+    // Both refusals were taken off: two more fit in the minute.
+    for n in 0..2u8 {
+        let answer = device
+            .present(EventId([61 + n; 32]), Credential::Read, &[n; 32])
+            .await;
+        assert_eq!(answer_of(&answer).1.as_deref(), Some("no_library"));
+    }
+    // Each was refused once before: checked again, refused again, counted.
+    for n in 0..2u8 {
+        let answer = device
+            .present(EventId([61 + n; 32]), Credential::Read, &[n; 32])
+            .await;
+        assert_eq!(answer_of(&answer).1.as_deref(), Some("no_library"));
+    }
+    let answer = device
+        .present(EventId([61; 32]), Credential::Read, &[0; 32])
+        .await;
+    assert_eq!(answer_of(&answer).1.as_deref(), Some("rate_limited"));
+}

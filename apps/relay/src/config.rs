@@ -218,8 +218,20 @@ impl core::fmt::Display for Extensions {
 /// The default rates of peers.md, "Quotas and rates".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rates {
-    /// Presents per connection, per minute.
+    /// Presents per connection that the peer checks, per minute: past it
+    /// a present is refused `rate_limited` unchecked. It bounds the proofs
+    /// one connection has the peer verify.
     pub presents_per_minute: usize,
+    /// Of those, per connection per minute, the presents refused with a
+    /// code other than `busy`, and those of a credential the connection
+    /// proved before: past it too a present is refused `rate_limited`
+    /// unchecked. It bounds what a connection learns by guessing at
+    /// credentials. The first present of a credential that the peer grants
+    /// counts toward the first rate alone. A refusal `no_library` counts
+    /// here, and the next present of the same credential in its minute is
+    /// checked whatever this count; granted, it takes the refusal off: the
+    /// device created the space meanwhile.
+    pub refused_presents_per_minute: usize,
     /// Space events stored per author per space, per hour; and, apart,
     /// per entry stored under (peers.md, 3.20 Quotas and rates).
     pub space_events_per_hour: usize,
@@ -240,7 +252,8 @@ impl Rates {
     /// peers.md's defaults, and 200 ephemeral frames per connection per
     /// second.
     pub const DEFAULT: Self = Self {
-        presents_per_minute: 64,
+        presents_per_minute: 2048,
+        refused_presents_per_minute: 64,
         space_events_per_hour: 600,
         storage_events_per_hour: 600,
         merges_per_hour: 64,
@@ -761,6 +774,10 @@ impl Config {
     ///   86,400 seconds), `FRASIL_QUEUED_BYTES` (at least 1 MiB),
     ///   `FRASIL_UNGRANTED_PER_MINUTE`, `FRASIL_STAGED_OBJECTS` and
     ///   `FRASIL_ADMIN_CONNECTIONS_PER_SPACE`: [`ConnectionLimits`];
+    /// - `FRASIL_PRESENTS_PER_MINUTE` (at least 1, default 2,048) and
+    ///   `FRASIL_REFUSED_PRESENTS_PER_MINUTE` (at least 1, default 64):
+    ///   [`Rates::presents_per_minute`] and
+    ///   [`Rates::refused_presents_per_minute`];
     /// - `FRASIL_EPHEMERAL_FRAMES_PER_SECOND` (at least 1, default 200):
     ///   [`Rates::ephemeral_frames_per_second`], with ext-ephemeral on;
     /// - `FRASIL_STORE` (`directory` or `bucket`, default `directory`): the
@@ -920,6 +937,16 @@ impl Config {
             "FRASIL_DEVICE_MAILBOX_DEPOSITS_PER_MINUTE",
             1,
             &mut settings.device_mail.deposits_per_minute,
+        )?;
+        at_least(
+            "FRASIL_PRESENTS_PER_MINUTE",
+            1,
+            &mut settings.rates.presents_per_minute,
+        )?;
+        at_least(
+            "FRASIL_REFUSED_PRESENTS_PER_MINUTE",
+            1,
+            &mut settings.rates.refused_presents_per_minute,
         )?;
         at_least(
             "FRASIL_EPHEMERAL_FRAMES_PER_SECOND",

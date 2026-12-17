@@ -384,6 +384,8 @@ unset.
 | `FRASIL_WRITE_TIMEOUT` | 30 | Seconds, 1 to 86,400, one message may take to write to a device; a device that reads no faster is disconnected |
 | `FRASIL_QUEUED_BYTES` | 16 MiB | Bytes of live deliveries and control messages queued for one connection, at least 1 MiB; past them a live delivery is dropped |
 | `FRASIL_UNGRANTED_PER_MINUTE` | 64 | Messages per minute one connection may send naming spaces it holds no grant in, presents aside, at least 1 |
+| `FRASIL_PRESENTS_PER_MINUTE` | 2,048 | Presents per minute the peer checks for one connection, at least 1: each costs it one signature check. A device presents two for each space it writes in, one for each it only reads, when it connects |
+| `FRASIL_REFUSED_PRESENTS_PER_MINUTE` | 64 | Of those, per minute and connection, at least 1: the presents refused with a code other than `busy`, and those of a credential the connection proved before. The first present of a credential the peer grants does not count. A device presents a new space's credentials before it creates the space here, refused `no_library`, and again after: that second present is checked whatever the count, and once granted takes the refusal off it |
 | `FRASIL_STAGED_OBJECTS` | 16 | Objects one connection uploads at once over a sync or object stream, at least 1 |
 | `FRASIL_ADMIN_CONNECTIONS_PER_SPACE` | 16 | Administration connections of one space, at least 1 |
 | `FRASIL_RECONNECT_DRAIN` | 60 | `reconnect_drain`, in seconds, 0 to 600: at shutdown the peer closes each connection with `reconnect`, so that devices connect again, and waits this long for a connection with an import in progress or a create pending before it drops it |
@@ -488,10 +490,17 @@ credential, or a device that stops reading, costs it a bounded amount:
   `FRASIL_QUEUED_BYTES`, and 1,024 messages; past either, a live delivery
   is dropped, and the device catches up at its next head exchange.
 - **Before any credential.** A connection's messages that name a space it
-  holds no grant in, presents aside, which have their own rate, are
-  refused `rate_limited` past `FRASIL_UNGRANTED_PER_MINUTE`. The peer keeps
-  nothing for such a message, opens no space for it, and answers a space it
-  handed over as one it never hosted.
+  holds no grant in, presents aside, are refused `rate_limited` past
+  `FRASIL_UNGRANTED_PER_MINUTE`. The peer keeps nothing for such a message,
+  opens no space for it, and answers a space it handed over as one it
+  never hosted.
+- **Presents.** Past `FRASIL_PRESENTS_PER_MINUTE` presents on a connection
+  in a minute, or `FRASIL_REFUSED_PRESENTS_PER_MINUTE` of them refused or
+  repeated, the peer refuses a present `rate_limited` without checking it.
+  The first bounds the signatures one connection has the peer check, and
+  lets a device with many spaces present them all when it connects; the
+  second bounds what a connection learns by trying credentials it does not
+  hold.
 - **Uploads.** An object uploaded over a sync or object stream is held in
   memory until its chunks fill a piece; those bytes count toward the
   space's quota, a connection uploads at most `FRASIL_STAGED_OBJECTS`
