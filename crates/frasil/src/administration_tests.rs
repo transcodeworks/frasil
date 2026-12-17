@@ -6,6 +6,7 @@
 use crate::advanced::{AdapterRegistry, Engine, Platform};
 use crate::outbox::Acknowledger;
 use crate::peer::socket::{Cancel, ServerSocket, administer_socket};
+use crate::sync::SyncSession;
 use frasil_events::EventId;
 use frasil_peers::body::StorageBody;
 use frasil_space::{HistoryMode, Via};
@@ -13,6 +14,9 @@ use frasil_store::BoxFuture;
 use frasil_transport::codes::Service;
 use frasil_transport::messages::{Awaiting, Granted};
 use frasil_transport::peer::{Limits, PeerHello};
+use frasil_transport::roster::Serving;
+use frasil_units::messages::{Message, SyncMessage};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -367,4 +371,85 @@ async fn an_erasure_takes_a_cut_without_its_record_along() {
     .expect("the connection ends");
     assert!(peer.carried(&cut), "the cut goes with the erasure");
     assert!(peer.carried(&erasure), "the erasure goes");
+}
+
+/// A device stores no skeleton event of its own on a space's connection
+/// (peers.md, "Administration connections"), one it signed after the
+/// connection opened and before the connection heard of it included:
+/// neither when it offers what waits, nor in answer to the peer's heads,
+/// nor when the peer asks for it by ID.
+#[tokio::test]
+async fn a_cut_signed_a_moment_ago_stays_off_the_spaces_connection() {
+    let (device, _) = Engine::create(
+        Platform::memory(),
+        &[84; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = device.create_space().await.unwrap();
+    // One connection to the peer for each way events are chosen, all open
+    // before the cut is signed.
+    let open = || {
+        let mut session = SyncSession::new(space);
+        session.set_acknowledges(false);
+        session.set_serving(Serving::Everything);
+        session.withhold(BTreeSet::new());
+        session
+    };
+    let mut session = open();
+
+    device.propose_checkpoint(space).await.unwrap();
+    let (cut, _) = pending_cut(&device, space).await;
+    let cut = frasil_events::decode(&cut).unwrap();
+    let outbox = device.outbox(&space).await;
+    assert!(outbox.contains(&cut.id()), "the cut waits with the rest");
+
+    let sent = device.sync_offer(&mut session, &outbox).await.unwrap();
+    assert!(!carried(&sent).contains(&cut.id()), "not among what waits");
+    assert!(carried(&sent).contains(&space), "the genesis goes");
+
+    let asked = [
+        Message::Heads {
+            heads: vec![space],
+            vector: None,
+            streams: Vec::new(),
+        },
+        Message::Want {
+            ids: vec![cut.id()],
+            ranges: Vec::new(),
+            kinds: Vec::new(),
+            streams: Vec::new(),
+        },
+    ];
+    for message in asked {
+        let answer = device
+            .sync_receive(
+                &mut open(),
+                Acknowledger::Peer([7; 32]),
+                SyncMessage {
+                    space,
+                    message: message.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !carried(&answer).contains(&cut.id()),
+            "not in answer to {message:?}"
+        );
+    }
+}
+
+/// The events these messages carry.
+fn carried(messages: &[SyncMessage]) -> BTreeSet<EventId> {
+    messages
+        .iter()
+        .filter_map(|message| match &message.message {
+            Message::Events { events } => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .map(|signed| frasil_events::decode(signed).expect("an event").id())
+        .collect()
 }
