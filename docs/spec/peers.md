@@ -1612,7 +1612,8 @@ defaults are:
 
 | What | Default |
 |---|---|
-| Presents per connection | 64 per minute |
+| Presents per connection | 2,048 per minute |
+| Of those, refused or repeated, per connection | 64 per minute |
 | Space events stored per author per space | 600 per hour |
 | Storage events stored per author per space | 600 per hour |
 | Merge statements per space | 64 per hour |
@@ -1623,6 +1624,32 @@ key the storing connection proved. So a writer that mints keys is still
 limited by the entry it stores under. The stores of an import in
 progress (section 3.1) count toward no rate: a log arrives whole, and the
 quota and the import's end bound them.
+
+**Presents.** Each present a peer checks (section 3.7) counts toward the
+connection's presents; it costs the peer one proof's verification. A
+present that the peer refuses with a code other than `busy`, or that shows
+a credential (its space, its kind and its public half) the connection
+proved before, also counts as refused or repeated. A present past either
+rate is refused `rate_limited` unchecked, and counts toward neither. So:
+
+- The first present of a credential the peer grants counts toward the
+  presents alone: a device presents every space it holds when it connects,
+  two presents for a space it writes in and one for a space it reads.
+- A device that creates a space presents its credentials before the peer
+  hosts it, refused `no_library`, and again once its genesis is stored
+  (section 3.1). A refusal `no_library` counts as refused. Within its
+  minute, the next present of the same credential on the connection is
+  checked whatever the count of refused presents, and if the peer grants
+  it, the refusal counts no longer: a create leaves nothing on the count,
+  and only the creates in flight at once are bounded by it.
+- Guessing at credentials stays within the rate of refused presents: a
+  public half no entry of a hosted space holds, a space not hosted, a proof
+  made on another connection, and the rest of what section 3.7 refuses.
+  Presenting the same credential again and again counts there too.
+- A connection that holds many valid credentials makes the peer verify at
+  most the presents' rate of proofs a minute, and each new connection
+  starts its own minute, within the operator's bound on connections per
+  source.
 
 ### 3.21 Skeleton cuts
 
