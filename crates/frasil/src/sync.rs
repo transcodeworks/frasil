@@ -1131,6 +1131,17 @@ impl SyncSession {
         self.ask_stated(replica.stated_asked_lacking())
     }
 
+    /// `Want` for every event the replica waits for or fetches
+    /// ([`Replica::wanted`]) that this session has not asked for yet.
+    pub(crate) fn ask_wanted(&mut self, replica: &Replica) -> Vec<Action> {
+        let wanted: Vec<EventId> = replica
+            .wanted()
+            .into_iter()
+            .filter(|id| !replica.holds(*id))
+            .collect();
+        self.want(wanted)
+    }
+
     fn want(&mut self, ids: Vec<EventId>) -> Vec<Action> {
         let ids: Vec<EventId> = ids
             .into_iter()

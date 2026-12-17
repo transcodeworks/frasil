@@ -157,6 +157,11 @@ pub(crate) struct State {
     /// committed with, as their verdicts were foreseen: the settle after
     /// it writes a record again only if the verdict differs.
     pub(crate) foreseen: Vec<(EventId, EventRecord)>,
+    /// Set by the roster signing for the event it commits next when that
+    /// event only removes members and hands out no keys: the one space
+    /// event a partial device signs while a space event it had placed is
+    /// not placed ([`Engine::check_view_current`]). Taken by the commit.
+    pub(crate) signs_removal: bool,
     pub(crate) replicas: BTreeMap<EventId, Replica>,
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
@@ -405,6 +410,13 @@ struct Shared {
     /// their record objects, and uploads none of them later, as a client
     /// that does not would: for tests of the state such a client leaves.
     cuts_without_records: std::sync::atomic::AtomicBool,
+    /// Whether this device keeps the witnesses of a partial replica in
+    /// memory only, as a client that does not store them would: for tests
+    /// of a store without them.
+    witnesses_in_memory: std::sync::atomic::AtomicBool,
+    /// The most witnesses of a partial replica its store keeps in one log
+    /// ([`crate::replica::MAX_WITNESSES_AT_REST`] unless a test lowers it).
+    witnesses_bound: std::sync::atomic::AtomicUsize,
     /// How many welcomes this device received with no exchange that named
     /// their approver, followed to check, and checked at once over member
     /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
@@ -676,6 +688,10 @@ impl Engine {
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
                 cuts_without_records: std::sync::atomic::AtomicBool::new(false),
+                witnesses_in_memory: std::sync::atomic::AtomicBool::new(false),
+                witnesses_bound: std::sync::atomic::AtomicUsize::new(
+                    crate::replica::MAX_WITNESSES_AT_REST,
+                ),
                 welcome_counts: WelcomeCounts::default(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -699,6 +715,7 @@ impl Engine {
                     timeline,
                     last_kept: mono,
                     foreseen: Vec::new(),
+                    signs_removal: false,
                     replicas: BTreeMap::new(),
                     outboxes: BTreeMap::new(),
                     pseudonyms: BTreeMap::new(),
@@ -1124,6 +1141,27 @@ impl Engine {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Makes this device keep the witnesses of its partial replicas in
+    /// memory only from now on, and drop those its store holds, as a client
+    /// that does not store them would, so that a test can open a store
+    /// without them. Never for an application.
+    #[doc(hidden)]
+    pub fn keep_witnesses_in_memory(&self, on: bool) {
+        self.shared
+            .witnesses_in_memory
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lowers the most witnesses of a partial replica this device's store
+    /// keeps in one log, so that a test can fill the bound with a few
+    /// units. Never for an application.
+    #[doc(hidden)]
+    pub fn bound_witnesses_at_rest(&self, count: usize) {
+        self.shared
+            .witnesses_bound
+            .store(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Whether [`store_cuts_without_records`](Self::store_cuts_without_records)
     /// is on.
     #[cfg_attr(
@@ -1375,7 +1413,7 @@ impl Engine {
         body: &StorageBody,
     ) -> Result<EventId> {
         let mut state = self.lock().await;
-        Self::check_may_sign(&state, &space)?;
+        Self::check_may_write_units(&state, &space)?;
         if Self::pseudonym_late(&state, &space) {
             return Err(Error::NotAllowed(
                 "this pseudonym cannot sign in the current skeleton",
@@ -1461,12 +1499,24 @@ impl Engine {
         self.lock().await.vault.continuity()
     }
 
-    /// Whether this device may sign in a space: always, unless it was
-    /// restored and has not synced the space since (at-rest.md, "After a
-    /// restore"), or it follows the space only to check a welcome
-    /// (admission.md, 3.10 Welcomes, "Taking a welcome").
+    /// Whether this device may sign every kind of event in a space: always,
+    /// unless it was restored and has not synced the space since
+    /// (at-rest.md, "After a restore"), a space event it may have placed
+    /// before waits again for its parents there or in a space whose view
+    /// decides who receives keys there (units.md, 3.15 Partial replicas,
+    /// "Keeping what it placed"), or it follows the space only to check a
+    /// welcome (admission.md, 3.10 Welcomes, "Taking a welcome").
     pub async fn may_sign(&self, space: &EventId) -> bool {
         Self::check_may_sign(&*self.lock().await, space).is_ok()
+    }
+
+    /// Whether this device may write in its documents in a space: always,
+    /// unless it was restored and has not synced the space since
+    /// (at-rest.md, "After a restore"), or it follows the space only to
+    /// check a welcome. A replica whose space event waits again still writes
+    /// there ([`may_sign`](Self::may_sign)).
+    pub(crate) async fn may_write(&self, space: &EventId) -> bool {
+        Self::check_may_write_units(&*self.lock().await, space).is_ok()
     }
 
     /// The counts of the welcomes this device received with no exchange
@@ -2053,15 +2103,31 @@ impl Engine {
             // kept checkpoint this device forgot holds those of what it
             // kept of that past (roster.md, 3.15.6).
             let mut recorded = BTreeMap::new();
+            // The space events the store holds, by author: those not placed
+            // once the store's witnesses are back may have been placed
+            // before (units.md, 3.15 Partial replicas, "Keeping what it
+            // placed").
+            let mut stored_space_events = Vec::new();
+            // A partial replica's witnesses, kept alone (state 6) beside
+            // the envelopes of checkpoints: units, where an envelope is a
+            // space event (units.md, 3.15 Partial replicas, "Keeping what
+            // it placed").
+            let mut witnesses = Vec::new();
             let mut checkpoints = checkpoint_records(&state.vault, &log).await?;
             for decoded in decoded {
                 let (first_sight, event, status, frozen) = match decoded {
                     Ok(decoded) => decoded,
                     Err(signed) => {
-                        checkpoints.kept_envelopes.push(signed);
+                        match frasil_events::decode(&signed) {
+                            Ok(event) if event.kind() == kind::UNIT => witnesses.push(event),
+                            _ => checkpoints.kept_envelopes.push(signed),
+                        }
                         continue;
                     }
                 };
+                if event.kind() == kind::SPACE {
+                    stored_space_events.push((event.id(), *event.author()));
+                }
                 if let Some(reading) = first_sight {
                     replica.set_first_sight(event.id(), reading);
                 }
@@ -2367,6 +2433,13 @@ impl Engine {
                 state.erasing.insert(space, residue);
                 continue;
             }
+            // The space events the store holds, at every replica: a full
+            // one too may be opened over a store whose witnesses it does
+            // not place, or have stopped while it fetched an event's
+            // parents. Those still not placed below wait, and the pending
+            // limit never drops them (units.md, 3.15 Partial replicas,
+            // "Keeping what it placed").
+            replica.note_stored_space_events(stored_space_events);
             replica.place(events);
             replica.take_restored_dropped();
             // A partial replica keeps the streams it holds units of, and
@@ -2375,6 +2448,14 @@ impl Engine {
             if self.is_partial() {
                 replica.make_partial();
             }
+            // Its witnesses, which place again what rests on them. A space
+            // event the store held that is still not placed, as one whose
+            // witness the store did not keep, waits: the device signs no
+            // roster or key event there until it is placed, if its author
+            // administered.
+            replica.restore_witnesses(witnesses);
+            replica.keep_waiting();
+            replica.note_pending_at_rest();
             state.replicas.insert(space, replica);
             state.outboxes.insert(space, outbox);
             state.pseudonyms.insert(space, pseudonyms);
@@ -2476,6 +2557,29 @@ impl Engine {
         }
         for replica in state.replicas.values_mut() {
             replica.release_chunks();
+        }
+        // The secrets the refreshes took from what the store held, kept at
+        // rest before anything else is: one an event placed here first
+        // brought counts as placed after the next restart too (units.md,
+        // 3.15 Partial replicas, "Keeping what it placed").
+        for space in &spaces {
+            let Some(replica) = state.replicas.get(space) else {
+                continue;
+            };
+            let kept = replica.keys_unstored();
+            if kept.is_empty() {
+                continue;
+            }
+            let mut batch = Batch::default();
+            for id in &kept {
+                if let Some(secrets) = replica.secrets_of(id) {
+                    put_rotation(&state.vault, &mut batch, space, id, secrets)?;
+                }
+            }
+            state.vault.commit(batch).await?;
+            if let Some(replica) = state.replicas.get_mut(space) {
+                replica.keys_stored(&kept);
+            }
         }
         // A provisional snapshot, checked with every key held now.
         Self::check_provisional_snapshots(&mut state);
@@ -2873,8 +2977,11 @@ impl Engine {
     }
 
     /// Opens a stream at a partial replica: it places the stream's units
-    /// from now on, those it witnessed among them at once, and its
-    /// connections fetch the rest. Nothing changes at a full replica.
+    /// from now on, and its connections fetch the rest. Those it witnessed
+    /// are placed at once when their parents are here, and once they
+    /// arrive otherwise: nothing placed on them is taken back meanwhile
+    /// (units.md, 3.15 Partial replicas, "Keeping what it placed").
+    /// Nothing changes at a full replica.
     ///
     /// # Errors
     ///
@@ -3537,7 +3644,11 @@ impl Engine {
                 )?;
             }
         }
-        for id in &refreshed.taken {
+        // The secrets taken, in the commit that keeps what was placed with
+        // them, and those an earlier commit that failed did not keep
+        // (units.md, 3.15 Partial replicas, "Keeping what it placed").
+        let keys_kept = replica.keys_unstored();
+        for id in &keys_kept {
             if let Some(secrets) = replica.secrets_of(id).cloned() {
                 put_rotation(vault, &mut batch, &space, id, &secrets)?;
             }
@@ -3579,6 +3690,7 @@ impl Engine {
         }
         let mut touched: BTreeSet<EventId> = refreshed.changed.into_iter().collect();
         touched.extend(new);
+        replica.count_pending_at_rest();
         let mut accepted = Vec::new();
         for id in touched {
             if replica.accepted(&id) {
@@ -3602,13 +3714,20 @@ impl Engine {
             // record names, is kept in memory only: strangers cannot make
             // replicas store their events (roster.md, "Strangers'
             // events"). A space event is stored, since the record that
-            // names its author may be its own.
-            if replica.is_pending(&id)
-                && event.kind() != kind::SPACE
-                && !replica.names_author(event.author())
-            {
-                continue;
+            // names its author may be its own, while the store's share for
+            // pending events has room (units.md, 3.15 Partial replicas,
+            // "Keeping what it placed").
+            if replica.is_pending(&id) {
+                if event.kind() != kind::SPACE && !replica.names_author(event.author()) {
+                    continue;
+                }
+                if !replica.keeps_pending_at_rest(id) {
+                    continue;
+                }
             }
+            let Some(event) = replica.event(id) else {
+                continue;
+            };
             let record = event_record(replica, event, id);
             if foreseen
                 .iter()
@@ -3627,6 +3746,44 @@ impl Engine {
         for id in replica.take_dropped_pending() {
             vault.delete(&mut batch, &space.0, Table::Event, &id.0);
         }
+        // A partial replica's witnesses that its events rest on, kept alone
+        // (state 6) so that a restart places again what it had placed on
+        // them; the record of one placed since takes its verdict, and the
+        // others go (units.md, 3.15 Partial replicas, "Keeping what it
+        // placed"; at-rest.md, the `event` table).
+        let witnesses = replica.witness_changes(
+            !self
+                .shared
+                .witnesses_in_memory
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.shared
+                .witnesses_bound
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        for event in &witnesses.put {
+            vault.put(
+                &mut batch,
+                &space.0,
+                Table::Event,
+                &event.id().0,
+                &TableValue::Event(witness_record(event)),
+            )?;
+        }
+        for id in &witnesses.placed {
+            match replica.event(*id) {
+                Some(event) => vault.put(
+                    &mut batch,
+                    &space.0,
+                    Table::Event,
+                    &id.0,
+                    &TableValue::Event(event_record(replica, event, *id)),
+                )?,
+                None => vault.delete(&mut batch, &space.0, Table::Event, &id.0),
+            }
+        }
+        for id in &witnesses.delete {
+            vault.delete(&mut batch, &space.0, Table::Event, &id.0);
+        }
         for (device, pin) in pins {
             vault.put_device(
                 &mut batch,
@@ -3640,8 +3797,11 @@ impl Engine {
             crate::objects::delete_object_records(vault, &mut batch, &space, locator, stored);
         }
         vault.commit(batch).await?;
-        if record_fetch && let Some(replica) = state.replicas.get_mut(&space) {
-            replica.note_fetch_recorded();
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.keys_stored(&keys_kept);
+            if record_fetch {
+                replica.note_fetch_recorded();
+            }
         }
         // Decline notices the personal space accepted, to take once the
         // device is free to (admission.md, 3.10 Welcomes, "The person's
@@ -4801,6 +4961,13 @@ impl Engine {
             .ok_or(Error::UnknownSpace)?;
         Self::withhold_own(&state, session);
         let mut out = sends(session.offer(replica, placed));
+        // A partial replica asks by ID for the parents of the units it
+        // witnessed before it opened their stream, and of the space events
+        // it had placed that wait again (units.md, 3.15 Partial replicas,
+        // "Keeping what it placed").
+        if replica.fetches_by_id() {
+            out.extend(sends(session.ask_wanted(replica)));
+        }
         if session.acknowledges() {
             let announced = announced_objects(replica, &out);
             if let Some(have) = &announced {
@@ -5256,16 +5423,17 @@ impl Engine {
         }
     }
 
-    /// Whether this device may sign in a space now: not before it synced
-    /// a space after a restore (at-rest.md, "After a restore"), and not in
-    /// a space it follows only to check a welcome, which is no space of
-    /// its yet (admission.md, 3.10 Welcomes, "Taking a welcome").
+    /// Whether this device may sign units, storage events and anchors in
+    /// a space now: not before it synced a space after a restore (at-rest.md,
+    /// "After a restore"), and not in a space it follows only to check a
+    /// welcome, which is no space of its yet (admission.md, 3.10 Welcomes,
+    /// "Taking a welcome").
     ///
     /// # Errors
     ///
     /// [`Error::UnknownSpace`] for a space being checked;
-    /// [`Error::SyncBeforeWriting`].
-    pub(crate) fn check_may_sign(state: &State, space: &EventId) -> Result<()> {
+    /// [`Error::SyncBeforeWriting`] after a restore.
+    pub(crate) fn check_may_write_units(state: &State, space: &EventId) -> Result<()> {
         if state.hidden(space) {
             return Err(Error::UnknownSpace);
         }
@@ -5273,6 +5441,70 @@ impl Engine {
             return Err(Error::SyncBeforeWriting);
         }
         Ok(())
+    }
+
+    /// Whether this device may sign a roster event or a key event in a
+    /// space now, as far as its copy goes: not while a space event it may
+    /// have placed before, by an author that administered, waits again for
+    /// its parents, as after a store is read back without the witness it
+    /// rests on or while its parents were still being fetched (units.md,
+    /// 3.15 Partial replicas, "Keeping what it placed"); nor while one
+    /// waits so in another space whose view decides who receives keys here,
+    /// followed through each such space in turn: a restricted space's
+    /// parent and a carve-out's space, whose members its keys reach
+    /// (ext-restricted-spaces.md), and each space granted to any of these,
+    /// whose grant key their rotations wrap for and whose members reach
+    /// them (roster.md, 3.3 Grants of spaces and effective membership).
+    /// Each could hand keys to a member it had seen removed.
+    /// [`commit_own_events`](Self::commit_own_events) checks it for every
+    /// space event the device signs, and the key deliveries and notices of a
+    /// granted space check it where they start.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SyncBeforeWriting`].
+    pub(crate) fn check_view_current(state: &State, space: &EventId) -> Result<()> {
+        // Every space whose view decides who receives keys here, followed
+        // until there are no more: a restricted space's parent and a
+        // carve-out's space, whose members its keys reach, and each space
+        // granted to one of them, whose grant key their rotations wrap for
+        // and whose members reach them. Who receives keys in this space
+        // depends on no other space's view.
+        let mut seen = BTreeSet::new();
+        let mut next = vec![*space];
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(replica) = state.replicas.get(&id) else {
+                continue;
+            };
+            if replica.waits_again() {
+                return Err(Error::SyncBeforeWriting);
+            }
+            #[cfg(feature = "ext-restricted-spaces")]
+            next.extend(
+                replica
+                    .restricted_parent()
+                    .into_iter()
+                    .chain(replica.carve_out_of()),
+            );
+            next.extend(replica.principals().iter().map(|(granted, ..)| *granted));
+        }
+        Ok(())
+    }
+
+    /// Whether this device may sign every kind of event in a space now, as
+    /// [`check_may_write_units`](Self::check_may_write_units) and
+    /// [`check_view_current`](Self::check_view_current) both allow.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`] for a space being checked;
+    /// [`Error::SyncBeforeWriting`].
+    pub(crate) fn check_may_sign(state: &State, space: &EventId) -> Result<()> {
+        Self::check_may_write_units(state, space)?;
+        Self::check_view_current(state, space)
     }
 
     /// Whether this device signs as a build with a later version would, in
@@ -5347,6 +5579,7 @@ impl Engine {
         records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
+        let removal = std::mem::take(&mut state.signs_removal);
         let events = signed
             .iter()
             .map(|signed| frasil_events::decode(signed))
@@ -5355,6 +5588,20 @@ impl Engine {
         let Some(event) = events.last() else {
             return Err(Error::NotAllowed("no event to commit"));
         };
+        // A view older than one it held signs no space event but a removal
+        // that hands out no keys: no rotation and no delivery, which its
+        // visible part shows (units.md, 3.15 Partial replicas, "Keeping
+        // what it placed"). Every space event this device signs, but the
+        // genesis of a space it makes, is committed here.
+        if events.iter().any(|event| event.kind() == kind::SPACE)
+            && Self::check_view_current(state, &space).is_err()
+            && !(removal
+                && events.len() == 1
+                && crate::replica::visible(event)
+                    .is_some_and(|visible| !visible.rotates() && visible.deliveries.is_empty()))
+        {
+            return Err(Error::SyncBeforeWriting);
+        }
         // A space that needs a later version, this device signs nothing in
         // (roster.md, "The space descriptor", 2.8 and 3.16).
         if state
@@ -5401,6 +5648,23 @@ impl Engine {
         if let Some(secrets) = &rotation {
             put_rotation(&state.vault, &mut batch, &space, &id, secrets)?;
         }
+        // The secrets a commit that failed did not keep, of every space: what
+        // the device signs here may rest on what it placed in another, whose
+        // own next commit may never come (units.md, 3.15 Partial replicas,
+        // "Keeping what it placed").
+        let mut keys_kept = Vec::new();
+        for (other, replica) in &state.replicas {
+            let kept = replica.keys_unstored();
+            if kept.is_empty() || !state.vault.has_log(&other.0) {
+                continue;
+            }
+            for id in &kept {
+                if let Some(secrets) = replica.secrets_of(id) {
+                    put_rotation(&state.vault, &mut batch, other, id, secrets)?;
+                }
+            }
+            keys_kept.push((*other, kept));
+        }
         // An own event signed by this device's key verifies, and a member's
         // event is valid in the common case: its record is written so, and
         // written again by the settle only if the verdict differs.
@@ -5432,6 +5696,11 @@ impl Engine {
         // Sealed here, and stored with the event that names them.
         Self::note_sealed(state, space, stored.iter().map(|part| &part.locator));
         state.vault.commit(batch).await?;
+        for (other, kept) in &keys_kept {
+            if let Some(replica) = state.replicas.get_mut(other) {
+                replica.keys_stored(kept);
+            }
+        }
         if due {
             state.last_kept = self.shared.platform.clock.monotonic();
         }
@@ -5775,7 +6044,7 @@ impl Engine {
         let mut state = self.lock().await;
         guard(state.replicas.get(&space).ok_or(Error::UnknownSpace)?)?;
         self.publish_own_lists(&mut state, space).await?;
-        Self::check_may_sign(&state, &space)?;
+        Self::check_may_write_units(&state, &space)?;
         self.seal_check(&mut state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) != Some(Level::Administer) && !signs_unchecked() {
@@ -5800,6 +6069,22 @@ impl Engine {
                 || (change.op == Op::Grant
                     && change.history == Some(frasil_space::HistoryMode::FromNowOn))
         });
+        // While its view is older than one it held, the one roster event
+        // it signs is a removal that hands out no keys, after an own event
+        // it holds placed: one that rotates would wrap the new keys for
+        // every device of that older view, and one after an own event that
+        // waits would stand on the event that waits, sealed under a state it
+        // may follow (units.md, 3.15 Partial replicas, "Keeping what it
+        // placed"). Checked before its twin is signed.
+        let removal_only = !rotates
+            && !changes.is_empty()
+            && changes.iter().all(|change| change.op == Op::Remove)
+            && Self::next(&state, &space, &self.device_id())
+                .1
+                .is_none_or(|prev| replica.log().is_some_and(|log| log.contains(prev)));
+        if !removal_only {
+            Self::check_view_current(&state, &space)?;
+        }
         let is_break = changes.iter().any(|change| {
             change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
         });
@@ -6008,6 +6293,7 @@ impl Engine {
             .into_iter()
             .map(|(table, item, value)| (table, item, Some(value)))
             .collect();
+        state.signs_removal = removal_only;
         let id = self
             .commit_own_keeping(&mut state, space, &signed.signed, rotation, records)
             .await?;
@@ -6047,6 +6333,8 @@ impl Engine {
         let replica = state.replicas.get(granted).ok_or(Error::NotAllowed(
             "the device does not hold the granted space",
         ))?;
+        // The granted space's view names the grant key its members hold.
+        Self::check_view_current(state, granted)?;
         if !replica.propagates(&self.device_id()) {
             return Err(Error::NotAllowed(
                 "the device does not propagate in the granted space",
@@ -6241,7 +6529,7 @@ impl Engine {
         state: &mut State,
         space: &EventId,
     ) -> Result<Option<EventId>> {
-        if Self::check_may_sign(state, space).is_err() {
+        if Self::check_may_write_units(state, space).is_err() {
             return Ok(None);
         }
         let me = self.device_id();
@@ -6923,7 +7211,7 @@ impl Engine {
             &dyn Fn(&[u8]) -> Result<usize>,
         ) -> Result<Vec<UnitParts>>,
     ) -> Result<Vec<EventId>> {
-        Self::check_may_sign(state, &space)?;
+        Self::check_may_write_units(state, &space)?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) && !signs_unchecked() {
@@ -7844,6 +8132,19 @@ fn signs_unchecked() -> bool {
     return SIGN_UNCHECKED.with(std::cell::Cell::get);
     #[cfg(not(test))]
     false
+}
+
+/// The `event` record of a partial replica's witness: the signed unit, kept
+/// alone and never judged (at-rest.md, the `event` table, state 6).
+fn witness_record(event: &Event) -> EventRecord {
+    EventRecord {
+        signed: event.signed(),
+        state: frasil_store::tables::EventState::KeptAlone,
+        flags: 0,
+        class: None,
+        first_sight: None,
+        frozen: None,
+    }
 }
 
 /// The verdict an `event` record keeps, as a replica that forgot holds it:

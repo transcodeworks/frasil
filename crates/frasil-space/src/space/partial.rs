@@ -83,6 +83,7 @@ impl Space<'_> {
             return;
         }
         self.heights_wanted = self.log.heights_wanted(unordered);
+        self.held_for_heights = true;
         let genesis = self.log.id();
         for &id in &self.view {
             if id != genesis {

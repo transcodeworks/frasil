@@ -239,7 +239,10 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::Invalid`] when no member has this ID; [`Error::NotAllowed`]
-    /// unless this device administers the space.
+    /// unless this device administers the space;
+    /// [`Error::SyncBeforeWriting`] until this device has synced the space,
+    /// as after a restore, or when it must first see again a change of
+    /// members it may have seen: nothing was signed.
     pub async fn remove(&self, member: MemberId) -> Result<()> {
         let found: Option<MemberRef> = self
             .read(|replica| {
@@ -417,8 +420,12 @@ impl Space {
     /// events.md, 3.8 "Restored devices sync before writing"); until then
     /// every write fails with [`Error::SyncBeforeWriting`]. The device's
     /// level is a separate question: see [`Space::level`].
+    ///
+    /// After a restart, a device may also have to sync before it changes
+    /// members or keys there while this is `true`, and its edits go
+    /// through meanwhile: see [`Error::SyncBeforeWriting`].
     pub async fn is_write_ready(&self) -> bool {
-        self.device.engine().may_sign(&self.id.event()).await
+        self.device.engine().may_write(&self.id.event()).await
     }
 
     /// Waits until this device may write in the space, as
@@ -530,7 +537,10 @@ impl Space {
     /// # Errors
     ///
     /// [`Error::NotAllowed`] unless this device administers the space;
-    /// [`Error::Connection`] when its endpoint does not bind.
+    /// [`Error::SyncBeforeWriting`] until this device has synced the space,
+    /// as after a restore, or when it must first see again a change of
+    /// members it may have seen; [`Error::Connection`] when its
+    /// endpoint does not bind.
     #[cfg(feature = "iroh")]
     pub async fn invite<F>(
         &self,
@@ -599,8 +609,11 @@ impl Space {
     ///
     /// [`Error::NotAllowed`] unless this device administers the space and
     /// is connected to a peer, or without a wall clock; [`Error::Invalid`]
-    /// for `administer` or a lifetime out of range; [`Error::Connection`]
-    /// when no peer keeps the link's drop, or the snapshot;
+    /// for `administer` or a lifetime out of range;
+    /// [`Error::SyncBeforeWriting`] until this device has synced the space,
+    /// as after a restore, or when it must first see again a change of
+    /// members it may have seen; [`Error::Connection`] when no
+    /// peer keeps the link's drop, or the snapshot;
     /// [`Error::Unhosted`](crate::Error::Unhosted) in an unhosted space, at
     /// once.
     #[cfg(all(
@@ -706,8 +719,11 @@ impl Space {
     /// [`Error::Invalid`] for `administer`, which
     /// [`Space::admit_administrator`] gives at a rank;
     /// [`Error::NotAllowed`] unless this device administers the space;
-    /// the code's classes; `CommitmentMismatch` when the mailbox's Request
-    /// is not the one the code names; `Mismatch` when this device's person
+    /// [`Error::SyncBeforeWriting`] until this device has synced the space,
+    /// as after a restore, or when it must first see again a change of
+    /// members it may have seen; the code's classes;
+    /// `CommitmentMismatch` when the mailbox's Request is not the one the
+    /// code names; `Mismatch` when this device's person
     /// did not confirm the code, or when the newcomer's person did not:
     /// this device polls the mailbox for the newcomer's Cancel while its
     /// person compares, and once more after a yes, before it signs, and
