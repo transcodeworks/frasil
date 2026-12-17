@@ -124,10 +124,15 @@ async fn a_member_leaves_by_request_through_the_peer() {
     let alice = device(1).await;
     let bob = device(2).await;
     let space = alice.create_space().await.unwrap();
-    alice.connect(&peer.origin).await.unwrap();
+    let link = alice.connect(&peer.origin).await.unwrap();
     let bobs = admit(&space, &bob).await;
     bob.connect(&peer.origin).await.unwrap();
     until(|| async { bobs.members().await.unwrap().len() == 2 }).await;
+
+    // Alice is away until Bob has tried to write: once her removal of Bob
+    // reached it, the write would be refused for that instead.
+    link.close();
+    until(|| async { link.status().closed.is_some() }).await;
 
     // Bob does not administer: it sends its request to Alice's device
     // mailbox at the peer, and from then on writes nothing there.
@@ -139,8 +144,9 @@ async fn a_member_leaves_by_request_through_the_peer() {
             .unwrap_err(),
         Error::Class("Left")
     );
-    // Alice collects it and, after her rank delay, none for the only
+    // Alice, back, collects it and, after her rank delay, none for the only
     // administering device, removes Bob; Bob hears of it.
+    alice.connect(&peer.origin).await.unwrap();
     until(|| async { !is_member(&space, &bob).await }).await;
     until(|| async { bobs.level().await.is_none() }).await;
 
