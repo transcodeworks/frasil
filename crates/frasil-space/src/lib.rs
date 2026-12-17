@@ -125,7 +125,7 @@ pub mod state;
 pub use across::{GrantedSpace, GranteeRotation, HeldList, OtherLogs, PathsFor};
 pub use change::{Change, Op};
 pub use checkpoint::{
-    AdministratorSlots, AuthorityKey, Checkpointed, Contest, FrozenUnit,
+    AdministratorSlots, AuthorityKey, Checkpointed, Contest, Earlier, FrozenUnit,
     Inputs as CheckpointInputs, Judged, Kept, KeyWorld, LateRequest, Lowered, Lowering, Placement,
     RecordObject, RecordObjects, RequestState, StandingEntry, Waiting,
 };

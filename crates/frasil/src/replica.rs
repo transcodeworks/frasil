@@ -776,6 +776,20 @@ pub struct Replica {
     effective: BTreeMap<[u8; 32], (Level, Option<Level>)>,
     /// What a space that grants this one reads of it.
     facts: Option<crate::granted::GrantedFacts>,
+    /// What the stretches of the chain in effect before its last
+    /// checkpoint give [`Self::facts`], under the judgement's
+    /// `earlier_key`, which [`crate::checkpoints::Held::earlier_key`]
+    /// mirrors.
+    earlier_facts: Option<Arc<crate::granted::Stretches>>,
+    /// Whether the space refuses a key event this device signs now. As of
+    /// the last refresh.
+    refuses_my_keys: bool,
+    /// The spaces the roster names, in or out, in the world, in the whole
+    /// view held and in each earlier stretch of its chain: those whose
+    /// history before their kept checkpoint the paths of this space's
+    /// events may read (roster.md, 3.11, "Paths"), and whose facts the
+    /// stretches of its own chain read. As of the last refresh.
+    named_spaces: BTreeSet<EventId>,
     /// The list events the space's `frasil:list` units carry.
     list_copies: BTreeSet<EventId>,
     /// Who wrote each valid unit, as the roster and the lists held at its
@@ -1346,6 +1360,9 @@ impl Replica {
             reloaded: std::sync::atomic::AtomicUsize::new(0),
             effective: BTreeMap::new(),
             facts: None,
+            earlier_facts: None,
+            refuses_my_keys: false,
+            named_spaces: BTreeSet::new(),
             list_copies: BTreeSet::new(),
             authorship: BTreeMap::new(),
             voiders: BTreeMap::new(),
@@ -1429,6 +1446,13 @@ impl Replica {
             std::mem::take(&mut self.changed_for_others),
             std::mem::take(&mut self.changed_log),
         )
+    }
+
+    /// Puts back changes [`Self::take_changes`] took that are not acted on
+    /// yet.
+    pub(crate) fn keep_changes(&mut self, for_others: bool, log: bool) {
+        self.changed_for_others |= for_others;
+        self.changed_log |= log;
     }
 
     /// Whether this replica may read what changed in another space's log:
@@ -4116,7 +4140,8 @@ impl Replica {
                 if let Some(kept) = &self.facts
                     && judged.is_none()
                 {
-                    let fresh = crate::granted::GrantedFacts::of(&space, log);
+                    let mut fresh = crate::granted::GrantedFacts::of(&space, log);
+                    fresh.set_reads_forgotten(kept.reads_forgotten());
                     if !fresh.reads_as(kept) || !fresh.holds_same(kept) {
                         return Err("the facts other spaces read differ from scratch".into());
                     }
@@ -4170,6 +4195,7 @@ impl Replica {
         fresh.facts.stable_seed.clear();
         fresh.facts.validity_seed = crate::checkpoints::ValiditySeed::default();
         fresh.records.clear();
+        fresh.earlier_key.clear();
         let Some(judgement) = crate::checkpoints::judge(log, options, plain, &fresh, me) else {
             return Err("from scratch the view is not judged with checkpoints".into());
         };
@@ -4266,6 +4292,24 @@ impl Replica {
             }
             if current != self.current {
                 return Err("the key world's current content state differs from scratch".into());
+            }
+            // What other spaces read of this one, every stretch of the
+            // chain judged again.
+            if let Some(kept) = &self.facts {
+                let mut fresh = crate::checkpoints::granted_facts(
+                    &judgement, world, plain, log, options, &mut None,
+                );
+                fresh.set_kept(
+                    judgement
+                        .kept
+                        .as_ref()
+                        .map(|kept| kept.checkpoint)
+                        .or(self.checkpoints.kept_id),
+                );
+                fresh.set_reads_forgotten(kept.reads_forgotten());
+                if !fresh.reads_as(kept) || !fresh.holds_same(kept) {
+                    return Err("the facts other spaces read differ from scratch".into());
+                }
             }
         }
         statuses.extend(judgement.statuses);
@@ -4689,6 +4733,7 @@ impl Replica {
             let mut fingerprint = self.refresh_inputs(me, held);
             fingerprint.extend(self.checkpoint_inputs());
             self.checkpoints.inputs = fingerprint;
+            self.checkpoints.earlier_inputs = self.earlier_inputs(me, held);
             let judgement = resolved.as_ref().ok().and_then(|plain| {
                 crate::checkpoints::judge(log, options, plain, &self.checkpoints, &me.device)
             });
@@ -5036,7 +5081,47 @@ impl Replica {
                 self.authorship.remove(&id);
             }
             self.effective = space.effective_at(space.valid_roster(), 0, &[]);
-            let facts = crate::granted::GrantedFacts::of(&space, log);
+            self.refuses_my_keys = space.refuses_keys_of(&me.device.0);
+            // With a chain in effect, what other spaces read of this one
+            // comes from each stretch of it, those before its last
+            // checkpoint kept from the judgement that judged them.
+            let mut facts = match (&judgement, &whole) {
+                (Some(judgement), Some(whole)) => crate::checkpoints::granted_facts(
+                    judgement,
+                    &space,
+                    whole,
+                    log,
+                    options,
+                    &mut self.earlier_facts,
+                ),
+                _ => {
+                    self.earlier_facts = None;
+                    crate::granted::GrantedFacts::of(&space, log)
+                }
+            };
+            self.named_spaces = [Some(&space), whole.as_ref()]
+                .into_iter()
+                .flatten()
+                .flat_map(crate::granted::spaces_named)
+                .chain(self.earlier_facts.iter().flat_map(|e| e.spaces()))
+                .collect();
+            self.checkpoints.earlier_key = match (&judgement, &self.earlier_facts) {
+                (Some(judgement), Some(_)) => judgement.earlier_key.clone(),
+                _ => Vec::new(),
+            };
+            facts.set_kept(
+                judgement
+                    .as_ref()
+                    .and_then(|judgement| judgement.kept.as_ref())
+                    .map(|kept| kept.checkpoint)
+                    .or(self.checkpoints.kept_id),
+            );
+            // A path through this space and one it reads, whose history
+            // this device does not hold whole, cannot be judged either
+            // (roster.md, 3.15.8).
+            facts.set_reads_forgotten(held.spaces.iter().any(|(id, view)| {
+                self.reads_facts_of(id) && !frasil_space::GrantedSpace::history_held(*view)
+            }));
             if !self.facts.as_ref().is_some_and(|old| old.reads_as(&facts)) {
                 self.changed_for_others = true;
             }
@@ -5569,6 +5654,28 @@ impl Replica {
     }
 
     fn refresh_inputs(&self, me: &Me, held: &Others<'_>) -> Vec<u8> {
+        self.refresh_inputs_reading(me, held, |_| true)
+    }
+
+    /// What the stretches of the chain in effect before its last checkpoint
+    /// are judged under ([`crate::checkpoints::Held::earlier_inputs`]): the
+    /// inputs of a refresh, of the other spaces only those whose facts they
+    /// may read, the spaces the roster names and the one this space is
+    /// restricted under or carved out of, and what the checkpoints read.
+    fn earlier_inputs(&self, me: &Me, held: &Others<'_>) -> Vec<u8> {
+        let mut out = self.refresh_inputs_reading(me, held, |space| self.reads_facts_of(space));
+        out.extend(self.checkpoint_inputs());
+        out
+    }
+
+    /// [`Self::refresh_inputs`], with the facts of the spaces `reads` admits
+    /// only.
+    fn refresh_inputs_reading(
+        &self,
+        me: &Me,
+        held: &Others<'_>,
+        reads: impl Fn(&EventId) -> bool,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         let id = |out: &mut Vec<u8>, bytes: &[u8]| out.extend_from_slice(bytes);
         for (rotation, secrets) in &self.secrets {
@@ -5597,11 +5704,19 @@ impl Replica {
         }
         out.push(0xff);
         for (space, view) in held.spaces {
+            if !reads(space) {
+                continue;
+            }
             id(&mut out, &space.0);
             out.extend_from_slice(&view.generation().to_be_bytes());
         }
         out.push(0xff);
         for (space, seeds) in held.grant_seeds {
+            // A grant seed of a space whose facts it does not read opens
+            // nothing it reads.
+            if !reads(space) {
+                continue;
+            }
             id(&mut out, &space.0);
             for rotation in seeds.keys() {
                 id(&mut out, &rotation.0);
@@ -6558,6 +6673,32 @@ impl Replica {
             .filter(|(_, status)| status.class() == Some(higher))
             .filter_map(|(id, _)| log.event(*id).map(|event| (*id, *event.author())))
             .collect()
+    }
+
+    /// Whether the space refuses a key event this device signs now, since
+    /// its path ended and was answered (roster.md, 3.10, step 5), as after
+    /// a granted space removed it and added it again.
+    pub(crate) fn refuses_my_keys(&self) -> bool {
+        self.refuses_my_keys
+    }
+
+    /// Whether this space's roster names `space`, in or out, in its world,
+    /// in the whole view the replica holds or in an earlier stretch of its
+    /// chain: the paths of its events may then read `space`'s roster at
+    /// places before `space`'s checkpoints (roster.md, 3.11, "Paths").
+    pub fn names_space(&self, space: &EventId) -> bool {
+        self.named_spaces.contains(space)
+    }
+
+    /// Whether this space's resolution reads what `space` gives other
+    /// spaces: its roster names `space` ([`Self::names_space`]), or it is
+    /// restricted under `space` or carved out of it.
+    pub(crate) fn reads_facts_of(&self, space: &EventId) -> bool {
+        #[cfg(feature = "ext-restricted-spaces")]
+        if self.restricted.parent == Some(*space) || self.restricted.carve_out_of == Some(*space) {
+            return true;
+        }
+        self.names_space(space)
     }
 
     /// Why the space could not be resolved at the last refresh, if it

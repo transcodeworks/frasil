@@ -2889,6 +2889,22 @@ impl<'a> Checkpointed<'a> {
     }
 }
 
+/// A stretch of the chain in effect before its last checkpoint
+/// ([`Checkpointed::earlier`]).
+#[derive(Debug)]
+pub enum Earlier {
+    /// The past of the first checkpoint, with the verdicts decided before
+    /// the procedure.
+    Past {
+        /// Its events.
+        view: BTreeSet<EventId>,
+        /// Those verdicts.
+        presets: BTreeMap<EventId, Status>,
+    },
+    /// The world of a checkpoint over the past of the next one.
+    World(Box<KeyWorld>),
+}
+
 /// The world a replica's key graph is rooted at (keys.md, "Keys after a
 /// checkpoint"): the last checkpoint of the chain in effect, the log of its
 /// world over the events the replica holds after it, its record and the
@@ -2941,20 +2957,51 @@ impl Checkpointed<'_> {
     /// at: that of the last checkpoint of its chain in effect; `None` with
     /// no chain, where the key graph reads the view as it always does.
     pub fn key_world(&self, held: &BTreeSet<EventId>) -> Option<KeyWorld> {
-        let last = *self.judge(held).chain.last()?;
+        self.key_world_at(*self.judge(held).chain.last()?, held)
+    }
+
+    /// The world of checkpoint `c` over the events of `held` that are `c`
+    /// or follow it, whether `c` is in effect or not. `None` while `c`'s
+    /// record does not read.
+    pub fn key_world_at(&self, c: EventId, held: &BTreeSet<EventId>) -> Option<KeyWorld> {
         let members: BTreeSet<EventId> = held
             .iter()
             .copied()
-            .filter(|&x| x == last || self.follows_known(x, last))
+            .filter(|&x| x == c || self.follows_known(x, c))
             .collect();
-        let log = WorldLog::new(self.log(), last, &members).ok()?;
-        let record = self.record(last)?;
-        let presets = self.presets_in_world(&log, last, &members);
+        let log = WorldLog::new(self.log(), c, &members).ok()?;
+        let record = self.record(c)?;
+        let presets = self.presets_in_world(&log, c, &members);
         Some(KeyWorld {
             log,
             record,
             presets,
         })
+    }
+
+    /// The stretches of the chain in effect before its last checkpoint, each
+    /// as the view that judges its events (roster.md, 3.15.5, "Verdicts"):
+    /// the past of the first checkpoint, at a replica that did not forget
+    /// it, then the world of each checkpoint over the past of the next.
+    pub fn earlier(&self, held: &BTreeSet<EventId>) -> Vec<Earlier> {
+        let chain = self.judge(held).chain.clone();
+        let mut out = Vec::new();
+        let Some(&first) = chain.first() else {
+            return out;
+        };
+        if self.kept.is_none() {
+            let view = self.log().past(first);
+            let presets = self.presets_outside(&view);
+            out.push(Earlier::Past { view, presets });
+        }
+        for pair in chain.windows(2) {
+            if let Ok(view) = self.past_in_world(pair[0], pair[1])
+                && let Some(world) = self.key_world_at(pair[0], &view)
+            {
+                out.push(Earlier::World(Box::new(world)));
+            }
+        }
+        out
     }
 
     /// Where each event `held` holds stands against the last checkpoint of

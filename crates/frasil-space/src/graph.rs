@@ -433,6 +433,64 @@ pub fn capabilities_of(reach: &Reach) -> Vec<Capability> {
     out
 }
 
+impl Reach {
+    /// Whether it writes and propagates: what a unit's path through a
+    /// granted space needs at a place (roster.md, 3.11, "Paths").
+    pub fn writes(&self) -> bool {
+        self.propagating_level >= Some(Level::Write)
+    }
+
+    /// Its propagating paths as one path, when it writes and propagates.
+    fn written(&self) -> Option<Path> {
+        let level = self.propagating_level.filter(|_| self.writes())?;
+        Some(Path {
+            level,
+            propagates: true,
+            extends: self.extends.clone(),
+            narrows: self.propagating_narrows.clone(),
+            depth: self.propagating_depth,
+        })
+    }
+}
+
+/// The reaches of `reaches` that write and propagate, merged as paths are
+/// ([`combine`]), each by its propagating paths alone: how a device reaches
+/// a granted space for a unit over the earlier places where it wrote there
+/// (roster.md, 3.11, "Paths"), so that the narrowing of any of them
+/// applies. A merged reach merges again to itself, so the places may be
+/// merged in any grouping and order. `None` when none writes.
+pub fn merge_written<'r>(reaches: impl IntoIterator<Item = &'r Reach>) -> Option<Reach> {
+    let paths: Vec<Path> = reaches.into_iter().filter_map(Reach::written).collect();
+    combine(&paths)
+}
+
+/// How a device reaches a granted space for a unit (roster.md, 3.11,
+/// "Paths"), in its two parts: at the space's merged roster, and merged
+/// over the places of its valid roster events where the device wrote and
+/// propagated ([`merge_written`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnitReach {
+    /// At the merged roster.
+    pub now: Option<Reach>,
+    /// Over the earlier places where it wrote, once it no longer does at
+    /// the merged roster.
+    pub earlier: Option<Reach>,
+}
+
+impl UnitReach {
+    /// What a unit's path reads: the merged roster's while the device
+    /// writes and propagates there; once it no longer does, the earlier
+    /// places where it did; else the merged roster's. A space whose
+    /// history has several stretches merges the places of each into
+    /// `earlier` (roster.md, 3.15.5, "Verdicts").
+    pub fn reach(&self) -> Option<Reach> {
+        if self.now.as_ref().is_some_and(Reach::writes) {
+            return self.now.clone();
+        }
+        self.earlier.clone().or_else(|| self.now.clone())
+    }
+}
+
 /// The highest level over every path; over the paths at that level, the
 /// least depth, an extending capability only if every one carries it, and a
 /// narrowing one if any does. The paths that propagate are merged alike,

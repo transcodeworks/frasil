@@ -781,6 +781,22 @@ impl<'a> Space<'a> {
         Self::resolve_inner(log, view, options, Replica::Full, checkpointing, None)
     }
 
+    /// As [`resolve_checkpointed`](Space::resolve_checkpointed), as a full
+    /// or a partial replica ([`resolve_as`](Space::resolve_as)).
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`](Space::resolve).
+    pub fn resolve_checkpointed_as(
+        log: &'a Log,
+        view: Option<&BTreeSet<EventId>>,
+        options: Options<'a>,
+        replica: Replica,
+        checkpointing: Checkpointing,
+    ) -> Result<Self, RosterClass> {
+        Self::resolve_inner(log, view, options, replica, checkpointing, None)
+    }
+
     /// As [`resolve_checkpointed`](Space::resolve_checkpointed), reading
     /// twins, pseudonym keys and the skeleton's slots from `skeleton` when
     /// this replica checks twins, instead of the skeleton of `log`'s own
@@ -1551,10 +1567,20 @@ impl<'a> Space<'a> {
         // while a person's list or a granted space's roster that could name
         // its author is missing. A skeleton event no record names is
         // dropped.
+        // A granted space whose history before its kept checkpoint this
+        // replica does not hold could name the author there (roster.md,
+        // 3.15.8), in or out now.
         let unknown = self.roster.members_in().any(|(m, _)| match m.kind {
             MemberType::Person => self.options.others.list(&m.id).is_none(),
             MemberType::Space => self.options.others.space(&EventId(m.id)).is_none(),
             _ => false,
+        }) || self.roster.iter().any(|(m, _)| {
+            m.kind == MemberType::Space
+                && self
+                    .options
+                    .others
+                    .space(&EventId(m.id))
+                    .is_some_and(|space| !space.history_held())
         });
         self.unknown = unknown;
         let no_key = Status::void(ErrorClass::NoHybridKey);
@@ -1871,6 +1897,9 @@ impl<'a> Space<'a> {
                     Some(space) if space.propagating_writers().contains(device) => {
                         out.push(*member)
                     }
+                    // It may have written there at a place this replica
+                    // forgot (roster.md, 3.15.8).
+                    Some(space) if !space.history_held() => unknown = true,
                     Some(_) => {}
                 },
                 _ => {}
@@ -1958,6 +1987,58 @@ impl<'a> Space<'a> {
         self.reach_over(device, roster, paths, None)
     }
 
+    /// How a device reaches this space for a unit of a space that grants
+    /// it, in its two parts (roster.md, 3.11, "Paths"): at the merged
+    /// roster, and, once it no longer writes and propagates there, merged
+    /// over the places of the valid roster events, each event included,
+    /// where it did, so that the narrowing of any of them applies. While it
+    /// still does, nothing reads the second part, and it is left empty.
+    pub fn unit_reach(&self, device: &[u8; 32]) -> crate::graph::UnitReach {
+        let now = self.reach_at(device, &self.roster_at(&self.valid_roster), PathsFor::Unit);
+        let earlier = if now.as_ref().is_some_and(Reach::writes) {
+            None
+        } else {
+            let found: Vec<Reach> = self
+                .valid_roster
+                .iter()
+                .filter_map(|&x| self.reach_at(device, &self.roster_after(x), PathsFor::Unit))
+                .collect();
+            crate::graph::merge_written(&found)
+        };
+        crate::graph::UnitReach { now, earlier }
+    }
+
+    /// How each of `devices` reaches this space for a unit of a space that
+    /// grants it, merged over every place where it wrote and propagated,
+    /// the merged roster's among them: what a stretch of a space's history
+    /// gives the stretches after it (roster.md, 3.15.5, "Verdicts"). A
+    /// device that wrote at none is left out.
+    pub fn written_reaches(&self, devices: &BTreeSet<[u8; 32]>) -> BTreeMap<[u8; 32], Reach> {
+        let mut found: BTreeMap<[u8; 32], Vec<Reach>> = BTreeMap::new();
+        let mut at = |roster: &Roster| {
+            for device in devices {
+                if let Some(reach) = self.reach_at(device, roster, PathsFor::Unit) {
+                    found.entry(*device).or_default().push(reach);
+                }
+            }
+        };
+        at(&self.roster_at(&self.valid_roster));
+        for &x in &self.valid_roster {
+            at(&self.roster_after(x));
+        }
+        found
+            .into_iter()
+            .filter_map(|(device, reaches)| Some((device, crate::graph::merge_written(&reaches)?)))
+            .collect()
+    }
+
+    /// The roster at the place of `x`, with `x` itself.
+    fn roster_after(&self, x: EventId) -> Rc<Roster> {
+        let mut place = self.place_of(x);
+        place.insert(x);
+        self.roster_at(&place)
+    }
+
     fn reach_over(
         &self,
         device: &[u8; 32],
@@ -2033,6 +2114,19 @@ impl<'a> Space<'a> {
             }
         }
         combine(&found)
+    }
+
+    /// Whether a key event `device` signed now would be refused: every path
+    /// by which it writes ended in another log, and a response answered
+    /// that end (the write rule, step 5).
+    pub fn refuses_keys_of(&self, device: &[u8; 32]) -> bool {
+        let (paths, _) = self.paths(device, &self.roster, Level::Write);
+        !paths.is_empty()
+            && paths.iter().all(|member| {
+                self.path_ends(member, device)
+                    .iter()
+                    .any(|end| !self.responses(end, device).is_empty())
+            })
     }
 
     /// The ends of `device`'s path through a person or a space member.
@@ -3141,32 +3235,10 @@ impl GrantedSpace for Space<'_> {
     /// merged as paths are: the highest level, and the capabilities of
     /// those at that level.
     fn reach(&self, device: &[u8; 32], paths: PathsFor) -> Option<Reach> {
-        let now = self.reach_at(device, &self.roster_at(&self.valid_roster), paths);
         if paths == PathsFor::Current {
-            return now;
+            return self.reach_at(device, &self.roster_at(&self.valid_roster), paths);
         }
-        let writes = |reach: &Reach| reach.propagating_level >= Some(Level::Write);
-        if now.as_ref().is_some_and(writes) {
-            return now;
-        }
-        let mut earlier = Vec::new();
-        for &x in &self.valid_roster {
-            let mut place = self.place_of(x);
-            place.insert(x);
-            let Some(reach) = self.reach_at(device, &self.roster_at(&place), paths) else {
-                continue;
-            };
-            if let Some(level) = reach.propagating_level.filter(|_| writes(&reach)) {
-                earlier.push(Path {
-                    level,
-                    propagates: true,
-                    extends: reach.extends,
-                    narrows: reach.propagating_narrows,
-                    depth: reach.propagating_depth,
-                });
-            }
-        }
-        combine(&earlier).or(now)
+        self.unit_reach(device).reach()
     }
 
     fn space_grants(&self) -> Vec<(EventId, EventId)> {

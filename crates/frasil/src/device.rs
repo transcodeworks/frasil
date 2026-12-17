@@ -2487,18 +2487,41 @@ impl Engine {
         // it. It looks after the first pass, and again after each pass
         // while one is not found and the keys held grew since it last
         // looked; a pass follows each look, so that what it found loads.
-        // A last pass refreshes the spaces whose refresh needed objects the
-        // store holds, once those are read back.
+        // Then a pass refreshes the spaces whose refresh needed objects the
+        // store holds, once those are read back, and the spaces that read
+        // what another space gives others when that changed in the pass
+        // before, since a pass may refresh a space before one it reads.
+        // What other spaces read of a space may change in that pass too, as
+        // when the record of the checkpoint a space keeps reads only from
+        // its objects: each later pass refreshes the spaces that read one
+        // that changed in the pass before, until none did, for at most as
+        // many passes as there are spaces.
         let mut unfound: Vec<EventId> = spaces
             .iter()
             .filter(|space| state.replicas.get(space).is_some_and(Replica::has_base))
             .copied()
             .collect();
         let mut looked_at = None;
+        // The passes since the objects were read back, that one included.
+        let mut filled = 0;
+        // The spaces whose facts for others changed in the last pass.
+        let mut changed: BTreeSet<EventId> = BTreeSet::new();
         for pass in 0.. {
-            let mut last = false;
+            let readers: BTreeSet<EventId> = spaces
+                .iter()
+                .filter(|space| {
+                    state.replicas.get(space).is_some_and(|replica| {
+                        changed
+                            .iter()
+                            .any(|source| source != *space && replica.reads_facts_of(source))
+                    })
+                })
+                .copied()
+                .collect();
             let todo: Vec<EventId> = if pass == 0 {
                 spaces.clone()
+            } else if filled > 0 {
+                readers.into_iter().collect()
             } else {
                 let held: usize = state.replicas.values().map(Replica::keys_held).sum();
                 if !unfound.is_empty() && looked_at != Some(held) {
@@ -2514,19 +2537,24 @@ impl Engine {
                 } else if pass == 1 {
                     spaces.clone()
                 } else {
-                    last = true;
+                    filled = 1;
                     let mut todo = Vec::new();
                     for space in &spaces {
-                        if Self::fill_wanted(&mut state, space).await? {
+                        if Self::fill_wanted(&mut state, space).await? || readers.contains(space) {
                             todo.push(*space);
                         }
                     }
                     todo
                 }
             };
+            if filled > 0 && todo.is_empty() {
+                break;
+            }
+            changed.clear();
             for space in &todo {
                 let mut replica = state.replicas.remove(space).expect("loaded");
                 replica.set_settle_reading(now);
+                let (earlier_for_others, earlier_log) = replica.take_changes();
                 let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
                     .replicas
                     .iter()
@@ -2560,10 +2588,18 @@ impl Engine {
                         replicas: &state.replicas,
                     },
                 );
+                let (for_others, log) = replica.take_changes();
+                if for_others {
+                    changed.insert(*space);
+                }
+                replica.keep_changes(earlier_for_others || for_others, earlier_log || log);
                 state.replicas.insert(*space, replica);
             }
-            if last {
-                break;
+            if filled > 0 {
+                if filled > spaces.len() {
+                    break;
+                }
+                filled += 1;
             }
         }
         for space in unfound {

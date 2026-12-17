@@ -312,17 +312,19 @@ impl Engine {
             // principals in force, not only at the rotation answered: one
             // beside another change, or before a change, reaches this
             // response only through its past (keys.md, 3.10 Cascades).
-            // With no principal in force there is no answer to count from.
+            // With no principal in force, as at a device that forgot C's
+            // past before this space answered C's checkpoint, every one it
+            // holds counts: the response admits a principal, so the next
+            // counts from there.
             let breaks = breaks_at(other, rotation)
-                || !in_force.is_empty()
-                    && other.log().is_some_and(|log| {
-                        log.canonical().into_iter().any(|r| {
-                            r != *rotation
-                                && log.precedes(r, *rotation)
-                                && !in_force.iter().any(|p| *p == r || log.precedes(r, *p))
-                                && breaks_at(other, &r)
-                        })
-                    });
+                || other.log().is_some_and(|log| {
+                    log.canonical().into_iter().any(|r| {
+                        r != *rotation
+                            && log.precedes(r, *rotation)
+                            && !in_force.iter().any(|p| *p == r || log.precedes(r, *p))
+                            && breaks_at(other, &r)
+                    })
+                });
             // A grant rotation of C that is no roster event heals, collapses
             // or cascades C's grant key: the spaces C reaches rotate.
             let heals = !in_force.is_empty() && !other.is_roster(rotation);
@@ -481,7 +483,9 @@ impl Engine {
         let me = self.device_id();
         let now = self.read_timeline(&mut state).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+        // Nor a key event that every replica would refuse, again at each pass.
         if replica.level_of(&me) < Some(Level::Write)
+            || replica.refuses_my_keys()
             || Self::check_may_sign(&state, &space).is_err()
         {
             return Ok(Maintained::default());
