@@ -1645,7 +1645,9 @@ rate is refused `rate_limited` unchecked, and counts toward neither. So:
 - Guessing at credentials stays within the rate of refused presents: a
   public half no entry of a hosted space holds, a space not hosted, a proof
   made on another connection, and the rest of what section 3.7 refuses.
-  Presenting the same credential again and again counts there too.
+  Presenting the same credential again and again counts there too. The
+  one further present of a credential refused `no_library` tries nothing
+  new: with it, a connection is refused at most twice that rate.
 - A connection that holds many valid credentials makes the peer verify at
   most the presents' rate of proofs a minute, and each new connection
   starts its own minute, within the operator's bound on connections per
