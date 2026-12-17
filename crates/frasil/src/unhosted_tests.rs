@@ -230,8 +230,10 @@ mod leaving {
         until(|| async { bobs.connected_members().is_empty() }).await;
         let event = EventId(*bobs.id().as_bytes());
         bob.engine().links().attach(event, Some(alice_id));
+        // No deadline of the test's own here: the paused clock also jumps
+        // while the store's thread writes, and would pass it.
         tokio::time::pause();
-        let failed = within(bobs.leave()).await;
+        let failed = bobs.leave().await;
         tokio::time::resume();
         assert!(matches!(failed, Err(Error::Connection(_))), "{failed:?}");
         bob.engine().links().detach(&event, Some(alice_id));
