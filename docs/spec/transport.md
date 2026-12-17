@@ -833,7 +833,8 @@ A device that comes to store in a space after it presented its current
 state's read credential on a connection, as when its level rises or it signs
 a claim ([ext-invite-links.md](ext-invite-links.md), "Claiming", step 11),
 presents the upload key on that connection at once, whether or not the peer
-has answered the read credential.
+has answered the read credential, or, while the space's presents wait, with
+them (below, "A present refused for now").
 
 A refusal of a read credential is not final: another member's connection
 may store the entry a moment later, as when a newcomer that holds only the
