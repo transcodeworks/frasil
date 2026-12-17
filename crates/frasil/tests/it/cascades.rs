@@ -704,3 +704,123 @@ async fn a_forked_device_is_healed_out_after_the_rank_delay() {
     carry(first, &alice, space).await;
     assert!(!alice.read(&space, |r| r.secrets_held(&heal)).await.unwrap());
 }
+
+/// Every event of `space` that `device` holds, without a verdict there.
+async fn unjudged(device: &Engine, space: EventId) -> Vec<EventId> {
+    let mut out = Vec::new();
+    for signed in device.events(&space).await {
+        let id = frasil_events::decode(&signed).unwrap().id();
+        if device
+            .read(&space, |r| r.status(&id).is_none())
+            .await
+            .unwrap()
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Five devices of a team answer one removal from it at once, so that the
+/// project that grants the team is at a state of several rotations, which
+/// the space wraps of each later delivery name; then the project grants a
+/// second team. A device that holds that state's key takes it once (keys.md,
+/// 3.5 Taking a key): every device of the team judges every event of the
+/// project, and reads it.
+#[tokio::test]
+async fn five_answers_at_once_then_a_second_team_leave_every_event_judged() {
+    let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+    let alice = device(&clock).await;
+    let mut team_devices = vec![alice];
+    for _ in 0..5 {
+        team_devices.push(device(&clock).await);
+    }
+    let alice = &team_devices[0];
+    let team = alice.create_space().await.unwrap();
+    for other in &team_devices[1..] {
+        alice
+            .grant_device(
+                team,
+                other.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    let project = alice.create_space().await.unwrap();
+    alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(project, &doc, |d| {
+            d.get_text("body").insert(0, "start ").unwrap();
+        })
+        .await
+        .unwrap();
+    for other in &team_devices[1..] {
+        for space in [team, project] {
+            other.follow(space).await;
+            carry(alice, other, space).await;
+        }
+    }
+    let exchange = async |among: &[&Engine], spaces: &[EventId]| {
+        for from in among {
+            for to in among {
+                for &space in spaces {
+                    carry(from, to, space).await;
+                }
+            }
+        }
+    };
+    let removed = &team_devices[1];
+    let five: Vec<&Engine> = team_devices
+        .iter()
+        .filter(|d| d.device_id() != removed.device_id())
+        .collect();
+    alice
+        .remove(team, MemberRef::device(removed.device_id()))
+        .await
+        .unwrap();
+    exchange(&five, &[team, project]).await;
+    // Out of reach of one another for a minute: every rank is due, and the
+    // five answer at once.
+    clock.advance(60);
+    let mut answers = 0;
+    for _ in 0..3 {
+        for at in &five {
+            for space in [team, project] {
+                answers += usize::from(at.maintain(space).await.unwrap().rotation.is_some());
+            }
+        }
+        exchange(&five, &[team, project]).await;
+        clock.advance(10);
+    }
+    assert!(
+        answers > 1,
+        "the project is at a state of several rotations"
+    );
+
+    // The second team is Alice's own: she holds its grant key, so the
+    // space wraps of the project's deliveries to it open for her too.
+    let second = alice.create_space().await.unwrap();
+    alice
+        .grant_space(project, second, Level::Write)
+        .await
+        .unwrap();
+    alice
+        .edit_document(project, &doc, |d| {
+            d.get_text("body").insert(0, "after ").unwrap();
+        })
+        .await
+        .unwrap();
+    exchange(&five, &[team, project]).await;
+    for at in &five {
+        assert_eq!(unjudged(at, project).await, Vec::<EventId>::new());
+        let body = at.document(&project, &doc.stream()).await.unwrap();
+        assert_eq!(body.get_text("body").to_string(), "after start ");
+    }
+}

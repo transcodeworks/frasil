@@ -4749,6 +4749,7 @@ impl Replica {
                 &self.states,
                 &mut self.wraps_tried,
             );
+            taken.drop_held(&self.secrets, &self.states);
             // The world's deliveries and links, read with its roster.
             if taken.is_empty() && world.is_some() {
                 taken = take_keys(
@@ -4760,6 +4761,7 @@ impl Replica {
                     &self.states,
                     &mut self.wraps_tried,
                 );
+                taken.drop_held(&self.secrets, &self.states);
             }
             take_space_wraps(
                 world.as_ref().or(resolved.as_ref().ok()),
@@ -4767,25 +4769,24 @@ impl Replica {
                 parts,
                 held.grant_seeds,
                 &self.secrets,
+                &self.states,
                 &mut taken,
                 &mut self.space_wraps_tried,
             );
+            // The view is resolved again only with a key it lacked: a key
+            // already held changes nothing, and resolving again for it
+            // would spend the bound on passes that take nothing.
+            taken.drop_held(&self.secrets, &self.states);
             if !taken.is_empty() {
                 for (id, secrets) in taken.rotations {
-                    if self.secrets.entry(id).or_default().merge(&secrets) {
-                        refreshed.taken.push(id);
-                        self.opening_generation = next_opening_generation();
-                    }
+                    self.secrets.entry(id).or_default().merge(&secrets);
+                    refreshed.taken.push(id);
                 }
                 for (state, key) in taken.states {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        self.states.entry(state.clone())
-                    {
-                        refreshed.states.push(state);
-                        entry.insert(key);
-                        self.opening_generation = next_opening_generation();
-                    }
+                    refreshed.states.push(state.clone());
+                    self.states.insert(state, key);
                 }
+                self.opening_generation = next_opening_generation();
                 continue;
             }
             // A rotation this device holds `Sealed`: the body key a
@@ -8391,6 +8392,19 @@ impl Taken {
     fn is_empty(&self) -> bool {
         self.rotations.is_empty() && self.states.is_empty()
     }
+
+    /// Keeps only what this device lacks: a slot of a rotation, or the key
+    /// of a state, that it does not hold yet.
+    fn drop_held(
+        &mut self,
+        held: &BTreeMap<EventId, RotationSecrets>,
+        held_states: &BTreeMap<RotationSet, Secret>,
+    ) {
+        self.rotations
+            .retain(|id, secrets| held.get(id).cloned().unwrap_or_default().merge(secrets));
+        self.states
+            .retain(|state, _| !held_states.contains_key(state));
+    }
 }
 
 /// The devices that administered in a view: its founder, or with a
@@ -8833,13 +8847,17 @@ fn principals_in_force<H: frasil_space::keygraph::History>(
 /// with the grant keys it holds of that space's rotations. A wrap's info
 /// names the granted space and its grantee rotation, so a key of another
 /// space or rotation fails as `Decrypt`; the device tries them before it
-/// can open the notice that names the rotation.
+/// can open the notice that names the rotation. A delivery of a state
+/// whose key the device holds, of one rotation or of several, is not tried:
+/// it would hand back that key at every pass.
+#[allow(clippy::too_many_arguments)]
 fn take_space_wraps(
     space: Option<&Space<'_>>,
     log: &Log,
     parts: &VisibleParts,
     grant_seeds: &BTreeMap<EventId, BTreeMap<EventId, [u8; 32]>>,
     held: &BTreeMap<EventId, RotationSecrets>,
+    held_states: &BTreeMap<RotationSet, Secret>,
     taken: &mut Taken,
     tried: &mut SpaceWrapsTried,
 ) {
@@ -8879,6 +8897,11 @@ fn take_space_wraps(
                         .rotations
                         .get(rotation)
                         .is_some_and(|s| s.content.is_some()))
+            {
+                continue;
+            }
+            if state.ids().len() > 1
+                && (held_states.contains_key(&state) || taken.states.contains_key(&state))
             {
                 continue;
             }
