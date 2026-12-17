@@ -335,9 +335,14 @@ impl UnitReads {
 }
 
 /// What the checkpoint half of a refresh's check from scratch gives: every
-/// event's verdict, and who wrote each unit of a forgotten past.
+/// event's verdict, and who wrote each unit it reads outside the whole
+/// view (a unit of a forgotten past, of the past of the checkpoint in
+/// effect, or after it), `None` for one attributed to nobody.
 #[cfg(debug_assertions)]
-type CheckedFromScratch = (BTreeMap<EventId, Status>, BTreeMap<EventId, Authorship>);
+type CheckedFromScratch = (
+    BTreeMap<EventId, Status>,
+    BTreeMap<EventId, Option<Authorship>>,
+);
 
 /// Whether each refresh is checked against a resolution from scratch
 /// ([`Replica::check_from_scratch`]), in debug builds: when a test sets it;
@@ -3401,7 +3406,7 @@ impl Replica {
                             && let Some(frozen) = self.frozen_content.get(&id)
                             && let Some(found) = crate::frozen::authorship(frozen)
                         {
-                            frozen_authorship.insert(id, found);
+                            frozen_authorship.insert(id, Some(found));
                         }
                     }
                 }
@@ -3418,7 +3423,11 @@ impl Replica {
                             !(self.frozen_content.contains_key(id) && self.kept_frozen(log, id))
                         }),
                 );
-                authorship.extend(frozen_authorship);
+                authorship.extend(
+                    frozen_authorship
+                        .into_iter()
+                        .filter_map(|(id, found)| Some((id, found?))),
+                );
                 if authorship != self.authorship {
                     return Err("who wrote each unit differs from scratch".into());
                 }
@@ -3517,6 +3526,7 @@ impl Replica {
     ) -> Result<CheckedFromScratch, String> {
         let mut fresh = self.checkpoints.clone();
         fresh.before = None;
+        fresh.past_units = None;
         fresh.facts.stable_seed.clear();
         fresh.facts.validity_seed = crate::checkpoints::ValiditySeed::default();
         fresh.records.clear();
@@ -3564,13 +3574,29 @@ impl Replica {
                     .get(&id)
                     .and_then(crate::frozen::authorship)
                 {
-                    frozen_authorship.insert(id, found);
+                    frozen_authorship.insert(id, Some(found));
                 }
             }
             for id in world.view() {
                 if let Some(status) = world.status(*id) {
                     statuses.insert(*id, *status);
                 }
+                if !self.kept_frozen(log, id) {
+                    let found = world.attribution(*id).map(|paths| Authorship { paths });
+                    frozen_authorship.insert(*id, found);
+                }
+            }
+            // A unit of the past of the checkpoint in effect, attributed in
+            // the view that judged it.
+            for (id, unit) in past_units_read(Some(&judgement))
+                .iter()
+                .flat_map(|units| units.iter())
+            {
+                if unit.reach.is_none() || self.kept_frozen(log, id) {
+                    continue;
+                }
+                let found = unit.attribution.clone().map(|paths| Authorship { paths });
+                frozen_authorship.insert(*id, found);
             }
             // The key world: the states its graph holds current.
             let reads = &self.unit_reads;
@@ -3849,9 +3875,9 @@ impl Replica {
                     &added,
                     &presets,
                 );
-                // The verdicts are the judgement's, in the world; the rest
-                // reads the world as the key graph does, and the whole view
-                // for who wrote each unit.
+                // The verdicts are the judgement's, in the world; the rest,
+                // who wrote each unit included, reads the world as the key
+                // graph does.
                 for id in &added {
                     if let Some(status) = judged.status(*id) {
                         self.statuses.insert(*id, *status);
@@ -3869,9 +3895,9 @@ impl Replica {
                     }
                 }
                 self.authorship
-                    .extend(authorship(&plain, added.iter().copied()));
+                    .extend(authorship(&space, added.iter().copied()));
                 self.voiders
-                    .extend(unit_voiders(&plain, added.iter().copied()));
+                    .extend(unit_voiders(&space, added.iter().copied()));
                 if let Some(facts) = &mut self.facts {
                     facts.add_events(log, &added);
                 }
@@ -4262,8 +4288,41 @@ impl Replica {
                     (whole.is_some() || self.frozen_content.contains_key(id))
                         && self.kept_frozen(log, id)
                 });
+            // Who wrote each unit, and what voids it, is read where its
+            // verdict is: in the world for a unit after the checkpoint in
+            // effect, in the view that judged it for one of its past
+            // (roster.md, 3.11, "Attribution"; 3.15.5, "Verdicts"), and in
+            // the whole view for the rest.
+            let past_units = past_units_read(judgement.as_ref());
+            let past_read = |id: &EventId| {
+                past_units
+                    .as_ref()
+                    .and_then(|past| past.get(id))
+                    .filter(|unit| unit.reach.is_some())
+            };
+            let (in_world, read): (Vec<EventId>, Vec<EventId>) = read
+                .into_iter()
+                .partition(|id| whole.is_some() && space.view().contains(id));
+            let (in_past, read): (Vec<EventId>, Vec<EventId>) =
+                read.into_iter().partition(|id| past_read(id).is_some());
             self.voiders = unit_voiders(skeleton_view, read.iter().copied());
+            self.voiders
+                .extend(unit_voiders(&space, in_world.iter().copied()));
             self.authorship = authorship(skeleton_view, read.into_iter());
+            self.authorship
+                .extend(authorship(&space, in_world.into_iter()));
+            for id in in_past {
+                let Some(unit) = past_read(&id) else {
+                    continue;
+                };
+                if !unit.voided_by.is_empty() {
+                    self.voiders.insert(id, unit.voided_by.clone());
+                }
+                if let Some(paths) = &unit.attribution {
+                    let paths = paths.clone();
+                    self.authorship.insert(id, Authorship { paths });
+                }
+            }
             // What forgetting froze of who wrote a unit wins; a unit with
             // nothing frozen has no place left to read it at.
             let (kept_authors, frozen): (Vec<EventId>, Vec<EventId>) = frozen
@@ -4453,6 +4512,9 @@ impl Replica {
             self.checkpoints.before = judgement
                 .as_ref()
                 .and_then(|judgement| judgement.before.clone());
+            self.checkpoints.past_units = judgement
+                .as_ref()
+                .and_then(|judgement| judgement.past_units.clone());
             if self.checkpoints.kept.is_none() {
                 self.checkpoints.kept = judgement
                     .as_ref()
@@ -4468,9 +4530,10 @@ impl Replica {
                 self.checkpoints.kept = None;
                 self.checkpoints.kept_id = None;
             }
-            // Units in the world are read there; the others, in the first
-            // checkpoint's past or late, with the verdicts the judgement
-            // gave them.
+            // Units in the world are read there; the others, in the past of
+            // the checkpoint in effect or late, with the verdicts the
+            // judgement gave them and, for those of that past, with what
+            // the view that judged each reads at its place.
             units = match (&judgement, &whole) {
                 (Some(judgement), Some(whole)) => {
                     let mut units = self.units_of(&space, log, &unit_keys, None, None, None);
@@ -4481,10 +4544,9 @@ impl Replica {
                         .filter(|id| !in_world.contains(id))
                         .collect();
                     // A replica that forgot keeps the units of its kept
-                    // checkpoint's past with their verdicts; their authors'
-                    // capabilities are read at the root of the world, whose
-                    // record carries them, not in the whole view, which
-                    // lacks the grants it forgot.
+                    // checkpoint's past with what it froze of them, which
+                    // `units_of` reads, never the whole view, which lacks
+                    // the grants it forgot.
                     let (frozen, rest): (Vec<EventId>, Vec<EventId>) =
                         rest.into_iter().partition(|id| self.kept_frozen(log, id));
                     units.extend(self.units_of(
@@ -4493,17 +4555,16 @@ impl Replica {
                         &unit_keys,
                         Some(&rest),
                         Some(&judgement.statuses),
-                        None,
+                        past_units.as_deref(),
                     ));
                     if !frozen.is_empty() {
-                        let root = space.world().map(|world| world.root);
                         units.extend(self.units_of(
                             &space,
                             log,
                             &unit_keys,
                             Some(&frozen),
                             Some(&judgement.statuses),
-                            root,
+                            None,
                         ));
                     }
                     units.sort_unstable_by_key(|unit| (unit.height, unit.id));
@@ -4515,7 +4576,7 @@ impl Replica {
                     &unit_keys,
                     None,
                     Some(&judgement.statuses),
-                    None,
+                    past_units.as_deref(),
                 ),
                 (None, _) => self.units_of(&space, log, &unit_keys, None, None, None),
             };
@@ -4975,7 +5036,7 @@ impl Replica {
         keys: &impl UnitKeys,
         among: Option<&[EventId]>,
         statuses: Option<&BTreeMap<EventId, Status>>,
-        _at_root: Option<EventId>,
+        past: Option<&BTreeMap<EventId, frasil_space::FrozenUnit>>,
     ) -> Vec<OpenedUnit> {
         let Some(system) = self.system_stream else {
             return Vec::new();
@@ -5066,11 +5127,17 @@ impl Replica {
                         crate::frozen::unreached(frozen),
                     )
                 });
+            // A unit of the past of the checkpoint in effect is read in the
+            // view that judged it (roster.md, 3.15.5, "Verdicts"), as a
+            // replica that forgot that past reads what it froze.
+            let judged = past.and_then(|past| past.get(&id)?.reach.clone());
             let (capabilities, unreached) = match frozen {
                 Some(frozen) => frozen,
                 None => capabilities_at
                     .entry((id, author))
-                    .or_insert_with_key(|_| unit_capabilities(space.author_reach(id)))
+                    .or_insert_with_key(|_| {
+                        unit_capabilities(judged.unwrap_or_else(|| space.author_reach(id)))
+                    })
                     .clone(),
             };
             // Content that is not applied for now waits, as content whose
@@ -7873,6 +7940,21 @@ fn list_copy_places(
     out
 }
 
+/// What a judgement read of each unit of the past of its last checkpoint,
+/// in the view that judged it ([`crate::checkpoints::Judgement::past_units`]).
+fn past_units_read(
+    judgement: Option<&crate::checkpoints::Judgement>,
+) -> Option<Arc<BTreeMap<EventId, frasil_space::FrozenUnit>>> {
+    #[cfg(test)]
+    if READS_PAST_IN_WHOLE_VIEW.with(std::cell::Cell::get) {
+        return None;
+    }
+    judgement?
+        .past_units
+        .as_ref()
+        .map(|read| Arc::clone(&read.units))
+}
+
 /// The events that void each unit among `among` that the write rule voids
 /// in `space` (roster.md, 3.14).
 fn unit_voiders(
@@ -8491,6 +8573,18 @@ mod held_ack_tests;
 
 #[cfg(all(test, feature = "adapter-loro"))]
 mod snapshot_stream_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod second_checkpoint_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test read the units of the past of the last checkpoint in
+    /// effect in the view with no checkpoint, to compare what else that
+    /// reading derives with the judged view's.
+    pub(crate) static READS_PAST_IN_WHOLE_VIEW: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 #[cfg(test)]
 mod mark_tests;

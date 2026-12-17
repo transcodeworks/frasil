@@ -749,15 +749,22 @@ snapshot it checked and uses, except:
 - a unit it authored that is refused ([roster.md](roster.md), keeping
   refused units);
 - a unit that is part of fork evidence it holds;
+- a unit whose content it applies or holds waiting and that the state it
+  now uses for the stream does not include, whatever another snapshot's
+  state holds: the replica hands that unit to its adapter over the state
+  (section 3.6, "Using");
 - a unit that an event it holds outside the cover names as a parent, while
   it holds no signed stub for that unit;
 - a unit that a space event it holds outside the cover names as a parent
   (below, "Parents of space events").
 
 A refused unit is collected only once both its snapshot has settled and
-roster.md lets the replica drop it. A replica keeps the objects its rebuild
-set references, and need not keep an object it can fetch again. An
-object that a peer may have collected as a superseded version
+roster.md lets the replica drop it. A unit refused by the write rule or
+as content is collected as any other, whether or not the state includes
+it; one the replica applies or holds waiting is collected once the state
+it uses includes it. A replica keeps the objects its rebuild set
+references, and need not keep an object it can fetch again. An object that
+a peer may have collected as a superseded version
 ([ext-file-versions.md](ext-file-versions.md)) is not one.
 
 **At a peer** collection is [peers.md](peers.md)'s: a peer collects a

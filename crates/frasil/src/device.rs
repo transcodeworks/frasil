@@ -6888,7 +6888,7 @@ impl Engine {
         Self::check_may_sign(state, &space)?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        if replica.level_of(&self.device_id()) < Some(Level::Write) {
+        if replica.level_of(&self.device_id()) < Some(Level::Write) && !signs_unchecked() {
             return Err(Error::NotAllowed("units need write"));
         }
         // Peers refuse a released stream's new units (peers.md, 3.18
@@ -7769,8 +7769,9 @@ fn ranks_allow(replica: &Replica, me: &DeviceId, changes: &[Change]) -> Result<(
 
 #[cfg(test)]
 std::thread_local! {
-    /// Lets a test sign roster events without `administer`, as a member
-    /// that holds the space's keys can by hand: what replicas must judge.
+    /// Lets a test sign roster events without `administer`, and units
+    /// without `write`, as a member that holds the space's keys can by
+    /// hand: what replicas must judge.
     pub(crate) static SIGN_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

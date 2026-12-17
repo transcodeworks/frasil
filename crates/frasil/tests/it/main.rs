@@ -15,6 +15,7 @@ mod at_rest;
 mod attribution;
 mod blob_waits;
 mod cascades;
+mod checkpoint_past_measure;
 mod checkpoints;
 #[cfg(feature = "server-socket")]
 mod collecting;
