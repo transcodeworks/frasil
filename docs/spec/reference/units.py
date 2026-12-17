@@ -96,15 +96,26 @@ TYPE_BODY_KEYS = "frasil:body-keys"
 TYPE_RECOVERY_ENTRY = "frasil:recovery-entry"
 TYPE_WELCOME_DECLINED = "frasil:welcome-declined"
 TYPE_KEY_SET = "frasil:key-set"
+TYPE_FEATURES = "frasil:features"
 TYPE_SYSTEM = "frasil:system"
 TYPE_MOVE = "frasil:move"
 TYPE_LORO = "frasil:loro"
 TYPE_RECORDS = "frasil:records"
 TYPE_BLOBS = "frasil:blobs"
 FRASIL_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_KEY_SET, TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS, TYPE_BLOBS)
+                TYPE_KEY_SET, TYPE_FEATURES, TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS,
+                TYPE_BLOBS)
 SYSTEM_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_KEY_SET, TYPE_SYSTEM)
+                TYPE_KEY_SET, TYPE_FEATURES, TYPE_SYSTEM)
+
+# Feature statements (units.md, 2.12 and 3.11; overview.md, 5.6).
+MAX_FEATURES_CONTENT = 4096
+MAX_FEATURE_NUMBERS = 256
+MAX_FEATURE = 65535
+FEATURE_FOR_TESTS = 65535
+FEATURES_HAS, FEATURES_NEEDS = 1, 2
+# overview.md, 5.6: invite links, restricted spaces, unhosted spaces.
+FEATURES_NUMBERED = (1, 2, 3)
 
 # A read-only person's list events (units.md, "Frasil's own units").
 LIST_EVENTS_CONTENT_NAME = "frasil/list-events"
@@ -548,6 +559,73 @@ def read_body_keys(content: bytes) -> list:
     if not ascending([p[0] for p in value]):
         raise SpecError("Malformed")
     return value
+
+
+def features_content(has=None, needs=None, **other) -> bytes:
+    """A frasil:features unit's content (units.md, 2.12); `other` adds keys a
+    later document might, as `k3=...`."""
+    value = {}
+    if has is not None:
+        value[FEATURES_HAS] = list(has)
+    if needs is not None:
+        value[FEATURES_NEEDS] = list(needs)
+    for name, item in other.items():
+        value[int(name[1:])] = item
+    return cbor(value)
+
+
+def _feature_numbers(value) -> list:
+    if not (isinstance(value, list) and len(value) <= MAX_FEATURE_NUMBERS
+            and all(is_uint(n) and 1 <= n <= MAX_FEATURE for n in value)
+            and ascending(value)):
+        raise SpecError("Malformed")
+    return value
+
+
+def read_features(content: bytes) -> dict:
+    """units.md, 2.12: a feature statement, or Malformed, which ignores the
+    content whole; the unit's verdict does not change. Every key but 1 and 2
+    is ignored, whatever its value. `has` is None when key 1 is absent: the
+    statement says nothing of its device's features."""
+    if len(content) > MAX_FEATURES_CONTENT:
+        raise SpecError("Malformed")
+    value = uncbor(content)
+    if not isinstance(value, dict):
+        raise SpecError("Malformed")
+    has = value.get(FEATURES_HAS)
+    return {"has": None if has is None else _feature_numbers(has),
+            "needs": _feature_numbers(value.get(FEATURES_NEEDS, []))}
+
+
+def feature_needs(units, implemented=FEATURES_NUMBERED) -> dict:
+    """units.md, 3.11: what a space is going to need, as a replica reads the
+    `frasil:features` units it keeps and opens. Each unit is a dict with its
+    `device`, `seq`, `content`, and `administers` and `forked` for its
+    device as the replica's view has them; its verdict does not matter. Of
+    each device the statement of the highest `seq` whose content reads
+    counts; none of a device that forked; only an administrator's `needs`.
+    Returns the needs with the devices that state each, and what a build
+    that implements `implemented` lacks, with the devices that ask for it."""
+    latest = {}
+    for unit in units:
+        if unit["forked"]:
+            continue
+        try:
+            statement = read_features(unit["content"])
+        except SpecError:
+            continue  # ignored whole: the device's statement before it stands
+        held = latest.get(unit["device"])
+        if held is None or unit["seq"] > held[0]:
+            latest[unit["device"]] = (unit["seq"], statement, unit["administers"])
+    needs = {}
+    for device, (_, statement, administers) in sorted(latest.items()):
+        if administers:
+            for number in statement["needs"]:
+                needs.setdefault(number, []).append(device)
+    missing = sorted(n for n in needs if n not in implemented)
+    asked_by = sorted({d for n in missing for d in needs[n]})
+    return {"needs": {n: sorted(ds) for n, ds in sorted(needs.items())},
+            "missing": missing, "asked_by": asked_by}
 
 
 def recovery_entry_content(space: bytes, key: bytes, member: bytes | None = None,
@@ -1556,7 +1634,9 @@ def unit_case(name: str, built: dict, inner: bytes, key_ref: bytes, k: bytes) ->
 
 
 def parameters() -> dict:
-    """units.md, "Limits", the frasil: types and the system stream's types."""
+    """units.md, "Limits", the frasil: types and the system stream's types;
+    section 2.12's bounds of a feature statement and overview.md, 5.6's
+    feature numbers."""
     return {"max_unit_bytes": MAX_UNIT_BYTES, "max_locators": MAX_OBJECTS,
             "max_covers": MAX_COVERS, "max_stubs": MAX_STUBS, "max_excluded": MAX_EXCLUDED,
             "adapter_type_bytes": [1, MAX_TYPE_BYTES], "adapter_type_octets": [0x21, 0x7E],
@@ -1567,7 +1647,11 @@ def parameters() -> dict:
             "heads_per_statement": [1, MAX_HEADS], "max_statement_bytes": MAX_STATEMENT_BYTES,
             "max_message_items": MAX_IDS, "max_message_bytes": MAX_MESSAGE_BYTES,
             "max_streams_per_space": dict(MAX_STREAMS_PER_SPACE),
-            "frasil_types": list(FRASIL_TYPES), "system_types": list(SYSTEM_TYPES)}
+            "frasil_types": list(FRASIL_TYPES), "system_types": list(SYSTEM_TYPES),
+            "max_features_content": MAX_FEATURES_CONTENT,
+            "feature_numbers_per_array": [0, MAX_FEATURE_NUMBERS],
+            "feature_numbers": [1, MAX_FEATURE], "features_numbered": list(FEATURES_NUMBERED),
+            "feature_for_tests": FEATURE_FOR_TESTS}
 
 
 def unit_vectors(gid: bytes, key_ref: bytes, k: bytes, person) -> tuple[list, dict]:
@@ -2451,6 +2535,96 @@ def supersession_vectors(gid: bytes, key_ref: bytes, k: bytes) -> dict:
             "refusals": refusals}
 
 
+def feature_statement_vectors() -> list:
+    """units.json `feature_statements`: units.md, 2.12, each content read or
+    ignored whole (Malformed); the unit's verdict never changes."""
+    every_kind = {1: ["text", [1, 2]], 2: 7}
+    pad = lambda n: features_content([1], k3=bytes(n))  # noqa: E731
+    fill = next(n for n in range(4100) if len(pad(n)) == MAX_FEATURES_CONTENT)
+    cases = [
+        ("has alone", features_content([1, 2, 3])),
+        ("has and needs", features_content([1, 2, 3], [1000, FEATURE_FOR_TESTS])),
+        ("needs alone: the statement says nothing of its device's features",
+         features_content(None, [FEATURE_FOR_TESTS])),
+        ("an empty map", cbor({})),
+        ("empty arrays", features_content([], [])),
+        ("the bounds 1 and 65,535", features_content([1], [MAX_FEATURE])),
+        ("256 entries in each", features_content(range(1, 257), range(300, 556))),
+        ("unknown keys 3 and 40, ignored, of every kind the encoding has",
+         features_content([1], [FEATURE_FOR_TESTS], k3=b"\x01", k40=every_kind)),
+        ("unknown keys of text, an array and a number",
+         features_content([2], k3="later", k4=[1, b"x"], k5=9)),
+        ("content of exactly 4,096 bytes", pad(fill)),
+        ("an array out of order", features_content([2, 1])),
+        ("a number twice", features_content([1, 1])),
+        ("number 0", features_content([0, 1])),
+        ("number 65,536", features_content(None, [MAX_FEATURE + 1])),
+        ("257 entries", features_content(range(1, 258))),
+        ("content of 4,097 bytes", pad(fill + 1)),
+        ("a feature number as a byte string", cbor({1: [b"\x01"]})),
+        ("key 2 a number, not an array", cbor({2: 1})),
+        ("an array where the map belongs", cbor([1, 2])),
+        ("a text string where the map belongs", cbor("features")),
+        ("a number with a head that is not the shortest", bytes.fromhex("a1018118 01".replace(" ", ""))),
+        ("a value outside the encoding's subset under an unknown key: true",
+         bytes.fromhex("a2018101 03f5".replace(" ", ""))),
+        ("a byte after the map", features_content([1]) + b"\x00"),
+    ]
+    out = []
+    for note, content in cases:
+        case = {"note": note, "content": h(content)}
+        try:
+            read = read_features(content)
+            case["outcome"] = "accepted"
+            case["has"] = read["has"]
+            case["needs"] = read["needs"]
+        except SpecError as error:
+            case["outcome"] = "ignored"
+            case["class"] = error.error
+        out.append(case)
+    return out
+
+
+def feature_need_vectors() -> list:
+    """units.json `feature_needs`: units.md, 3.11, over several devices'
+    `frasil:features` units, for a build that implements features 1 to 3."""
+    a, b, c = (h(signer(n).device_id) for n in "ABC")
+    need = lambda *n: features_content([1, 2, 3], list(n))  # noqa: E731
+
+    def unit(device, seq, content, administers=True, forked=False, verdict="valid"):
+        return {"device": device, "seq": seq, "content": content, "administers": administers,
+                "forked": forked, "verdict": verdict}
+    scenarios = [
+        ("an administrator's need", [unit(a, 3, need(FEATURE_FOR_TESTS))]),
+        ("a writer's need does not count", [unit(b, 3, need(FEATURE_FOR_TESTS),
+                                                   administers=False)]),
+        ("two administrators' needs add up",
+         [unit(a, 3, need(FEATURE_FOR_TESTS)), unit(c, 7, need(1000, FEATURE_FOR_TESTS))]),
+        ("a need this build has: nothing lacking", [unit(a, 3, need(2))]),
+        ("withdrawn by a later statement", [unit(a, 3, need(FEATURE_FOR_TESTS)),
+                                            unit(a, 5, need())]),
+        ("an older statement read after a newer one does not replace it",
+         [unit(a, 5, need()), unit(a, 3, need(FEATURE_FOR_TESTS))]),
+        ("a later statement ignored whole: the one before it stands",
+         [unit(a, 3, need(FEATURE_FOR_TESTS)), unit(a, 5, features_content([2, 1]))]),
+        ("a device that forked is not read", [unit(a, 3, need(FEATURE_FOR_TESTS), forked=True)]),
+        ("read whatever the unit's verdict",
+         [unit(a, 3, need(1000), verdict="late"),
+          unit(c, 4, need(FEATURE_FOR_TESTS), verdict="RefusedByRemoval")]),
+        ("needs alone, with keys a later document adds",
+         [unit(a, 3, features_content(None, [FEATURE_FOR_TESTS], k3=[1], k9={1: b"x"}))]),
+    ]
+    out = []
+    for note, units in scenarios:
+        read = feature_needs([u | {"content": bytes(u["content"])} for u in units])
+        out.append({"note": note,
+                    "implemented": list(FEATURES_NUMBERED),
+                    "units": [u | {"content": h(u["content"])} for u in units],
+                    "needs": [[n, ds] for n, ds in read["needs"].items()],
+                    "missing": read["missing"], "asked_by": read["asked_by"]})
+    return out
+
+
 def units_vectors() -> dict:
     """units.json: every family units.md's "Test vectors" lists."""
     from identity import Person
@@ -2510,6 +2684,8 @@ def units_vectors() -> dict:
         for s, f, n in ((True, 0, 10), (False, 0, t - 1), (False, 0, t), (False, 100, t + 101))]
     out["partial_replica"] = partial_vectors()
     out["held_acknowledgements"] = held_acknowledgement_vectors()
+    out["feature_statements"] = feature_statement_vectors()
+    out["feature_needs"] = feature_need_vectors()
     return out
 
 

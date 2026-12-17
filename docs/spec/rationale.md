@@ -1086,6 +1086,22 @@ another replica would contradict.
   hold a copy, and retention keeps what the device put until the
   application drops it, because a member's copy is not a promise to keep
   it.
+- **Feature statements.** A device states a list of feature numbers, not a
+  version: extensions are build options, so two builds of one version can
+  differ, and a number answers the one question that matters, whether a
+  space would stop the device, also for a number the reader has never
+  seen. The protocol's revision stays 1 for all of protocol 1, and an
+  application's version would tell every member which known faults a
+  device still has. A statement is a unit of a system type, which every
+  protocol 1 replica keeps, forwards and ignores when it lacks the type,
+  so it travels with the space, peer or none, sealed and signed. A hello cannot carry it: an older end refuses a
+  hello with a key it does not know, and a peer is not trusted to say what
+  a space needs. Only an administrator's need counts, so a member that
+  updates first does not alarm the others, and a need never stops a device
+  or changes a verdict: a false or stale one shows a notice and nothing
+  more, and every stop still comes from a hook held as
+  `ExtensionRequired`. A reader ignores keys it does not know, so a later
+  version can add to a statement that this one still reads.
 - **Device-signed requests** stop a token that also reached the operator's
   peer from serving without the device. Devices deliver their list to the
   verifier, since no server holds one in the clear. An HMAC would need a

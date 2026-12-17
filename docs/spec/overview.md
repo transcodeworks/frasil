@@ -501,6 +501,21 @@ given there.
   ([peers.md](peers.md), section 2.4), held by peers and replicas alike,
   so that a later document can list administrator slots beyond one cut's
   512 without a new protocol.
+- **Features.** A feature is a hook's meaning that a document defines, which
+  a replica that lacks it holds as `ExtensionRequired`, so that the replica
+  stops in a space that uses it. Each has a number from 1 to 65,535, in the
+  table below. A document that defines such a meaning MUST take a number
+  here, and a number is never given a second meaning. A feature statement
+  ([units.md](units.md), 2.12 and 3.11) names the features its device
+  implements and those a space is going to need, so that a replica can tell
+  its application that it will need a later version before it is stopped.
+
+  | Number | Feature |
+  |---|---|
+  | 1 | invite links, [ext-invite-links.md](ext-invite-links.md) |
+  | 2 | restricted spaces, [ext-restricted-spaces.md](ext-restricted-spaces.md) |
+  | 3 | unhosted spaces, [ext-unhosted-spaces.md](ext-unhosted-spaces.md) |
+  | 65,535 | for tests; never a feature |
 - A **revision** number marks the protocol an implementation follows.
   Protocol 1's revision is 1, and it MUST NOT change within protocol 1.
   `Hello`, `PeerHello` and `Offer` carry it, and each end accepts only its
@@ -841,6 +856,7 @@ defining document.
 | erasure; release | an administrator's request that peers delete a whole space, carried out once stable at the peer or after T; a writer's request that peers stop serving one stream and delete its content after the retention, which a restore undoes | peers |
 | event; event ID | anything signed and synced; the hash of its unsigned bytes | events |
 | exchange mailbox | a mailbox at a peer that relays one admission exchange | transport |
+| feature; feature number; feature statement | a hook's meaning that a document defines, which a replica that lacks it holds as `ExtensionRequired`; its number, from 1 to 65,535 (section 5.6); a device's statement, carried by a `frasil:features` unit of the system stream, of the features it implements and those a space is going to need | overview; units |
 | fetch key; recovery entry | an Ed25519 key a passkey, a recovery sheet or a random seed gives; its registration at a space's peers, which grants catch-up only | identity |
 | fingerprint | 120 bits of a hash of a person ID and one member's keys, shown as 25 characters | identity |
 | first sight | a device's reading when it first accepted an event | overview |
