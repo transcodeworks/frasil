@@ -281,7 +281,8 @@ place(event, log), in order:
   event again when an event it holds names it. It stores none at rest from
   an author no record names, but a space event, which may itself be the
   record that names its author. The space events that keep it from
-  changing members or keys after a restart neither count within these
+  changing members or keys after a restart, and while one does every other
+  it may have placed before that restart, neither count within these
   limits nor are dropped, and once what its store keeps of pending events
   reaches them, a new pending event is kept in memory only
   ([units.md](units.md), 3.15 Partial replicas, "Keeping what it

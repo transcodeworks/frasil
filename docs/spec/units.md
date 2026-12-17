@@ -1584,7 +1584,10 @@ it has not been sent fork evidence:
   3.18 and 3.22), and so does a member that holds them. The bounds it
   keeps on pending events ([events.md](events.md), "Placement and order")
   neither drop them nor count them, so they take no room from the events
-  that arrive later. Once what its store keeps of pending events reaches
+  that arrive later. While one of them waits, this holds for every space
+  event that is pending again and that the replica cannot tell it never
+  placed, whoever signed it: the one that waits may be the grant that makes
+  another's author administer. Once what its store keeps of pending events reaches
   those bounds, it keeps a new pending event in memory only, so what it
   keeps pending does not grow with each restart; such an event was never
   placed, a sync brings it again after a stop, and once placed it is
