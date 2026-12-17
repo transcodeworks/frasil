@@ -35,7 +35,7 @@ use frasil_units::limits::MAX_SUPERSESSIONS;
 use frasil_units::objects::seal_object;
 use frasil_units::snapshot::StreamSnapshot;
 use frasil_units::stream::StreamId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 thread_local! {
@@ -300,71 +300,15 @@ impl Engine {
         let Some(log) = replica.log() else {
             return Ok(Vec::new());
         };
-        let mut collected: BTreeSet<EventId> = BTreeSet::new();
-        for snapshot in replica.used_snapshots().clone() {
-            if !settled(replica, &snapshot) {
-                continue;
-            }
-            let Some(unit) = log
-                .event(snapshot)
-                .and_then(|e| Unit::from_event(e.clone()).ok())
-            else {
-                continue;
-            };
-            let Some(compacts) = unit.body.compacts.as_ref() else {
-                continue;
-            };
-            let stream = unit.body.stream;
-            let cover: BTreeSet<EventId> =
-                cover_set(log, |id| stream_of(log, id), &compacts.covers, &stream)
-                    .into_iter()
-                    .collect();
-            let stubbed: BTreeSet<EventId> = compacts.stubs.iter().map(|s| s.id).collect();
-            // What the state the stream uses now includes, which may be
-            // another snapshot's than this one.
-            let in_use = replica
-                .stream(&stream)
-                .map(|runtime| runtime.base_cover())
-                .unwrap_or_default();
-            for id in &cover {
-                let Some(event) = log.event(*id) else {
-                    continue;
-                };
-                let refused = replica.status(id).is_some_and(|s| !s.is_valid());
-                // A unit the state in use does not include is handed to
-                // the adapter over it, whatever this snapshot or another
-                // made of it: one whose content the replica applies, or
-                // holds waiting, is gone once its bytes are. One refused,
-                // by the write rule or as content, is collected.
-                let left_out = !in_use.contains(&id.0)
-                    && matches!(
-                        replica.content_outcome(id),
-                        Some(
-                            crate::adapters::ContentOutcome::Applied
-                                | crate::adapters::ContentOutcome::Waiting(_)
-                        )
-                    );
-                if (event.author() == &me && refused)
-                    || replica.forked(event.author())
-                    || left_out
-                    || outbox.contains(id)
-                {
-                    continue;
-                }
-                let named_outside = log
-                    .events()
-                    .filter(|other| !cover.contains(&other.id()) && other.parents().contains(id))
-                    .map(frasil_events::Event::kind)
-                    .collect::<BTreeSet<u8>>();
-                if !named_outside.is_empty() && !stubbed.contains(id) && log.stub(*id).is_none() {
-                    continue;
-                }
-                if named_outside.contains(&kind::SPACE) {
-                    continue;
-                }
-                collected.insert(*id);
-            }
-        }
+        // A snapshot used without a check stands for what is gone, and
+        // nothing more is collected by it (units.md, 3.6 "Using").
+        let by: Vec<EventId> = replica
+            .used_snapshots()
+            .iter()
+            .copied()
+            .filter(|id| settled(replica, id) && !replica.unchecked_snapshots().contains(id))
+            .collect();
+        let collected = collectable(replica, log, &by, Some(&me), &outbox);
         if collected.is_empty() {
             return Ok(Vec::new());
         }
@@ -375,6 +319,9 @@ impl Engine {
                 .delete(&mut batch, &space.0, frasil_store::Table::Event, &id.0);
         }
         state.vault.commit(batch).await?;
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.note_collected(collected.iter().copied());
+        }
         Ok(collected.into_iter().collect())
     }
 
@@ -636,6 +583,225 @@ pub(crate) fn stream_of(log: &frasil_events::Log, id: EventId) -> Option<StreamI
         .filter(|event| event.kind() == kind::UNIT)
         .and_then(|event| Unit::from_event(event.clone()).ok())
         .map(|unit| unit.body.stream)
+}
+
+/// The units the replica holds of the covers of `snapshots` that collecting
+/// by them takes (units.md, 3.7 "At a replica"): every unit of a cover it
+/// holds, except a refused unit of its own (`me`), a unit of a forked
+/// device, a unit in `outbox`, a unit whose content the replica applies or
+/// holds waiting and that the state its stream uses does not include, a
+/// unit that an event outside the cover names as a parent while no signed
+/// stub stands for it, and a unit that a space event outside the cover
+/// names as a parent ("Parents of space events");
+/// and, along the parents, every unit that an event it keeps rests on,
+/// unless a signed stub it keeps stands for it, and every snapshot unit
+/// whose stub stands for such a parent it collected already, so that what
+/// it keeps it can still place after opening again and serve to a device
+/// that syncs from it. Units it collected since it loaded count as gone.
+pub(crate) fn collectable(
+    replica: &crate::replica::Replica,
+    log: &frasil_events::Log,
+    snapshots: &[EventId],
+    me: Option<&DeviceId>,
+    outbox: &BTreeSet<EventId>,
+) -> BTreeSet<EventId> {
+    let mut collected: BTreeSet<EventId> = BTreeSet::new();
+    let mut covers: BTreeSet<EventId> = BTreeSet::new();
+    for snapshot in snapshots {
+        let Some(unit) = log
+            .event(*snapshot)
+            .and_then(|e| Unit::from_event(e.clone()).ok())
+        else {
+            continue;
+        };
+        let Some(compacts) = unit.body.compacts.as_ref() else {
+            continue;
+        };
+        let stream = unit.body.stream;
+        let cover: BTreeSet<EventId> =
+            cover_set(log, |id| stream_of(log, id), &compacts.covers, &stream)
+                .into_iter()
+                .collect();
+        let stubbed: BTreeSet<EventId> = compacts.stubs.iter().map(|s| s.id).collect();
+        // What the state the stream uses now includes, which may be another
+        // snapshot's than this one.
+        let in_use = replica
+            .stream(&stream)
+            .map(|runtime| runtime.base_cover())
+            .unwrap_or_default();
+        for id in &cover {
+            let Some(event) = log.event(*id).filter(|_| !replica.gone(id)) else {
+                continue;
+            };
+            let refused = replica.status(id).is_some_and(|s| !s.is_valid());
+            // A unit the state in use does not include is handed to the
+            // adapter over it, whatever this snapshot or another made of
+            // it: one whose content the replica applies, or holds waiting,
+            // is gone once its bytes are. One refused, by the write rule or
+            // as content, is collected.
+            let left_out = !in_use.contains(&id.0)
+                && matches!(
+                    replica.content_outcome(id),
+                    Some(
+                        crate::adapters::ContentOutcome::Applied
+                            | crate::adapters::ContentOutcome::Waiting(_)
+                    )
+                );
+            if (Some(event.author()) == me && refused)
+                || replica.forked(event.author())
+                || left_out
+                || outbox.contains(id)
+            {
+                continue;
+            }
+            let named_outside = log
+                .events()
+                .filter(|other| {
+                    !cover.contains(&other.id())
+                        && other.parents().contains(id)
+                        && !replica.gone(&other.id())
+                })
+                .map(frasil_events::Event::kind)
+                .collect::<BTreeSet<u8>>();
+            if !named_outside.is_empty() && !stubbed.contains(id) && log.stub(*id).is_none() {
+                continue;
+            }
+            if named_outside.contains(&kind::SPACE) {
+                continue;
+            }
+            collected.insert(*id);
+        }
+        covers.extend(cover);
+    }
+    // What the replica keeps it can still place, opened again or at a
+    // device that syncs from it (units.md, 3.7 "At a replica"): a unit
+    // that an event it keeps names as a parent stays, unless a signed stub
+    // it keeps stands for it, and so on along the parents. The stubs it
+    // keeps are those of its base and of the snapshot units that stay; a
+    // stub placed from a snapshot unit it collects is gone once it opens
+    // again. A parent gone already places on the stub of a snapshot unit
+    // that stays: the snapshot unit whose stub stands for it stays too.
+    let mut sources: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    for event in log.events().filter(|e| e.kind() == kind::UNIT) {
+        let Some(compacts) = Unit::from_event(event.clone())
+            .ok()
+            .and_then(|unit| unit.body.compacts)
+        else {
+            continue;
+        };
+        for stub in compacts.stubs {
+            sources.entry(stub.id).or_default().push(event.id());
+        }
+    }
+    let stubbed: BTreeSet<EventId> = sources
+        .iter()
+        .filter(|(_, from)| {
+            from.iter()
+                .any(|id| !collected.contains(id) && !replica.gone(id))
+        })
+        .map(|(id, _)| *id)
+        .chain(
+            log.stubs()
+                .map(|stub| stub.id)
+                .filter(|id| replica.base_stubs(id)),
+        )
+        .collect();
+    let mut kept: Vec<EventId> = log
+        .events()
+        .chain(log.pending())
+        .map(frasil_events::Event::id)
+        .filter(|id| !collected.contains(id) && !replica.gone(id))
+        .collect();
+    while let Some(id) = kept.pop() {
+        let Some(event) = log.event(id).or_else(|| log.pending_event(id)) else {
+            continue;
+        };
+        for parent in event.parents() {
+            if stubbed.contains(parent) {
+                continue;
+            }
+            if collected.remove(parent) {
+                kept.push(*parent);
+            } else if replica.gone(parent) {
+                for source in sources.get(parent).into_iter().flatten() {
+                    if collected.remove(source) {
+                        kept.push(*source);
+                    }
+                }
+            }
+        }
+    }
+    collected
+}
+
+/// The `seq` of an event the log holds, placed or pending, or of one that a
+/// stub the log holds, or one of `stubs`, stands for.
+pub(crate) fn seq_of(
+    log: &frasil_events::Log,
+    id: EventId,
+    stubs: &[frasil_units::Stub],
+) -> Option<u64> {
+    log.event(id)
+        .or_else(|| log.pending_event(id))
+        .map(frasil_events::Event::seq)
+        .or_else(|| log.stub(id).map(|stub| stub.seq))
+        .or_else(|| stubs.iter().find(|stub| stub.id == id).map(|stub| stub.seq))
+}
+
+/// Whether a compaction declaration's cover holds the unit of `writer` at
+/// `seq` in its stream (units.md, "Snapshot units and stream snapshots"):
+/// a pair names the writer at that `seq` or a greater one. `None` when the
+/// `seq` of the writer's pair is not known here.
+pub(crate) fn reaches(
+    log: &frasil_events::Log,
+    compacts: &Compacts,
+    writer: &DeviceId,
+    seq: u64,
+) -> Option<bool> {
+    let Some(pair) = compacts.covers.iter().find(|pair| pair.writer == *writer) else {
+        return Some(false);
+    };
+    seq_of(log, pair.unit, &compacts.stubs).map(|limit| seq <= limit)
+}
+
+/// Whether the replica holds every unit of a snapshot's cover that the
+/// state in use does not stand for (units.md, 3.6 "Using"): from each pair
+/// back along the writer's `stream_prev` links, every unit is placed, until
+/// one that `based` names or that the declaration `base` reaches.
+pub(crate) fn holds_cover(
+    log: &frasil_events::Log,
+    stream: &StreamId,
+    compacts: &Compacts,
+    base: Option<&Compacts>,
+    based: &BTreeSet<[u8; 32]>,
+) -> bool {
+    let stands_for = |id: EventId, writer: &DeviceId| {
+        based.contains(&id.0)
+            || base.is_some_and(|base| {
+                seq_of(log, id, &compacts.stubs)
+                    .and_then(|seq| reaches(log, base, writer, seq))
+                    .unwrap_or(false)
+            })
+    };
+    for pair in &compacts.covers {
+        let mut next = Some(pair.unit);
+        while let Some(id) = next {
+            if stands_for(id, &pair.writer) {
+                break;
+            }
+            let Some(unit) = log
+                .event(id)
+                .and_then(|event| Unit::from_event(event.clone()).ok())
+            else {
+                return false;
+            };
+            if unit.body.stream != *stream {
+                break;
+            }
+            next = unit.body.stream_prev;
+        }
+    }
+    true
 }
 
 /// Checks a snapshot unit against the stream past the replica holds
@@ -927,5 +1093,435 @@ mod seed_tests {
         );
         assert!(base.is_some_and(|len| len > 0), "{base:?}");
         assert_eq!(text(&dave, space, &doc).await, "one two three");
+    }
+}
+
+/// A snapshot a replica used without checking it, as one that holds none of
+/// its cover does, is checked once the cover arrives (units.md, 3.6
+/// "Checking"). No public call writes a false compaction, so these tests
+/// write it as a writer's engine would.
+#[cfg(all(test, feature = "adapter-loro"))]
+mod unchecked_tests {
+    use super::*;
+    use crate::advanced::{AdapterRegistry, Platform};
+    use frasil_space::{HistoryMode, Level, Via};
+    use frasil_units::stream::Opening;
+
+    async fn device() -> Engine {
+        Engine::create(
+            Platform::memory(),
+            &[7; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    }
+
+    async fn write(engine: &Engine, space: EventId, doc: &Opening, words: &[&str]) -> Vec<EventId> {
+        let mut units = Vec::new();
+        for word in words {
+            units.push(
+                engine
+                    .edit_document(space, doc, |d| {
+                        let body = d.get_text("body");
+                        body.insert(body.len_unicode(), word).unwrap();
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        units
+    }
+
+    async fn text(engine: &Engine, space: EventId, doc: &Opening) -> String {
+        engine
+            .document(&space, &doc.stream())
+            .await
+            .unwrap()
+            .get_text("body")
+            .to_string()
+    }
+
+    /// A snapshot unit of `doc` whose state is `from`'s, whose `covers`
+    /// names `last` for its writer, and whose stub of `last` gives it a
+    /// height greater than its own.
+    async fn write_snapshot(
+        writer: &Engine,
+        space: EventId,
+        doc: &Opening,
+        from: &Opening,
+        last: EventId,
+    ) -> EventId {
+        let mut state = writer.lock().await;
+        let replica = state.replicas.get(&space).unwrap();
+        let log = replica.log().unwrap();
+        let mut stub = frasil_units::compaction::stub_of(log, last).unwrap();
+        stub.height += 3;
+        let units: BTreeSet<[u8; 32]> = log
+            .events()
+            .filter(|e| stream_of(log, e.id()) == Some(from.stream()))
+            .map(|e| e.id().0)
+            .collect();
+        let snapshot = replica
+            .stream(&from.stream())
+            .unwrap()
+            .compact(&units)
+            .expect("the document compacts");
+        let (reference, key) = writer.sealing(&state, &space).unwrap();
+        let plaintext = StreamSnapshot {
+            type_: doc.type_.clone(),
+            stream: doc.stream(),
+            history_free: false,
+            state: snapshot.state,
+            moved: None,
+        }
+        .encode();
+        let object = seal_object(&space, &key, &reference, &plaintext).unwrap();
+        let parts = parts_of(&object.locator, &object.bytes).unwrap();
+        let me = writer.device_id();
+        writer
+            .write_parts(
+                &mut state,
+                space,
+                doc.stream(),
+                Some(doc.clone()),
+                &doc.type_,
+                |_, _, _| {
+                    Ok(UnitParts {
+                        content: snapshot.metadata,
+                        objects: vec![object.locator],
+                        compacts: Some(Compacts {
+                            object: object.locator,
+                            covers: vec![frasil_units::body::Cover {
+                                writer: me,
+                                unit: last,
+                            }],
+                            stubs: vec![stub],
+                        }),
+                        stored: parts,
+                        ..UnitParts::default()
+                    })
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Dave holds none of the cover and uses the snapshot's state. Returns
+    /// him and the cover's units, which he has yet to receive.
+    async fn dave_takes(
+        alice: &Engine,
+        space: EventId,
+        snapshot: EventId,
+        cover: &[EventId],
+    ) -> (Engine, Vec<Vec<u8>>) {
+        let dave = device().await;
+        alice
+            .grant_device(
+                space,
+                dave.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        dave.follow(space).await;
+        let locator = alice
+            .read(&space, |r| {
+                r.event(snapshot)
+                    .and_then(|e| Unit::from_event(e.clone()).ok())
+                    .and_then(|u| u.body.compacts.map(|c| c.object))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = alice.stored_object(&space, &locator).await.unwrap();
+        dave.receive_object(space, &locator, &stored).await.unwrap();
+        let signed = alice.events(&space).await;
+        let (units, rest): (Vec<_>, Vec<_>) = signed
+            .into_iter()
+            .partition(|s| frasil_events::decode(s).is_ok_and(|e| cover.contains(&e.id())));
+        dave.ingest(space, rest).await.unwrap();
+        assert!(
+            dave.read(&space, |r| r.used_snapshots().contains(&snapshot))
+                .await
+                .unwrap()
+        );
+        (dave, units)
+    }
+
+    /// A false snapshot: its state is another document's, and its stub of
+    /// the last unit lies about its height. A device that used it while it
+    /// held none of the cover finds the check failing once the cover
+    /// arrives, reports `BadCompaction`, drops the state and rebuilds from
+    /// the units.
+    #[tokio::test]
+    async fn a_snapshot_used_unchecked_that_fails_its_check_is_dropped() {
+        let alice = device().await;
+        let space = alice.create_space().await.unwrap();
+        let doc = alice.new_document().unwrap();
+        let other = alice.new_document().unwrap();
+        write(&alice, space, &other, &["forged"]).await;
+        let units = write(&alice, space, &doc, &["one", " two", " three"]).await;
+        let snapshot = write_snapshot(&alice, space, &doc, &other, units[2]).await;
+        let (dave, cover) = dave_takes(&alice, space, snapshot, &units).await;
+        assert_eq!(text(&dave, space, &doc).await, "forged");
+        dave.ingest(space, cover).await.unwrap();
+        let (used, bad) = dave
+            .read(&space, |r| {
+                (
+                    r.used_snapshots().contains(&snapshot),
+                    r.bad_compactions().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(!used && bad, "used {used}, bad {bad}");
+        assert_eq!(text(&dave, space, &doc).await, "one two three");
+        assert!(dave.collect(space).await.unwrap().is_empty());
+    }
+
+    /// A true snapshot used unchecked passes its check once the cover
+    /// arrives, and its cover is collected then.
+    #[tokio::test]
+    async fn a_snapshot_used_unchecked_that_passes_its_check_collects() {
+        let alice = device().await;
+        let space = alice.create_space().await.unwrap();
+        let doc = alice.new_document().unwrap();
+        let units = write(&alice, space, &doc, &["one", " two", " three"]).await;
+        let snapshot = alice.compact(space, doc.stream()).await.unwrap();
+        let (dave, cover) = dave_takes(&alice, space, snapshot, &units).await;
+        assert_eq!(dave.collect(space).await.unwrap().len(), 0);
+        dave.ingest(space, cover).await.unwrap();
+        assert_eq!(text(&dave, space, &doc).await, "one two three");
+        assert_eq!(dave.collect(space).await.unwrap().len(), 3);
+    }
+}
+
+/// A snapshot whose compactor withheld a unit of its cover: a device that
+/// holds every other unit cannot check it, uses it once it settles, and
+/// collects nothing by it (units.md, 3.6 "Using"). No public call withholds
+/// a unit, so these tests write the snapshot as a writer's engine would.
+#[cfg(all(test, feature = "adapter-loro"))]
+mod withheld_tests {
+    use super::*;
+    use crate::advanced::{Acknowledger, AdapterRegistry, Clock, ManualClock, Platform};
+    use frasil_space::{HistoryMode, Level, Via};
+    use frasil_units::stream::Opening;
+    use std::sync::Arc;
+
+    const WEEK: u64 = 8 * 86_400;
+
+    async fn device(clock: &Arc<ManualClock>) -> Engine {
+        Engine::create(
+            Platform::memory().with_clock(clock.clone() as Arc<dyn Clock>),
+            &[7; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    }
+
+    async fn write(engine: &Engine, space: EventId, doc: &Opening, word: &str) -> EventId {
+        engine
+            .edit_document(space, doc, |d| {
+                let body = d.get_text("body");
+                body.insert(body.len_unicode(), word).unwrap();
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn text(engine: &Engine, space: EventId, doc: &Opening) -> String {
+        engine
+            .document(&space, &doc.stream())
+            .await
+            .unwrap()
+            .get_text("body")
+            .to_string()
+    }
+
+    /// Every event `from` holds but `without`, and the objects `to` lacks.
+    async fn hand(from: &Engine, to: &Engine, space: EventId, without: &[EventId]) {
+        let signed: Vec<Vec<u8>> = from
+            .events(&space)
+            .await
+            .into_iter()
+            .filter(|s| frasil_events::decode(s).is_ok_and(|e| !without.contains(&e.id())))
+            .collect();
+        to.ingest(space, signed).await.unwrap();
+        for locator in to.missing_objects(&space).await {
+            if let Some(stored) = from.stored_object(&space, &locator).await {
+                to.receive_object(space, &locator, &stored).await.unwrap();
+            }
+        }
+    }
+
+    async fn holds(engine: &Engine, space: EventId, units: &[EventId]) -> bool {
+        let held: BTreeSet<EventId> = engine
+            .events(&space)
+            .await
+            .iter()
+            .filter_map(|s| frasil_events::decode(s).ok())
+            .map(|e| e.id())
+            .collect();
+        units.iter().all(|unit| held.contains(unit))
+    }
+
+    /// A snapshot unit of `doc` over `writer`'s heads, its cover and stubs
+    /// as a compactor's, whose state is `from`'s units `state`.
+    async fn write_snapshot(
+        writer: &Engine,
+        space: EventId,
+        doc: &Opening,
+        from: &Opening,
+        state: &[EventId],
+    ) -> EventId {
+        let mut locked = writer.lock().await;
+        let replica = locked.replicas.get(&space).unwrap();
+        let log = replica.log().unwrap();
+        let (_, prev) = Engine::next(&locked, &space, &writer.device_id());
+        let parents = replica.parents(prev);
+        let pairs = covers(log, |id| stream_of(log, id), &parents, &doc.stream());
+        let cover = cover_set(log, |id| stream_of(log, id), &pairs, &doc.stream());
+        let stubs = boundary_stubs(log, &cover, &parents, &[]);
+        let units: BTreeSet<[u8; 32]> = state.iter().map(|id| id.0).collect();
+        let compaction = replica
+            .stream(&from.stream())
+            .unwrap()
+            .compact(&units)
+            .expect("the document compacts");
+        let (reference, key) = writer.sealing(&locked, &space).unwrap();
+        let plaintext = StreamSnapshot {
+            type_: doc.type_.clone(),
+            stream: doc.stream(),
+            history_free: false,
+            state: compaction.state,
+            moved: None,
+        }
+        .encode();
+        let object = seal_object(&space, &key, &reference, &plaintext).unwrap();
+        let parts = parts_of(&object.locator, &object.bytes).unwrap();
+        writer
+            .write_parts(
+                &mut locked,
+                space,
+                doc.stream(),
+                Some(doc.clone()),
+                &doc.type_,
+                |_, _, _| {
+                    Ok(UnitParts {
+                        content: compaction.metadata,
+                        objects: vec![object.locator],
+                        compacts: Some(Compacts {
+                            object: object.locator,
+                            covers: pairs,
+                            stubs,
+                        }),
+                        stored: parts,
+                        ..UnitParts::default()
+                    })
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Alice writes a document and Bob holds it. Returns them, the space,
+    /// the document and Alice's units.
+    async fn written(clock: &Arc<ManualClock>) -> (Engine, Engine, EventId, Opening, Vec<EventId>) {
+        let (alice, bob) = (device(clock).await, device(clock).await);
+        let space = alice.create_space().await.unwrap();
+        alice
+            .grant_device(
+                space,
+                bob.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        bob.follow(space).await;
+        let doc = alice.new_document().unwrap();
+        let mut units = Vec::new();
+        for word in ["one", " two", " three"] {
+            units.push(write(&alice, space, &doc, word).await);
+        }
+        hand(&alice, &bob, space, &[]).await;
+        let sent = alice.outbox(&space).await;
+        alice
+            .acknowledge(space, Acknowledger::Peer([1; 32]), &sent)
+            .await
+            .unwrap();
+        (alice, bob, space, doc, units)
+    }
+
+    /// Bob writes a unit he never sends and a snapshot over it whose state
+    /// is another document's. Alice holds every other unit: once the
+    /// snapshot settles she uses its state unchecked, and she collects
+    /// nothing by it, nor by a snapshot she writes over it, so the units she
+    /// holds stay in her store.
+    #[tokio::test]
+    async fn a_device_that_holds_the_rest_of_a_withheld_cover_keeps_its_units() {
+        let clock = Arc::new(ManualClock::new(100, Some(1_800_000_000)));
+        let (alice, bob, space, doc, units) = written(&clock).await;
+        let other = bob.new_document().unwrap();
+        let state = write(&bob, space, &other, "other").await;
+        let withheld = write(&bob, space, &doc, " four").await;
+        let snapshot = write_snapshot(&bob, space, &doc, &other, &[state]).await;
+        hand(&bob, &alice, space, &[withheld]).await;
+        assert_eq!(text(&alice, space, &doc).await, "one two three");
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        let (used, unchecked) = alice
+            .read(&space, |r| {
+                (
+                    r.used_snapshots().contains(&snapshot),
+                    r.unchecked_snapshots().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(used && unchecked, "used {used}, unchecked {unchecked}");
+        assert!(holds(&alice, space, &units).await);
+        write(&alice, space, &doc, " five").await;
+        alice.compact(space, doc.stream()).await.unwrap();
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        assert!(holds(&alice, space, &units).await);
+    }
+
+    /// A true snapshot whose compactor's last unit is late: Alice uses it
+    /// unchecked once it settles, and collects nothing by it; once the unit
+    /// arrives the snapshot passes its check, and she collects by it.
+    #[tokio::test]
+    async fn a_snapshot_used_unchecked_over_a_cover_held_in_part_collects_once_checked() {
+        let clock = Arc::new(ManualClock::new(100, Some(1_800_000_000)));
+        let (alice, bob, space, doc, units) = written(&clock).await;
+        let late = write(&bob, space, &doc, " four").await;
+        let mut state = units.clone();
+        state.push(late);
+        let snapshot = write_snapshot(&bob, space, &doc, &doc, &state).await;
+        hand(&bob, &alice, space, &[late]).await;
+        clock.advance(WEEK);
+        assert!(alice.collect(space).await.unwrap().is_empty());
+        assert_eq!(text(&alice, space, &doc).await, "one two three four");
+        hand(&bob, &alice, space, &[]).await;
+        let (used, unchecked) = alice
+            .read(&space, |r| {
+                (
+                    r.used_snapshots().contains(&snapshot),
+                    r.unchecked_snapshots().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(used && !unchecked, "used {used}, unchecked {unchecked}");
+        assert_eq!(alice.collect(space).await.unwrap().len(), 4);
+        assert_eq!(text(&alice, space, &doc).await, "one two three four");
     }
 }

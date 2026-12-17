@@ -19,6 +19,7 @@ mod checkpoint_past_measure;
 mod checkpoints;
 #[cfg(feature = "server-socket")]
 mod collecting;
+mod compacted_reopen;
 mod compaction;
 mod connections;
 mod core;

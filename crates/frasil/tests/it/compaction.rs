@@ -294,7 +294,6 @@ async fn a_settled_snapshot_is_used_and_its_cover_collected() {
     use frasil::advanced::{AdapterRegistry, MemorySlot, MemoryStore, Platform};
     use frasil_store::DeviceBoundSlot;
     use std::sync::Arc;
-    let (alice, _, _, space, doc) = three_writers().await;
     let store = Arc::new(MemoryStore::new());
     let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
     let platform = Platform::new(store, slot);
@@ -302,6 +301,8 @@ async fn a_settled_snapshot_is_used_and_its_cover_collected() {
     let (dave, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
         .await
         .unwrap();
+    let alice = device().await;
+    let space = alice.create_space().await.unwrap();
     alice
         .grant_device(
             space,
@@ -312,6 +313,16 @@ async fn a_settled_snapshot_is_used_and_its_cover_collected() {
         )
         .await
         .unwrap();
+    let doc = alice.new_document().unwrap();
+    for word in ["one", " two", " three"] {
+        alice
+            .edit_document(space, &doc, |d| {
+                let body = d.get_text("body");
+                body.insert(body.len_unicode(), word).unwrap();
+            })
+            .await
+            .unwrap();
+    }
     dave.follow(space).await;
     let snapshot = alice.compact(space, doc.stream()).await.unwrap();
     let locator = alice
@@ -329,12 +340,11 @@ async fn a_settled_snapshot_is_used_and_its_cover_collected() {
         .await
         .unwrap();
     // Alice administers alone and signed the snapshot unit: it is stable,
-    // so settled. Dave uses it and collects its cover, but for the last
-    // unit, which his own grant names as a parent: he places that space
-    // event against the unit in full, never against a stub only the
-    // compactor signed (units.md, "Confirming heights").
+    // so settled. Dave uses it and collects its cover: no event outside it
+    // names a unit of it but the snapshot unit, whose stub stands for the
+    // last.
     let collected = dave.collect(space).await.unwrap();
-    assert_eq!(collected.len(), 2, "{collected:?}");
+    assert_eq!(collected.len(), 3, "{collected:?}");
     assert!(
         dave.read(&space, |r| r.used_snapshots().contains(&snapshot))
             .await
@@ -360,6 +370,40 @@ async fn a_settled_snapshot_is_used_and_its_cover_collected() {
     assert_eq!(
         text(&dave.document(&space, &doc.stream()).await.unwrap()),
         "one two three"
+    );
+}
+
+/// A grant names the last unit of a cover as its parent, and the device
+/// that collects keeps it in full, with the units it rests on, which no
+/// signed stub stands for (units.md, 3.7 "At a replica", "Parents of space
+/// events"; 3.14 "Sync", item 4).
+#[tokio::test]
+async fn a_unit_a_grant_names_is_kept_with_what_it_rests_on() {
+    let (alice, _, _, space, doc) = three_writers().await;
+    let dave = device().await;
+    alice
+        .grant_device(
+            space,
+            dave.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.compact(space, doc.stream()).await.unwrap();
+    let sent = alice.outbox(&space).await;
+    alice
+        .acknowledge(space, frasil::advanced::Acknowledger::Peer([1; 32]), &sent)
+        .await
+        .unwrap();
+    let collected = alice.collect(space).await.unwrap();
+    assert!(collected.is_empty(), "{collected:?}");
+    assert!(
+        alice
+            .read(&space, |r| r.used_snapshots().contains(&snapshot))
+            .await
+            .unwrap()
     );
 }
 

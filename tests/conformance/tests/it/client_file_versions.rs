@@ -316,3 +316,172 @@ mod holds {
         assert!(held(&kept_object));
     }
 }
+
+/// A stream whose first unit a grant names keeps every version once the
+/// client compacts it by itself and collects: opened again offline, and at
+/// a member that syncs through a peer after the peer collected.
+mod compacted_after_a_grant {
+    use super::*;
+    use frasil::{HistoryMode, Level, Read, StreamId};
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("compacted-after-a-grant")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn open(dir: &std::path::Path, key: u8, clock: &Arc<ManualClock>) -> Device {
+        Device::open_with(
+            Storage::Directory(dir.to_owned()),
+            &[key; 32],
+            Options::new().loopback().clock(clock.clone()),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn versions(space: &Space, files: StreamId, saved: &[BlobId]) -> Vec<Option<Vec<u8>>> {
+        let Ok(files) = space.blobs(files).await else {
+            return Vec::new();
+        };
+        let mut read = Vec::new();
+        for id in saved {
+            read.push(files.get(*id, &Read::default()).await.unwrap_or(None));
+        }
+        read
+    }
+
+    fn every(words: &[&str]) -> Vec<Option<Vec<u8>>> {
+        words.iter().map(|w| Some(w.as_bytes().to_vec())).collect()
+    }
+
+    /// Three saves, a grant to another device after the first, the
+    /// client's own cadence, and maintenance past T, each step stored at
+    /// the peer.
+    async fn save_grant_and_compact(
+        alice: &Device,
+        space: &Space,
+        clock: &ManualClock,
+    ) -> (StreamId, Vec<BlobId>) {
+        let files = space.create_blobs().unwrap();
+        let mut saved: Vec<BlobId> = Vec::new();
+        for (i, word) in ["one", "two", "three"].into_iter().enumerate() {
+            let parents: Vec<BlobId> = saved.last().copied().into_iter().collect();
+            saved.push(save(&files, word.as_bytes(), &parents).await.id);
+            if i == 0 {
+                let other = device(7).await;
+                alice
+                    .engine()
+                    .grant_device(
+                        event(space),
+                        other.engine().public_keys().clone(),
+                        Level::Write,
+                        HistoryMode::WithHistory,
+                        frasil_space::Via::Code,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        durable(alice, space).await;
+        clock.advance(DAY + 1);
+        assert_eq!(alice.engine().compact_versions(DAY).await.len(), 1);
+        durable(alice, space).await;
+        clock.advance(PAST_T);
+        alice.engine().maintain_all().await.unwrap();
+        (files.id(), saved)
+    }
+
+    /// Alice, with Bob a member who then goes offline, saves three versions
+    /// with a grant after the first, through a peer that stores them, and
+    /// her client compacts and collects by itself; then she closes.
+    struct Saved3 {
+        clock: Arc<ManualClock>,
+        peer: TestPeer,
+        at_alice: std::path::PathBuf,
+        at_bob: std::path::PathBuf,
+        space: frasil::SpaceId,
+        files: StreamId,
+        saved: Vec<BlobId>,
+    }
+
+    async fn saved_through_a_peer(name: &str) -> Saved3 {
+        // The peer's tickets run on the wall clock.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let clock = Arc::new(ManualClock::new(1_000, Some(now)));
+        // It keeps old versions for a year: what it collects is what the
+        // compaction replaced.
+        let peer = counting_peer().await;
+        let (at_alice, at_bob) = (dir(&format!("{name}-alice")), dir(&format!("{name}-bob")));
+        let alice = open(&at_alice, 1, &clock).await;
+        let space = alice.create_space().await.unwrap();
+        alice.connect(&peer.origin).await.unwrap();
+        let bob = open(&at_bob, 2, &clock).await;
+        let joining = within(bob.join_via_peer(&peer.origin, "Bob", |_, _| async { true }))
+            .await
+            .unwrap();
+        within(space.admit_with(
+            joining.text(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            "Alice",
+            |_, _| async { true },
+        ))
+        .await
+        .unwrap();
+        within(joining.joined()).await.unwrap();
+        bob.close().await.unwrap();
+
+        let (files, saved) = save_grant_and_compact(&alice, &space, &clock).await;
+        let id = space.id();
+        drop(space);
+        alice.close().await.unwrap();
+        Saved3 {
+            clock,
+            peer,
+            at_alice,
+            at_bob,
+            space: id,
+            files,
+            saved,
+        }
+    }
+
+    const WORDS: [&str; 3] = ["one", "two", "three"];
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_version_reads_after_opening_again_offline() {
+        let at = saved_through_a_peer("offline").await;
+        let alice = open(&at.at_alice, 1, &at.clock).await;
+        let space = alice.space(at.space).await.unwrap();
+        assert_eq!(versions(&space, at.files, &at.saved).await, every(&WORDS));
+        drop(space);
+        alice.close().await.unwrap();
+        at.peer.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_version_reads_at_a_member_that_syncs_after_the_peer_collected() {
+        let at = saved_through_a_peer("member").await;
+        at.peer.advance(PAST_T).await;
+        at.peer.advance(DAY).await;
+        let bob = open(&at.at_bob, 2, &at.clock).await;
+        bob.connect(&at.peer.origin).await.unwrap();
+        let space = bob.space(at.space).await.unwrap();
+        within(async {
+            while versions(&space, at.files, &at.saved).await != every(&WORDS) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        drop(space);
+        bob.close().await.unwrap();
+        at.peer.shutdown().await;
+    }
+}

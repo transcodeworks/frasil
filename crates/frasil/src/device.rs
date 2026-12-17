@@ -2463,7 +2463,7 @@ impl Engine {
         // Each space reads the others it grants: twice, so a granted
         // space's facts are in place for the space that grants it.
         let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
-        #[cfg(feature = "ext-recovery-agent")]
+        // Snapshots settle by it, as well as recovery agents' waits.
         let now = self.read_timeline(&mut state).await?;
         // A replica that started from a space snapshot takes its stream
         // entries again once the keys that open the snapshot are derived:
@@ -2511,6 +2511,7 @@ impl Engine {
             };
             for space in &todo {
                 let mut replica = state.replicas.remove(space).expect("loaded");
+                replica.set_settle_reading(now);
                 let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
                     .replicas
                     .iter()
@@ -3496,6 +3497,7 @@ impl Engine {
         #[cfg_attr(not(feature = "partial-replicas"), allow(unused_mut))]
         let mut replica = state.replicas.remove(&space).ok_or(Error::UnknownSpace)?;
         replica.checkpoints.peer_holdings = holdings;
+        replica.set_settle_reading(reading);
         #[cfg(feature = "partial-replicas")]
         if self.is_partial() {
             replica.make_partial();
