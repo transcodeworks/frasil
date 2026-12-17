@@ -387,6 +387,13 @@ impl Window {
         self.0.len() < limit
     }
 
+    /// Takes back one counted at `at`, if it still counts.
+    pub(crate) fn uncount(&mut self, at: u64) {
+        if let Some(position) = self.0.iter().rposition(|&t| t == at) {
+            self.0.remove(position);
+        }
+    }
+
     /// Counts one at `now`.
     pub(crate) fn count(&mut self, now: u64) {
         self.0.push_back(now);

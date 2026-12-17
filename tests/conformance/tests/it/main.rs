@@ -34,6 +34,7 @@ mod client_invite_links;
 mod client_key_sets;
 mod client_leave_requests;
 mod client_local_admission;
+mod client_many_spaces;
 mod client_moved;
 mod client_new_device;
 mod client_newcomer_reopens;
