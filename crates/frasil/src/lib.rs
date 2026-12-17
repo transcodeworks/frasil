@@ -324,6 +324,8 @@ mod error;
 mod fetch;
 mod forgotten;
 mod frozen;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod grant_collapse_tests;
 mod granted;
 #[cfg(feature = "ext-guests")]
 mod guests;

@@ -824,3 +824,144 @@ async fn five_answers_at_once_then_a_second_team_leave_every_event_judged() {
         assert_eq!(body.get_text("body").to_string(), "after start ");
     }
 }
+
+/// Two administrators of a team remove the same member before they hear of
+/// each other, so that the team's grant state holds two rotations, which no
+/// notice can name. One device collapses it, the project that grants the
+/// team answers that once, and the member removed reads nothing written in
+/// the project after (keys.md, 3.12 Collapsing, "A grant state under a
+/// grant").
+#[tokio::test]
+async fn two_administrators_removing_one_member_at_once_answer_once() {
+    let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+    let mut devices = Vec::new();
+    for _ in 0..6 {
+        devices.push(device(&clock).await);
+    }
+    let [alice, carol, dave, bob, erin, fay] = &devices[..] else {
+        unreachable!()
+    };
+    let team = alice.create_space().await.unwrap();
+    for admin in [carol, dave] {
+        alice
+            .grant_administrator(
+                team,
+                admin.public_keys().clone(),
+                10,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    for writer in [bob, erin, fay] {
+        alice
+            .grant_device(
+                team,
+                writer.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    let project = alice.create_space().await.unwrap();
+    alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(project, &doc, |d| {
+            d.get_text("body").insert(0, "start").unwrap();
+        })
+        .await
+        .unwrap();
+    for other in &devices[1..] {
+        for space in [team, project] {
+            other.follow(space).await;
+            carry(alice, other, space).await;
+        }
+    }
+    let exchange = async |among: &[&Engine]| {
+        for from in among {
+            for to in among {
+                for space in [team, project] {
+                    carry(from, to, space).await;
+                }
+            }
+        }
+    };
+    let rest = [alice, carol, dave, erin, fay];
+    // Each removes Bob, neither having seen the other's removal.
+    for admin in [carol, dave] {
+        admin
+            .remove(team, MemberRef::device(bob.device_id()))
+            .await
+            .unwrap();
+    }
+    exchange(&rest).await;
+    let grant_rotations = alice
+        .read(&team, |r| r.grant_current().map(|g| g.ids().len()))
+        .await
+        .unwrap();
+    assert_eq!(
+        grant_rotations,
+        Some(2),
+        "the team's grant state merges two"
+    );
+
+    // Upkeep at every device, each pass a second apart, sharing what
+    // each signed before the next.
+    let upkeep = async |passes: usize, step: u64| {
+        let (mut in_team, mut in_project) = (0, 0);
+        for _ in 0..passes {
+            for at in rest {
+                for (space, count) in [(team, &mut in_team), (project, &mut in_project)] {
+                    let done = at.maintain(space).await.unwrap();
+                    *count +=
+                        usize::from(done.rotation.is_some()) + usize::from(done.delivery.is_some());
+                }
+            }
+            exchange(&rest).await;
+            clock.advance(step);
+        }
+        (in_team, in_project)
+    };
+    let (in_team, in_project) = upkeep(40, 1).await;
+    assert!(
+        in_team <= 1,
+        "at most one more key change in the team: {in_team}"
+    );
+    assert_eq!(in_project, 1, "one key change in the project");
+    for at in rest {
+        assert!(at.owed_responses(&project).await.is_empty());
+        let single = at
+            .read(&team, |r| r.grant_current().map(|g| g.ids().len()))
+            .await
+            .unwrap();
+        assert_eq!(single, Some(1));
+    }
+
+    // Bob, holding every event, reads nothing written after.
+    for by in [alice, carol, erin] {
+        by.edit_document(project, &doc, |d| {
+            d.get_text("body").insert(0, "new ").unwrap();
+        })
+        .await
+        .unwrap();
+        for space in [team, project] {
+            carry(by, bob, space).await;
+        }
+    }
+    let seen = match bob.document(&project, &doc.stream()).await {
+        Ok(d) => d.get_text("body").to_string(),
+        Err(_) => String::new(),
+    };
+    assert!(!seen.contains("new"), "Bob reads {seen:?}");
+    exchange(&rest).await;
+
+    // Nothing more happens, over ten more passes far apart.
+    assert_eq!(upkeep(10, 60).await, (0, 0));
+}
