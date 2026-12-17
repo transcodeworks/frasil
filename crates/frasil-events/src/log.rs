@@ -1044,6 +1044,44 @@ impl Log {
         gone.into_iter().collect()
     }
 
+    /// Takes back stubs that no longer count, such as those of a base the
+    /// replica discards (units.md, "A base"): each event placed on one
+    /// whose event the log does not place, witness or drop is pending
+    /// again, with every event placed on it in turn, and the heights that
+    /// rested on them are computed again. Nothing else changes: what is
+    /// placed on other parents stays placed. Returns the events taken back.
+    pub fn retract_stubs(&mut self, ids: impl IntoIterator<Item = EventId>) -> Vec<EventId> {
+        let ids: Vec<EventId> = ids
+            .into_iter()
+            .filter(|id| self.stubs.contains_key(id))
+            .collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let unheld: Vec<EventId> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self.nodes.contains_key(id)
+                    && !self.witnesses.contains_key(id)
+                    && !self.dropped.contains(id)
+            })
+            .collect();
+        let gone = self.resting_on(unheld.iter().copied());
+        for id in &ids {
+            self.stubs.remove(id);
+        }
+        for id in &unheld {
+            self.on_unplaced.remove(id);
+        }
+        self.revision += 1;
+        self.unplace(&gone);
+        for id in &ids {
+            self.refresh(*id);
+        }
+        gone.into_iter().collect()
+    }
+
     /// The stub held for an ID, if any and not disputed.
     pub fn stub(&self, id: EventId) -> Option<&Stub> {
         self.stubs

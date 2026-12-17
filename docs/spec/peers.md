@@ -891,6 +891,25 @@ resumption. In addition:
   is not among those it sent at the grant, without waiting for anything
   more from the peer: a cut it holds back and the events after it, an
   event signed since, and that acknowledgement alike.
+- **One place per pseudonym.** A peer MAY bound the administration
+  connections of a space it keeps open at once, and refuse a present of an
+  administrator pseudonym past that bound with `busy`
+  ([transport.md](transport.md), section 2.5). A peer that keeps such a
+  bound counts each pseudonym once: when it grants a pseudonym on an
+  administration connection of a space, at the present or, for a pseudonym
+  whose enrolment was still to come, once it accepts that enrolment
+  (section 3.7), that pseudonym's older administration connections of the
+  space stop counting at once, and the peer closes each with `reconnect`
+  ([transport.md](transport.md), "Reconnecting elsewhere") after answering
+  the messages it has read there. So only other pseudonyms' connections
+  fill the bound, and a device that leaves its administration connections
+  open, or opens a second one while the first runs, holds one place. A
+  connection whose proof did not verify (section 3.7, step 4, or under the
+  enrolment's `ed`) replaces nothing, so no one but the pseudonym's holder
+  closes its connections. An event the device sent on a connection closed
+  this way, and that the peer did not acknowledge there, waits on the
+  device as every unacknowledged event does, and goes on its next
+  administration connection.
 - **Between members.** Members carry skeleton events to each other as they
   carry every other event of the space, their own pseudonyms' included:
   roots, enrolments, changes, cuts and acknowledgements. This hides

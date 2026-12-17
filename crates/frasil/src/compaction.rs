@@ -440,7 +440,7 @@ impl Engine {
         let mut out = Vec::new();
         let restored = due.clone();
         for snapshot in due {
-            Self::check_may_sign(&state, &space)?;
+            Self::check_may_write_units(&state, &space)?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             let (seq, prev) = Self::next(&state, &space, &me);
             let mut parents = replica.parents(prev);

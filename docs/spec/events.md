@@ -280,7 +280,13 @@ place(event, log), in order:
   them holds one, that author's greatest `seq` first. It fetches a dropped
   event again when an event it holds names it. It stores none at rest from
   an author no record names, but a space event, which may itself be the
-  record that names its author.
+  record that names its author. The space events that keep it from
+  changing members or keys after a restart, and while one does every other
+  it may have placed before that restart, neither count within these
+  limits nor are dropped, and once what its store keeps of pending events
+  reaches them, a new pending event is kept in memory only
+  ([units.md](units.md), 3.15 Partial replicas, "Keeping what it
+  placed").
 - A **view** is a set of placed events closed under parents. Everything a
   replica decides about a log is a function of a view, and of the views it
   holds of the logs the kind's rules read across. Two replicas that hold the

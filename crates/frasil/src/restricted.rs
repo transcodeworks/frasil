@@ -161,6 +161,11 @@ impl Replica {
         self.restricted.parent
     }
 
+    /// A carve-out's space P, once its genesis opened.
+    pub(crate) fn carve_out_of(&self) -> Option<EventId> {
+        self.restricted.carve_out_of
+    }
+
     /// Whether the space is restricted, as far as this replica has read its
     /// genesis.
     pub(crate) fn is_restricted(&self) -> bool {

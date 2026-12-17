@@ -365,7 +365,9 @@ pub struct ConnectionLimits {
     /// stream, whose sealed chunks the peer holds until they fill a piece.
     pub staged_objects: usize,
     /// Administration connections of one space, at most: a further present
-    /// of an administrator pseudonym is refused `busy`.
+    /// of an administrator pseudonym is refused `busy`. Each pseudonym
+    /// counts once: its newer connection replaces its older ones, which are
+    /// closed with `reconnect`.
     pub admin_connections_per_space: usize,
 }
 

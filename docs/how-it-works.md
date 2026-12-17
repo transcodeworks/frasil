@@ -743,6 +743,42 @@ In the browser package these are `space.isWriteReady()`,
 `waitWriteReady(withinMs)` and `observeWriteReady(listener)`. The device
 may read, and receive changes, the whole time; only its own writes wait.
 
+A device that holds only some of a space's streams receives units of the
+other streams only as checked witnesses. It keeps at rest those that its
+removals, key rotations and other space events rest on, those a space
+event names first, at most 8,192 signed units and 64 MiB in a space, and
+deletes each once its stream is opened or nothing rests on it, so that it
+holds the same members after a restart.
+
+Any device can still be opened with a space event in its store that it
+cannot place yet and may have placed before: a partial device whose store
+was written by an earlier version, or whose witness was past those bounds;
+a store that a partial device wrote, opened as a full one; or a device
+that stopped while it was still fetching the event's parents. If that
+event's author ever administered the space, the device waits for it
+before it changes members or keys there, since a grant or a rotation
+signed meanwhile could hand its keys to a member it had already seen
+removed. It waits the same way in every space whose keys reach that
+space's members: a restricted space under it, a carve-out of it, a space
+it is granted to, and so on in turn. So an administrator of a team
+granted to a space, or of a space's parent, can make a device wait in
+that space, though it holds no right there. Meanwhile it reads and edits, and
+`isWriteReady` stays `true`, but an admission, a grant, an invite link, a
+key rotation or the removal of another member fails with
+`SyncBeforeWriting`, which names the space the call was for and not the
+one that waits. The device fetches the missing events by ID on its next
+sync with a peer, or with a member that holds them, and the wait ends by
+itself once they are placed; try the call again after that sync. No event
+reports the end of this wait. An event that hands this device the key
+of its own rotation does not hold it back, if the device holds no such
+key and no event it signed itself waits too: the device can then tell
+that it never placed that event. Otherwise, if nobody holds those parents
+any longer, the wait does not end. That fails safe, since no key reaches
+a removed member, but it lasts, and if this was the only device that
+administers the space, nobody can change its members any more. Another
+device waits too only if it restarts holding such an event
+([units.md](spec/units.md), 3.15 "Partial replicas").
+
 When another pseudonym holds this device's administrator slot, `SlotHeld`
 (`slotHeld` in JavaScript) names the space and holding root or enrolment,
 identifies the holder as another installation of this device, another device,

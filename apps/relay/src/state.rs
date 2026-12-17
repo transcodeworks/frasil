@@ -53,10 +53,12 @@ pub(crate) enum Outgoing {
     Ephemeral(Vec<u8>),
     /// Close the connection with `reconnect` once no import is in progress
     /// and no create pending on it (transport.md, 3.10, "Reconnecting
-    /// elsewhere"): the cluster moves load between its machines, or the
+    /// elsewhere"): the cluster moves load between its machines, the
     /// connection's live delivery of a space ended with the entries that
-    /// granted it (peers.md, 3.6 Retirement and the cap, "Connections").
-    /// Never sent to a device as such.
+    /// granted it (peers.md, 3.6 Retirement and the cap, "Connections"), or
+    /// its administrator pseudonym was granted on a newer administration
+    /// connection (peers.md, "Administration connections"). Never sent to
+    /// a device as such.
     Reconnect,
 }
 
@@ -66,7 +68,8 @@ struct Link {
     tx: mpsc::Sender<Outgoing>,
     /// The spaces it subscribed to.
     subscriptions: BTreeSet<EventId>,
-    /// An administration connection's space and pseudonym, by device ID.
+    /// An administration connection's space and pseudonym, by device ID;
+    /// none once a newer connection of the pseudonym took its place.
     admin: Option<(EventId, DeviceId)>,
     /// Whether a gateway forwards it here (crate `cluster`): not one of
     /// this node's own connections.
@@ -1163,31 +1166,64 @@ impl Core {
         lock(&self.uploads).staged_bytes(space_id) > 0
     }
 
-    /// How many administration connections a space has.
-    fn admin_connections(&self, space_id: &EventId) -> usize {
-        lock(&self.links)
-            .admins
-            .get(space_id)
-            .map_or(0, BTreeSet::len)
+    /// How many administration connections a space has of pseudonyms
+    /// other than `pseudonym`: a pseudonym's own take one place, which a
+    /// grant of it on a new connection takes over ([`Self::admin`]).
+    fn admin_connections_besides(&self, space_id: &EventId, pseudonym: &DeviceId) -> usize {
+        let links = lock(&self.links);
+        links.admins.get(space_id).map_or(0, |open| {
+            open.iter()
+                .filter(|number| {
+                    links
+                        .links
+                        .get(number)
+                        .is_none_or(|link| link.admin != Some((*space_id, *pseudonym)))
+                })
+                .count()
+        })
     }
 
-    /// Makes a connection an administration connection of a space.
+    /// Makes a connection an administration connection of a space, once
+    /// its pseudonym's proof verified. The pseudonym's older
+    /// administration connections of the space stop counting at once, and
+    /// each is asked to close with `reconnect` behind what is queued for it
+    /// (peers.md, "Administration connections", "One place per
+    /// pseudonym"): a device that left them open, or opened this one while
+    /// another ran, holds one place, and one that reads no more holds none.
     fn admin(&self, link: u64, space_id: EventId, pseudonym: DeviceId) {
         let mut links = lock(&self.links);
-        let Some(entry) = links.links.get_mut(&link) else {
+        let Links { links, admins, .. } = &mut *links;
+        let Some(entry) = links.get_mut(&link) else {
             return;
         };
         let before = entry.admin.replace((space_id, pseudonym));
         if let Some((old, _)) = before
             && old != space_id
-            && let Some(admins) = links.admins.get_mut(&old)
+            && let Some(open) = admins.get_mut(&old)
         {
-            admins.remove(&link);
-            if admins.is_empty() {
-                links.admins.remove(&old);
+            open.remove(&link);
+            if open.is_empty() {
+                admins.remove(&old);
             }
         }
-        links.admins.entry(space_id).or_default().insert(link);
+        let open = admins.entry(space_id).or_default();
+        open.retain(|number| {
+            if *number == link {
+                return true;
+            }
+            let Some(other) = links.get_mut(number) else {
+                return false;
+            };
+            if other.admin != Some((space_id, pseudonym)) {
+                return true;
+            }
+            other.admin = None;
+            if other.offer(Outgoing::Reconnect) {
+                other.asked = true;
+            }
+            false
+        });
+        open.insert(link);
     }
 
     // -- Retirement reaching connections
@@ -1452,9 +1488,12 @@ impl Core {
         };
         // A space's administration connections are bounded: past the
         // operator's limit, a further pseudonym's present is refused `busy`
-        // (transport.md, 2.5 Codes), its proof checked first.
+        // (transport.md, 2.5 Codes), its proof checked first. A pseudonym
+        // counts once: its own older connections make way for this one
+        // (peers.md, "Administration connections", "One place per
+        // pseudonym").
         if pseudonym
-            && self.admin_connections(&space_id)
+            && self.admin_connections_besides(&space_id, &DeviceId(public))
                 >= self.settings.connections.admin_connections_per_space
         {
             return refused(request, "busy");

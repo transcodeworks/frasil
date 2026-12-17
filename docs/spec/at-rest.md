@@ -465,7 +465,12 @@ device reads them from the tips and nowhere else.
   grows from the kept checkpoint on.
 - State 6 marks an event a log that forgot keeps without judging it: in a
   space, the envelope of a checkpoint its kept checkpoint's cuts reach,
-  kept as the signed event; in a device list, the list's first event, the
+  kept as the signed event, and a unit a partial replica witnesses that
+  an event it holds rests on, until the unit is placed and its judged
+  record replaces it, or nothing it holds rests on it any longer, whether
+  or not its stream is released, or a full replica opens the store and
+  fetches the unit whole instead ([units.md](units.md), 3.15 Partial
+  replicas, "Keeping what it placed"); in a device list, the list's first event, the
   `add` and the rooting `add` each member entry of the kept record names,
   the list checkpoints the kept one's `follows` reach, and the late list
   events ([identity.md](identity.md), "List checkpoints", Forgetting). The

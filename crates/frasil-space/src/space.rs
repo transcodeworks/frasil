@@ -542,6 +542,9 @@ pub struct Space<'a> {
     /// At a partial replica whose roster waits for heights, what it
     /// fetches to learn them.
     heights_wanted: Vec<EventId>,
+    /// Whether the roster waits for heights: every event of the view but
+    /// the genesis is then `Pending`.
+    held_for_heights: bool,
     /// ext-invite-links.md's race rule: the successors forced void as
     /// `ClaimRaced`.
     #[cfg(feature = "ext-invite-links")]
@@ -885,6 +888,7 @@ impl<'a> Space<'a> {
             unknown: false,
             alive_paths: RefCell::new(BTreeMap::new()),
             heights_wanted: Vec::new(),
+            held_for_heights: false,
             #[cfg(feature = "ext-invite-links")]
             forced: BTreeSet::new(),
             world,
@@ -1061,6 +1065,7 @@ impl<'a> Space<'a> {
             unknown: prior.unknown,
             alive_paths: RefCell::new(prior.alive_paths),
             heights_wanted: Vec::new(),
+            held_for_heights: false,
             #[cfg(feature = "ext-invite-links")]
             forced: prior.forced,
             world: prior.world,
@@ -2907,6 +2912,15 @@ impl<'a> Space<'a> {
     /// resolved.
     pub fn heights_wanted(&self) -> &[EventId] {
         &self.heights_wanted
+    }
+
+    /// Whether a partial replica's roster waits for heights (units.md,
+    /// "Partial replicas", "Heights"): every event of the view but the
+    /// genesis is then `Pending` while it fetches
+    /// [`heights_wanted`](Space::heights_wanted). That verdict says the
+    /// view is not resolved yet, not that the events are unplaced.
+    pub fn held_for_heights(&self) -> bool {
+        self.held_for_heights
     }
 
     /// The merged roster: the roster at the place of every valid roster

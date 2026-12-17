@@ -81,6 +81,9 @@ ephemeral = ["frasil/ephemeral"]
 # ext-app-requests.md: a device admitted through a peer signs requests to
 # an application's server. The peer has no part in it.
 ext-app-requests = ["frasil/ext-app-requests"]
+# A connector's own WebSocket (`frasil`'s `server-socket`): a device whose
+# administration connections stay open beside others.
+server-socket = ["frasil/server-socket"]
 
 [lints]
 workspace = true

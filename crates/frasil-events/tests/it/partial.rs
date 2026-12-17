@@ -322,6 +322,54 @@ fn a_stub_gives_a_witness_its_height() {
     assert_eq!(log.height(h.r.id()), Some(4));
 }
 
+/// Taking a stub back, as when a base is discarded, puts back to pending
+/// only what rests on it: an event placed on a witness stays placed, and
+/// the heights that rested on the stub are no longer known.
+#[test]
+fn a_stub_taken_back_leaves_what_rests_on_witnesses_placed() {
+    let h = history();
+    let log_id = h.g.id();
+    let mut log = Log::new(h.g.clone()).unwrap();
+    log.place(h.u1.clone()).unwrap();
+    log.witness(h.w2.clone()).unwrap();
+    log.place(h.r.clone()).unwrap();
+    log.add_stub(frasil_events::Stub {
+        id: h.w1.id(),
+        author: *h.w1.author(),
+        seq: h.w1.seq(),
+        height: 2,
+        kind: h.w1.kind(),
+        cuts: frasil_events::Cuts::NONE,
+    });
+    // A unit placed on the stub alone, and one placed on it in turn.
+    let on_stub = event(&signer(4), kind::UNIT, log_id, 1, None, &[h.w1.id()]);
+    let above = event(&signer(4), kind::UNIT, log_id, 2, Some(on_stub.id()), &[]);
+    log.place(on_stub.clone()).unwrap();
+    log.place(above.clone()).unwrap();
+    assert!(log.is_height_exact(h.r.id()));
+
+    let mut gone = log.retract_stubs([h.w1.id(), EventId([0x77; 32])]);
+    gone.sort();
+    let mut expected = vec![on_stub.id(), above.id()];
+    expected.sort();
+    assert_eq!(gone, expected);
+    assert!(log.stub(h.w1.id()).is_none());
+    assert!(log.is_pending(on_stub.id()) && log.is_pending(above.id()));
+    assert!(
+        log.contains(h.r.id()),
+        "what rests on a witness stays placed"
+    );
+    assert!(!log.is_height_exact(h.w2.id()));
+    assert!(!log.is_height_exact(h.r.id()));
+    assert!(log.wanted().contains(&h.w1.id()));
+
+    // The event itself arrives: everything is placed, at known heights.
+    log.witness(h.w1.clone()).unwrap();
+    assert!(log.contains(on_stub.id()) && log.contains(above.id()));
+    assert!(log.is_height_exact(h.r.id()));
+    assert_eq!(log.height(h.r.id()), Some(4));
+}
+
 /// [`Log::ancestry`] answers each pair among `ids` as [`Log::precedes`]
 /// does.
 fn ancestry_agrees(log: &Log, extra: &[EventId]) {

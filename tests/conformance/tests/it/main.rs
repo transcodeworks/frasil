@@ -5,7 +5,10 @@ mod common;
 #[path = "../../../../crates/frasil/tests/it/support/provider.rs"]
 mod provider;
 
+mod administration_places;
 mod client_administration;
+#[cfg(feature = "server-socket")]
+mod client_administration_places;
 mod client_admit_member;
 mod client_app_requests;
 mod client_batch_admission;
