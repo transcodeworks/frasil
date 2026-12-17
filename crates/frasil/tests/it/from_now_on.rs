@@ -3,6 +3,7 @@
 //! `frasil:body-keys` units writers publish.
 #![cfg(feature = "adapter-loro")]
 
+use frasil::Error;
 use frasil::advanced::{AdapterRegistry, Engine, ManualClock, Platform};
 use frasil_events::{EventId, kind};
 use frasil_space::keygraph::{delay, rank_order};
@@ -156,6 +157,412 @@ async fn a_newcomer_reopens_from_its_store() {
         .unwrap();
     assert!(matches!(genesis, Some(Status::Valid(_))), "{genesis:?}");
     assert_eq!(level, Some(Level::Write));
+}
+
+/// A newcomer that stopped before it stored the snapshot it was handed
+/// finds none when it opens again (at-rest.md, 2.8 Held objects): the note
+/// it started from holds operations it cannot apply, and is neither read,
+/// through the engine or the client, nor edited, each refused as
+/// `Missing`. The device compacts nothing, makes no snapshot for another
+/// newcomer, answers a member that asks for one with nothing, and admits
+/// no one "from now on", refused before anything is signed. A document
+/// begun after its admission reads whole, and one with no change yet reads
+/// empty.
+#[tokio::test]
+async fn a_newcomer_that_lost_its_snapshot_reads_no_note_it_cannot_read_whole() {
+    use frasil::advanced::Acknowledger;
+    use frasil::advanced::sync::SyncSession;
+    use frasil_units::messages::{Message, SyncMessage};
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let alice = device().await;
+    let dave = device().await;
+    let erin = device().await;
+    let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "before").unwrap();
+        })
+        .await
+        .unwrap();
+    let admitting = alice
+        .grant_device_at(
+            space,
+            bob.public_keys().clone(),
+            Level::Administer,
+            Some(255),
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    // Bob stops before he holds a state to seal the snapshot under.
+    drop(bob);
+    alice
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(6, ", after").unwrap();
+        })
+        .await
+        .unwrap();
+    let later = alice.new_document().unwrap();
+    alice
+        .edit_document(space, &later, |d| {
+            d.get_text("body").insert(0, "new").unwrap();
+        })
+        .await
+        .unwrap();
+    // Dave, admitted after Bob, waits for a snapshot.
+    alice
+        .grant_device(
+            space,
+            dave.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+
+    let bob = Engine::open(platform, &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    assert!(bob.read(&space, |r| r.snapshot_missing()).await.unwrap());
+    let read = bob.document(&space, &doc.stream()).await;
+    assert!(missing(&read), "{read:?}");
+    let edited = bob
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "x").unwrap();
+        })
+        .await;
+    assert!(missing(&edited), "{edited:?}");
+    assert!(matches!(
+        bob.compact(space, doc.stream()).await,
+        Err(Error::NotAllowed(_))
+    ));
+    assert!(matches!(
+        bob.newcomer_snapshot(&space, admitting).await,
+        Err(Error::NotAllowed(_))
+    ));
+    assert_eq!(
+        text(&bob.document(&space, &later.stream()).await.unwrap()),
+        "new"
+    );
+    // Asked for a snapshot by Dave, Bob answers with nothing, and the
+    // session goes on.
+    let mut session = SyncSession::new(space);
+    let answer = bob
+        .sync_receive(
+            &mut session,
+            Acknowledger::Member(dave.device_id().0),
+            SyncMessage {
+                space,
+                message: Message::SnapshotWant {
+                    streams: vec![doc.stream()],
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !answer
+            .iter()
+            .any(|m| matches!(m.message, Message::SnapshotOffer { .. })),
+        "{answer:?}"
+    );
+    // Bob administers, and admits no one "from now on": nothing is signed.
+    let signed = bob.events(&space).await.len();
+    let granted = bob
+        .grant_device(
+            space,
+            erin.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await;
+    assert!(matches!(granted, Err(Error::NotAllowed(_))), "{granted:?}");
+    assert_eq!(bob.events(&space).await.len(), signed);
+    #[cfg(feature = "ext-restricted-spaces")]
+    moves_nothing(&bob, space, doc.stream()).await;
+    // Through the client: the note is refused, a new document reads empty.
+    let device =
+        frasil::Device::from_engine(bob.clone(), frasil::Options::new().loopback()).unwrap();
+    let shown = device
+        .space(frasil::SpaceId::from_bytes(space.0))
+        .await
+        .unwrap();
+    assert!(shown.snapshot_missing().await);
+    let note = shown
+        .document(frasil::StreamId::from_bytes(doc.stream()))
+        .await
+        .unwrap();
+    let read = note.text("body").await;
+    assert!(missing(&read), "{read:?}");
+    assert!(missing(&note.read().await));
+    assert!(missing(&note.live().await));
+    let fresh = shown.create_document().unwrap();
+    assert_eq!(fresh.text("body").await.unwrap(), "");
+    assert_eq!(
+        shown
+            .document(frasil::StreamId::from_bytes(later.stream()))
+            .await
+            .unwrap()
+            .text("body")
+            .await
+            .unwrap(),
+        "new"
+    );
+    // Alice's note is as she wrote it.
+    assert_eq!(
+        text(&alice.document(&space, &doc.stream()).await.unwrap()),
+        "before, after"
+    );
+}
+
+/// A device that misses its snapshot neither moves a document nor carves
+/// it out: refused before it signs anything in either space, or makes one.
+#[cfg(feature = "ext-restricted-spaces")]
+async fn moves_nothing(bob: &Engine, space: EventId, stream: [u8; 16]) {
+    let other = bob.create_space().await.unwrap();
+    let spaces = bob.spaces().await.len();
+    let signed = (
+        bob.events(&space).await.len(),
+        bob.events(&other).await.len(),
+    );
+    let moved = bob.move_stream(space, stream, other).await;
+    assert!(
+        matches!(moved, Err(Error::NotAllowed(_))),
+        "{:?}",
+        moved.err()
+    );
+    let carved = bob.create_carve_out(space, stream).await;
+    assert!(
+        matches!(carved, Err(Error::NotAllowed(_))),
+        "{:?}",
+        carved.err()
+    );
+    assert_eq!(
+        signed,
+        (
+            bob.events(&space).await.len(),
+            bob.events(&other).await.len()
+        )
+    );
+    assert_eq!(bob.spaces().await.len(), spaces);
+}
+
+/// A newcomer that stopped before it stored the snapshot it was handed
+/// misses it when it opens again, and finds the copy its approver
+/// published once that arrives, without opening again (at-rest.md, 2.8
+/// Held objects).
+#[tokio::test]
+async fn a_newcomer_that_lost_its_snapshot_finds_the_published_one_when_it_arrives() {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let alice = device().await;
+    let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    let append = |words: &'static str| {
+        let (alice, doc) = (&alice, &doc);
+        async move {
+            alice
+                .edit_document(space, doc, |d| {
+                    let body = d.get_text("body");
+                    body.insert(body.len_unicode(), words).unwrap();
+                })
+                .await
+                .unwrap();
+        }
+    };
+    append("before").await;
+    let admitting = alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    alice
+        .publish_newcomer_snapshot(&space, admitting, &snapshot)
+        .await
+        .unwrap();
+    append(" after").await;
+    drop(bob);
+
+    let bob = Engine::open(platform, &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    assert!(bob.read(&space, |r| r.snapshot_missing()).await.unwrap());
+    let read = bob.document(&space, &doc.stream()).await;
+    assert!(missing(&read), "{read:?}");
+    // The objects the units name, then those the snapshot names.
+    carry(&alice, &bob, space).await;
+    carry(&alice, &bob, space).await;
+    assert!(!bob.read(&space, |r| r.snapshot_missing()).await.unwrap());
+    assert_eq!(
+        text(&bob.document(&space, &doc.stream()).await.unwrap()),
+        "before after"
+    );
+}
+
+/// Whether a read or a write was refused for what it rests on being
+/// missing.
+fn missing<T>(result: &frasil::Result<T>) -> bool {
+    matches!(result, Err(Error::Class("Missing")))
+}
+
+/// What `from` holds of a space, events and objects, taken by `to`.
+async fn carry(from: &Engine, to: &Engine, space: EventId) {
+    to.ingest(space, from.events(&space).await).await.unwrap();
+    for locator in to.missing_objects(&space).await {
+        if let Some(bytes) = from.stored_object(&space, &locator).await {
+            to.receive_object(space, &locator, &bytes).await.unwrap();
+        }
+    }
+}
+
+/// A team's log, carried in the snapshot of a project that grants the
+/// team, to a device admitted to the project "from now on", which is then
+/// admitted to the team itself with history (admission.md, "The
+/// newcomer's snapshot"). The team's ID sorts before the project's as
+/// asked, as the device refreshes them in that order when it opens. With
+/// `cited`, a member's admission to the team cites its note's unit, which
+/// the carried log then names by a stub. Returns what the device reads of
+/// the team's note once opened again, and whether it misses a snapshot
+/// there, compacts the note and makes a snapshot of the team.
+async fn carried_team(team_first: bool, cited: bool) -> (Result<String, String>, bool, bool, bool) {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let alice = device().await;
+    let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    let team = alice.create_space().await.unwrap();
+    let project = loop {
+        let project = alice.create_space().await.unwrap();
+        if (team < project) == team_first {
+            break project;
+        }
+    };
+    let note = alice.new_document().unwrap();
+    alice
+        .edit_document(team, &note, |d| {
+            d.get_text("body").insert(0, "team").unwrap();
+        })
+        .await
+        .unwrap();
+    if cited {
+        alice
+            .grant_device(
+                team,
+                device().await.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    let admitting = alice
+        .grant_device(
+            project,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&project, admitting).await.unwrap();
+    bob.adopt_snapshot(project, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&alice, &bob, project).await;
+    let team_admission = alice
+        .grant_device(
+            team,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    alice
+        .edit_document(team, &note, |d| {
+            let body = d.get_text("body");
+            body.insert(body.len_unicode(), " more").unwrap();
+        })
+        .await
+        .unwrap();
+    carry(&alice, &bob, team).await;
+    carry(&alice, &bob, team).await;
+    drop(bob);
+    let bob = Engine::open(platform, &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    let read = bob
+        .document(&team, &note.stream())
+        .await
+        .map(|doc| text(&doc))
+        .map_err(|e| e.to_string());
+    let missing = bob.read(&team, |r| r.snapshot_missing()).await.unwrap();
+    let compacts = bob.compact(team, note.stream()).await.is_ok();
+    let snapshots = bob.newcomer_snapshot(&team, team_admission).await.is_ok();
+    (read, missing, compacts, snapshots)
+}
+
+/// A log carried along a project's grant path has a base and no space
+/// snapshot of its own. Held whole once the device is admitted to it with
+/// history, nothing of it is missing after a restart, whatever the order
+/// of the two spaces' IDs.
+#[tokio::test]
+async fn a_carried_log_received_whole_misses_no_snapshot() {
+    for team_first in [true, false] {
+        assert_eq!(
+            carried_team(team_first, false).await,
+            (Ok("team more".to_owned()), false, true, true),
+            "team first: {team_first}"
+        );
+    }
+}
+
+/// A carried log that names by a stub a unit the device never received
+/// whole is missing what that unit held: the device reads no note there,
+/// and signs nothing that would rest on it.
+#[tokio::test]
+async fn a_carried_log_whose_unit_is_not_held_misses_it() {
+    for team_first in [true, false] {
+        assert_eq!(
+            carried_team(team_first, true).await,
+            (Err("refused: Missing".to_owned()), true, false, false),
+            "team first: {team_first}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -57,7 +57,9 @@ impl Engine {
     /// nothing to cover, or while the space snapshot the replica started
     /// from is not yet attributed to a sender that reaches the space, whose
     /// state a compaction would sign under this device's name (units.md,
-    /// "The space snapshot", "Using it"); as [`Engine::write_unit`].
+    /// "The space snapshot", "Using it"), or once the device no longer
+    /// finds that snapshot ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing));
+    /// as [`Engine::write_unit`].
     pub async fn compact(&self, space: EventId, stream: StreamId) -> Result<EventId> {
         let mut state = self.lock_to_write().await;
         let (reference, key) = self.sealing(&state, &space)?;
@@ -65,6 +67,11 @@ impl Engine {
         if replica.snapshot_unconfirmed() {
             return Err(Error::NotAllowed(
                 "the space snapshot this replica started from is not yet attributed",
+            ));
+        }
+        if replica.snapshot_missing() {
+            return Err(Error::NotAllowed(
+                "the space snapshot this replica started from is missing",
             ));
         }
         let runtime = replica

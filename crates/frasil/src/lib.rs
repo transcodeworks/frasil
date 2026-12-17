@@ -398,6 +398,8 @@ mod retention;
 #[cfg(test)]
 mod roster_cost;
 mod skeleton;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod snapshot_choice_tests;
 mod snapshots;
 #[cfg(feature = "space-files")]
 mod space_file;

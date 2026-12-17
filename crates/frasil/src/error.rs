@@ -157,6 +157,9 @@ impl Error {
             Self::Class("Cancelled") => {
                 "the other side, or this application, ended the exchange before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
             }
+            Self::Class("Missing") => {
+                "what this needs has not reached this device whole: let it sync with a peer or a member that holds it, then try again; a document whose earlier state came in a space snapshot this device no longer finds stays unread here, and the members that hold it read it whole"
+            }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"
             }

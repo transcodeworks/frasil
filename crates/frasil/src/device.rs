@@ -2384,23 +2384,50 @@ impl Engine {
         let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
         #[cfg(feature = "ext-recovery-agent")]
         let now = self.read_timeline(&mut state).await?;
-        // A third pass refreshes the spaces whose refresh needed objects the
+        // A replica that started from a space snapshot takes its stream
+        // entries again once the keys that open the snapshot are derived:
+        // its own, and for a restricted space, or one reached through a
+        // grant, those of the spaces it reads, which may be refreshed after
+        // it. It looks after the first pass, and again after each pass
+        // while one is not found and the keys held grew since it last
+        // looked; a pass follows each look, so that what it found loads.
+        // A last pass refreshes the spaces whose refresh needed objects the
         // store holds, once those are read back.
-        for pass in 0..3 {
-            // Once the first pass derived the keys, a replica that started
-            // from a space snapshot takes its stream entries again, which
-            // the next passes load.
-            if pass == 1 {
-                for space in &spaces {
-                    Self::recover_snapshot(&mut state, *space).await?;
+        let mut unfound: Vec<EventId> = spaces
+            .iter()
+            .filter(|space| state.replicas.get(space).is_some_and(Replica::has_base))
+            .copied()
+            .collect();
+        let mut looked_at = None;
+        for pass in 0.. {
+            let mut last = false;
+            let todo: Vec<EventId> = if pass == 0 {
+                spaces.clone()
+            } else {
+                let held: usize = state.replicas.values().map(Replica::keys_held).sum();
+                if !unfound.is_empty() && looked_at != Some(held) {
+                    looked_at = Some(held);
+                    let mut still = Vec::new();
+                    for space in unfound {
+                        if !Self::recover_snapshot(&mut state, space).await? {
+                            still.push(space);
+                        }
+                    }
+                    unfound = still;
+                    spaces.clone()
+                } else if pass == 1 {
+                    spaces.clone()
+                } else {
+                    last = true;
+                    let mut todo = Vec::new();
+                    for space in &spaces {
+                        if Self::fill_wanted(&mut state, space).await? {
+                            todo.push(*space);
+                        }
+                    }
+                    todo
                 }
-            }
-            let mut todo = Vec::new();
-            for space in &spaces {
-                if pass < 2 || Self::fill_wanted(&mut state, space).await? {
-                    todo.push(*space);
-                }
-            }
+            };
             for space in &todo {
                 let mut replica = state.replicas.remove(space).expect("loaded");
                 let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
@@ -2437,6 +2464,14 @@ impl Engine {
                     },
                 );
                 state.replicas.insert(*space, replica);
+            }
+            if last {
+                break;
+            }
+        }
+        for space in unfound {
+            if let Some(replica) = state.replicas.get_mut(&space) {
+                replica.miss_snapshot();
             }
         }
         for replica in state.replicas.values_mut() {
@@ -5163,8 +5198,10 @@ impl Engine {
         let admitting = self
             .read(&space, |replica| {
                 // A snapshot this replica cannot yet attribute is not
-                // passed on (units.md, "The space snapshot", "Using it").
-                if replica.snapshot_unconfirmed() {
+                // passed on (units.md, "The space snapshot", "Using it"),
+                // nor one it cannot make whole: the member is answered with
+                // nothing and asks another.
+                if replica.snapshot_unconfirmed() || replica.snapshot_missing() {
                     return None;
                 }
                 replica
@@ -5744,6 +5781,7 @@ impl Engine {
         if replica.level_of(&self.device_id()) != Some(Level::Administer) && !signs_unchecked() {
             return Err(Error::NotAllowed("roster events need administer"));
         }
+        refuses_from_now_on(replica, &changes)?;
         reserved_capabilities(replica, &changes)?;
         if !signs_unchecked()
             && !self
@@ -6896,6 +6934,12 @@ impl Engine {
         if crate::release::released(replica, &stream) {
             return Err(Error::Released);
         }
+        // A document whose earlier state came in a space snapshot the
+        // device no longer finds takes no edit: it would rest on nothing.
+        #[cfg(feature = "adapter-loro")]
+        if crate::documents::lacks_its_past(replica, &stream) {
+            return Err(Error::Class("Missing"));
+        }
         // A partial replica holds every stream it writes in.
         #[cfg(feature = "partial-replicas")]
         if replica
@@ -7700,6 +7744,24 @@ fn is_provisional(replica: &Replica, id: &EventId) -> bool {
 /// How many events the persons' lists the device keeps hold.
 fn list_events(lists: &BTreeMap<[u8; 32], crate::lists::PersonList>) -> usize {
     lists.values().map(crate::lists::PersonList::len).sum()
+}
+
+/// A grant "from now on" needs a space snapshot whole of what came
+/// before it, which a replica that misses the snapshot it started from
+/// cannot make ([`Replica::snapshot_missing`]): the grant is refused before
+/// it is signed, whatever the way in (admission.md, "The newcomer's
+/// snapshot").
+pub(crate) fn refuses_from_now_on(replica: &Replica, changes: &[Change]) -> Result<()> {
+    if replica.snapshot_missing()
+        && changes.iter().any(|change| {
+            change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
+        })
+    {
+        return Err(Error::NotAllowed(
+            "the space snapshot this replica started from is missing",
+        ));
+    }
+    Ok(())
 }
 
 /// roster.md, 2.3 Changes: capability names that begin `frasil.` are

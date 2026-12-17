@@ -5331,6 +5331,16 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func setRank(member: String, rank: UInt8) async throws
 
     /**
+     * Whether this device joined the space "from now on" and no longer
+     * finds the space snapshot it started from (at-rest.md, 2.8 Held
+     * objects): a document holding operations it cannot apply then fails
+     * as missing, and one begun before it joined and not written since
+     * reads as empty, as a new one does. The members that hold the space
+     * whole read them whole.
+     */
+    func snapshotMissing() async  -> Bool
+
+    /**
      * Waits at most `within_ms` milliseconds until every change this
      * device made in the space is durable.
      */
@@ -5928,6 +5938,32 @@ open func setRank(member: String, rank: UInt8)async throws   {
             freeFunc: ffi_frasil_uniffi_rust_future_free_void,
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Whether this device joined the space "from now on" and no longer
+     * finds the space snapshot it started from (at-rest.md, 2.8 Held
+     * objects): a document holding operations it cannot apply then fails
+     * as missing, and one begun before it joined and not written since
+     * reads as empty, as a new one does. The members that hold the space
+     * whole read them whole.
+     */
+open func snapshotMissing()async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_snapshot_missing(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+
         )
 }
 
@@ -10946,6 +10982,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_set_rank() != 57764) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_snapshot_missing() != 15949) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {
