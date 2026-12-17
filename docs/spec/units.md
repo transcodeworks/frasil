@@ -1500,6 +1500,130 @@ it has not been sent fork evidence:
   whose order with the unit is unproven could give its writer a path, and
   a response whose order with the unit is unproven leaves it pending at
   step 5 ([roster.md](roster.md)).
+- **Keeping what it placed.** It never signs a roster event or a key
+  event on a view that lacks a space event it had placed and that its
+  store keeps, whose author administered (below), nor in a space whose
+  keys reach the members of another space while that space's view lacks
+  one. On each path that
+  changes what it holds:
+  - **Opening a stream.** It places each unit of that stream it witnessed
+    once each parent of the unit is placed, stubbed, or witnessed and
+    outside its streams, and it fetches by ID the parents it lacks; until
+    then the unit stays a witness, and what rests on it stays placed.
+  - **Forgetting** ([roster.md](roster.md), section 3.15.6). It keeps each
+    witness that an event it keeps rests on, and, while it runs, the
+    height of each parent it drops that a witness names, as it keeps that
+    of a parent of an event it keeps.
+  - **Discarding a base** (section 3.9, "A base"). Only the events whose
+    place rests on the base's stubs, and on nothing else it holds, go back
+    to pending.
+  - **Starting again from storage.** It keeps at rest, as events kept
+    alone ([at-rest.md](at-rest.md), the `event` table), the witnesses
+    that the events it holds rest on, directly or through other
+    witnesses, up to 8,192 of them and 64 MiB of signed events in a log:
+    first those a space event names as a parent, then the others, and of
+    each those it keeps already first, so that one a space event names
+    takes the place of one that only units rest on. It drops each once it
+    is placed, or once nothing it holds rests on it, and keeps one that
+    an event arriving later rests on. Read back, it witnesses them again
+    before it places anything. Its store does not say whether a space
+    event it holds pending was ever placed: one may be pending again
+    where a witness it rests on was beyond those bounds, or the store was
+    written by a client that kept no witnesses. So every space event it
+    holds that is not placed once those witnesses are back counts as one
+    it had placed. A full replica reads its store the same way, and this
+    rule holds for it too: it takes no witness from its store, but fetches
+    those units whole and drops their records, so a store a partial
+    replica wrote may hold, for it, space events it had placed that it
+    cannot place yet; and any replica that stopped while it fetched an
+    event's parents holds that event pending.
+  - **Releasing.** A release (section 3.12) does not take a kept witness
+    away: the replica keeps one of a released stream while an event it
+    holds rests on it, as a peer keeps, of a stream it reclaims, the
+    units that an event outside the stream names ([peers.md](peers.md),
+    section 3.18). It keeps the unit sealed, as it witnessed it, and
+    never applies it. Unlike a peer, it also keeps those that only other
+    witnesses rest on, within the same bounds.
+
+  The author of such an event **administered** when the replica's view
+  names it at `administer`: the genesis's author, a member at
+  `administer` in the record of the checkpoint its world starts from
+  ([roster.md](roster.md), section 3.15.5), or a device that a valid
+  roster event grants or changes to `administer`, removed or lowered
+  since or not. Every valid roster event's author administered, by
+  [roster.md](roster.md), section 3.6, step 1. Read as the view grows, an
+  author counts once another such event that makes it administer is
+  placed. While its view's roster waits for heights it keeps the authors
+  it last counted, or, if it has not counted them since such an event
+  began to wait, counts every author.
+
+  While such an event is pending again, the replica signs no admission,
+  grant, invite link or rotation, delivers no key, and signs no removal
+  that rotates, in that space, or in any space whose keys reach that
+  space's members: a restricted space whose parent it is, or a carve-out
+  of it ([ext-restricted-spaces.md](ext-restricted-spaces.md)), a space it
+  is granted to ([roster.md](roster.md), section 3.3), and in turn any
+  space whose keys reach the members of one of these; nor a notice of
+  that space's grant key. A rotation wraps the new state for every device
+  of the older view, and the keys of the others reach the members of that
+  view: a restricted space's or a carve-out's through who reaches its
+  parent, directly or through the spaces granted to it, and a granting
+  space's through the grant key the granted space's view names. A
+  space's keys reach no member through a space it is granted to, or one
+  restricted under it, so the views of those do not stop it. An event by
+  a device that administered only a space granted to this one, or its
+  parent, stops it here too, though that device holds no right here. It
+  still signs a removal that draws no keys, such as its own, when its own
+  last space event is placed, and its units
+  and storage events, which deliver no keys: a unit sealed under the
+  older state is valid, with a `StaleKey` report (section 3.4). Its
+  client reports that it must sync before it changes members or keys
+  there, as a device restored from a backup must before it writes
+  (section 3.4). It fetches by ID the parents those events lack, which
+  any peer serves, or names as collected in `Missing` (peers.md, sections
+  3.18 and 3.22), and so does a member that holds them. The bounds it
+  keeps on pending events ([events.md](events.md), "Placement and order")
+  neither drop them nor count them, so they take no room from the events
+  that arrive later. While one of them waits, this holds for every space
+  event that is pending again and that the replica cannot tell it never
+  placed, whoever signed it: the one that waits may be the grant that makes
+  another's author administer. Once what its store keeps of pending events reaches
+  those bounds, it keeps a new pending event in memory only, so what it
+  keeps pending does not grow with each restart; such an event was never
+  placed, a sync brings it again after a stop, and once placed it is
+  stored as any placed event is. It
+  signs roster and key events there again once each such event is placed,
+  valid or void, or dropped: a removal it signs reaches no one before a
+  connection does, and a sync over that connection brings the parents
+  first. A stub of such an event does not end the wait: a stub stands for
+  an event the view does not hold, and a carrier may name one from a view
+  older than this one.
+
+  Such an event stops counting once the replica can tell that it never
+  placed it: an event of another device's that delivers the key of its
+  own rotation, and no other state, in a wrap that opens with this
+  device's own key ([keys.md](keys.md), "Trial decryption"), carrying a
+  content key that matches that rotation's commitment, while the device
+  holds no key of that rotation, nor of a state that names it, and holds
+  no event it signed itself pending. A replica that places an event
+  tries the deliveries it carries before it judges it ([keys.md](keys.md),
+  "Taking a key"), so it then holds that key, and it keeps the key at rest
+  in the commit that keeps what it placed, or, if that commit fails, in
+  each later commit of the space's events, and in each commit of an event
+  it signs in any space, until one succeeds; it drops the key only with
+  the event, when it forgets the past the event is in
+  ([roster.md](roster.md), section 3.15.6). An event it signs in a space
+  after placing one there has that event in its past, so it is pending
+  while that event is. An event that carries no such wrap, or delivers
+  the key of another state, counts still: nothing at rest tells that it
+  was never placed.
+
+  While its view's roster waits for heights (above), every event of the
+  view but the genesis is pending, its roster is the one the genesis
+  alone gives, and the replica signs a roster or key event on it only as
+  the space's founder. Such an event wraps for no device but those that
+  roster and the event itself name, so it reaches no member another
+  event removed.
 - **Syncing.** Its `Heads` name, in key 4, the system stream and the
   streams it holds, so that the other side sends it its frame and those
   streams, not every stream. It asks for a stream it opens later by

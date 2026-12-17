@@ -764,12 +764,11 @@ async fn a_member_removed_while_away_learns_of_it_when_it_reconnects() {
     until(|| async { space.connected_members().is_empty() }).await;
 
     space.remove(bob_id(&alice, &space).await).await.unwrap();
+    // Bob's device meets Alice's as soon as it opens, so it may know of the
+    // removal before it is asked anything.
     let bob = open().await.unwrap();
-    let mut events = bob.events();
     let bobs = bob.space(space.id()).await.unwrap();
-    assert_eq!(bobs.level().await, Some(Level::Write), "not told yet");
-    removed(&mut events, space.id()).await;
-    assert_eq!(bobs.level().await, None);
+    until(|| async { bobs.level().await.is_none() }).await;
     alice.close().await.unwrap();
     bob.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

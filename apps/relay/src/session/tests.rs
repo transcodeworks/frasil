@@ -522,32 +522,276 @@ async fn a_present_with_a_bad_proof_resolves_no_skeleton() {
     assert_eq!(builds(&shared, space), resolved);
 }
 
-/// A space's administration connections are bounded: past the limit a
-/// pseudonym's present is refused `busy`, and a connection that closes
-/// makes room.
-#[tokio::test(flavor = "multi_thread")]
-async fn administration_connections_per_space_are_bounded() {
-    let (shared, _clock) = open(Settings {
+/// `peers.json`'s `skeleton` history, by name, in order.
+fn skeleton() -> Vec<(String, Vec<u8>)> {
+    frasil_testkit::vectors::family::<Json>("peers.json", "skeleton")["events"]
+        .as_array()
+        .expect("an events list")
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().to_owned(),
+                frasil_testkit::hex::decode(row["signed"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A skeleton event of the `skeleton` history, by name.
+fn skeleton_event(name: &str) -> Vec<u8> {
+    skeleton()
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("{name} is in the history"))
+        .1
+}
+
+/// An administrator pseudonym of the `skeleton` history: its device ID,
+/// the author of `event`, and its Ed25519 seed, which the reference
+/// derives from `example("storage/<name>/ed25519")`.
+fn pseudonym_of(event: &str, name: &str) -> (DeviceId, [u8; 32]) {
+    let author = *frasil_events::decode(&skeleton_event(event))
+        .unwrap()
+        .author();
+    (author, example(&format!("storage/{name}/ed25519")))
+}
+
+/// P0, the root's pseudonym, and A1, enrolled in A's slot.
+fn p0() -> (DeviceId, [u8; 32]) {
+    pseudonym_of("P0: root", "P0")
+}
+
+fn a1() -> (DeviceId, [u8; 32]) {
+    pseudonym_of("A1: enrols", "A1")
+}
+
+/// The `skeleton` history's space, stored through its founder's
+/// connection up to and without `before`: through `A1: enrols`, two
+/// pseudonyms administer it, P0 and A1.
+async fn administered(shared: &Arc<Shared>, before: &str) -> EventId {
+    let events = skeleton();
+    let space = id_of(&events[0].1);
+    let mut founder = Client::connect(shared, Purpose::SpaceTraffic, "203.0.113.2").await;
+    assert!(acknowledged(
+        &founder.store(space, &[events[0].1.clone()]).await
+    ));
+    let upload = *upload_key(&example("storage/genesis/upload-seed")).seed;
+    let granted = founder.present(space, Credential::Upload, &upload).await;
+    assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    // A twin waits, unanswered, for the roster event that cites it.
+    for (name, signed) in events.iter().skip(1).take_while(|(name, _)| name != before) {
+        let answer = founder.store(space, std::slice::from_ref(signed)).await;
+        assert!(
+            answer
+                .iter()
+                .all(|out| answer_of(out).0 != MessageType::EventRefused),
+            "{name}: {answer:?}"
+        );
+    }
+    space
+}
+
+/// Whether the peer asked a connection to close with `reconnect`, among
+/// what it queued for it.
+fn asked_to_close(client: &mut Client) -> bool {
+    let mut asked = false;
+    while let Ok(out) = client.rx.try_recv() {
+        asked |= out == Outgoing::Reconnect;
+    }
+    asked
+}
+
+fn limited(admin_connections_per_space: usize) -> Settings {
+    Settings {
         connections: crate::config::ConnectionLimits {
-            admin_connections_per_space: 1,
+            admin_connections_per_space,
             ..crate::config::ConnectionLimits::DEFAULT
         },
         ..Settings::open_core()
-    });
-    let (space, p0, _founder) = rooted(&shared).await;
+    }
+}
+
+/// A space's administration connections are bounded: past the limit a
+/// further pseudonym's present is refused `busy`, and a connection that
+/// closes makes room.
+#[tokio::test(flavor = "multi_thread")]
+async fn administration_connections_per_space_are_bounded() {
+    let (shared, _clock) = open(limited(1));
+    let space = administered(&shared, "P0: twin of P removes A").await;
+    let ((p0, p0_seed), (a1, a1_seed)) = (p0(), a1());
     let mut first = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
-    let granted = first.present_pseudonym(space, &p0, &p0_seed()).await;
+    let granted = first.present_pseudonym(space, &p0, &p0_seed).await;
     assert_eq!(answer_of(&granted).0, MessageType::Granted);
     let mut second = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
-    let refused = second.present_pseudonym(space, &p0, &p0_seed()).await;
+    let refused = second.present_pseudonym(space, &a1, &a1_seed).await;
     assert_eq!(
         answer_of(&refused),
         (MessageType::Refused, Some("busy".into()))
     );
     drop(first);
     let mut third = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
-    let granted = third.present_pseudonym(space, &p0, &p0_seed()).await;
+    let granted = third.present_pseudonym(space, &a1, &a1_seed).await;
     assert_eq!(answer_of(&granted).0, MessageType::Granted);
+}
+
+/// A pseudonym holds one place, however many administration connections
+/// its device leaves open: each grant of it on a new connection asks the
+/// one before to close with `reconnect` and takes its place at once,
+/// though that one reads nothing more. Another pseudonym still finds
+/// room, and the limit holds for different pseudonyms (peers.md,
+/// "Administration connections", "One place per pseudonym").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pseudonyms_newer_administration_connection_takes_its_older_ones_place() {
+    let (shared, _clock) = open(limited(2));
+    let space = administered(&shared, "P0: twin of P removes A").await;
+    let ((p0, p0_seed), (a1, a1_seed)) = (p0(), a1());
+    let mut open: Vec<Client> = Vec::new();
+    for _ in 0..5 {
+        let mut next = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+        let granted = next.present_pseudonym(space, &p0, &p0_seed).await;
+        assert_eq!(answer_of(&granted).0, MessageType::Granted);
+        // Its device reads nothing more, as one that left it open.
+        open.push(next);
+    }
+    let (newest, older) = open.split_last_mut().unwrap();
+    for client in older {
+        assert!(
+            asked_to_close(client),
+            "a replaced connection is asked to close"
+        );
+    }
+    assert!(!asked_to_close(newest), "the newest stays");
+    let mut other = Client::connect(&shared, Purpose::Administration, "198.51.100.2").await;
+    let granted = other.present_pseudonym(space, &a1, &a1_seed).await;
+    assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    assert!(
+        !asked_to_close(newest),
+        "another pseudonym replaces nothing"
+    );
+    // Both places are taken: a third pseudonym, here one whose enrolment
+    // is still to come, is refused.
+    let mut third = Client::connect(&shared, Purpose::Administration, "198.51.100.3").await;
+    let refused = third
+        .present_pseudonym(space, &DeviceId([4; 32]), &[4; 32])
+        .await;
+    assert_eq!(
+        answer_of(&refused),
+        (MessageType::Refused, Some("busy".into()))
+    );
+}
+
+/// A present whose proof does not verify takes no one's place: the
+/// pseudonym's connection stays, keeps its place, and is not asked to
+/// close (peers.md, "Administration connections").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_present_whose_proof_fails_replaces_nothing() {
+    let (shared, _clock) = open(limited(1));
+    let space = administered(&shared, "P0: twin of P removes A").await;
+    let ((p0, p0_seed), (a1, a1_seed)) = (p0(), a1());
+    let mut held = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+    let granted = held.present_pseudonym(space, &p0, &p0_seed).await;
+    assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    let mut stranger = Client::connect(&shared, Purpose::Administration, "198.51.100.9").await;
+    let refused = stranger.present_pseudonym(space, &p0, &[9; 32]).await;
+    assert_eq!(
+        answer_of(&refused),
+        (MessageType::Refused, Some("credential_refused".into()))
+    );
+    assert!(!asked_to_close(&mut held));
+    let mut other = Client::connect(&shared, Purpose::Administration, "198.51.100.2").await;
+    let refused = other.present_pseudonym(space, &a1, &a1_seed).await;
+    assert_eq!(
+        answer_of(&refused),
+        (MessageType::Refused, Some("busy".into()))
+    );
+}
+
+/// A pseudonym presented before its enrolment takes a place once the
+/// enrolment verifies its held proof, and only then: a connection whose
+/// held proof fails replaces nothing, and the next that stores the
+/// enrolment, again, takes the first one's place (peers.md, 3.7
+/// Presenting a credential; "Administration connections").
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_that_verifies_the_held_proof_takes_the_place() {
+    let (shared, _clock) = open(limited(1));
+    let space = administered(&shared, "A1: enrols").await;
+    let ((p0, p0_seed), (a1, a1_seed)) = (p0(), a1());
+    let enrolment = skeleton_event("A1: enrols");
+    let mut first = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+    let mut second = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+    let mut forged = Client::connect(&shared, Purpose::Administration, "198.51.100.9").await;
+    for (client, seed) in [
+        (&mut first, a1_seed),
+        (&mut second, a1_seed),
+        (&mut forged, [9; 32]),
+    ] {
+        let granted = client.present_pseudonym(space, &a1, &seed).await;
+        assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    }
+    assert!(acknowledged(
+        &first.store(space, std::slice::from_ref(&enrolment)).await
+    ));
+    let answer = forged.store(space, std::slice::from_ref(&enrolment)).await;
+    assert_eq!(
+        answer.iter().map(answer_of).collect::<Vec<_>>(),
+        vec![(MessageType::EventRefused, Some("not_authorized".into()))]
+    );
+    assert!(!asked_to_close(&mut first));
+    // P0 finds no room: A1 holds the one place.
+    let busy = || async {
+        let mut other = Client::connect(&shared, Purpose::Administration, "198.51.100.2").await;
+        let refused = other.present_pseudonym(space, &p0, &p0_seed).await;
+        answer_of(&refused).1.as_deref() == Some("busy")
+    };
+    assert!(busy().await);
+    assert!(acknowledged(
+        &second.store(space, std::slice::from_ref(&enrolment)).await
+    ));
+    assert!(asked_to_close(&mut first));
+    assert!(busy().await, "A1 still holds one place");
+}
+
+/// A replaced connection is asked to close behind what is queued for it,
+/// and a message it read before it closes is still taken: an event it was
+/// sent is held there as on any connection, here a twin that waits for its
+/// roster event, and the device that sends it again on its newer
+/// connection is answered the same. Nothing it stores replaces anything,
+/// so two connections of one pseudonym never go on replacing each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_connection_answers_what_it_read_before_it_closes() {
+    let (shared, _clock) = open(limited(1));
+    let space = administered(&shared, "P0: twin of P removes A").await;
+    let (p0, p0_seed) = p0();
+    let twin = skeleton_event("P0: twin of P removes A");
+    let twin_id = id_of(&twin);
+    let mut older = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+    let granted = older.present_pseudonym(space, &p0, &p0_seed).await;
+    assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    let mut newer = Client::connect(&shared, Purpose::Administration, "198.51.100.1").await;
+    let granted = newer.present_pseudonym(space, &p0, &p0_seed).await;
+    assert_eq!(answer_of(&granted).0, MessageType::Granted);
+    assert!(asked_to_close(&mut older));
+    let refused = |answer: &[Outgoing]| {
+        answer
+            .iter()
+            .any(|out| answer_of(out).0 == MessageType::EventRefused)
+    };
+    assert!(!refused(
+        &older.store(space, std::slice::from_ref(&twin)).await
+    ));
+    let held = |shared: &Shared| {
+        shared
+            .core
+            .read_blocking(space, |held| {
+                held.log.contains(twin_id) || held.log.pending().any(|e| e.id() == twin_id)
+            })
+            .unwrap()
+    };
+    assert!(held(&shared), "the replaced connection's event is kept");
+    assert!(!refused(
+        &newer.store(space, std::slice::from_ref(&twin)).await
+    ));
+    assert!(!asked_to_close(&mut newer));
 }
 
 /// Hands a space over as the operator's hand-over does, for what devices

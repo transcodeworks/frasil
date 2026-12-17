@@ -308,6 +308,75 @@ pub(crate) fn event_refused(space: &[u8; 32], id: &[u8; 32]) -> Option<&'static 
     Some(refusals.code)
 }
 
+/// A present of a read credential that a test has the peer hold before it
+/// answers, as a distant or busy peer takes its time.
+#[derive(Debug)]
+pub struct PresentHold {
+    after: std::sync::atomic::AtomicUsize,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl PresentHold {
+    /// Waits until the peer holds the present.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Lets the peer answer it.
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
+type HeldPresents = std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<PresentHold>>>;
+
+fn held_presents() -> &'static HeldPresents {
+    static HELD: std::sync::OnceLock<HeldPresents> = std::sync::OnceLock::new();
+    HELD.get_or_init(HeldPresents::default)
+}
+
+/// Has every peer of the process answer the next `after` presents of a read
+/// credential of `space`, and hold the one that follows them, with what its
+/// connection sends behind it, until the test releases it.
+pub fn hold_present(space: [u8; 32], after: usize) -> Arc<PresentHold> {
+    let hold = Arc::new(PresentHold {
+        after: std::sync::atomic::AtomicUsize::new(after),
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    held_presents()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(space, hold.clone());
+    hold
+}
+
+/// Waits while a test holds this present of a read credential of `space`.
+pub(crate) async fn present_held(space: &[u8; 32]) {
+    use std::sync::atomic::Ordering;
+    let hold = {
+        let mut held = held_presents()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(hold) = held.get(space) else {
+            return;
+        };
+        if hold
+            .after
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return;
+        }
+        held.remove(space)
+    };
+    if let Some(hold) = hold {
+        hold.reached.notify_one();
+        hold.release.notified().await;
+    }
+}
+
 /// Makes each page of a move between libraries hold one record or copy,
 /// in every node of the process, so that a test's small move spans
 /// several pages.
