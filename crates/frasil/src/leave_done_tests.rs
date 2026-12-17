@@ -1504,10 +1504,14 @@ async fn an_offer_that_crosses_the_close_attaches_its_space() {
     let started = crate::member::hooks::closed_at(&alice.device_id()).expect("Alice's close");
     let took = started.elapsed();
     assert!(took < crate::member::CLOSE_WAIT / 3, "{took:?}");
-    // The one connection carries on.
+    // The one connection carries on. Alice's node serves it once her close
+    // has read what the connection brought, just after the space attaches.
+    until("Alice's node serves the connection", async || {
+        alice_node.serving(&bob_node.key())
+    })
+    .await;
     assert_eq!(bob_node.served(), 1);
     assert!(bob_node.connected_to(&alice_node.key()));
-    assert!(alice_node.serving(&bob_node.key()));
     assert!(
         alice
             .answers_for(&bob.device_id(), usize::MAX)
