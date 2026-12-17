@@ -2286,8 +2286,130 @@ Besides [overview.md](overview.md)'s classes (section 5.5):
   verdicts on an edge of the grant graph, not on an event: they say the edge
   delivers nothing.
 
+### 3.18 Handing out keys while an event waits
+
+A device may hold a space event that it cannot judge yet: one pending for
+a parent ([events.md](events.md), "Placement and order") or for its twin
+(section 3.8), or one placed whose verdict its resolution leaves pending
+or held, as one it cannot open (section 3.9) and every event after a
+checkpoint whose record object it does not hold yet (section 3.15.2).
+Such an event may remove a member that the device's view still names,
+and a key that the device hands out on that view reaches that member,
+though the device already holds the event that removed it.
+
+- **The events that count.** Such an event counts when its author is
+  another device that **administered** the space, as
+  [units.md](units.md), 3.15 Partial replicas, "Keeping what it placed"
+  defines it: one the view names at `administer`, removed or lowered
+  since or not. Its own events do not count, nor those of an author that
+  never administered, so that a writer holds nobody back. Nor does an
+  event held for a later version, as the device then signs nothing in
+  the log (section 3.16), nor any event while a partial replica's roster
+  waits for heights, as it then signs only as the space's founder
+  ([units.md](units.md), 3.15). Unlike there, these events need not
+  have been placed: what counts is that the device holds them and cannot
+  judge them.
+- **The rule.** While an event that counts waits in a space and is not
+  waited out (below), the device hands out no keys in that space, nor in
+  any space whose keys reach that space's members: the same spaces as in
+  [units.md](units.md), 3.15, "Keeping what it placed", followed in
+  turn. It signs no admission, grant of a device, a person or a space,
+  invite link, rotation or checkpoint, which has a rotation of its own;
+  it delivers no key, signs no removal that rotates, and signs no notice
+  of that space's grant key. Nor does it write a `frasil:body-keys` unit
+  as a top-up ([admission.md](admission.md), section 3.12), which hands
+  the body keys of the events it names to whoever holds the state it is
+  sealed under. Its client reports that the device must sync before it
+  changes members or keys there.
+- **What it still signs.** Units, storage events and anchors, which hand
+  out no keys: a unit sealed under the state the device holds is valid,
+  as one written offline is, and its votes for a checkpoint go on, so that
+  the checkpoint it may wait on can take effect. A removal that draws no
+  keys, such as its own. The claim of an invite link
+  ([ext-invite-links.md](ext-invite-links.md), "Claiming"), whose
+  delivery is for the claimant alone. The `frasil:body-keys` unit that
+  publishes a newcomer's or a returning member's snapshot
+  ([admission.md](admission.md), section 3.11) goes with the delivery
+  that gave that member its state, and is sealed under that state: it
+  hands that member nothing more.
+- **The exception to writing.** A space that owes a rotation for a change
+  that cost it a device, as when a space granted to it lost a member,
+  takes no unit until that rotation is signed ([keys.md](keys.md),
+  section 3.10, "Before the cascade"). That rotation waits too, so while
+  the device is held back there, its units wait with it, and its client
+  reports that it must sync first, as for a change of members.
+- **What ends it.** The event is judged, valid or void, or dropped, or it
+  is waited out. The device fetches what it waits for as it always does:
+  a checkpoint's record object ("Without it", section 2.8), and an
+  event's parents by ID. It signs again as soon as the event is judged,
+  without a restart. A client MAY wait a few seconds for that before it
+  refuses a change asked of it, since a record object usually arrives
+  within a second of the events that need it. What was refused is done
+  later without being asked again: upkeep, such as a heal, a cascade or a
+  delivery that is due, runs again in its next round. A delivery to a
+  person's new device or new list member ([identity.md](identity.md),
+  section 3.8) is left to upkeep in a space where the device is held back,
+  and the device's copy of the person's list in that space, which marks
+  that device or member reached, goes in only after the delivery to it,
+  so that upkeep delivers there once the wait ends. A welcome request
+  ([admission.md](admission.md), section 3.14, "Welcome requests") stays
+  in the device mailbox and is answered when the device next collects
+  it.
+- **The bound.** On its monotonic clock, the device gives each author an
+  allowance of 60 seconds, and the space two: one of 180 seconds for the
+  authors that administer in its view, and one of 60 seconds for those
+  that administered and no longer do. An event runs down its author's
+  allowance and the space's allowance of its author's kind, and nothing
+  of the other, so that the events of those that no longer administer
+  spend nothing of what waits for an event of one that does. The clock
+  is read in whole seconds, and time is counted in them: an allowance is
+  charged a second for every second of the clock in which an event that
+  runs it down counts, from the second the event starts counting, once
+  however many count, so that a wait that begins and ends within one
+  second costs that second. An event is **waited out** when its
+  author's allowance or the space's that it runs down runs out while it
+  counts, and when it arrives while less than a second of either is left
+  and that second is not charged already; an event waited out never
+  holds the device back again, though it still waits. Every second of
+  the clock in which none of its events counts gives an allowance back a
+  tenth of a second, one second for every ten, up to its full amount. An
+  event waited out stops nothing coming back. The device keeps the
+  allowances in memory, full when it starts. Past the bound it signs on
+  the view it holds: what it signs then is concurrent with the event it
+  did not judge, and is judged as any concurrent event is.
+
+So, whatever the administrators of a space send, past and present
+together, its events hold a running device back in at most
+`(2400 + 2L) / 11` of any `L` seconds of its clock. Each second in which
+it is held back is charged to one of the space's two allowances, and
+each second not charged to an allowance gives it back a tenth: held
+`H` seconds on the first, `H <= 180 + (L - H) / 10`, so
+`H <= (1800 + L) / 11`; on the second, `H <= (600 + L) / 11`. Over a
+long time that is two seconds in eleven, about 18 percent, after the
+first four minutes; one author alone holds it back for at most
+`(600 + L) / 11` seconds. A space whose keys reach the members of other
+spaces is held back by the events of each of those, so there the bound
+is two seconds in eleven for each space the device follows from it, and
+each start of the device gives every allowance back in full.
+
+A space event the device had placed and that waits again holds it back
+with no bound ([units.md](units.md), 3.15 Partial replicas, "Keeping what
+it placed"): the device already acted on that event. A peer that keeps
+back the events themselves, and not only what they rest on, leaves the
+device nothing to wait for; this rule does not cover that.
+
 ## 4. Security considerations
 
+- **A device hands out no keys beside a removal it cannot judge yet,
+  within a bound.** A device that holds an administrator's space event it
+  cannot judge refuses everything that hands out keys, for up to a minute
+  per author, and per space three minutes for its administrators and one
+  more for those that no longer administer it, with time coming back a
+  second in every ten (section 3.18). The bound keeps the administrators
+  of a space, however many there are, present or past, or a peer that
+  keeps an object back, from stopping others for more than two seconds
+  in eleven. Past it the device signs on a view that may still name a
+  member that event removed.
 - **A checkpoint ends the backdated duel before it.** Once a checkpoint is
   in effect, a removed administrator's counter-removal concurrent with it
   is late, and so is every concurrent event, honest or not. That is the
