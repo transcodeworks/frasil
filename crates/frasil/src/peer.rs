@@ -3151,12 +3151,11 @@ impl Driver {
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
-        if attached.pending.contains(&state) || attached.tried.contains(&state) {
-            return Ok(());
-        }
-        if attached.granted_state.as_ref() == Some(&state) {
-            // A device that came to write at a granted state presents its
-            // upload key then.
+        if attached.pending.contains(&state) || attached.granted_state.as_ref() == Some(&state) {
+            // A device that came to write, or signed its claim, once the
+            // state's read credential was presented presents its upload
+            // key then, whether or not the peer has answered: nothing else
+            // may happen in the space to bring it back here.
             if let Some((under, upload)) = upload
                 && !attached.rights.contains(&Right::Store)
                 && attached.uploads.insert(under.clone())
@@ -3167,6 +3166,9 @@ impl Driver {
                 self.present(space, Credential::Upload, under, &upload)
                     .await?;
             }
+            return Ok(());
+        }
+        if attached.tried.contains(&state) {
             return Ok(());
         }
         attached.pending.insert(state.clone());

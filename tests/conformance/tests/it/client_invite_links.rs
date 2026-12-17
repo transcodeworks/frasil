@@ -1061,6 +1061,80 @@ async fn a_successor_sealed_under_a_merge_reaches_the_peer() {
     peer.shutdown().await;
 }
 
+/// The store right of a claim signed while the peer has yet to answer the
+/// present of the current state's read credential (transport.md, "Presenting
+/// credentials"). The state is a merge, which the claimant holds no upload
+/// key of: it presents that of the state its invite delivered, once the
+/// answer arrives, on the same connection and with nothing else going on in
+/// the space, and the successor becomes durable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_signed_while_a_present_awaits_its_answer_reaches_the_peer() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    alice.connect(&peer.origin).await.unwrap();
+    let space = alice.create_space().await.unwrap();
+    until(|| async { space.is_durable().await }).await;
+    // Carol joins as a writer, then leaves the peer.
+    let carol = device(3).await;
+    let carols_peer = carol.connect(&peer.origin).await.unwrap();
+    let link = within(space.invite_link(Level::Write, Duration::from_secs(3600)))
+        .await
+        .unwrap();
+    let carols_space = within(carol.join(&link, "Carol's phone", |_, _| async { true }))
+        .await
+        .unwrap();
+    until(|| async { carols_space.level().await == Some(Level::Write) }).await;
+    until(|| async { carols_space.is_durable().await }).await;
+    until(|| async { current_state(&carols_space).await == current_state(&space).await }).await;
+    carols_peer.close();
+    until(|| async { !carols_peer.status().connected }).await;
+
+    // Alice's invite "from now on" breaks; Carol heals, concurrently.
+    let link = within(space.invite_link_for(
+        Claimant::Device,
+        Level::Read,
+        Duration::from_secs(3600),
+        HistoryMode::FromNowOn,
+    ))
+    .await
+    .unwrap();
+    carol.engine().heal(event_of(&space)).await.unwrap();
+    carol.connect(&peer.origin).await.unwrap();
+    // Both hold the merge of the break and the heal, and a writer
+    // delivers it whole to the invite key after its rank delay.
+    until(|| async {
+        let alices = current_state(&space).await;
+        alices.is_some_and(|state| state.first() == Some(&2))
+            && current_state(&carols_space).await == current_state(&space).await
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    until(|| async { space.is_durable().await && carols_space.is_durable().await }).await;
+
+    // The peer answers Bob's present of the invite's state, and holds that
+    // of the merge until his claim is signed.
+    let hold = frasil_relay::testing::hold_present(event_of(&space).0, 1);
+    let bob = device(2).await;
+    bob.connect(&peer.origin).await.unwrap();
+    let held = hold.clone();
+    let bobs_space = within(bob.join(&link, "Bob's browser", move |_, _| async move {
+        held.reached().await;
+        true
+    }))
+    .await
+    .unwrap();
+    assert!(!bobs_space.is_durable().await);
+    // The connection takes the claim's notice before the answer.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    hold.release();
+    until(|| async { bobs_space.is_durable().await }).await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 /// A person's claim whose list reaches the inviter's device before the
 /// successor does (units.md, "A read-only person's list events"): Alice's
 /// device collects its mailbox while her space's sync is paused, so it
