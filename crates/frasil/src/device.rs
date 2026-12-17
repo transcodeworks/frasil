@@ -796,24 +796,20 @@ impl Engine {
         &self.shared.fresh_only
     }
 
-    /// The skeleton events this device's administrator pseudonyms signed
-    /// in a space, the root aside: they travel only on administration
-    /// connections (peers.md, "Administration connections"). The root goes
-    /// with the genesis, since a peer knows no pseudonym of the space
-    /// before it, and the founder's connection has shown the genesis.
-    #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
-    pub(crate) async fn own_skeleton(&self, space: &EventId) -> BTreeSet<EventId> {
-        let state = self.lock().await;
-        let Some(held) = state.pseudonyms.get(space) else {
-            return BTreeSet::new();
-        };
-        let Some(log) = state.replicas.get(space).and_then(Replica::log) else {
-            return BTreeSet::new();
-        };
-        held.iter()
-            .flat_map(|(_, p)| log.chain(p.device_id()))
-            .filter(|id| !is_root(log, *id))
-            .collect()
+    /// Has a session toward a peer withhold what this device's
+    /// administrator pseudonyms of its space signed, those made since the
+    /// session began among them ([`SyncSession::withhold`]). Called under
+    /// the lock the session then chooses events under, so that none
+    /// signed in between is sent.
+    fn withhold_own(state: &State, session: &mut SyncSession) {
+        if session.withholds() {
+            let own = state
+                .pseudonyms
+                .get(&session.space())
+                .map(|held| held.iter().map(|(_, p)| *p.device_id()).collect())
+                .unwrap_or_default();
+            session.withhold(own);
+        }
     }
 
     /// What an administration connection for a space presents and stores
@@ -4032,6 +4028,7 @@ impl Engine {
             session.forget(&returned);
             let state = self.lock().await;
             if let Some(replica) = state.replicas.get(&space) {
+                Self::withhold_own(&state, session);
                 out.extend(sends(session.offer(replica, &returned)));
             }
             drop(state);
@@ -4541,6 +4538,7 @@ impl Engine {
                 message.message,
                 frasil_units::messages::Message::Heads { .. }
             );
+            Self::withhold_own(&state, session);
             let actions = session.receive(replica, message);
             // The state these `Heads` show is judged against what the
             // other side had acknowledged as they arrived (units.md, 3.13
@@ -4766,6 +4764,7 @@ impl Engine {
             .replicas
             .get(&session.space())
             .ok_or(Error::UnknownSpace)?;
+        Self::withhold_own(&state, session);
         let mut out = sends(session.offer(replica, placed));
         if session.acknowledges() {
             let announced = announced_objects(replica, &out);
@@ -4793,6 +4792,7 @@ impl Engine {
             .replicas
             .get(&session.space())
             .ok_or(Error::UnknownSpace)?;
+        Self::withhold_own(&state, session);
         Ok(sends(session.offer_space_events(replica)))
     }
 
@@ -7146,7 +7146,7 @@ fn member_states(replica: &Replica, limit: usize) -> Vec<((EventId, RotationSet)
 
 /// Whether an event is a skeleton root (peers.md, "The skeleton").
 #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
-fn is_root(log: &frasil_events::Log, id: EventId) -> bool {
+pub(crate) fn is_root(log: &frasil_events::Log, id: EventId) -> bool {
     log.event(id).is_some_and(|event| {
         event.kind() == kind::STORAGE
             && matches!(
