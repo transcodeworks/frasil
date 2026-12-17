@@ -94,6 +94,7 @@ fn refused_events() {
                 notices: Some(&notices),
             };
             let space = Space::resolve(&log, None, options).expect("usable");
+            common::space::same_lowerings(&space);
             for (base_name, base_event) in &base[1..] {
                 assert!(space.is_valid(base_event.id()), "{base_name}");
             }

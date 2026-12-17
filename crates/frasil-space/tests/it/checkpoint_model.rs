@@ -3811,6 +3811,228 @@ fn replicas_that_forget_agree() {
     assert!(totals.effective > 0 && totals.forgetting > 0, "{totals:?}");
 }
 
+/// Step 4 of the write rule (roster.md, 3.10 The write rule) weighs, at
+/// every view a device of a history held and in the world of the last
+/// checkpoint in effect there, the roster events a walk of the log for each
+/// pair finds: removals and demotions concurrent with units, keys and
+/// requests, of guests, persons, a granted team and recovery members among
+/// them, across checkpoints. `FRASIL_LOWERING_SEEDS` picks the seeds as
+/// `FRASIL_CHECKPOINT_SEEDS` does, 1 to 3 by default, which draw every kind.
+#[test]
+fn the_write_rule_weighs_the_lowerings_a_walk_finds() {
+    let (first, seeds) = seed_range("FRASIL_LOWERING_SEEDS", 3);
+    let (mut spaces, mut worlds, mut weighed) = (0, 0, 0);
+    for seed in first..=seeds {
+        let (h, snapshots, _) = random_history(seed, Kinds::of(seed));
+        let log = h.log();
+        let keys = h.keyring();
+        let team_keys = h.team.as_ref().map(|team| team.keyring());
+        let team_space = h.team.as_ref().zip(team_keys.as_ref()).map(|(team, keys)| {
+            Space::resolve(team.log(), None, options(keys, no_others())).expect("the team resolves")
+        });
+        let mut others = OtherLogs::none();
+        if let Some(space) = &team_space {
+            others = others.with_space(space);
+        }
+        if let Some(list) = &h.list {
+            others = others.with_list(HeldList::new(list.clone()));
+        }
+        let none = BTreeMap::<EventId, Event>::new();
+        let judge = Checkpointed::new(
+            CheckpointInputs {
+                log,
+                options: options(&keys, &others),
+                objects: &h.records,
+                envelopes: &none,
+                slots: None,
+            },
+            None,
+        );
+        let mut views: BTreeSet<BTreeSet<EventId>> = snapshots
+            .iter()
+            .flat_map(|views| views.values().cloned())
+            .collect();
+        views.insert(log.canonical().into_iter().collect());
+        for view in &views {
+            if let Ok(space) = Space::resolve(log, Some(view), options(&keys, &others)) {
+                weighed += common::space::same_lowerings(&space);
+                spaces += 1;
+            }
+            if let Some(world) = judge.key_world(view)
+                && let Ok(space) = world.resolve(options(&keys, &others))
+            {
+                weighed += common::space::same_lowerings(&space);
+                worlds += 1;
+            }
+        }
+    }
+    eprintln!(
+        "seeds {first} to {seeds}: {spaces} views, {worlds} worlds, {weighed} events weighed against a lowering"
+    );
+    assert!(spaces > 0 && worlds > 0 && weighed > 0);
+}
+
+/// Step 4 of the write rule (roster.md, 3.10 The write rule) weighs each
+/// unit against the removals and demotions concurrent with it. A replica
+/// that resolves `UNITS` units, all before `REMOVALS` removals and as many
+/// grants, finds each removal's past once, and the grants' not at all, and
+/// asks the log for the order of a few units only.
+#[test]
+fn the_write_rule_walks_the_log_for_each_removal_not_for_each_unit_and_removal() {
+    const UNITS: usize = 150;
+    const REMOVALS: usize = 10;
+    let mut h = History::new("model/write-rule-walks", "P");
+    let removed: Vec<String> = (0..REMOVALS).map(|i| format!("R{i}")).collect();
+    for name in &removed {
+        h.grant("P", name, Level::Write).expect("a grant");
+    }
+    h.grant("P", "W", Level::Write).expect("a grant");
+    h.sync(&["P", "W"]);
+    let units: Vec<EventId> = (0..UNITS)
+        .map(|_| h.unit("W", None, None, None, true).expect("a unit"))
+        .collect();
+    h.sync(&["P", "W"]);
+    let removals: Vec<EventId> = removed
+        .iter()
+        .map(|name| h.remove("P", name, None).expect("a removal"))
+        .collect();
+    let grants: Vec<EventId> = (0..REMOVALS)
+        .map(|i| {
+            h.grant("P", &format!("G{i}"), Level::Write)
+                .expect("a grant")
+        })
+        .collect();
+    let keys = h.keyring();
+
+    let before = frasil_events::log::precedes_walks();
+    let pasts = frasil_events::log::ancestry_walks();
+    let space = Space::resolve(h.log(), None, options(&keys, no_others())).unwrap();
+    let walks = frasil_events::log::precedes_walks() - before;
+    let pasts = frasil_events::log::ancestry_walks() - pasts;
+
+    for &id in units.iter().chain(&removals).chain(&grants) {
+        assert!(space.is_valid(id), "{:?}", space.status(id));
+    }
+    let bound = (3 * REMOVALS) as u64;
+    assert!(
+        walks <= bound,
+        "{walks} walks of the log for {UNITS} units and {REMOVALS} later removals and grants (bound {bound})"
+    );
+    assert_eq!(pasts, REMOVALS as u64, "each removal's past found once");
+}
+
+/// The log without `late`, as a device holds it before they arrive.
+fn log_without(log: &Log, late: &[EventId]) -> Log {
+    let mut out = Log::new(log.genesis().clone()).unwrap();
+    for id in log.canonical().into_iter().skip(1) {
+        if !late.contains(&id) {
+            out.place(log.event(id).unwrap().clone()).unwrap();
+        }
+    }
+    out
+}
+
+/// A member who was away writes units concurrent with `REMOVALS` removals,
+/// and they arrive one at a time, each judged on the resolution before it:
+/// the log answers for each, and no removal's whole past is found for it.
+#[test]
+fn a_few_late_units_find_no_removals_whole_past() {
+    const REMOVALS: usize = 10;
+    let mut h = History::new("model/write-rule-late-units", "P");
+    for i in 0..REMOVALS {
+        h.grant("P", &format!("R{i}"), Level::Write).unwrap();
+    }
+    h.grant("P", "W", Level::Write).unwrap();
+    h.sync(&["P", "W"]);
+    for _ in 0..20 {
+        h.unit("P", None, None, None, true).unwrap();
+    }
+    for i in 0..REMOVALS {
+        h.remove("P", &format!("R{i}"), None).unwrap();
+    }
+    let late: Vec<EventId> = (0..10)
+        .map(|_| h.unit("W", None, None, None, true).unwrap())
+        .collect();
+    let keys = h.keyring();
+    let mut log = log_without(h.log(), &late);
+    let mut prior = Space::resolve(&log, None, options(&keys, no_others()))
+        .unwrap()
+        .into_resolved()
+        .unwrap();
+
+    for id in late {
+        log.place(h.log().event(id).unwrap().clone()).unwrap();
+        let pasts = frasil_events::log::ancestry_walks();
+        let space = Space::resolve_appended(&log, options(&keys, no_others()), prior, &[id]);
+        assert_eq!(frasil_events::log::ancestry_walks(), pasts);
+        assert!(space.is_valid(id), "{:?}", space.status(id));
+        assert_eq!(space.concurrent_lowerings(id).len(), REMOVALS);
+        prior = space.into_resolved().unwrap();
+    }
+}
+
+/// P's removal of W rests on a stub of W's unit u. Many lower units of Q
+/// arrive, and then u, all judged on the resolution before them: the
+/// removal's past is found before u joins the view, and u, which the
+/// removal names, is still read as before it and stays valid.
+#[test]
+fn a_unit_that_joins_after_a_removals_past_was_found_is_read_from_the_log() {
+    const LOWER: usize = 40;
+    let mut h = History::new("model/write-rule-stub-filled", "P");
+    for name in ["W", "Q"] {
+        h.grant("P", name, Level::Write).unwrap();
+    }
+    h.sync(&["P", "W", "Q"]);
+    let mut added: Vec<EventId> = (0..LOWER)
+        .map(|_| h.unit("Q", None, None, None, true).unwrap())
+        .collect();
+    for _ in 0..LOWER + 5 {
+        h.unit("P", None, None, None, true).unwrap();
+    }
+    h.sync(&["P", "W"]);
+    let u = h.unit("W", None, None, None, true).unwrap();
+    h.sync(&["P", "W"]);
+    let removal = h.remove("P", "W", None).unwrap();
+    added.push(u);
+    let keys = h.keyring();
+    let held = h.log();
+    let event = held.event(u).unwrap();
+
+    let mut log = Log::new(held.genesis().clone()).unwrap();
+    for id in held.canonical().into_iter().skip(1) {
+        if id == u {
+            log.add_stub(Stub {
+                id: u,
+                author: *event.author(),
+                seq: event.seq(),
+                height: held.height(u).unwrap(),
+                kind: event.kind(),
+                cuts: Default::default(),
+            });
+        } else if !added.contains(&id) {
+            log.place(held.event(id).unwrap().clone()).unwrap();
+        }
+    }
+    let prior = Space::resolve(&log, None, options(&keys, no_others()))
+        .unwrap()
+        .into_resolved()
+        .unwrap();
+    for &id in &added {
+        log.place(held.event(id).unwrap().clone()).unwrap();
+    }
+    assert!(log.precedes(u, removal));
+
+    let pasts = frasil_events::log::ancestry_walks();
+    let space = Space::resolve_appended(&log, options(&keys, no_others()), prior, &added);
+    assert!(frasil_events::log::ancestry_walks() > pasts);
+    let whole = Space::resolve(&log, None, options(&keys, no_others())).unwrap();
+    assert!(space.is_valid(u), "{:?}", space.status(u));
+    for &id in &added {
+        assert_eq!(space.status(id), whole.status(id));
+    }
+    assert!(common::space::same_lowerings(&space) > 0);
+}
+
 /// roster.md, 2.8 The checkpoint record, step 3, 3.15.2, "A record held for
 /// a later document's key", and 3.15.6, "A rival": B signs checkpoint x,
 /// whose record carries record key 9, concurrently with P's checkpoint c,

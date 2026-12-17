@@ -115,7 +115,7 @@ use frasil_keys::context::{Context, EventKind, check_context};
 use frasil_peers::skeleton::{Skeleton, SkeletonParts};
 use frasil_peers::twins::{Bound, TwinChecks};
 use frasil_resolve::How;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -524,6 +524,9 @@ pub struct Space<'a> {
     /// The space events in each event's past, found once over the view
     /// in canonical order: what [`place_of`](Space::place_of) reads.
     space_past: OnceCell<Option<SpacePast>>,
+    /// The valid roster events that lower a member, found once: what step
+    /// 4 of the write rule weighs.
+    lowerings: OnceCell<Lowerings>,
     /// At a full replica whose log has no witness: the events held, and
     /// those with a held event in their past.
     after_held: BTreeSet<EventId>,
@@ -563,6 +566,32 @@ impl core::fmt::Debug for Space<'_> {
 
 /// The space events in each placed event's past, by event.
 type SpacePast = BTreeMap<EventId, Arc<BTreeSet<EventId>>>;
+
+/// The valid roster events other than the genesis and the root that lower
+/// a member to below `write`, in canonical order: those step 4 of the
+/// write rule weighs against each event it judges (roster.md, 3.10 The
+/// write rule).
+struct Lowerings {
+    events: Vec<Lowering>,
+    /// The view's events, ascending, as the view stood when the first
+    /// past was found: what the bits of each [`Lowering::past`] stand for.
+    view: OnceCell<Vec<EventId>>,
+}
+
+/// One of the [`Lowerings`].
+struct Lowering {
+    id: EventId,
+    /// The members it removes or demotes to `read`.
+    lowered: BTreeSet<MemberRef>,
+    /// The heights the log's walks for events below it have crossed, up to
+    /// its own height: what finding its past crosses. A walk crosses only
+    /// what lies between the two, which is little for the few units of a
+    /// member who was away.
+    crossed: Cell<u64>,
+    /// Which of [`Lowerings::view`] are in its past, one bit each, found
+    /// by one walk once `crossed` would pass its height.
+    past: OnceCell<Vec<u64>>,
+}
 
 /// [`SpacePast`] over placed events in canonical order: an event's past
 /// holds its placed parents and their pasts, so a space event is in it
@@ -850,6 +879,7 @@ impl<'a> Space<'a> {
             ended: OnceCell::new(),
             shields: OnceCell::new(),
             space_past: OnceCell::new(),
+            lowerings: OnceCell::new(),
             after_held: BTreeSet::new(),
             after_waiting: BTreeSet::new(),
             unknown: false,
@@ -1025,6 +1055,7 @@ impl<'a> Space<'a> {
             ended: OnceCell::new(),
             shields: OnceCell::new(),
             space_past: OnceCell::from(Some(space_past)),
+            lowerings: OnceCell::new(),
             after_held: prior.after_held,
             after_waiting: prior.after_waiting,
             unknown: prior.unknown,
@@ -1575,20 +1606,7 @@ impl<'a> Space<'a> {
             return Status::void(SpaceClass::WaitingDevice);
         }
         // 4.
-        let lowering: Vec<(EventId, BTreeSet<MemberRef>)> = self
-            .log
-            .canonical_in(&self.valid_roster)
-            .into_iter()
-            .filter(|&x| {
-                x != self.log.id()
-                    && x != self.root()
-                    && x != u
-                    && !self.precedes(x, u)
-                    && !self.precedes(u, x)
-            })
-            .map(|x| (x, self.lowered(x)))
-            .filter(|(_, lowered)| !lowered.is_empty())
-            .collect();
+        let lowering = self.concurrent_lowerings(u);
         let remaining: Vec<MemberRef> = paths
             .iter()
             .copied()
@@ -1651,6 +1669,99 @@ impl<'a> Space<'a> {
             .get(&event)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The valid roster events other than the genesis and the root that
+    /// are concurrent with `event` and lower a member to below `write`, in
+    /// canonical order, each with the members it lowers: what step 4 of
+    /// the write rule weighs at a full replica (roster.md, 3.10 The write
+    /// rule). Once walking for the events below such a roster event costs as
+    /// much as finding its past, that past is found and kept as one bit for
+    /// each event of the view, so that judging every unit does not walk the
+    /// log once for each pair.
+    /// For the write rule and its tests.
+    #[doc(hidden)]
+    pub fn concurrent_lowerings(&self, event: EventId) -> Vec<(EventId, &BTreeSet<MemberRef>)> {
+        let lowerings = self.lowerings();
+        lowerings
+            .events
+            .iter()
+            .filter(|x| {
+                x.id != event
+                    && !self.precedes(x.id, event)
+                    && !self.precedes_lowering(event, x, lowerings)
+            })
+            .map(|x| (x.id, &x.lowered))
+            .collect()
+    }
+
+    fn lowerings(&self) -> &Lowerings {
+        self.lowerings.get_or_init(|| {
+            let genesis = self.log.id();
+            let root = self.root();
+            let events: Vec<Lowering> = self
+                .log
+                .canonical_in(&self.valid_roster)
+                .into_iter()
+                .filter(|&x| x != genesis && x != root)
+                .filter_map(|id| {
+                    let lowered = self.lowered(id);
+                    (!lowered.is_empty()).then(|| Lowering {
+                        id,
+                        lowered,
+                        crossed: Cell::new(0),
+                        past: OnceCell::new(),
+                    })
+                })
+                .collect();
+            Lowerings {
+                events,
+                view: OnceCell::new(),
+            }
+        })
+    }
+
+    /// [`precedes`](Space::precedes)`(a, x)` for one of the
+    /// [`Lowerings`]: read from the bits of `x`'s past where
+    /// [`Log::precedes`] would walk, when `a` lies below `x`'s height or the
+    /// log holds a witness, for an event the bits are kept for, once
+    /// the walks for `x` would cross more than its height.
+    fn precedes_lowering(&self, a: EventId, x: &Lowering, lowerings: &Lowerings) -> bool {
+        if let Some(found) = self.read_in_space_past(a, x.id) {
+            return found;
+        }
+        let top = self.log.height(x.id).unwrap_or(0);
+        let between = self
+            .log
+            .height(a)
+            .map_or(0, |floor| top.saturating_sub(floor));
+        if between == 0 && !self.log.has_witnesses() {
+            return self.log.precedes(a, x.id);
+        }
+        // Where heights do not bound the walk, it counts as a whole past.
+        let crosses = if between == 0 { top } else { between };
+        let crossed = x.crossed.get().saturating_add(crosses);
+        if crossed <= top {
+            x.crossed.set(crossed);
+            return self.log.precedes(a, x.id);
+        }
+        let view = lowerings
+            .view
+            .get_or_init(|| self.view.iter().copied().collect());
+        let Ok(at) = view.binary_search(&a) else {
+            return self.log.precedes(a, x.id);
+        };
+        let past = x.past.get_or_init(|| {
+            let ancestry = self.log.ancestry(x.id);
+            let mut bits = vec![0_u64; view.len().div_ceil(64)];
+            for (i, &id) in view.iter().enumerate() {
+                if ancestry.includes(id) {
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+            bits
+        });
+        past[at / 64] >> (at % 64) & 1 == 1
     }
 
     /// Step 3: every path is waiting (roster.md, 3.10 The write rule): a
@@ -2510,13 +2621,16 @@ impl<'a> Space<'a> {
     /// [`Log::precedes`], read from the space events in `b`'s past when `a`
     /// is a space event of the view and that past was found.
     pub(crate) fn precedes(&self, a: EventId, b: EventId) -> bool {
-        if let Some(past) = self.space_past().and_then(|past| past.get(&b))
-            && self.log.event(a).is_some_and(|e| e.kind() == kind::SPACE)
-            && self.view.contains(&a)
-        {
-            return past.contains(&a);
-        }
-        self.log.precedes(a, b)
+        self.read_in_space_past(a, b)
+            .unwrap_or_else(|| self.log.precedes(a, b))
+    }
+
+    /// [`precedes`](Space::precedes)`(a, b)` when it is read from the space
+    /// events in `b`'s past, `None` when it walks the log.
+    fn read_in_space_past(&self, a: EventId, b: EventId) -> Option<bool> {
+        let past = self.space_past().and_then(|past| past.get(&b))?;
+        (self.log.event(a).is_some_and(|e| e.kind() == kind::SPACE) && self.view.contains(&a))
+            .then(|| past.contains(&a))
     }
 
     /// `a` is in the past of `b`: in causal order at a full replica, in

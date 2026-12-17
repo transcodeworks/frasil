@@ -308,6 +308,8 @@ impl std::fmt::Debug for HybridVerdicts {
 std::thread_local! {
     /// How many walks [`Log::precedes`] made on this thread.
     static WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// How many walks [`Log::ancestry`] made on this thread.
+    static ANCESTRY_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// How many walks of the log [`Log::precedes`] has made on this thread:
@@ -316,6 +318,13 @@ std::thread_local! {
 #[doc(hidden)]
 pub fn precedes_walks() -> u64 {
     WALKS.with(core::cell::Cell::get)
+}
+
+/// How many walks of the log [`Log::ancestry`] has made on this thread,
+/// each over the whole past of an event, for tests and measurements.
+#[doc(hidden)]
+pub fn ancestry_walks() -> u64 {
+    ANCESTRY_WALKS.with(core::cell::Cell::get)
 }
 
 impl Log {
@@ -1301,6 +1310,7 @@ impl Log {
     pub fn ancestry(&self, later: EventId) -> Ancestry<'_> {
         let mut ids = BTreeSet::new();
         if self.height(later).is_some() {
+            ANCESTRY_WALKS.with(|walks| walks.set(walks.get() + 1));
             let mut stack = vec![later];
             while let Some(current) = stack.pop() {
                 let Some(event) = self.held_event(current) else {
