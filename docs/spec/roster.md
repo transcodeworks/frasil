@@ -1218,7 +1218,10 @@ when `m` is in at `write` or `administer` and:
   passkey member ([identity.md](identity.md)); or
 - `m` is a space through which `d` reaches the space at `write` and
   propagates (section 3.3), over that space's merged roster or its roster
-  at any earlier valid place.
+  at any earlier valid place. With a chain in effect in that space, its
+  earlier places are those of every stretch of the chain, each read as
+  the view that judges its events (section 3.15.8, "Granted spaces and
+  lists across logs").
 
 Capabilities come from the strongest path ([units.md](units.md), 3.17
 "Capability checks"). Along a path through a granted space Y, this
@@ -1230,8 +1233,8 @@ on nothing through Y, neither a path nor capabilities, narrowing or
 extending (section 3.3). They are read at Y's merged roster as the
 replica holds it while the device reaches Y there at `write` and
 propagates; once it no longer does, at each earlier valid place of Y
-where it did, merged as paths are, so the narrowing of any of those
-places applies. So capabilities through Y follow Y's roster as it
+where it did, in any stretch of Y's chain, merged as paths are, so the
+narrowing of any of those places applies. So capabilities through Y follow Y's roster as it
 changes: a member that Y narrows later, made a suggester
 there, has its earlier direct edits through the grant refused as content
 from then on, and a member that leaves Y keeps the narrowing it had where
@@ -1872,7 +1875,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   at a replica that kept everything ([units.md](units.md), "The past of a
   kept checkpoint"). It keeps `c` as its **kept
   checkpoint**: its verdicts are then section 3.15.5's, starting from `c`,
-  and read nothing it dropped.
+  and read nothing it dropped. It does not forget the past of a space
+  while a space it holds grants that space or did, or is restricted under
+  it or carved out of it, as section 3.15.8 says.
 - **What must be kept.** The genesis (the space ID is its hash); the kept
   checkpoint, its skeleton cut and its record; the roots and enrolments
   that cut's slots name ([peers.md](peers.md), "Skeleton cuts"); the
@@ -2118,6 +2123,48 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   forgot `Y`'s earlier events. An end in another log that a checkpoint's
   past did not answer is answered after it, as any end is; a response's
   refs to events the replica forgot count as resolved.
+  - **Each stretch as it was judged.** With a chain in effect in `Y`, a
+    space that grants `Y` reads each stretch of it as section 3.15.5's
+    verdicts judge its events: the past of `Y`'s first checkpoint in
+    effect as that past alone, at a replica that holds it, and the events
+    after each checkpoint of the chain in that checkpoint's world. `Y`'s
+    merged roster, its effective membership and the paths of the current
+    view are those of its last world; the places, the paths at them and
+    their ends, the propagating writers, the rotations with their grant
+    holders, the devices grants name and the keys they carry are those of
+    every stretch, and a checkpoint's record names its members and gives
+    their keys. An event of `Y` the replica holds that no stretch judges,
+    a late one, is held and void there.
+  - **What was forgotten.** An event of `Y` the replica forgot is held: it
+    is in the past of `Y`'s kept checkpoint and of every event after it,
+    and it is no valid rotation of `Y` ([keys.md](keys.md), section 3.4,
+    "In force"). A device that does not write and propagate in `Y` from
+    `Y`'s kept checkpoint on may have done so at a place the replica forgot,
+    so that path cannot be judged (section 3.11): an event with no other
+    path is pending, never `NotAWriter`, and a stranger's event stays
+    pending, never `Dropped` (section 3.12.2). A space whose own history
+    the replica holds whole, but that reads such a `Y` through a grant or
+    as its restricted parent, at any depth, is not held whole either for
+    the spaces that read it: a path through both cannot be judged. A
+    replica that holds a space that grants `Y`, or did, by a roster event
+    of what it holds of that space, or a space restricted under `Y` or
+    carved out of it, does not forget `Y`'s past (section 3.15.6), and
+    forgets it once none does. A newcomer to `Y` that started from `Y`'s
+    checkpoint, and a replica that forgot `Y`'s past before it held such a
+    space, hold pending the units of that space whose authors wrote
+    through `Y` only before `Y`'s kept checkpoint: they keep them and show
+    none of them, and never delete them as `Dropped`, while members that
+    hold `Y`'s past show them. Such a unit stays pending for as long as
+    the replica keeps that checkpoint of `Y`, even if `Y`'s forgotten
+    events reach it again, since the replica reads no stretch before its
+    kept checkpoint. Such a replica also holds no end of a path through
+    `Y` before `Y`'s kept checkpoint. A member that left `Y` before it,
+    whose end that space answered, and that `Y` granted again after it,
+    writes in that space through `Y` valid at such a replica, while a
+    replica that holds `Y`'s past refuses those events
+    (`RefusedAfterResponse`): once the end is answered, the member's
+    events through `Y` stand only in the past of every response, and a
+    later grant in `Y` changes no response (section 3.11, "Responses").
 - **A granting space checkpoints** (this space, X, grants `Y`): X's record
   carries, in `Y`'s member entry, the notices, floor and names that decide
   `Y`'s principals, so that in X's world `Y`'s principals are those of the
@@ -2151,13 +2198,17 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   ([ext-restricted-spaces.md](ext-restricted-spaces.md)): each log has its
   own checkpoints, and either may checkpoint while the other does not. A
   restricted space's checkpoint is no grant rotation. A restricted space
-  reads its parent's roster as the replica holds it, from the parent's
-  kept checkpoint on, as a path through a granted space reads that space's;
-  a replica that forgot the parent's events before the parent's kept
-  checkpoint keeps the parent's content keys of every state the
-  restricted space's retained events and units name, as keys.md, section
-  3.17, keeps its own. A carve-out's record lists its members as any
-  space's.
+  reads its parent's roster as a path through a granted space reads that
+  space's: each stretch of the parent's chain as it was judged, and from
+  the parent's kept checkpoint on at a replica that forgot the parent's
+  earlier events, where a device that does not write in the parent from
+  that checkpoint on cannot be judged, so its event is pending. A replica
+  does not forget the parent's past while it holds the restricted space
+  (section 3.15.6). A replica that forgot the parent's events before the
+  parent's kept checkpoint keeps the parent's content keys of every state
+  the restricted space's retained events and units name, as keys.md,
+  section 3.17, keeps its own. A carve-out's record lists its members as
+  any space's.
 - **Twins and the skeleton.** A checkpoint names a twin in visible key 15:
   its **skeleton cut**, a storage event of type 7 that its author's
   pseudonym signs before it, which carries the skeleton's administrator
