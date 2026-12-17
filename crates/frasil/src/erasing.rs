@@ -264,6 +264,7 @@ impl Engine {
         // log: an event of it that comes back is written again.
         state.foreseen.clear();
         state.replicas.remove(space);
+        state.note_later_version(space);
         state.outboxes.remove(space);
         // Its `key_set_written` record went with the log: a device that
         // holds the space again writes its statement there once more

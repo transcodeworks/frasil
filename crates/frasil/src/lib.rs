@@ -350,6 +350,7 @@ mod invite_links;
 mod keeping_placed_tests;
 mod key_sets;
 mod known_members;
+mod later_version;
 #[cfg(test)]
 mod later_version_tests;
 mod leave_done;
