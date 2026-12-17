@@ -1192,6 +1192,15 @@ export interface PeerStatus {
   /** The spaces the peer keeps and syncs on this connection. */
   readonly spaces: SpaceId[];
   /**
+   * Spaces still waiting to connect: the peer refused a present of each for now (`rate_limited`
+   * or `busy`), or it waits behind such a refusal. The device presents them again after a wait
+   * until the peer takes them: after `rate_limited` one space at a time, those it has changes
+   * waiting in taking every other turn, and after `busy` each space on its own. Until then the peer
+   * neither stores nor syncs them on this connection, or, for a space also in `spaces`, does not
+   * store its changes yet.
+   */
+  readonly waiting: SpaceId[];
+  /**
    * Spaces the peer refused, with its reason code. A space refused `moved` was handed over to
    * another peer, and is no longer presented on this connection.
    */

@@ -70,12 +70,16 @@ async fn an_event_refused_for_now_each_time_is_kept_and_sent_again() {
             .await
             .unwrap();
         // Each event is refused, and sent again by the device on the same
-        // connection after each refusal.
+        // connection after each refusal. The first one refused may be a
+        // second copy of an event of the space's creation, which the peer
+        // stored already and the device does not send again.
         let until = Instant::now() + DEADLINE;
         loop {
             let refused = refusals.refused();
-            let first = refused.first();
-            if first.is_some_and(|first| refused.iter().filter(|e| *e == first).count() >= 3) {
+            if refused
+                .iter()
+                .any(|event| refused.iter().filter(|e| *e == event).count() >= 3)
+            {
                 break;
             }
             assert!(Instant::now() < until, "{code}: sent again after refusals");

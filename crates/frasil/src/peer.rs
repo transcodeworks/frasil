@@ -33,6 +33,15 @@
 //!    a parent, since the peer answered nothing for one it held pending on
 //!    it; and so on down from each of those. `conflict` is a fork,
 //!    reported.
+//! 5. **Presents refused for now.** A present, or a `LibraryAttach`, the
+//!    peer refuses `rate_limited` or `busy` judged nothing, and goes again
+//!    with the same proof after a random wait whose bound doubles from
+//!    `present_retry` to 30 seconds; [`PeerStatus::waiting`] shows the
+//!    spaces that wait. After `rate_limited`, about the connection, the
+//!    space joins one queue of the connection, whose spaces take turns
+//!    after one wait, those with changes not yet durable taking every
+//!    other turn. After `busy`, about the space, it waits on its own and
+//!    holds back no other (transport.md, "A present refused for now").
 
 use crate::device::Engine;
 use crate::error::{Error, Result};
@@ -227,6 +236,360 @@ fn present_retry() -> Duration {
     )
 }
 
+/// A request the peer refused for now, or one held back behind those: it
+/// goes at its space's turn, renumbered. A present's proof binds to the
+/// connection, not to its request number, so the same proof goes again
+/// and no seed is kept (transport.md, "Presenting credentials").
+#[derive(Debug)]
+struct Held {
+    request: Request,
+    /// Whether it went to the peer before: one refused for now goes before
+    /// those of its space never sent, so that a space's presents go in the
+    /// order they were made.
+    sent: bool,
+}
+
+/// A wait under way: its number, so that only its own end is taken, and
+/// the signal that cancels it.
+#[derive(Debug)]
+struct Wait {
+    generation: u64,
+    cancel: crate::fetch::Cancel,
+}
+
+impl Wait {
+    fn cancel(self) {
+        self.cancel.cancel();
+    }
+}
+
+/// A random wait from 0 to `bound` (transport.md, "A present refused for
+/// now"), and the bound after it: doubled, to at most
+/// [`PRESENT_RETRY_MAX`].
+fn present_wait(bound: Duration, random: [u8; 8]) -> (Duration, Duration) {
+    (
+        random_wait_with(bound, random),
+        bound.saturating_mul(2).min(PRESENT_RETRY_MAX),
+    )
+}
+
+/// The connection's presents refused for now (transport.md, "A present
+/// refused for now").
+///
+/// `rate_limited` is about the connection: the spaces refused so wait in
+/// one queue, and take turns after one wait. At a space's turn its
+/// presents go, and the next turn comes once the peer has answered them
+/// all, none `rate_limited`, or once the wait after such a refusal is
+/// over. So however many spaces wait, a peer still at its rate refuses at
+/// most one space's presents per wait. While the queue holds anything, a
+/// new present of another space joins it.
+///
+/// `busy` is about one space: a space refused so waits on its own, and
+/// holds back no other. When its wait is over it joins the queue.
+///
+/// The queue belongs to the transport: [`Driver::drop_transport`] drops
+/// it, and its waits with it.
+#[derive(Debug, Default)]
+struct Presents {
+    /// The queued spaces in which the device has events not yet durable,
+    /// or about which the application asked something since they joined.
+    first: VecDeque<EventId>,
+    /// The other queued spaces, in the order they joined.
+    rest: VecDeque<EventId>,
+    /// Whether the next turn is `rest`'s: the two take turns, so that
+    /// neither shuts the other out.
+    rest_next: bool,
+    /// What each waiting space sends at its turn, queued or waiting on its
+    /// own.
+    held: BTreeMap<EventId, Vec<Held>>,
+    /// The spaces refused `busy`, each with the bound of its next wait,
+    /// and that wait while it runs.
+    busy: BTreeMap<EventId, (Duration, Option<Wait>)>,
+    /// The space whose turn it is, while the peer answers its presents.
+    turn: Option<EventId>,
+    /// The connection's wait after a refusal `rate_limited`, while it
+    /// runs: cancelled once no space is queued, and when the queue is
+    /// dropped.
+    wait: Option<Wait>,
+    /// The bound of the connection's next wait: `present_retry` at first,
+    /// back to it once a turn is answered with no refusal for now.
+    bound: Option<Duration>,
+    /// Numbers the waits.
+    generation: u64,
+}
+
+impl Drop for Presents {
+    fn drop(&mut self) {
+        if let Some(wait) = self.wait.take() {
+            wait.cancel();
+        }
+        for (_, wait) in std::mem::take(&mut self.busy).into_values() {
+            if let Some(wait) = wait {
+                wait.cancel();
+            }
+        }
+    }
+}
+
+impl Presents {
+    /// Whether `space` waits on its own after a refusal `busy`.
+    fn busy_waits(&self, space: &EventId) -> bool {
+        self.busy.get(space).is_some_and(|(_, wait)| wait.is_some())
+    }
+
+    /// Whether a request of `space` waits instead of going now: the space
+    /// waits on its own, or, unless it is `space`'s turn, the queue holds
+    /// a space, a turn is under way or the connection's wait runs.
+    fn holds(&self, space: &EventId) -> bool {
+        self.busy_waits(space)
+            || (self.turn.as_ref() != Some(space)
+                && (self.turn.is_some()
+                    || self.wait.is_some()
+                    || !self.first.is_empty()
+                    || !self.rest.is_empty()))
+    }
+
+    /// Whether `space` waits, or its turn is under way.
+    fn waits(&self, space: &EventId) -> bool {
+        self.turn.as_ref() == Some(space) || self.held.contains_key(space)
+    }
+
+    /// The spaces that wait, their turn's among them.
+    fn waiting(&self) -> BTreeSet<EventId> {
+        self.held.keys().copied().chain(self.turn).collect()
+    }
+
+    /// Holds a request of `space`: `sent` when the peer refused it
+    /// `rate_limited`, which ends the space's turn. The space joins the
+    /// queue at its back, among those that go first when `first`, unless
+    /// it waits on its own.
+    fn hold(&mut self, space: EventId, request: Request, sent: bool, first: bool) {
+        self.keep(space, request, sent);
+        if self.turn == Some(space) {
+            self.turn = None;
+        }
+        self.enqueue(space, first);
+    }
+
+    /// Keeps a request of `space` to go at its turn.
+    fn keep(&mut self, space: EventId, request: Request, sent: bool) {
+        let held = self.held.entry(space).or_default();
+        let at = if sent {
+            held.iter().take_while(|held| held.sent).count()
+        } else {
+            held.len()
+        };
+        held.insert(at, Held { request, sent });
+    }
+
+    /// Puts `space` in the queue, unless it waits on its own.
+    fn enqueue(&mut self, space: EventId, first: bool) {
+        if self.busy_waits(&space) {
+            return;
+        }
+        if self.first.contains(&space) || self.rest.contains(&space) {
+            if first {
+                self.promote(space);
+            }
+        } else if first {
+            self.first.push_back(space);
+        } else {
+            self.rest.push_back(space);
+        }
+    }
+
+    /// Moves a queued space among those that go first.
+    fn promote(&mut self, space: EventId) {
+        if let Some(at) = self.rest.iter().position(|of| *of == space) {
+            self.rest.remove(at);
+            self.first.push_back(space);
+        }
+    }
+
+    /// Holds a request of `space` the peer refused `busy`: the space
+    /// leaves the queue and waits on its own. Returns the wait to start,
+    /// unless one runs: its number, its signal and its length, from
+    /// `random`.
+    fn hold_busy(
+        &mut self,
+        space: EventId,
+        request: Request,
+        random: [u8; 8],
+    ) -> Option<(u64, crate::fetch::Cancel, Duration)> {
+        self.keep(space, request, true);
+        self.first.retain(|of| *of != space);
+        self.rest.retain(|of| *of != space);
+        let (bound, wait) = self
+            .busy
+            .entry(space)
+            .or_insert_with(|| (present_retry(), None));
+        if wait.is_some() {
+            return None;
+        }
+        let (length, next) = present_wait(*bound, random);
+        *bound = next;
+        self.generation += 1;
+        let cancel = crate::fetch::Cancel::new();
+        *wait = Some(Wait {
+            generation: self.generation,
+            cancel: cancel.clone(),
+        });
+        Some((self.generation, cancel, length))
+    }
+
+    /// Whether the end of `space`'s wait `generation` ends the wait it
+    /// runs: the space then joins the queue, among those that go first
+    /// when `first`.
+    fn busy_over(&mut self, space: EventId, generation: u64, first: bool) -> bool {
+        let Some((_, wait)) = self.busy.get_mut(&space) else {
+            return false;
+        };
+        if wait
+            .as_ref()
+            .is_none_or(|wait| wait.generation != generation)
+        {
+            return false;
+        }
+        *wait = None;
+        if self.held.contains_key(&space) {
+            self.enqueue(space, first);
+        }
+        true
+    }
+
+    /// The peer granted a present of `space`: it checks them there again,
+    /// so its next wait after a refusal `busy` starts from `present_retry`.
+    fn granted(&mut self, space: &EventId) {
+        match self.busy.get_mut(space) {
+            Some((bound, Some(_))) => *bound = present_retry(),
+            Some((_, None)) => {
+                self.busy.remove(space);
+            }
+            None => {}
+        }
+    }
+
+    /// The peer granted `credential` of `space` at the device's current
+    /// state: the presents of that credential at other states that wait
+    /// are dropped, so that none goes after the newer one. Returns their
+    /// states.
+    fn supersede(
+        &mut self,
+        space: &EventId,
+        credential: Credential,
+        current: &RotationSet,
+    ) -> Vec<RotationSet> {
+        let Some(held) = self.held.get_mut(space) else {
+            return Vec::new();
+        };
+        let mut dropped = Vec::new();
+        held.retain(|held| match &held.request {
+            Request::Present {
+                credential: of,
+                state,
+                ..
+            } if *of == credential && state != current => {
+                dropped.push(state.clone());
+                false
+            }
+            _ => true,
+        });
+        if held.is_empty() {
+            self.held.remove(space);
+            self.first.retain(|of| of != space);
+            self.rest.retain(|of| of != space);
+            self.settle();
+        }
+        dropped
+    }
+
+    /// Starts the connection's wait after a refusal `rate_limited`, unless
+    /// one runs or no space is queued: its number, its signal, and its
+    /// length, from `random`.
+    fn start_wait(&mut self, random: [u8; 8]) -> Option<(u64, crate::fetch::Cancel, Duration)> {
+        if self.wait.is_some() || (self.first.is_empty() && self.rest.is_empty()) {
+            return None;
+        }
+        let (length, next) = present_wait(self.bound.unwrap_or_else(present_retry), random);
+        self.bound = Some(next);
+        self.generation += 1;
+        let cancel = crate::fetch::Cancel::new();
+        self.wait = Some(Wait {
+            generation: self.generation,
+            cancel: cancel.clone(),
+        });
+        Some((self.generation, cancel, length))
+    }
+
+    /// Whether the end of wait `generation` ends the connection's wait.
+    fn wait_over(&mut self, generation: u64) -> bool {
+        if self
+            .wait
+            .as_ref()
+            .is_none_or(|wait| wait.generation != generation)
+        {
+            return false;
+        }
+        self.wait = None;
+        true
+    }
+
+    /// The next space whose turn it is, with what it sends, unless a turn
+    /// is under way or the connection's wait runs. The two lists take
+    /// turns, so that a space waits for at most twice as many turns as
+    /// spaces are queued.
+    fn next(&mut self) -> Option<(EventId, Vec<Held>)> {
+        if self.turn.is_some() || self.wait.is_some() {
+            return None;
+        }
+        let from_rest = self.first.is_empty() || (self.rest_next && !self.rest.is_empty());
+        let space = if from_rest {
+            self.rest.pop_front()
+        } else {
+            self.first.pop_front()
+        }?;
+        self.rest_next = !from_rest;
+        let held = self.held.remove(&space).unwrap_or_default();
+        self.turn = Some(space);
+        Some((space, held))
+    }
+
+    /// The peer answered every request of the turn's space, none
+    /// `rate_limited`: it takes presents again, and the bound starts over.
+    fn turn_answered(&mut self) {
+        self.turn = None;
+        self.bound = None;
+    }
+
+    /// Takes `space` out, as one the device no longer follows here: what
+    /// it held, to be dropped.
+    fn remove(&mut self, space: &EventId) -> Vec<Held> {
+        self.first.retain(|of| of != space);
+        self.rest.retain(|of| of != space);
+        if self.turn.as_ref() == Some(space) {
+            self.turn = None;
+        }
+        if let Some((_, Some(wait))) = self.busy.remove(space) {
+            wait.cancel();
+        }
+        let held = self.held.remove(space).unwrap_or_default();
+        self.settle();
+        held
+    }
+
+    /// With no space queued and no turn under way, the connection's wait
+    /// is cancelled and its bound starts over: no wait outlives the
+    /// queue's last space.
+    fn settle(&mut self) {
+        if self.turn.is_none() && self.first.is_empty() && self.rest.is_empty() {
+            if let Some(wait) = self.wait.take() {
+                wait.cancel();
+            }
+            self.bound = None;
+        }
+    }
+}
+
 /// What a peer connection has done, for the application to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerStatus {
@@ -240,6 +603,11 @@ pub struct PeerStatus {
     /// last opened, every state the device holds a read credential of:
     /// the device presents them again later.
     pub answered: BTreeSet<EventId>,
+    /// The spaces with a present, or a `LibraryAttach`, that the peer
+    /// refused for now, `rate_limited` or `busy`, or that waits behind
+    /// such a refusal: the device presents again after a wait
+    /// (transport.md, "A present refused for now").
+    pub waiting: BTreeSet<EventId>,
     /// Requests refused: the space and the reason code.
     pub refused: Vec<(EventId, String)>,
     /// Events refused: the space, the event and the reason code. The event
@@ -597,6 +965,13 @@ enum Incoming {
     Retry(EventId, EventId),
     /// The wait before presenting a refused state again is over.
     Present(EventId),
+    /// The connection's wait after a present refused `rate_limited` is
+    /// over: the next space of the queue takes its turn. It names the
+    /// wait.
+    PresentNext(u64),
+    /// A space's own wait after a present refused `busy` is over: it joins
+    /// the queue. It names the space and the wait.
+    PresentAgain(EventId, u64),
     /// `withholding_grace` has passed since the peer first answered
     /// `Missing` for a head statement's heads: ask it again.
     Restated(EventId),
@@ -708,6 +1083,24 @@ fn random_wait_with(bound: Duration, random: [u8; 8]) -> Duration {
     Duration::from_millis(u64::from_be_bytes(random) % most.saturating_add(1))
 }
 
+/// A `Present` sent before, with another request number: its proof is
+/// over the connection's `presented`, which the number is not part of
+/// (transport.md, "Presenting credentials").
+fn renumbered(message: &[u8], request: u64) -> Option<Vec<u8>> {
+    use frasil_transport::frame::{Extensions, StreamClass, read_message};
+    let message = read_message(
+        message,
+        StreamClass::Control,
+        ConnectionKind::DeviceToPeer,
+        Extensions::NONE,
+    )
+    .ok()
+    .flatten()?;
+    let mut present = frasil_transport::messages::Present::read(&message).ok()?;
+    present.request = request;
+    Some(present.encode())
+}
+
 /// How long a connection whose write failed waits for its reader to say
 /// why the transport ended.
 const READER_SETTLE: Duration = Duration::from_secs(1);
@@ -726,12 +1119,15 @@ enum Request {
         space: EventId,
         credential: Credential,
         state: RotationSet,
+        /// The `Present` sent, which goes again renumbered after a
+        /// refusal for now.
+        message: Vec<u8>,
     },
     /// A merge statement of a state.
     Merge { space: EventId, state: RotationSet },
     /// A present of a fetch key, by a device that holds no state of the
-    /// space (identity.md, "Recovery").
-    Fetch { space: EventId },
+    /// space (identity.md, "Recovery"), and the `Present` sent.
+    Fetch { space: EventId, message: Vec<u8> },
     /// A `RegisterRecoveryEntry` of a fetch key.
     Register { space: EventId, key: [u8; 32] },
     /// A `LibraryAttach` (ext-libraries.md, 2.3 LibraryAttach).
@@ -2195,6 +2591,9 @@ struct Driver {
     next_request: u64,
     requests: BTreeMap<u64, Request>,
     spaces: BTreeMap<EventId, Attached>,
+    /// The presents the peer refused for now, and those waiting behind
+    /// them.
+    presents: Presents,
     status: Arc<Mutex<PeerStatus>>,
     mailboxes: Mailboxes,
     /// Holds waiting to be sent (ext-libraries.md, 3.7 Registering a hold).
@@ -2287,6 +2686,7 @@ impl Driver {
             next_request: 1,
             requests: BTreeMap::new(),
             spaces: BTreeMap::new(),
+            presents: Presents::default(),
             status,
             mailboxes: Mailboxes::default(),
             #[cfg(feature = "ext-libraries")]
@@ -2339,11 +2739,19 @@ impl Driver {
         // A `LibraryAttach` this connection never saw answered: its ticket
         // stays with the device, for another connection to send.
         #[cfg(feature = "ext-libraries")]
-        for request in std::mem::take(&mut self.requests).into_values() {
-            if let Request::Library { space, signed, .. } = request {
-                library::hand_back(self.device.device_id(), space, signed);
+        {
+            let mut requests: Vec<Request> =
+                std::mem::take(&mut self.requests).into_values().collect();
+            requests.extend(self.drop_presents());
+            for request in requests {
+                if let Request::Library { space, signed, .. } = request {
+                    library::hand_back(self.device.device_id(), space, signed);
+                }
             }
         }
+        // The queue's wait ends with the connection.
+        #[cfg(not(feature = "ext-libraries"))]
+        drop(self.drop_presents());
         let mut status = self.status();
         status.reconnecting = false;
         status.closed = Some(why);
@@ -2513,6 +2921,7 @@ impl Driver {
         }
         for space in gone {
             self.spaces.remove(&space);
+            self.stop_waiting(&space);
             let mut status = self.status();
             status.granted.remove(&space);
             status.served.remove(&space);
@@ -2537,10 +2946,30 @@ impl Driver {
             }
             return Ok(());
         }
+        // The application uses a space it asks this of: while it waits
+        // for its turn after presents refused for now, it goes among those
+        // that take every other turn.
+        let used = match &command {
+            Command::Reoffer(space)
+            | Command::Resume(space)
+            | Command::Seek(space)
+            | Command::Fetch(space)
+            | Command::OfferPuts(space)
+            | Command::Upload(space, ..)
+            | Command::WantStream(space, _) => Some(*space),
+            #[cfg(feature = "ext-libraries")]
+            Command::Library(space) => Some(*space),
+            Command::Mailbox(ask, _) => ask.needs_store(),
+            _ => None,
+        };
+        if let Some(space) = used {
+            self.promote(space);
+        }
         match command {
             Command::Attach(space) => self.attach(space).await,
             Command::Forget(space) => {
                 self.spaces.remove(&space);
+                self.stop_waiting(&space);
                 let mut status = self.status();
                 status.granted.remove(&space);
                 status.served.remove(&space);
@@ -2668,9 +3097,13 @@ impl Driver {
     /// message's caller learns that the connection ended; a queued hold
     /// goes again, and so does a `LibraryAttach`, with its ticket.
     fn drop_transport(&mut self) {
-        let requests = std::mem::take(&mut self.requests);
+        let mut requests: Vec<Request> = std::mem::take(&mut self.requests).into_values().collect();
+        // The queue of presents refused for now goes with its transport,
+        // and its wait with it: the next transport presents every space
+        // again.
+        requests.extend(self.drop_presents());
         #[cfg(feature = "ext-libraries")]
-        for request in requests.into_values() {
+        for request in requests {
             match request {
                 Request::Hold(ask) => {
                     if !self.holds.contains(&ask) {
@@ -2713,6 +3146,7 @@ impl Driver {
         if self.spaces.remove(&space).is_some() {
             self.status().granted.remove(&space);
         }
+        self.stop_waiting(&space);
         let (gone, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mailboxes.waiting)
             .into_iter()
             .partition(|(s, ..)| *s == space);
@@ -2730,6 +3164,7 @@ impl Driver {
         let code = moved_code().to_owned();
         self.moved.insert(space);
         self.spaces.remove(&space);
+        self.stop_waiting(&space);
         {
             let mut status = self.status();
             status.granted.remove(&space);
@@ -2763,7 +3198,7 @@ impl Driver {
         let space = match request {
             Request::Present { space, .. }
             | Request::Merge { space, .. }
-            | Request::Fetch { space }
+            | Request::Fetch { space, .. }
             | Request::Register { space, .. } => space,
             #[cfg(feature = "ext-libraries")]
             Request::Library { space, .. } => {
@@ -3071,10 +3506,20 @@ impl Driver {
                 .session
                 .set_serving(frasil_transport::roster::Serving::Nothing);
         }
-        let number = self.request(Request::Fetch { space });
+        if self.presents.holds(&space) {
+            let message = self.side.present(0, &space.0, Credential::Fetch, &seed);
+            return self
+                .hold_request(space, Request::Fetch { space, message })
+                .await;
+        }
+        let number = self.next_request;
         let message = self
             .side
             .present(number, &space.0, Credential::Fetch, &seed);
+        self.request(Request::Fetch {
+            space,
+            message: message.clone(),
+        });
         self.wire.control(&message).await
     }
 
@@ -3291,12 +3736,277 @@ impl Driver {
         if !self.shows(space).await {
             return Ok(());
         }
-        let number = self.request(Request::Present {
+        // While presents refused for now wait, this one waits its turn
+        // behind them (transport.md, "A present refused for now"): its
+        // number is given when it goes.
+        if self.presents.holds(&space) {
+            let message = self.side.present(0, &space.0, credential, seed);
+            let request = Request::Present {
+                space,
+                credential,
+                state,
+                message,
+            };
+            return self.hold_request(space, request).await;
+        }
+        let number = self.next_request;
+        let message = self.side.present(number, &space.0, credential, seed);
+        self.request(Request::Present {
             space,
             credential,
             state,
+            message: message.clone(),
         });
-        let message = self.side.present(number, &space.0, credential, seed);
+        self.wire.control(&message).await
+    }
+
+    /// Holds a request of `space` in the queue of presents refused for
+    /// now, behind those already there.
+    async fn hold_request(&mut self, space: EventId, request: Request) -> Result<()> {
+        let first = self.goes_first(&space).await;
+        self.presents.hold(space, request, false, first);
+        self.note_waiting();
+        Ok(())
+    }
+
+    /// Whether a waiting space goes before the rest: the device has events
+    /// of it not yet durable.
+    async fn goes_first(&self, space: &EventId) -> bool {
+        !self.device.outbox(space).await.is_empty()
+    }
+
+    /// The application asked something of `space`, or wrote in it: while
+    /// it waits in the queue of presents refused for now, it goes before
+    /// the spaces it neither uses nor writes in.
+    fn promote(&mut self, space: EventId) {
+        if self.presents.waits(&space) {
+            self.presents.promote(space);
+        }
+    }
+
+    /// The peer granted `credential` of `space` at `state`: if that is the
+    /// device's current state, a present of the same credential at another
+    /// state that waits would only follow it, and is dropped (transport.md,
+    /// "A present refused for now").
+    async fn supersede(
+        &mut self,
+        space: EventId,
+        credential: Credential,
+        state: RotationSet,
+    ) -> Result<()> {
+        if !self.presents.held.contains_key(&space) {
+            return Ok(());
+        }
+        let current = self
+            .device
+            .read(&space, |replica| replica.current().cloned())
+            .await?;
+        if current.as_ref() != Some(&state) {
+            return Ok(());
+        }
+        let dropped = self.presents.supersede(&space, credential, &state);
+        if credential == Credential::Read
+            && let Some(attached) = self.spaces.get_mut(&space)
+        {
+            for state in &dropped {
+                attached.pending.remove(state);
+            }
+        }
+        self.note_waiting();
+        Ok(())
+    }
+
+    /// Shows the application which spaces wait in the queue.
+    fn note_waiting(&self) {
+        let waiting = self.presents.waiting();
+        let mut status = self.status();
+        if status.waiting != waiting {
+            status.waiting = waiting;
+        }
+    }
+
+    /// The peer refused a present, or a `LibraryAttach`, for now:
+    /// `rate_limited`, past its rate of presents or of messages for spaces
+    /// the connection holds no grant in, or `busy` (peers.md, "Refusal
+    /// codes"). It judged nothing of it: what the device noted of the
+    /// request stands, and the request goes again after a random wait
+    /// (transport.md, "A present refused for now"). After `rate_limited`
+    /// it waits in the connection's queue, for its space's turn once the
+    /// connection's wait is over; after `busy` its space waits on its own,
+    /// and holds back no other.
+    async fn refused_for_now(&mut self, request: Request, busy: bool) -> Result<()> {
+        let space = match &request {
+            Request::Present { space, .. } | Request::Fetch { space, .. } => *space,
+            #[cfg(feature = "ext-libraries")]
+            Request::Library { space, .. } => *space,
+            _ => return Ok(()),
+        };
+        if !self.spaces.contains_key(&space) {
+            // Forgotten meanwhile: nothing waits for it here.
+            self.let_go(request);
+            return self.presents_answered().await;
+        }
+        // With no random source the wait is its whole bound.
+        let random = self.device.platform().nonce::<8>().unwrap_or([0xff; 8]);
+        if busy {
+            if let Some((generation, cancel, wait)) =
+                self.presents.hold_busy(space, request, random)
+            {
+                self.wake_after(wait, cancel, Incoming::PresentAgain(space, generation));
+            }
+        } else {
+            let first = self.goes_first(&space).await;
+            self.presents.hold(space, request, true, first);
+            if let Some((generation, cancel, wait)) = self.presents.start_wait(random) {
+                self.wake_after(wait, cancel, Incoming::PresentNext(generation));
+            }
+        }
+        self.note_waiting();
+        // The turn this ended may have been the last request out.
+        self.presents_answered().await
+    }
+
+    /// Sends `incoming` to the driver once `wait` is over, unless `cancel`
+    /// is given first.
+    fn wake_after(&self, wait: Duration, cancel: crate::fetch::Cancel, incoming: Incoming) {
+        let to = self.incoming.clone();
+        let sleep = self.runtime.sleep(wait);
+        self.runtime.spawn(async move {
+            tokio::select! {
+                () = sleep => {
+                    let _ = to.send(incoming);
+                }
+                () = cancel.cancelled() => {}
+            }
+        });
+    }
+
+    /// A request the queue held for a space no longer carried here: a
+    /// `LibraryAttach`'s ticket stays with the device, for the next
+    /// connection that carries the space.
+    #[cfg_attr(not(feature = "ext-libraries"), allow(clippy::unused_self))]
+    fn let_go(&mut self, request: Request) {
+        #[cfg(feature = "ext-libraries")]
+        if let Request::Library { space, signed, .. } = request {
+            library::restore(self.device.device_id(), space, signed);
+        }
+        #[cfg(not(feature = "ext-libraries"))]
+        drop(request);
+    }
+
+    /// Takes a space the connection no longer carries out of the queue
+    /// of presents refused for now.
+    fn stop_waiting(&mut self, space: &EventId) {
+        for held in self.presents.remove(space) {
+            self.let_go(held.request);
+        }
+        self.note_waiting();
+    }
+
+    /// Drops the queue of presents refused for now and its wait, as its
+    /// transport ends: the requests it held.
+    fn drop_presents(&mut self) -> Vec<Request> {
+        let held = std::mem::take(&mut self.presents.held);
+        self.presents = Presents::default();
+        self.status().waiting.clear();
+        held.into_values()
+            .flatten()
+            .map(|held| held.request)
+            .collect()
+    }
+
+    /// Whether a request of `space` is out on the connection: a present,
+    /// or a `LibraryAttach`.
+    fn asking(&self, space: &EventId) -> bool {
+        self.requests.values().any(|request| match request {
+            Request::Present { space: of, .. } | Request::Fetch { space: of, .. } => of == space,
+            #[cfg(feature = "ext-libraries")]
+            Request::Library { space: of, .. } => of == space,
+            _ => false,
+        })
+    }
+
+    /// Once the peer has answered every request of the turn's space, none
+    /// for now, it takes presents again: the wait starts over, and the
+    /// next space takes its turn.
+    async fn presents_answered(&mut self) -> Result<()> {
+        if let Some(space) = self.presents.turn
+            && !self.asking(&space)
+        {
+            self.presents.turn_answered();
+        }
+        self.present_next().await
+    }
+
+    /// The next turns of the queue, unless one is under way or a wait
+    /// runs: a space's held requests go, renumbered. A turn that sends
+    /// nothing, as of a space forgotten meanwhile, gives way to the next.
+    async fn present_next(&mut self) -> Result<()> {
+        while let Some((space, held)) = self.presents.next() {
+            let carried = self.spaces.contains_key(&space) && self.shows(space).await;
+            for held in held {
+                if carried {
+                    self.send_held(held.request).await?;
+                } else {
+                    self.let_go(held.request);
+                }
+            }
+            if self.asking(&space) {
+                break;
+            }
+            self.presents.turn = None;
+        }
+        self.presents.settle();
+        self.note_waiting();
+        Ok(())
+    }
+
+    /// Sends a held request with the next number: a present with the same
+    /// proof, which binds to the connection and not to the number.
+    async fn send_held(&mut self, request: Request) -> Result<()> {
+        let number = self.next_request;
+        let request = match request {
+            Request::Present {
+                space,
+                credential,
+                state,
+                message,
+            } => {
+                let Some(message) = renumbered(&message, number) else {
+                    return Ok(());
+                };
+                Request::Present {
+                    space,
+                    credential,
+                    state,
+                    message,
+                }
+            }
+            Request::Fetch { space, message } => {
+                let Some(message) = renumbered(&message, number) else {
+                    return Ok(());
+                };
+                Request::Fetch { space, message }
+            }
+            other => other,
+        };
+        let message = match &request {
+            Request::Present { message, .. } | Request::Fetch { message, .. } => message.clone(),
+            #[cfg(feature = "ext-libraries")]
+            Request::Library {
+                space,
+                purpose,
+                signed,
+            } => frasil_libraries::LibraryAttach {
+                request: number,
+                space: space.0,
+                purpose: *purpose,
+                signed: signed.clone(),
+            }
+            .encode(),
+            _ => return Ok(()),
+        };
+        self.request(request);
         self.wire.control(&message).await
     }
 
@@ -3353,6 +4063,20 @@ impl Driver {
                 attached.creating = false;
                 self.present_current(space).await
             }
+            Incoming::PresentNext(generation) => {
+                if !self.presents.wait_over(generation) {
+                    return Ok(());
+                }
+                self.present_next().await
+            }
+            Incoming::PresentAgain(space, generation) => {
+                let first = self.goes_first(&space).await;
+                if !self.presents.busy_over(space, generation, first) {
+                    return Ok(());
+                }
+                self.note_waiting();
+                self.present_next().await
+            }
             Incoming::Restated(space) => {
                 let Some(attached) = self.spaces.get_mut(&space) else {
                     return Ok(());
@@ -3375,6 +4099,20 @@ impl Driver {
     }
 
     async fn on_control(&mut self, message: Message) -> Result<()> {
+        let answers = matches!(
+            message.kind,
+            MessageType::Granted | MessageType::Refused | MessageType::Accepted
+        );
+        self.on_control_message(message).await?;
+        // A turn of the queue of presents refused for now ends once the
+        // peer has answered all its requests.
+        if answers {
+            self.presents_answered().await?;
+        }
+        Ok(())
+    }
+
+    async fn on_control_message(&mut self, message: Message) -> Result<()> {
         match message.kind {
             MessageType::Granted => {
                 let Ok(granted) = Granted::read(&message) else {
@@ -3386,8 +4124,9 @@ impl Driver {
                         space,
                         credential,
                         state,
+                        ..
                     }) => (space, credential, Some(state)),
-                    Some(Request::Fetch { space }) => (space, Credential::Fetch, None),
+                    Some(Request::Fetch { space, .. }) => (space, Credential::Fetch, None),
                     _ => return Ok(()),
                 };
                 // Objects whose upload found no store token yet: the units
@@ -3411,12 +4150,16 @@ impl Driver {
                         }
                     }
                     if credential == Credential::Read
-                        && let Some(state) = state
+                        && let Some(state) = &state
                     {
-                        attached.pending.remove(&state);
-                        attached.granted_state = Some(state);
+                        attached.pending.remove(state);
+                        attached.granted_state = Some(state.clone());
                         attached.present_wait = None;
                     }
+                }
+                self.presents.granted(&space);
+                if let Some(state) = state {
+                    self.supersede(space, credential, state).await?;
                 }
                 for locator in to_upload {
                     self.upload(space, locator).await?;
@@ -3519,12 +4262,16 @@ impl Driver {
     }
 
     /// Whether a credential the device presented for a space is not yet
-    /// answered: a grant may still follow.
+    /// answered, or waits to go again after a refusal for now: a grant may
+    /// still follow.
     fn presenting(&self, space: &EventId) -> bool {
-        self.requests.values().any(|request| match request {
-            Request::Present { space: of, .. } | Request::Fetch { space: of } => of == space,
-            _ => false,
-        })
+        self.presents.held.contains_key(space)
+            || self.requests.values().any(|request| match request {
+                Request::Present { space: of, .. } | Request::Fetch { space: of, .. } => {
+                    of == space
+                }
+                _ => false,
+            })
     }
 
     async fn on_granted(&mut self, space: EventId, rights: Vec<Right>) -> Result<()> {
@@ -3541,6 +4288,14 @@ impl Driver {
         let caught_up = !attached.rights.contains(&Right::Fetch)
             && attached.rights.contains(&Right::CatchUp)
             && rights.contains(&Right::Fetch);
+        // The store right alone started the sync, as when the peer refused
+        // the read credential for now and granted the upload key sent
+        // behind it: the peer dropped the heads sent then, since the
+        // connection could not read, and the sync starts again.
+        let reads = |right: &Right| matches!(right, Right::Fetch | Right::CatchUp);
+        if attached.started && !attached.rights.iter().any(reads) && rights.iter().any(reads) {
+            attached.started = false;
+        }
         attached.rights.extend(rights.iter().copied());
         if caught_up {
             attached.started = false;
@@ -3787,11 +4542,26 @@ impl Driver {
             self.refused_moved(request);
             return Ok(());
         }
+        // Refused for now: the peer judged nothing of it, and it goes
+        // again (transport.md, "A present refused for now").
+        let for_now = code == frasil_peers::Code::RateLimited.name()
+            || code == frasil_peers::Code::Busy.name();
+        #[cfg(feature = "ext-libraries")]
+        let library = matches!(request, Request::Library { .. });
+        #[cfg(not(feature = "ext-libraries"))]
+        let library = false;
+        if for_now
+            && (matches!(request, Request::Present { .. } | Request::Fetch { .. }) || library)
+        {
+            let busy = code == frasil_peers::Code::Busy.name();
+            return self.refused_for_now(request, busy).await;
+        }
         match request {
             Request::Present {
                 space,
                 credential,
                 state,
+                ..
             } => {
                 // A peer that erased the space answers `erased` from then
                 // on; what the device's view says of that erasure is told
@@ -3855,7 +4625,7 @@ impl Driver {
             // A fetch key the peer holds no live recovery entry of: the
             // recovery fails with the peer's refusal (identity.md,
             // "Recovery", step 1). Nothing is created.
-            Request::Fetch { space } => {
+            Request::Fetch { space, .. } => {
                 if !self.presenting(&space)
                     && let Some(attached) = self.spaces.get_mut(&space)
                 {
@@ -4260,6 +5030,11 @@ impl Driver {
                 .sync_offer(&mut attached.session, placed)
                 .await?;
             self.send_sync(space, messages).await?;
+        }
+        // A space the device writes in goes among those that take every
+        // other turn in the queue of presents refused for now.
+        if self.presents.waits(&space) && self.goes_first(&space).await {
+            self.promote(space);
         }
         // A new recovery entry in the personal space is registered at once.
         if self.device.personal_space().await == Some(space) {
@@ -5805,6 +6580,17 @@ impl Driver {
         else {
             return Ok(false);
         };
+        // Behind presents refused for now, it waits its turn as they do
+        // (transport.md, "A present refused for now").
+        if self.presents.holds(&space) {
+            let request = Request::Library {
+                space,
+                purpose,
+                signed,
+            };
+            self.hold_request(space, request).await?;
+            return Ok(true);
+        }
         let request = self.request(Request::Library {
             space,
             purpose,
@@ -7079,6 +7865,250 @@ mod tests {
             Some(Duration::from_secs(1)),
             "an acknowledged event starts afresh"
         );
+    }
+
+    /// The presents refused for now.
+    mod presents {
+        use super::super::{
+            Credential, EventId, Held, PRESENT_RETRY_MAX, Presents, Request, RotationSet,
+            present_retry,
+        };
+        use std::collections::BTreeSet;
+        use std::time::Duration;
+
+        fn present_of(space: EventId, n: u8) -> Request {
+            present_at(space, Credential::Read, n)
+        }
+
+        fn present_at(space: EventId, credential: Credential, n: u8) -> Request {
+            Request::Present {
+                space,
+                credential,
+                state: RotationSet::single(EventId([n; 32])),
+                message: vec![n],
+            }
+        }
+
+        fn states(held: &[Held]) -> Vec<u8> {
+            held.iter()
+                .map(|held| match &held.request {
+                    Request::Present { message, .. } => message[0],
+                    _ => 0,
+                })
+                .collect()
+        }
+
+        /// Random bytes that draw the whole of `bound`.
+        fn at_bound(bound: Duration) -> [u8; 8] {
+            u64::try_from(bound.as_millis()).unwrap().to_be_bytes()
+        }
+
+        /// Presents refused `rate_limited` wait in one queue: nothing else
+        /// goes while it holds anything, one space takes its turn at a time
+        /// once the wait is over, and the wait is random below a bound that
+        /// doubles at each refusal and starts over once a turn is answered.
+        #[test]
+        fn presents_refused_rate_limited_take_turns_after_a_random_doubling_wait() {
+            let (a, b, c) = (EventId([1; 32]), EventId([2; 32]), EventId([3; 32]));
+            let mut queue = Presents::default();
+            assert!(!queue.holds(&a), "an empty queue holds nothing back");
+            queue.hold(a, present_of(a, 1), true, false);
+            assert!(queue.holds(&b) && queue.holds(&a));
+            let (first, _, wait) = queue.start_wait([0; 8]).unwrap();
+            assert_eq!(wait, Duration::ZERO, "the wait is drawn below its bound");
+            assert!(queue.start_wait([0; 8]).is_none(), "one wait at a time");
+            queue.hold(b, present_of(b, 2), false, false);
+            queue.hold(c, present_of(c, 3), false, true);
+            assert!(queue.next().is_none(), "nothing goes while the wait runs");
+            assert!(!queue.wait_over(first + 1), "only the latest wait ends it");
+            assert!(queue.wait_over(first));
+            // The space with changes goes first.
+            let (space, held) = queue.next().unwrap();
+            assert_eq!((space, states(&held)), (c, vec![3]));
+            assert!(queue.next().is_none(), "one turn at a time");
+            assert!(!queue.holds(&c), "the turn's space presents at once");
+            // Refused again: it goes to the back, and the bound doubles.
+            queue.hold(c, present_of(c, 3), true, true);
+            let bound = present_retry() * 2;
+            let (second, _, wait) = queue.start_wait(at_bound(bound)).unwrap();
+            assert_eq!(wait, bound);
+            assert!(queue.wait_over(second));
+            let (space, _) = queue.next().unwrap();
+            assert_eq!(space, a);
+            // Answered: the bound starts over, and the next turn may come.
+            queue.turn_answered();
+            let (space, _) = queue.next().unwrap();
+            assert_eq!(space, c);
+            queue.turn_answered();
+            let (space, _) = queue.next().unwrap();
+            assert_eq!(space, b);
+            queue.turn_answered();
+            assert!(queue.next().is_none());
+            assert!(!queue.holds(&a), "an emptied queue holds nothing back");
+            queue.hold(a, present_of(a, 1), true, false);
+            let bound = present_retry();
+            let (_, _, wait) = queue.start_wait(at_bound(bound)).unwrap();
+            assert_eq!(wait, bound, "the bound started over");
+        }
+
+        /// A space's refused presents go back before those it made since,
+        /// in the order they were sent, and a space promoted goes first.
+        #[test]
+        fn a_spaces_refused_presents_keep_their_order_and_promotion_moves_it_up() {
+            let (a, b) = (EventId([1; 32]), EventId([2; 32]));
+            let mut queue = Presents::default();
+            queue.hold(a, present_of(a, 1), true, false);
+            queue.hold(a, present_of(a, 3), false, false);
+            queue.hold(a, present_of(a, 2), true, false);
+            queue.hold(b, present_of(b, 4), true, false);
+            queue.promote(b);
+            let (space, held) = queue.next().unwrap();
+            assert_eq!((space, states(&held)), (b, vec![4]));
+            queue.turn_answered();
+            let (space, held) = queue.next().unwrap();
+            assert_eq!((space, states(&held)), (a, vec![1, 2, 3]));
+            assert_eq!(queue.waiting(), BTreeSet::from([a]));
+        }
+
+        /// Spaces that go first take every other turn, and the rest the
+        /// others: spaces with changes that keep coming back, refused
+        /// again each time, do not shut the rest out.
+        #[test]
+        fn spaces_that_go_first_take_every_other_turn() {
+            let (f, g, r, s) = (
+                EventId([1; 32]),
+                EventId([2; 32]),
+                EventId([3; 32]),
+                EventId([4; 32]),
+            );
+            let mut queue = Presents::default();
+            queue.hold(r, present_of(r, 3), true, false);
+            queue.hold(s, present_of(s, 4), true, false);
+            queue.hold(f, present_of(f, 1), true, true);
+            queue.hold(g, present_of(g, 2), true, true);
+            let mut turns = Vec::new();
+            for _ in 0..4 {
+                let (space, held) = queue.next().unwrap();
+                turns.push(space);
+                if space == f || space == g {
+                    // Refused again: back among those that go first.
+                    for held in held {
+                        queue.hold(space, held.request, true, true);
+                    }
+                    let (generation, ..) = queue.start_wait([0; 8]).unwrap();
+                    assert!(queue.wait_over(generation));
+                } else {
+                    queue.turn_answered();
+                }
+            }
+            assert_eq!(turns, [f, r, g, s]);
+            assert_eq!(queue.waiting(), BTreeSet::from([f, g]));
+        }
+
+        /// A space refused `busy` waits on its own and holds back no other:
+        /// its presents, and those it makes meanwhile, wait for the end of
+        /// its own random wait, and then join the queue. Its bound doubles
+        /// at each refusal and starts over once the peer grants there.
+        #[test]
+        fn a_space_refused_busy_waits_on_its_own() {
+            let (a, b) = (EventId([1; 32]), EventId([2; 32]));
+            let mut queue = Presents::default();
+            let (first, _, wait) = queue.hold_busy(a, present_of(a, 1), [0; 8]).unwrap();
+            assert_eq!(wait, Duration::ZERO, "the wait is drawn below its bound");
+            assert!(queue.holds(&a), "the busy space waits");
+            assert!(!queue.holds(&b), "and holds back no other");
+            assert_eq!(queue.waiting(), BTreeSet::from([a]));
+            assert!(queue.next().is_none(), "it takes no turn while it waits");
+            queue.hold(a, present_of(a, 2), false, false);
+            assert!(queue.next().is_none());
+            assert!(
+                queue.hold_busy(a, present_of(a, 3), [0; 8]).is_none(),
+                "one wait at a time"
+            );
+            assert!(!queue.busy_over(a, first + 1, false), "only its own wait");
+            assert!(queue.busy_over(a, first, false));
+            assert!(queue.holds(&b), "once over, it joins the queue");
+            let (space, held) = queue.next().unwrap();
+            assert_eq!((space, states(&held)), (a, vec![1, 3, 2]));
+            // Busy again: the bound has doubled.
+            let bound = present_retry() * 2;
+            let (_, _, wait) = queue
+                .hold_busy(a, present_of(a, 1), at_bound(bound))
+                .unwrap();
+            assert_eq!(wait, bound);
+            queue.turn_answered();
+            assert!(!queue.holds(&b), "the turn ended");
+            // A grant while the wait runs brings the bound back.
+            queue.granted(&a);
+            let generation = queue.busy[&a].1.as_ref().unwrap().generation;
+            assert!(queue.busy_over(a, generation, false));
+            queue.next().unwrap();
+            let bound = present_retry();
+            let (_, _, wait) = queue
+                .hold_busy(a, present_of(a, 1), at_bound(bound))
+                .unwrap();
+            assert_eq!(wait, bound);
+            let mut queue = Presents::default();
+            let mut bound = present_retry();
+            for _ in 0..8 {
+                let (generation, _, wait) = queue
+                    .hold_busy(a, present_of(a, 1), at_bound(bound))
+                    .unwrap();
+                assert_eq!(wait, bound);
+                assert!(queue.busy_over(a, generation, false));
+                queue.next().unwrap();
+                queue.turn_answered();
+                bound = (bound * 2).min(PRESENT_RETRY_MAX);
+            }
+            assert_eq!(bound, PRESENT_RETRY_MAX);
+        }
+
+        /// Once the peer grants a credential at the current state, the
+        /// presents of that credential at other states that wait are
+        /// dropped; those of the other credential stay.
+        #[test]
+        fn a_grant_at_the_current_state_drops_older_presents_that_wait() {
+            let (a, b) = (EventId([1; 32]), EventId([2; 32]));
+            let current = RotationSet::single(EventId([9; 32]));
+            let mut queue = Presents::default();
+            queue.hold(a, present_at(a, Credential::Read, 1), true, false);
+            queue.hold(a, present_at(a, Credential::Upload, 1), true, false);
+            queue.hold(b, present_at(b, Credential::Read, 2), true, false);
+            let dropped = queue.supersede(&a, Credential::Read, &current);
+            assert_eq!(dropped, [RotationSet::single(EventId([1; 32]))]);
+            assert_eq!(queue.held[&a].len(), 1, "the upload key stays");
+            let dropped = queue.supersede(&a, Credential::Upload, &current);
+            assert_eq!(dropped.len(), 1);
+            assert_eq!(queue.waiting(), BTreeSet::from([b]), "nothing left of a");
+            let (space, _) = queue.next().unwrap();
+            assert_eq!(space, b);
+        }
+
+        /// A space taken out leaves nothing behind, and once no space is
+        /// queued the wait is cancelled: no wait outlives the queue, nor a
+        /// busy space's.
+        #[test]
+        fn the_waits_are_cancelled_once_nothing_waits() {
+            let (a, b) = (EventId([1; 32]), EventId([2; 32]));
+            let mut queue = Presents::default();
+            queue.hold(a, present_of(a, 1), true, false);
+            queue.hold(b, present_of(b, 2), true, false);
+            let (_, cancel, _) = queue.start_wait([0; 8]).unwrap();
+            assert_eq!(queue.remove(&a).len(), 1);
+            assert!(!cancel.is_cancelled(), "b still waits");
+            queue.remove(&b);
+            assert!(cancel.is_cancelled());
+            assert!(queue.waiting().is_empty() && !queue.holds(&a));
+            let (_, busy, _) = queue.hold_busy(a, present_of(a, 1), [0; 8]).unwrap();
+            queue.remove(&a);
+            assert!(busy.is_cancelled(), "a busy space's wait ends with it");
+            // Dropped with its connection, the queue cancels its waits too.
+            queue.hold(a, present_of(a, 1), true, false);
+            let (_, cancel, _) = queue.start_wait([0; 8]).unwrap();
+            let (_, busy, _) = queue.hold_busy(b, present_of(b, 2), [0; 8]).unwrap();
+            drop(queue);
+            assert!(cancel.is_cancelled() && busy.is_cancelled());
+        }
     }
 }
 

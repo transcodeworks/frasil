@@ -833,7 +833,8 @@ A device that comes to store in a space after it presented its current
 state's read credential on a connection, as when its level rises or it signs
 a claim ([ext-invite-links.md](ext-invite-links.md), "Claiming", step 11),
 presents the upload key on that connection at once, whether or not the peer
-has answered the read credential.
+has answered the read credential, or, while the space's presents wait, with
+them (below, "A present refused for now").
 
 A refusal of a read credential is not final: another member's connection
 may store the entry a moment later, as when a newcomer that holds only the
@@ -844,6 +845,60 @@ presents that state's credentials again `present_retry` after the refusal,
 then after each further refusal, the wait doubling each time to at most 30
 seconds. An event the peer acknowledges on the connection ends the wait: the
 peer may then hold entries it lacked.
+
+**A present refused for now.** A `Refused` of a present with `rate_limited`
+or `busy` ([peers.md](peers.md), "Refusal codes") says only that the peer
+did not check the credential now. It is no answer about the credential:
+the device MUST NOT report it as refused, nor count the state as tried for
+the rule above, and MUST present the same credential again on the same
+connection after a wait.
+
+- Each wait is random, uniform from 0 to a bound, drawn when it starts.
+  The bound is `present_retry` at first and doubles at each further
+  refusal for now, to at most 30 seconds, so that the devices a peer
+  refuses at once do not all come back at once.
+- `rate_limited` is about the connection, such as past its rate of
+  presents ([peers.md](peers.md), "Quotas and rates"), so the device keeps
+  one queue of spaces per connection, and one wait. The space joins the
+  queue, if it is not in it, and the wait starts unless one runs. While the
+  queue holds a space, a space's turn is under way, or the wait runs, the
+  device sends no present of another space at once: each new one joins the
+  queue with its space. When the wait ends, the space at the head takes
+  its turn: each of its presents that waits goes again. Once the peer has
+  answered all of them, none `rate_limited`, the bound returns to
+  `present_retry` and the next space takes its turn at once. A space
+  refused `rate_limited` in its turn goes to the back of the queue, and the
+  wait starts.
+- `busy` is about one space, such as while the machine that serves it
+  changes. The space waits on its own, with its own bound, and holds back
+  no other space. Its presents, and those it makes meanwhile, wait with
+  it; when its wait ends, the space joins the queue. A grant in the space
+  returns its bound to `present_retry`.
+- The device MAY give the spaces in which it holds events not yet durable,
+  or about which the application asks something, turns of their own. The
+  queue's turns then alternate between those spaces and the others, so
+  that each space waits for at most twice as many turns as the queue holds
+  spaces.
+- Once the peer grants a credential at the device's current state of a
+  space, a present of that credential at another state that waits is
+  dropped: it would only follow the newer one.
+- The peer may grant the upload key while the read credential waits. The
+  device's `Heads` sent then is dropped, since the connection may not read,
+  so the device starts its sync of the space again once the read
+  credential is granted.
+- The queue belongs to the connection. A space the device no longer
+  carries on the connection leaves it, and a new connection starts with
+  none and presents every space again.
+
+However many spaces wait, a peer still at its rate thus refuses at most one
+space's presents per wait, a space it stays busy in keeps no other from
+it, and no present stays refused once the peer checks it. A device
+presents a credential again with a proof over the same `presented`, so the
+proof it sent before serves, under a new request number. A `LibraryAttach`
+refused for now ([ext-libraries.md](ext-libraries.md)) waits and goes
+again the same way, with its ticket. A present on an administration
+connection, or on a connection a device opens for one request, is
+answered to its caller, who opens another.
 
 `Merge` travels on a connection that proved a live upload entry of its
 space. `RegisterRecoveryEntry` asks the peer to add a fetch key to the

@@ -452,8 +452,8 @@ says:
 | `not_authorized` | 403 | a store with no right, or a create whose first stored event is not the genesis | |
 | `conflict` | 409 | a second event at one author and `seq`, kept as evidence | |
 | `object_mismatch` | 422 | an upload whose bytes do not hash to its locator's digest; the peer discards them | uploads again |
-| `rate_limited` | 429 | a rate of section 3.20, or `pending_cap` | retries later; for an event, below |
-| `busy` | 503 | the peer cannot store an event now, for a cause of its own that judges nothing of the event, such as its storage failing or the machine that serves the space changing | sends the event again, below |
+| `rate_limited` | 429 | a rate of section 3.20, or `pending_cap` | retries later; for an event, below; for a present, as [transport.md](transport.md)'s "A present refused for now" says |
+| `busy` | 503 | the peer cannot store an event now, or check a present, for a cause of its own that judges nothing of it, such as its storage failing or the machine that serves the space changing | sends the event again, below, or presents again as [transport.md](transport.md) says |
 | `too_large` | 413 | an event or object over its limit | |
 
 **An event refused for now.** An `EventRefused` with `busy` or
