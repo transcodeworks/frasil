@@ -769,12 +769,15 @@ key rotation or the removal of another member fails with
 one that waits. The device fetches the missing events by ID on its next
 sync with a peer, or with a member that holds them, and the wait ends by
 itself once they are placed; try the call again after that sync. No event
-reports the end of this wait. If nobody holds those parents any longer,
-the wait does not end. That fails safe, since no key reaches a removed
-member, but it lasts, and if this was the only device that administers
-the space, nobody can change its members any more. Another device waits
-too only if it restarts holding such an event ([units.md](spec/units.md),
-3.15 "Partial replicas").
+reports the end of this wait. An event that hands this device the key
+of its own rotation does not hold it back, if the device holds no such
+key and no event it signed itself waits too: the device can then tell
+that it never placed that event. Otherwise, if nobody holds those parents
+any longer, the wait does not end. That fails safe, since no key reaches
+a removed member, but it lasts, and if this was the only device that
+administers the space, nobody can change its members any more. Another
+device waits too only if it restarts holding such an event
+([units.md](spec/units.md), 3.15 "Partial replicas").
 
 When another pseudonym holds this device's administrator slot, `SlotHeld`
 (`slotHeld` in JavaScript) names the space and holding root or enrolment,

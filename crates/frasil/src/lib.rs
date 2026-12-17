@@ -207,7 +207,10 @@
 //! [`Space::is_write_ready`] stays `true`, but what changes members or
 //! keys there, or in a space whose keys reach that space's members, fails
 //! with [`Error::SyncBeforeWriting`] (units.md, 3.15 Partial replicas,
-//! "Keeping what it placed").
+//! "Keeping what it placed"). An event that hands this device the key of
+//! its own rotation, which the device does not hold, does not count while
+//! no event the device signed itself is pending: it never placed that
+//! event.
 //!
 //! # Held objects
 //!

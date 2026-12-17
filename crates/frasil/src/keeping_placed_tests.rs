@@ -176,6 +176,455 @@ async fn a_stub_of_the_waiting_removal_does_not_end_the_wait() {
     );
 }
 
+/// A store whose commits of more than two records fail while the test says
+/// so, as a settle's may while a reading of the timeline goes through.
+struct Failing {
+    inner: frasil_store::MemoryStore,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl frasil_store::Store for Failing {
+    fn get<'a>(
+        &'a self,
+        address: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Option<Vec<u8>>, frasil_store::StoreError>> {
+        self.inner.get(address)
+    }
+
+    fn scan<'a>(
+        &'a self,
+        prefix: &'a [u8],
+    ) -> frasil_store::BoxFuture<'a, Result<Vec<(Vec<u8>, Vec<u8>)>, frasil_store::StoreError>>
+    {
+        self.inner.scan(prefix)
+    }
+
+    fn commit<'a>(
+        &'a self,
+        commit: &'a frasil_store::Commit,
+    ) -> frasil_store::BoxFuture<'a, Result<bool, frasil_store::StoreError>> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) && commit.puts.len() > 2 {
+            return Box::pin(async { Err(frasil_store::StoreError::new("failed")) });
+        }
+        self.inner.commit(commit)
+    }
+}
+
+/// Carol, a full administrator on a store the test can make fail, who
+/// holds Alice's removal of Bob pending: she has its parent, a unit, yet
+/// to fetch. Returns Alice, Bob, Carol, the store, Carol's platform and
+/// sealed key, the space, the removal and the unit.
+#[allow(clippy::type_complexity)]
+async fn removal_pending_at(
+    key: u8,
+) -> (
+    Engine,
+    Engine,
+    Engine,
+    std::sync::Arc<Failing>,
+    Platform,
+    Vec<u8>,
+    EventId,
+    EventId,
+    EventId,
+) {
+    use std::sync::Arc;
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let store = Arc::new(Failing {
+        inner: frasil_store::MemoryStore::new(),
+        failing: std::sync::atomic::AtomicBool::new(false),
+    });
+    let platform = Platform::new(
+        Arc::clone(&store) as Arc<dyn frasil_store::Store>,
+        Arc::new(crate::advanced::MemorySlot::new()) as Arc<dyn frasil_store::DeviceBoundSlot>,
+    );
+    let (carol, sealed) = Engine::create(
+        platform.clone(),
+        &[key; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = alice.create_space().await.unwrap();
+    for (to, level) in [(&bob, Level::Write), (&carol, Level::Administer)] {
+        alice
+            .grant_device_at(
+                space,
+                to.public_keys().clone(),
+                level,
+                (level == Level::Administer).then_some(10),
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    carry(&alice, &bob, space).await;
+    carry(&alice, &carol, space).await;
+    let document = alice.new_document().unwrap();
+    let unit = alice
+        .edit_document(space, &document, |d| {
+            d.get_text("body").insert(0, "1").unwrap();
+        })
+        .await
+        .unwrap();
+    let removal = alice
+        .remove(space, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let only = |id: EventId| {
+        let alice = &alice;
+        async move {
+            alice
+                .events(&space)
+                .await
+                .into_iter()
+                .filter(|signed| frasil_events::decode(signed).unwrap().id() == id)
+                .collect::<Vec<_>>()
+        }
+    };
+    carol.ingest(space, only(removal).await).await.unwrap();
+    assert!(
+        !carol
+            .read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    (
+        alice,
+        bob,
+        carol,
+        store,
+        platform,
+        sealed.to_vec(),
+        space,
+        removal,
+        unit,
+    )
+}
+
+/// Carol stops while she fetches the unit Alice's removal of Bob cites and
+/// opens again with no peer: the removal hands her the key of its own
+/// rotation, which she does not hold, so she can tell that she never placed
+/// it, and administers at once. Once a sync places it, what she signs
+/// gives Bob no key.
+#[tokio::test]
+async fn a_removal_never_placed_here_does_not_hold_the_device_back() {
+    let (alice, bob, carol, _store, platform, sealed, space, _, _) = removal_pending_at(3).await;
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    assert!(carol.may_sign(&space).await);
+    carry(&alice, &carol, space).await;
+    let rotation = carol.heal(space).await.unwrap();
+    bob.ingest(space, carol.events(&space).await).await.unwrap();
+    assert!(
+        !bob.read(&space, |r| r.secrets_held(&rotation))
+            .await
+            .unwrap(),
+        "Bob holds the keys of the rotation"
+    );
+}
+
+/// As above, but Carol also holds pending a unit she signed herself, which
+/// may rest on the removal: she cannot tell that she never placed it, and
+/// changes no member or key until a sync places it.
+#[tokio::test]
+async fn an_own_event_pending_keeps_a_removal_never_placed_waiting() {
+    let (alice, _bob, carol, _store, platform, sealed, space, removal, _) =
+        removal_pending_at(3).await;
+    let missing = EventId([9; 32]);
+    let signer = carol.signer();
+    let own = frasil_events::envelope::Envelope {
+        kind: frasil_events::kind::UNIT,
+        log: Some(space),
+        ed: *signer.identity_key(),
+        kc: *signer.kc(),
+        seq: 1000,
+        prev: Some(missing),
+        parents: vec![missing],
+        cuts: Vec::new(),
+        body: b"own".to_vec(),
+        scheme: frasil_crypto::schemes::Scheme::Ed25519,
+    }
+    .sign(signer);
+    carol.ingest(space, vec![own]).await.unwrap();
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    let me = carol.device_id();
+    assert!(
+        carol
+            .read(&space, |r| r
+                .log()
+                .unwrap()
+                .pending()
+                .any(|event| *event.author() == me))
+            .await
+            .unwrap(),
+        "Carol's own event is not pending"
+    );
+    assert!(!carol.may_sign(&space).await);
+    assert_eq!(
+        carol.heal(space).await.map(|_| ()),
+        Err(Error::SyncBeforeWriting)
+    );
+    carry(&alice, &carol, space).await;
+    assert!(
+        carol
+            .read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    assert!(carol.may_sign(&space).await);
+}
+
+/// Carol places Alice's removal of Bob, and the commit that keeps it fails;
+/// a later commit of the space's events succeeds before she stops, without
+/// the unit the removal cites. Read back, the removal is pending and she
+/// holds its key: that later commit kept it, so the removal still counts as
+/// placed until a sync places it again.
+#[tokio::test]
+async fn a_key_a_failed_commit_did_not_keep_is_kept_by_the_next() {
+    let (alice, _bob, carol, store, platform, sealed, space, removal, _) =
+        removal_pending_at(3).await;
+    store
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        carol
+            .ingest(space, alice.events(&space).await)
+            .await
+            .is_err()
+    );
+    store
+        .failing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        carol
+            .read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    let document = alice.new_document().unwrap();
+    let later = alice
+        .edit_document(space, &document, |d| {
+            d.get_text("body").insert(0, "2").unwrap();
+        })
+        .await
+        .unwrap();
+    let events = alice.events(&space).await;
+    let later = events
+        .into_iter()
+        .filter(|signed| frasil_events::decode(signed).unwrap().id() == later)
+        .collect();
+    carol.ingest(space, later).await.unwrap();
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    assert!(
+        !carol
+            .read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    assert!(
+        carol
+            .read(&space, |r| r.secrets_held(&removal))
+            .await
+            .unwrap(),
+        "the removal's key was not kept"
+    );
+    assert!(!carol.may_sign(&space).await);
+    carry(&alice, &carol, space).await;
+    assert!(carol.may_sign(&space).await);
+}
+
+/// Whether Carol's store holds a `key` record of a rotation.
+async fn stores_key_of(carol: &Engine, space: EventId, rotation: EventId) -> bool {
+    let mut item = vec![frasil_store::tables::KeyKind::Rotation.code()];
+    item.extend_from_slice(&rotation.0);
+    let state = carol.lock().await;
+    state
+        .vault
+        .scan(&space.0, frasil_store::Table::Key)
+        .await
+        .unwrap()
+        .into_iter()
+        .any(|(stored, _)| stored == item)
+}
+
+/// A store that holds a removal Carol placed without its key, as an older
+/// version could leave it, is read back: the load takes the key from the
+/// removal's wrap again, and keeps it at rest, so that the removal counts
+/// as placed if it is ever pending again after a restart.
+#[tokio::test]
+async fn a_key_taken_at_load_is_kept_at_rest() {
+    let (alice, _bob, carol, _store, platform, sealed, space, removal, _) =
+        removal_pending_at(3).await;
+    carry(&alice, &carol, space).await;
+    assert!(stores_key_of(&carol, space, removal).await);
+    {
+        let mut item = vec![frasil_store::tables::KeyKind::Rotation.code()];
+        item.extend_from_slice(&removal.0);
+        let mut state = carol.lock().await;
+        let mut batch = crate::at_rest::Batch::default();
+        state
+            .vault
+            .delete(&mut batch, &space.0, frasil_store::Table::Key, &item);
+        state.vault.commit(batch).await.unwrap();
+    }
+    assert!(!stores_key_of(&carol, space, removal).await);
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    assert!(
+        carol
+            .read(&space, |r| r.secrets_held(&removal))
+            .await
+            .unwrap()
+    );
+    assert!(
+        stores_key_of(&carol, space, removal).await,
+        "the key taken at load is not kept"
+    );
+}
+
+/// Carol, a full device on a store the test can make fail, writes in a
+/// team with Dave and Erin and administers a project the team is granted
+/// to. Alice removes Erin from the team, then Dave, and Carol holds Dave's
+/// removal pending on Erin's. The commit that places both fails; Carol then
+/// rotates the project, leaving Dave out, and stops. Returns Alice, Dave,
+/// Carol read back, the team, the project and Dave's removal.
+async fn removed_in_a_failed_commit_then_rotated_elsewhere()
+-> (Engine, Engine, Engine, EventId, EventId, EventId) {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+    let alice = device(1).await;
+    let dave = device(4).await;
+    let erin = device(5).await;
+    let store = Arc::new(Failing {
+        inner: frasil_store::MemoryStore::new(),
+        failing: std::sync::atomic::AtomicBool::new(false),
+    });
+    let platform = Platform::new(
+        Arc::clone(&store) as Arc<dyn frasil_store::Store>,
+        Arc::new(crate::advanced::MemorySlot::new()) as Arc<dyn frasil_store::DeviceBoundSlot>,
+    );
+    let (carol, sealed) =
+        Engine::create(platform.clone(), &[3; 32], AdapterRegistry::with_builtins())
+            .await
+            .unwrap();
+    let sealed = sealed.to_vec();
+    let team = alice.create_space().await.unwrap();
+    let project = alice.create_space().await.unwrap();
+    for (space, to, level) in [
+        (team, &carol, Level::Write),
+        (team, &dave, Level::Write),
+        (team, &erin, Level::Write),
+        (project, &carol, Level::Administer),
+    ] {
+        alice
+            .grant_device_at(
+                space,
+                to.public_keys().clone(),
+                level,
+                (level == Level::Administer).then_some(10),
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    for space in [team, project] {
+        for to in [&carol, &dave] {
+            carry(&alice, to, space).await;
+        }
+    }
+    alice
+        .remove(team, MemberRef::device(erin.device_id()))
+        .await
+        .unwrap();
+    let removal = alice
+        .remove(team, MemberRef::device(dave.device_id()))
+        .await
+        .unwrap();
+    let only: Vec<Vec<u8>> = alice
+        .events(&team)
+        .await
+        .into_iter()
+        .filter(|signed| frasil_events::decode(signed).unwrap().id() == removal)
+        .collect();
+    carol.ingest(team, only).await.unwrap();
+    store.failing.store(true, SeqCst);
+    assert!(carol.ingest(team, alice.events(&team).await).await.is_err());
+    store.failing.store(false, SeqCst);
+    assert!(
+        carol
+            .read(&team, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    let before = carol.heal(project).await.unwrap();
+    dave.ingest(project, carol.events(&project).await)
+        .await
+        .unwrap();
+    assert!(
+        !dave
+            .read(&project, |r| r.secrets_held(&before))
+            .await
+            .unwrap(),
+        "Dave holds the rotation Carol signed on the removal"
+    );
+    drop(carol);
+    let carol = reopened(platform, &sealed, 3).await;
+    (alice, dave, carol, team, project, removal)
+}
+
+/// Carol places Dave's removal from a team, and the commit that keeps it
+/// fails; she then rotates a project the team is granted to, which
+/// succeeds, and stops. Read back, the removal is pending and she holds
+/// its key, which the project's commit kept: it counts as placed, and she
+/// changes no keys in the project until a sync places it again. Once
+/// synced, her rotation gives Dave nothing.
+#[tokio::test]
+async fn a_key_a_failed_commit_did_not_keep_is_kept_by_a_commit_in_another_space() {
+    let (alice, dave, carol, team, project, removal) =
+        removed_in_a_failed_commit_then_rotated_elsewhere().await;
+    assert!(
+        !carol
+            .read(&team, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    assert!(
+        carol
+            .read(&team, |r| r.secrets_held(&removal))
+            .await
+            .unwrap(),
+        "the removal's key was not kept"
+    );
+    assert!(!carol.may_sign(&project).await);
+    assert_eq!(
+        carol.heal(project).await.map(|_| ()),
+        Err(Error::SyncBeforeWriting)
+    );
+    carry(&alice, &carol, team).await;
+    assert!(carol.may_sign(&project).await);
+    let rotation = carol.heal(project).await.unwrap();
+    dave.ingest(project, carol.events(&project).await)
+        .await
+        .unwrap();
+    assert!(
+        !dave
+            .read(&project, |r| r.secrets_held(&rotation))
+            .await
+            .unwrap(),
+        "Dave holds the keys of the rotation"
+    );
+}
+
 /// Carol read back from her store.
 async fn reopened(platform: Platform, sealed: &[u8], key: u8) -> Engine {
     Engine::open(
@@ -574,4 +1023,108 @@ async fn a_pending_event_past_what_the_store_keeps_is_kept_in_memory_only() {
             .unwrap()
     );
     assert_eq!(pending(carol).await, 64);
+}
+
+/// What `device` holds of a space, but its units.
+async fn frame_events(device: &Engine, space: EventId) -> Vec<Vec<u8>> {
+    device
+        .events(&space)
+        .await
+        .into_iter()
+        .filter(|signed| {
+            frasil_events::decode(signed)
+                .is_ok_and(|event| event.kind() != frasil_events::kind::UNIT)
+        })
+        .collect()
+}
+
+/// The last pass of a refresh tries the key deliveries of what it placed,
+/// though it also took body keys. With the passes lowered to one, Bob,
+/// admitted from now on, takes in one batch a body-keys unit he opens and
+/// Alice's removal of Carol, which delivers him the key of its rotation:
+/// once the batch is in, he holds that key, and his store keeps it with
+/// the removal.
+#[tokio::test]
+async fn the_last_pass_of_a_refresh_takes_the_keys_of_what_it_placed() {
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let carol = device(3).await;
+    let space = alice.create_space().await.unwrap();
+    alice
+        .grant_device(
+            space,
+            carol.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carry(&alice, &carol, space).await;
+    // Carol heals beside Bob's break, which he cannot open until a body
+    // key comes (admission.md, "Top-ups").
+    let heal = carol.heal(space).await.unwrap();
+    let admitting = alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    bob.ingest(space, frame_events(&alice, space).await)
+        .await
+        .unwrap();
+    bob.ingest(space, frame_events(&carol, space).await)
+        .await
+        .unwrap();
+    alice
+        .ingest(space, carol.events(&space).await)
+        .await
+        .unwrap();
+    alice.heal(space).await.unwrap();
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    let sealed = |bob: Engine| async move {
+        bob.read(&space, |r| {
+            r.status(&heal)
+                .and_then(|status| status.class())
+                .map(frasil_base::errors::Class::name)
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(sealed(bob.clone()).await, Some("Sealed"));
+
+    alice.publish_body_keys(space, &[heal]).await.unwrap();
+    let removal = alice
+        .remove(space, MemberRef::device(carol.device_id()))
+        .await
+        .unwrap();
+    // One pass judges less than a refresh from scratch would.
+    crate::replica::Replica::pause_refresh_checks(true);
+    crate::replica::REFRESH_PASSES.with(|passes| passes.set(1));
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    assert_eq!(
+        sealed(bob.clone()).await,
+        None,
+        "the body key was not taken"
+    );
+    assert!(
+        bob.read(&space, |r| r.log().unwrap().contains(removal))
+            .await
+            .unwrap()
+    );
+    assert!(
+        bob.read(&space, |r| r.secrets_held(&removal))
+            .await
+            .unwrap(),
+        "the last pass did not take the removal's key"
+    );
+    assert!(stores_key_of(&bob, space, removal).await);
 }

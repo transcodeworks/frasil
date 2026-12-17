@@ -2558,6 +2558,29 @@ impl Engine {
         for replica in state.replicas.values_mut() {
             replica.release_chunks();
         }
+        // The secrets the refreshes took from what the store held, kept at
+        // rest before anything else is: one an event placed here first
+        // brought counts as placed after the next restart too (units.md,
+        // 3.15 Partial replicas, "Keeping what it placed").
+        for space in &spaces {
+            let Some(replica) = state.replicas.get(space) else {
+                continue;
+            };
+            let kept = replica.keys_unstored();
+            if kept.is_empty() {
+                continue;
+            }
+            let mut batch = Batch::default();
+            for id in &kept {
+                if let Some(secrets) = replica.secrets_of(id) {
+                    put_rotation(&state.vault, &mut batch, space, id, secrets)?;
+                }
+            }
+            state.vault.commit(batch).await?;
+            if let Some(replica) = state.replicas.get_mut(space) {
+                replica.keys_stored(&kept);
+            }
+        }
         // A provisional snapshot, checked with every key held now.
         Self::check_provisional_snapshots(&mut state);
         // A newcomer that restarts before it used its snapshot asks a
@@ -3621,7 +3644,11 @@ impl Engine {
                 )?;
             }
         }
-        for id in &refreshed.taken {
+        // The secrets taken, in the commit that keeps what was placed with
+        // them, and those an earlier commit that failed did not keep
+        // (units.md, 3.15 Partial replicas, "Keeping what it placed").
+        let keys_kept = replica.keys_unstored();
+        for id in &keys_kept {
             if let Some(secrets) = replica.secrets_of(id).cloned() {
                 put_rotation(vault, &mut batch, &space, id, &secrets)?;
             }
@@ -3770,8 +3797,11 @@ impl Engine {
             crate::objects::delete_object_records(vault, &mut batch, &space, locator, stored);
         }
         vault.commit(batch).await?;
-        if record_fetch && let Some(replica) = state.replicas.get_mut(&space) {
-            replica.note_fetch_recorded();
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.keys_stored(&keys_kept);
+            if record_fetch {
+                replica.note_fetch_recorded();
+            }
         }
         // Decline notices the personal space accepted, to take once the
         // device is free to (admission.md, 3.10 Welcomes, "The person's
@@ -5618,6 +5648,23 @@ impl Engine {
         if let Some(secrets) = &rotation {
             put_rotation(&state.vault, &mut batch, &space, &id, secrets)?;
         }
+        // The secrets a commit that failed did not keep, of every space: what
+        // the device signs here may rest on what it placed in another, whose
+        // own next commit may never come (units.md, 3.15 Partial replicas,
+        // "Keeping what it placed").
+        let mut keys_kept = Vec::new();
+        for (other, replica) in &state.replicas {
+            let kept = replica.keys_unstored();
+            if kept.is_empty() || !state.vault.has_log(&other.0) {
+                continue;
+            }
+            for id in &kept {
+                if let Some(secrets) = replica.secrets_of(id) {
+                    put_rotation(&state.vault, &mut batch, other, id, secrets)?;
+                }
+            }
+            keys_kept.push((*other, kept));
+        }
         // An own event signed by this device's key verifies, and a member's
         // event is valid in the common case: its record is written so, and
         // written again by the settle only if the verdict differs.
@@ -5649,6 +5696,11 @@ impl Engine {
         // Sealed here, and stored with the event that names them.
         Self::note_sealed(state, space, stored.iter().map(|part| &part.locator));
         state.vault.commit(batch).await?;
+        for (other, kept) in &keys_kept {
+            if let Some(replica) = state.replicas.get_mut(other) {
+                replica.keys_stored(kept);
+            }
+        }
         if due {
             state.last_kept = self.shared.platform.clock.monotonic();
         }

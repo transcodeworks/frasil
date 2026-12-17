@@ -325,6 +325,13 @@ async fn hands_out_no_keys_while_the_removal_waits(seen: &Removal, mine: &Openin
 /// no edit is tried.
 async fn waits_for_the_removal(seen: &Removal, mine: Option<&Opening>) {
     let space = seen.space;
+    assert!(
+        seen.carol
+            .read(&space, |r| r.secrets_held(&seen.removal))
+            .await
+            .unwrap(),
+        "Carol does not hold the key of the removal she placed"
+    );
     assert!(!seen.carol.may_sign(&space).await);
     let before = space_events(&seen.carol, space).await;
     assert_eq!(
@@ -1833,26 +1840,21 @@ async fn stopped_while_fetching(partial: bool, unfetched: Unfetched) -> Stopped 
 }
 
 /// A device stops while it fetches the unit an administrator's admission
-/// or removal cites, and opens again with no peer: it cannot tell that it
-/// never placed that event, so it changes no member or key until a sync
-/// places it, and edits meanwhile. This holds for a partial device and a
-/// full one alike, and the sync ends the wait by itself.
+/// cites, and opens again with no peer: the admission hands it no key, so
+/// it cannot tell that it never placed it, and changes no member or key
+/// until a sync places it, and edits meanwhile. This holds for a partial
+/// device and a full one alike, and the sync ends the wait by itself.
 #[tokio::test]
 async fn an_event_still_fetched_at_a_stop_waits_until_the_next_sync() {
-    for (partial, unfetched) in [true, false].into_iter().flat_map(|partial| {
-        [
-            (partial, Unfetched::Admission),
-            (partial, Unfetched::Removal),
-        ]
-    }) {
+    for partial in [true, false] {
         let Stopped {
             alice,
-            bob,
             carol,
             space,
             mine,
             unit,
-        } = stopped_while_fetching(partial, unfetched).await;
+            ..
+        } = stopped_while_fetching(partial, Unfetched::Admission).await;
         assert!(!carol.may_sign(&space).await, "partial {partial}");
         write(&carol, space, &mine, "b").await;
         let dave = device(20).await;
@@ -1878,20 +1880,52 @@ async fn an_event_still_fetched_at_a_stop_waits_until_the_next_sync() {
         assert!(wanted.contains(&unit), "partial {partial}");
         carry(&alice, &carol, space).await;
         assert!(carol.may_sign(&space).await, "partial {partial}");
-        if unfetched == Unfetched::Removal {
-            admits_without_bob(&carol, &bob, space, 21).await;
-        } else {
-            carol
-                .grant_device(
-                    space,
-                    dave.public_keys().clone(),
-                    Level::Write,
-                    HistoryMode::FromNowOn,
-                    Via::Code,
-                )
-                .await
-                .unwrap();
-        }
+        carol
+            .grant_device(
+                space,
+                dave.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// A device stops while it fetches the unit an administrator's removal
+/// cites, and opens again with no peer. The removal hands it the key of its
+/// own rotation, which it does not hold, so it can tell that it never
+/// placed the removal: partial or full, it administers at once, as it
+/// would had the removal not reached it. Once a sync places the removal,
+/// what it signs gives Bob no key.
+#[tokio::test]
+async fn an_event_never_placed_here_does_not_hold_the_device_back() {
+    for partial in [true, false] {
+        let Stopped {
+            alice,
+            bob,
+            carol,
+            space,
+            mine,
+            ..
+        } = stopped_while_fetching(partial, Unfetched::Removal).await;
+        assert!(carol.may_sign(&space).await, "partial {partial}");
+        write(&carol, space, &mine, "b").await;
+        let dave = device(20).await;
+        carol
+            .grant_device(
+                space,
+                dave.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        carry(&alice, &carol, space).await;
+        assert!(carol.may_sign(&space).await, "partial {partial}");
+        admits_without_bob(&carol, &bob, space, 21).await;
     }
 }
 

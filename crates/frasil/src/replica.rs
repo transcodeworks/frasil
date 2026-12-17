@@ -399,6 +399,22 @@ pub(crate) fn check_refreshes() -> bool {
 pub(crate) static CHECK_REFRESHES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+std::thread_local! {
+    /// The most passes a refresh makes on this thread, which a test may
+    /// lower to reach the last one at once.
+    pub(crate) static REFRESH_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(64) };
+}
+
+/// The most passes a refresh makes: each takes at least one key. A test
+/// may lower it.
+fn refresh_passes() -> usize {
+    #[cfg(test)]
+    return REFRESH_PASSES.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    64
+}
+
 /// Set while a test builds a long history ([`Replica::pause_refresh_checks`]).
 #[cfg(debug_assertions)]
 static REFRESH_CHECKS_PAUSED: std::sync::atomic::AtomicBool =
@@ -905,6 +921,20 @@ pub struct Replica {
     /// an event waits; `None` while none does, and from the moment one
     /// does until such a resolution, every author then counting.
     administered: Option<BTreeSet<DeviceId>>,
+    /// Of the events in `waiting`, those the replica can tell it never
+    /// placed ([`Replica::waits_again`]): worked out at each refresh, and
+    /// none from the moment an event joins `waiting` until the next.
+    never_placed: BTreeSet<EventId>,
+    /// Whether a waiting event, by ID, delivers the key of its own rotation
+    /// in a wrap that this device's own key opens, with a content key that
+    /// matches the rotation's commitment: read once per event, as neither
+    /// the event's bytes nor this device's key change.
+    own_wraps: BTreeMap<EventId, bool>,
+    /// The rotations whose secrets the replica took that no commit is known
+    /// to keep at rest yet: each commit of the space's events keeps them,
+    /// until one succeeds (units.md, 3.15 Partial replicas, "Keeping what
+    /// it placed").
+    keys_unstored: BTreeSet<EventId>,
     /// The events the replica holds pending whose records its store keeps:
     /// those read at load, those taken back from the log, and those a
     /// settle stored while the store's share for pending events had room
@@ -1355,6 +1385,9 @@ impl Replica {
             witnessed_held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             administered: None,
+            never_placed: BTreeSet::new(),
+            own_wraps: BTreeMap::new(),
+            keys_unstored: BTreeSet::new(),
             pending_at_rest: BTreeSet::new(),
             pending_at_rest_size: (0, 0),
             witnesses_at_rest: BTreeSet::new(),
@@ -2122,7 +2155,10 @@ impl Replica {
     /// Read from the log each time it is asked, so that it ends however
     /// the event comes to be placed: by its parents, a witness, a `Path`
     /// or a `Missing`; and so that an author that administers only once
-    /// another such event is placed counts from then on.
+    /// another such event is placed counts from then on. An event the
+    /// replica can tell it never placed counts no longer
+    /// ([`note_never_placed`](Self::note_never_placed)), unless it holds
+    /// a key of its rotation by now.
     pub(crate) fn waits_again(&self) -> bool {
         let Some(log) = &self.log else {
             return false;
@@ -2136,10 +2172,75 @@ impl Replica {
     /// counts while the log does not settle it.
     fn keeps_waiting(&self, id: EventId) -> bool {
         self.waiting.get(&id).is_some_and(|author| {
-            self.administered
-                .as_ref()
-                .is_none_or(|administered| administered.contains(author))
+            let never_placed = self.never_placed.contains(&id) && !self.holds_key_of(id);
+            !never_placed
+                && self
+                    .administered
+                    .as_ref()
+                    .is_none_or(|administered| administered.contains(author))
         })
+    }
+
+    /// Whether the replica holds a key of a rotation: its content key, or
+    /// the key of a state that names it.
+    fn holds_key_of(&self, rotation: EventId) -> bool {
+        self.secrets
+            .get(&rotation)
+            .is_some_and(|secrets| secrets.content.is_some())
+            || self
+                .states
+                .keys()
+                .any(|state| state.ids().contains(&rotation))
+    }
+
+    /// Works out which of the space events that wait again this replica
+    /// can tell it never placed (units.md, 3.15 Partial replicas, "Keeping
+    /// what it placed"): one of another device's whose own rotation's key
+    /// it delivers to this device's own key, checked against the
+    /// rotation's commitment, while the replica holds no key of that
+    /// rotation and no event of this device's is pending. A replica that
+    /// placed such an event tried that delivery before it judged it, and
+    /// keeps what it took at rest by the commit that keeps what it placed
+    /// ([`keys_unstored`](Self::keys_unstored)); anything this
+    /// device signed after placing it has it in its past.
+    fn note_never_placed(&mut self, me: &Me) {
+        self.never_placed.clear();
+        let Some(log) = &self.log else {
+            self.own_wraps.clear();
+            return;
+        };
+        let waiting = &self.waiting;
+        self.own_wraps.retain(|id, _| waiting.contains_key(id));
+        if self.waiting.is_empty() || log.pending().any(|event| *event.author() == me.device) {
+            return;
+        }
+        for (id, author) in &self.waiting {
+            if *author == me.device || Self::settled_in(log, *id) {
+                continue;
+            }
+            let opens = *self
+                .own_wraps
+                .entry(*id)
+                .or_insert_with(|| delivers_own_key(log, &self.visible_parts, me, *id));
+            if opens {
+                self.never_placed.insert(*id);
+            }
+        }
+    }
+
+    /// The rotations whose secrets the replica took that no commit is known
+    /// to keep at rest yet, for the next commit of the space's events: each
+    /// such commit keeps them, and [`keys_stored`](Self::keys_stored) once
+    /// one succeeds.
+    pub(crate) fn keys_unstored(&self) -> Vec<EventId> {
+        self.keys_unstored.iter().copied().collect()
+    }
+
+    /// Notes that a commit kept these rotations' secrets at rest.
+    pub(crate) fn keys_stored(&mut self, kept: &[EventId]) {
+        for id in kept {
+            self.keys_unstored.remove(id);
+        }
     }
 
     /// Notes that the store keeps a record of each event the replica holds
@@ -2212,6 +2313,7 @@ impl Replica {
         events: impl IntoIterator<Item = (EventId, DeviceId)>,
     ) {
         self.waiting.extend(events);
+        self.never_placed.clear();
     }
 
     /// Keeps, of the space events [`note_stored_space_events`](Self::note_stored_space_events)
@@ -3730,6 +3832,8 @@ impl Replica {
             again = self.judge_own_stubs();
             again |= self.records_arrived();
         }
+        self.keys_unstored.extend(refreshed.taken.iter().copied());
+        self.note_never_placed(me);
         #[cfg(debug_assertions)]
         if check_refreshes()
             && let Err(difference) = self.check_from_scratch(&me.device, held)
@@ -4250,7 +4354,8 @@ impl Replica {
         };
         let mut carried_on: Option<Appendable> = None;
         // A bound: each pass takes at least one key.
-        for _ in 0..64 {
+        let passes = refresh_passes();
+        for pass in 0..passes {
             let keyring = self.keyring();
             let rotations = Rotations {
                 log,
@@ -4578,10 +4683,16 @@ impl Replica {
                 self.bodies.entry(id).or_default().push(Zeroizing::new(key));
                 kept.push(id);
             }
+            // The last pass takes keys too, under this pass's resolution:
+            // each event placed has its deliveries tried before the
+            // refresh ends (units.md, 3.15 Partial replicas, "Keeping what
+            // it placed").
             if !kept.is_empty() {
                 self.opening_generation = next_opening_generation();
                 refreshed.bodies.extend(kept);
-                continue;
+                if pass + 1 < passes {
+                    continue;
+                }
             }
             // List events that `frasil:list` units of the system stream
             // carry, for the persons' lists the device keeps.
@@ -5286,6 +5397,7 @@ impl Replica {
         );
         let before = self.secrets.len();
         self.secrets.retain(|id, _| !gone.contains(&id.0));
+        self.keys_unstored.retain(|id| !gone.contains(&id.0));
         if self.secrets.len() != before {
             self.opening_generation = next_opening_generation();
         }
@@ -7112,6 +7224,7 @@ impl Replica {
         }
         self.log = Some(new);
         self.waiting.extend(lost);
+        self.never_placed.clear();
         // The witnesses only what it forgot rested on are kept no longer.
         self.witnesses_unrooted_due = true;
         self.appendable = None;
@@ -9132,6 +9245,48 @@ fn take_keys(
         .states
         .retain(|state, _| !held_states.contains_key(state));
     taken
+}
+
+/// Whether a pending space event delivers the key of its own rotation, and
+/// no other state, in a wrap this device's own key opens, with a content key
+/// that matches the rotation's commitment (units.md, 3.15 Partial replicas,
+/// "Keeping what it placed"): what [`take_keys`] would take from it once
+/// the event is placed, whatever it holds by then, as the trial and the
+/// check read only the event and this device's key.
+fn delivers_own_key(log: &Log, parts: &VisibleParts, me: &Me, id: EventId) -> bool {
+    let Some(event) = log.pending_event(id) else {
+        return false;
+    };
+    let Some(visible_part) = parts.of(event) else {
+        return false;
+    };
+    let Some(keys) = visible_part.rotation() else {
+        return false;
+    };
+    let own = RotationSet::single(id);
+    visible_part.deliveries.iter().any(|delivery| {
+        let Some(key_name) = &delivery.key_name else {
+            return false;
+        };
+        if state_of(key_name, id).as_ref() != Some(&own)
+            || delivery
+                .grant_name
+                .as_ref()
+                .and_then(|name| state_of(name, id))
+                .is_some_and(|grant| grant != own)
+        {
+            return false;
+        }
+        find_own_wrap(
+            &delivery.wraps,
+            &log.id().0,
+            Some(key_name),
+            delivery.grant_name.as_ref(),
+            &me.device,
+            &me.xwing_seed,
+        )
+        .is_some_and(|(_, bundle)| take_rotation(&bundle, keys, None).content.is_some())
+    })
 }
 
 /// Whether a grant seed matches a rotation's commitment, with its `break`

@@ -1596,6 +1596,25 @@ it has not been sent fork evidence:
   an event the view does not hold, and a carrier may name one from a view
   older than this one.
 
+  Such an event stops counting once the replica can tell that it never
+  placed it: an event of another device's that delivers the key of its
+  own rotation, and no other state, in a wrap that opens with this
+  device's own key ([keys.md](keys.md), "Trial decryption"), carrying a
+  content key that matches that rotation's commitment, while the device
+  holds no key of that rotation, nor of a state that names it, and holds
+  no event it signed itself pending. A replica that places an event
+  tries the deliveries it carries before it judges it ([keys.md](keys.md),
+  "Taking a key"), so it then holds that key, and it keeps the key at rest
+  in the commit that keeps what it placed, or, if that commit fails, in
+  each later commit of the space's events, and in each commit of an event
+  it signs in any space, until one succeeds; it drops the key only with
+  the event, when it forgets the past the event is in
+  ([roster.md](roster.md), section 3.15.6). An event it signs in a space
+  after placing one there has that event in its past, so it is pending
+  while that event is. An event that carries no such wrap, or delivers
+  the key of another state, counts still: nothing at rest tells that it
+  was never placed.
+
   While its view's roster waits for heights (above), every event of the
   view but the genesis is pending, its roster is the one the genesis
   alone gives, and the replica signs a roster or key event on it only as
