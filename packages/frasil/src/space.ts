@@ -302,6 +302,16 @@ export class Space extends Handle<raw.Space> {
     return callAsync(() => this.#raw().keepsNothingAtRest() as Promise<boolean>);
   }
 
+  /**
+   * Whether this device joined the space "from now on" and no longer finds the space snapshot it
+   * started from. A document holding operations it cannot apply then rejects with `missing`, and
+   * one begun before the device joined and not written since reads as empty, as a new one does.
+   * The members that hold the space whole read them whole.
+   */
+  snapshotMissing(): Promise<boolean> {
+    return callAsync(() => this.#raw().snapshotMissing() as Promise<boolean>);
+  }
+
   /** This device's level in the space; `undefined` once it is no member. */
   level(): Promise<Level | undefined> {
     return callAsync(() => this.#raw().level() as Promise<Level | undefined>);

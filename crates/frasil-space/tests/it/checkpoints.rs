@@ -406,6 +406,7 @@ fn freeze() {
     let fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
     let others = OtherLogs::none();
     let space = Space::resolve(&fixture.log, None, options(&fixture, &others)).unwrap();
+    common::space::same_lowerings(&space);
     let mut failures = Vec::new();
     for (name, want) in case["verdicts"].as_object().unwrap() {
         let got = show(space.status(fixture.id(name)).unwrap());

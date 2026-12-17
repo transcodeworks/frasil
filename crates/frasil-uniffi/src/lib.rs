@@ -1819,6 +1819,17 @@ impl Space {
         run(async move { space.keeps_nothing_at_rest().await }).await
     }
 
+    /// Whether this device joined the space "from now on" and no longer
+    /// finds the space snapshot it started from (at-rest.md, 2.8 Held
+    /// objects): a document holding operations it cannot apply then fails
+    /// as missing, and one begun before it joined and not written since
+    /// reads as empty, as a new one does. The members that hold the space
+    /// whole read them whole.
+    pub async fn snapshot_missing(&self) -> bool {
+        let space = self.inner.clone();
+        run(async move { space.snapshot_missing().await }).await
+    }
+
     /// Forgets the space on this device: its log, streams and keys at
     /// rest go, and the device no longer lists it. The roster does not
     /// change. While the roster still grants this device, the space goes

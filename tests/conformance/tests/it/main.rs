@@ -33,6 +33,7 @@ mod client_leave_requests;
 mod client_local_admission;
 mod client_moved;
 mod client_new_device;
+mod client_newcomer_reopens;
 mod client_newcomer_snapshot;
 mod client_no_peer;
 mod client_object_slices;

@@ -181,7 +181,8 @@ mod document {
         /// long text with [`Document::set_text`], and put large opaque data
         /// in an object; [`Error::NotAllowed`] unless this device writes in
         /// the space; [`Error::SyncBeforeWriting`];
-        /// [`Error::RotationDue`]; [`Error::Store`], with nothing written.
+        /// [`Error::RotationDue`]; `Missing` as for [`Document::read`];
+        /// [`Error::Store`], with nothing written.
         pub async fn edit<E: core::fmt::Display>(
             &self,
             edit: impl FnOnce(&loro::LoroDoc) -> core::result::Result<(), E>,
@@ -252,7 +253,13 @@ mod document {
         ///
         /// # Errors
         ///
-        /// [`Error::UnknownSpace`].
+        /// [`Error::UnknownSpace`]; `Error::Class("Missing")` when the
+        /// device holds the document but not what it rests on: its state
+        /// from before this device's admission "from now on" came in a
+        /// space snapshot the device no longer finds
+        /// ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)),
+        /// so it reads neither empty nor in part. Edits are refused the
+        /// same way.
         pub async fn read(&self) -> Result<loro::LoroDoc> {
             match self
                 .space

@@ -640,7 +640,7 @@ impl Engine {
     ) -> Result<loro::LoroDoc> {
         let state = self.lock().await;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let loro = crate::documents::loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+        let loro = crate::documents::read_loro(replica, &stream)?;
         loro.doc()
             .fork_at(version)
             .map_err(|e| Error::Adapter(e.to_string()))
@@ -683,7 +683,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         let state = self.lock().await;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let loro = crate::documents::loro_state(replica, &stream).ok_or(Error::UnknownStream)?;
+        let loro = crate::documents::read_loro(replica, &stream)?;
         loro.doc()
             .export(loro::ExportMode::snapshot_at(version))
             .map_err(|e| Error::Adapter(e.to_string()))

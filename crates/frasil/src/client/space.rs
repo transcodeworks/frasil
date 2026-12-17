@@ -108,6 +108,22 @@ impl Space {
         self.device.engine().is_memory_only(&self.id.event()).await
     }
 
+    /// Whether this device joined the space "from now on" and no longer
+    /// finds the space snapshot it started from (at-rest.md, 2.8 Held
+    /// objects). What was written before it joined is then not on this
+    /// device whole: a document holding operations it cannot apply is
+    /// refused with [`Error::Class`]`("Missing")`, and a document begun
+    /// before it joined and not written since is not held here at all, so
+    /// it reads as empty, as a new one does. The device also compacts
+    /// nothing, makes no space snapshot for another newcomer and admits
+    /// no one "from now on". The members that hold the space whole read
+    /// these documents whole.
+    pub async fn snapshot_missing(&self) -> bool {
+        self.read(|replica| replica.snapshot_missing())
+            .await
+            .unwrap_or(false)
+    }
+
     /// This device's level in the space; `None` once it is no member.
     pub async fn level(&self) -> Option<Level> {
         let me = self.device.engine().device_id();

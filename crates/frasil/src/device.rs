@@ -796,24 +796,20 @@ impl Engine {
         &self.shared.fresh_only
     }
 
-    /// The skeleton events this device's administrator pseudonyms signed
-    /// in a space, the root aside: they travel only on administration
-    /// connections (peers.md, "Administration connections"). The root goes
-    /// with the genesis, since a peer knows no pseudonym of the space
-    /// before it, and the founder's connection has shown the genesis.
-    #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
-    pub(crate) async fn own_skeleton(&self, space: &EventId) -> BTreeSet<EventId> {
-        let state = self.lock().await;
-        let Some(held) = state.pseudonyms.get(space) else {
-            return BTreeSet::new();
-        };
-        let Some(log) = state.replicas.get(space).and_then(Replica::log) else {
-            return BTreeSet::new();
-        };
-        held.iter()
-            .flat_map(|(_, p)| log.chain(p.device_id()))
-            .filter(|id| !is_root(log, *id))
-            .collect()
+    /// Has a session toward a peer withhold what this device's
+    /// administrator pseudonyms of its space signed, those made since the
+    /// session began among them ([`SyncSession::withhold`]). Called under
+    /// the lock the session then chooses events under, so that none
+    /// signed in between is sent.
+    fn withhold_own(state: &State, session: &mut SyncSession) {
+        if session.withholds() {
+            let own = state
+                .pseudonyms
+                .get(&session.space())
+                .map(|held| held.iter().map(|(_, p)| *p.device_id()).collect())
+                .unwrap_or_default();
+            session.withhold(own);
+        }
     }
 
     /// What an administration connection for a space presents and stores
@@ -2388,23 +2384,50 @@ impl Engine {
         let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
         #[cfg(feature = "ext-recovery-agent")]
         let now = self.read_timeline(&mut state).await?;
-        // A third pass refreshes the spaces whose refresh needed objects the
+        // A replica that started from a space snapshot takes its stream
+        // entries again once the keys that open the snapshot are derived:
+        // its own, and for a restricted space, or one reached through a
+        // grant, those of the spaces it reads, which may be refreshed after
+        // it. It looks after the first pass, and again after each pass
+        // while one is not found and the keys held grew since it last
+        // looked; a pass follows each look, so that what it found loads.
+        // A last pass refreshes the spaces whose refresh needed objects the
         // store holds, once those are read back.
-        for pass in 0..3 {
-            // Once the first pass derived the keys, a replica that started
-            // from a space snapshot takes its stream entries again, which
-            // the next passes load.
-            if pass == 1 {
-                for space in &spaces {
-                    Self::recover_snapshot(&mut state, *space).await?;
+        let mut unfound: Vec<EventId> = spaces
+            .iter()
+            .filter(|space| state.replicas.get(space).is_some_and(Replica::has_base))
+            .copied()
+            .collect();
+        let mut looked_at = None;
+        for pass in 0.. {
+            let mut last = false;
+            let todo: Vec<EventId> = if pass == 0 {
+                spaces.clone()
+            } else {
+                let held: usize = state.replicas.values().map(Replica::keys_held).sum();
+                if !unfound.is_empty() && looked_at != Some(held) {
+                    looked_at = Some(held);
+                    let mut still = Vec::new();
+                    for space in unfound {
+                        if !Self::recover_snapshot(&mut state, space).await? {
+                            still.push(space);
+                        }
+                    }
+                    unfound = still;
+                    spaces.clone()
+                } else if pass == 1 {
+                    spaces.clone()
+                } else {
+                    last = true;
+                    let mut todo = Vec::new();
+                    for space in &spaces {
+                        if Self::fill_wanted(&mut state, space).await? {
+                            todo.push(*space);
+                        }
+                    }
+                    todo
                 }
-            }
-            let mut todo = Vec::new();
-            for space in &spaces {
-                if pass < 2 || Self::fill_wanted(&mut state, space).await? {
-                    todo.push(*space);
-                }
-            }
+            };
             for space in &todo {
                 let mut replica = state.replicas.remove(space).expect("loaded");
                 let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
@@ -2441,6 +2464,14 @@ impl Engine {
                     },
                 );
                 state.replicas.insert(*space, replica);
+            }
+            if last {
+                break;
+            }
+        }
+        for space in unfound {
+            if let Some(replica) = state.replicas.get_mut(&space) {
+                replica.miss_snapshot();
             }
         }
         for replica in state.replicas.values_mut() {
@@ -4032,6 +4063,7 @@ impl Engine {
             session.forget(&returned);
             let state = self.lock().await;
             if let Some(replica) = state.replicas.get(&space) {
+                Self::withhold_own(&state, session);
                 out.extend(sends(session.offer(replica, &returned)));
             }
             drop(state);
@@ -4541,6 +4573,7 @@ impl Engine {
                 message.message,
                 frasil_units::messages::Message::Heads { .. }
             );
+            Self::withhold_own(&state, session);
             let actions = session.receive(replica, message);
             // The state these `Heads` show is judged against what the
             // other side had acknowledged as they arrived (units.md, 3.13
@@ -4766,6 +4799,7 @@ impl Engine {
             .replicas
             .get(&session.space())
             .ok_or(Error::UnknownSpace)?;
+        Self::withhold_own(&state, session);
         let mut out = sends(session.offer(replica, placed));
         if session.acknowledges() {
             let announced = announced_objects(replica, &out);
@@ -4793,6 +4827,7 @@ impl Engine {
             .replicas
             .get(&session.space())
             .ok_or(Error::UnknownSpace)?;
+        Self::withhold_own(&state, session);
         Ok(sends(session.offer_space_events(replica)))
     }
 
@@ -5163,8 +5198,10 @@ impl Engine {
         let admitting = self
             .read(&space, |replica| {
                 // A snapshot this replica cannot yet attribute is not
-                // passed on (units.md, "The space snapshot", "Using it").
-                if replica.snapshot_unconfirmed() {
+                // passed on (units.md, "The space snapshot", "Using it"),
+                // nor one it cannot make whole: the member is answered with
+                // nothing and asks another.
+                if replica.snapshot_unconfirmed() || replica.snapshot_missing() {
                     return None;
                 }
                 replica
@@ -5744,6 +5781,7 @@ impl Engine {
         if replica.level_of(&self.device_id()) != Some(Level::Administer) && !signs_unchecked() {
             return Err(Error::NotAllowed("roster events need administer"));
         }
+        refuses_from_now_on(replica, &changes)?;
         reserved_capabilities(replica, &changes)?;
         if !signs_unchecked()
             && !self
@@ -6888,13 +6926,19 @@ impl Engine {
         Self::check_may_sign(state, &space)?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        if replica.level_of(&self.device_id()) < Some(Level::Write) {
+        if replica.level_of(&self.device_id()) < Some(Level::Write) && !signs_unchecked() {
             return Err(Error::NotAllowed("units need write"));
         }
         // Peers refuse a released stream's new units (peers.md, 3.18
         // Release and restore).
         if crate::release::released(replica, &stream) {
             return Err(Error::Released);
+        }
+        // A document whose earlier state came in a space snapshot the
+        // device no longer finds takes no edit: it would rest on nothing.
+        #[cfg(feature = "adapter-loro")]
+        if crate::documents::lacks_its_past(replica, &stream) {
+            return Err(Error::Class("Missing"));
         }
         // A partial replica holds every stream it writes in.
         #[cfg(feature = "partial-replicas")]
@@ -7146,7 +7190,7 @@ fn member_states(replica: &Replica, limit: usize) -> Vec<((EventId, RotationSet)
 
 /// Whether an event is a skeleton root (peers.md, "The skeleton").
 #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
-fn is_root(log: &frasil_events::Log, id: EventId) -> bool {
+pub(crate) fn is_root(log: &frasil_events::Log, id: EventId) -> bool {
     log.event(id).is_some_and(|event| {
         event.kind() == kind::STORAGE
             && matches!(
@@ -7702,6 +7746,24 @@ fn list_events(lists: &BTreeMap<[u8; 32], crate::lists::PersonList>) -> usize {
     lists.values().map(crate::lists::PersonList::len).sum()
 }
 
+/// A grant "from now on" needs a space snapshot whole of what came
+/// before it, which a replica that misses the snapshot it started from
+/// cannot make ([`Replica::snapshot_missing`]): the grant is refused before
+/// it is signed, whatever the way in (admission.md, "The newcomer's
+/// snapshot").
+pub(crate) fn refuses_from_now_on(replica: &Replica, changes: &[Change]) -> Result<()> {
+    if replica.snapshot_missing()
+        && changes.iter().any(|change| {
+            change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
+        })
+    {
+        return Err(Error::NotAllowed(
+            "the space snapshot this replica started from is missing",
+        ));
+    }
+    Ok(())
+}
+
 /// roster.md, 2.3 Changes: capability names that begin `frasil.` are
 /// Frasil's, and an application defines none. A client signs a reserved
 /// capability only where a document of Frasil's sets it, as the guest
@@ -7769,8 +7831,9 @@ fn ranks_allow(replica: &Replica, me: &DeviceId, changes: &[Change]) -> Result<(
 
 #[cfg(test)]
 std::thread_local! {
-    /// Lets a test sign roster events without `administer`, as a member
-    /// that holds the space's keys can by hand: what replicas must judge.
+    /// Lets a test sign roster events without `administer`, and units
+    /// without `write`, as a member that holds the space's keys can by
+    /// hand: what replicas must judge.
     pub(crate) static SIGN_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

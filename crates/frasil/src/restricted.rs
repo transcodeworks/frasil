@@ -395,6 +395,8 @@ impl Engine {
             if replica.opening_of(&stream).is_none() {
                 return Err(Error::UnknownStream);
             }
+            // Before the new space is made.
+            refuses_to_move(replica)?;
             replica
                 .devices()
                 .into_iter()
@@ -642,6 +644,7 @@ impl Engine {
         let me = self.device_id();
         let (original, type_, history_free, metadata) = {
             let replica = state.replicas.get(&from).ok_or(Error::UnknownSpace)?;
+            refuses_to_move(replica)?;
             if replica.moved(&stream).is_some() {
                 return Err(Error::NotAllowed("the document has moved already"));
             }
@@ -790,6 +793,18 @@ impl Engine {
         }
         Ok(written)
     }
+}
+
+/// A move seals the document's state under this device's name, as a
+/// compaction does, and ends the original: a replica that misses the space
+/// snapshot it started from moves nothing ([`Replica::snapshot_missing`]).
+fn refuses_to_move(replica: &Replica) -> Result<()> {
+    if replica.snapshot_missing() {
+        return Err(Error::NotAllowed(
+            "the space snapshot this replica started from is missing",
+        ));
+    }
+    Ok(())
 }
 
 /// The first member P removed that F still grants, with P's removal, if
