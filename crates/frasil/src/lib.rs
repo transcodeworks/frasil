@@ -422,6 +422,8 @@ mod snapshots;
 #[cfg(feature = "space-files")]
 mod space_file;
 mod statements;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod stub_parent_tests;
 mod sync;
 mod tasks;
 #[cfg(feature = "adapter-loro")]

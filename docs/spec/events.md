@@ -530,9 +530,11 @@ checkpoints are in its past, without holding that past.
   section 3.15.6).
 - **Following.** An event **follows** checkpoint `c` when its cuts reach
   `c`. Whether it does is read from its envelope alone, and a peer reads it
-  too. A skeleton twin cites, besides skeleton events, the checkpoints its
-  roster event follows, and declares the same cuts ([peers.md](peers.md),
-  "What replicas check").
+  too; a replica that holds the event only as a stub reads it from the cuts
+  the stub carries ([roster.md](roster.md), section 3.15.1). A skeleton
+  twin cites, besides skeleton events, the checkpoints its roster event
+  follows, and declares the same cuts ([peers.md](peers.md), "What
+  replicas check").
 - At most 4 cuts: a client that would declare more first waits for one of
   the checkpoints it follows to take effect or be voided
   ([roster.md](roster.md)). An honest event declares one, or two while

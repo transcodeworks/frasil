@@ -947,12 +947,14 @@ judges only events after it, and space events, which it holds in full.
   instead.
 - **What a lying sender achieves.** It can give units in the past of the
   base false heights, so shift the canonical order among the events the
-  newcomer places on them, the space events included; and it can withhold.
-  It cannot make the newcomer place an event it does not hold in full,
-  other than a unit of the past of the base, nor forge an event, a
-  signature or a verdict, nor reach any other replica. Every lie is under
-  its signature, and a lie of an author, `seq` or kind is found once the
-  newcomer holds the unit.
+  newcomer places on them, the space events included; false cuts, so
+  change whether an event after a checkpoint that cites such a unit is
+  void at the newcomer (`MixedCut`, `BadCuts`, [roster.md](roster.md),
+  section 3.15.1); and it can withhold. It cannot make the newcomer place
+  an event it does not hold in full, other than a unit of the past of the
+  base, nor forge an event or a signature, nor reach any other replica.
+  Every lie is under its signature, and a lie of an author, `seq`, kind or
+  cuts is found once the newcomer holds the unit.
 
 ### 3.10 The space snapshot
 
@@ -1935,7 +1937,8 @@ stands.
   holds; a newcomer whose only sender lies applies the lie provisionally.
   Its base stubs are confirmed on that signature alone, so a false height
   there can shift the order of the space events the newcomer places on
-  them, at that newcomer only, until it starts from another member's
+  them, and false cuts can change whether an event that cites one is void
+  there, at that newcomer only, until it starts from another member's
   snapshot (section 3.9, "A base").
 - **Capabilities.** A replica that finds no path for a valid unit's author
   never treats it as an unnarrowed writer: the content waits or is refused
