@@ -821,6 +821,12 @@ stored presents the newest state whose entry the peer holds, stores the
 newer rotations under the right that grants, and then presents the newest
 state's credentials.
 
+A device that comes to store in a space after it presented its current
+state's read credential on a connection, as when its level rises or it signs
+a claim ([ext-invite-links.md](ext-invite-links.md), "Claiming", step 11),
+presents the upload key on that connection at once, whether or not the peer
+has answered the read credential.
+
 A refusal of a read credential is not final: another member's connection
 may store the entry a moment later, as when a newcomer that holds only the
 state of its own admission connects before its administrator's device has
