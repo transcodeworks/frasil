@@ -641,6 +641,68 @@ async fn a_grant_with_history_after_a_heal_resolves() {
     );
 }
 
+/// A device granted with history after many key changes receives only the
+/// current state, and follows the links back from it. A rotation's link
+/// back is in its sealed part, which opens only under that rotation's key,
+/// so each pass of a refresh takes one more key. The one refresh that
+/// ingesting the space runs goes on until it has them all, more than 64
+/// here: every event has a verdict, and the first text reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_with_history_after_many_heals_reads_the_first_text() {
+    let engine = async |key: u8| {
+        Engine::create(
+            frasil::advanced::Platform::memory(),
+            &[key; 32],
+            frasil::advanced::AdapterRegistry::with_builtins(),
+        )
+        .await
+        .expect("a device")
+        .0
+    };
+    let alice = engine(66).await;
+    let carol = engine(67).await;
+    let id = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(id, &doc, |d| {
+            d.get_text("body").insert(0, "first").unwrap();
+        })
+        .await
+        .unwrap();
+    for _ in 0..80 {
+        alice.heal(id).await.unwrap();
+    }
+    alice
+        .grant_device(
+            id,
+            carol.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carol.follow(id).await;
+    carry(&alice, &carol, id).await;
+    let mut unjudged = Vec::new();
+    for signed in carol.events(&id).await {
+        let event = frasil_events::decode(&signed).unwrap().id();
+        if carol
+            .read(&id, |r| r.status(&event).is_none())
+            .await
+            .unwrap()
+        {
+            unjudged.push(event);
+        }
+    }
+    assert_eq!(unjudged, Vec::<EventId>::new());
+    let body = carol
+        .document(&id, &doc.stream())
+        .await
+        .expect("the document opens");
+    assert_eq!(body.get_text("body").to_string(), "first");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reader_merges_same_second_units_and_keeps_each_unit_before() {
     // Three units of one lent incarnation within a second: a reader's

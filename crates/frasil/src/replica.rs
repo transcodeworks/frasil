@@ -399,22 +399,6 @@ pub(crate) fn check_refreshes() -> bool {
 pub(crate) static CHECK_REFRESHES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(test)]
-std::thread_local! {
-    /// The most passes a refresh makes on this thread, which a test may
-    /// lower to reach the last one at once.
-    pub(crate) static REFRESH_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(64) };
-}
-
-/// The most passes a refresh makes: each takes at least one key. A test
-/// may lower it.
-fn refresh_passes() -> usize {
-    #[cfg(test)]
-    return REFRESH_PASSES.with(std::cell::Cell::get);
-    #[cfg(not(test))]
-    64
-}
-
 /// Set while a test builds a long history ([`Replica::pause_refresh_checks`]).
 #[cfg(debug_assertions)]
 static REFRESH_CHECKS_PAUSED: std::sync::atomic::AtomicBool =
@@ -4372,9 +4356,24 @@ impl Replica {
             std::mem::take(&mut self.statuses)
         };
         let mut carried_on: Option<Appendable> = None;
-        // A bound: each pass takes at least one key.
-        let passes = refresh_passes();
-        for pass in 0..passes {
+        // No bound: the view is resolved again until it settles, and it
+        // does settle. The log does not change during a refresh, so the
+        // keys its events can hand over are finitely many: three slots of
+        // each rotation, the key of each state a delivery names, and the
+        // body key each event or unit can hand over. Each pass that does
+        // not end the refresh either adds one of those that this device
+        // lacked, to holdings that only grow (`Taken::drop_held`, and the
+        // checks on body keys and removal wraps below), or does what can
+        // happen once in a refresh: it gives up resuming the world, whose
+        // place is taken, or learns the restricted parent from the
+        // genesis, which does not change. So passes are at most two more
+        // than the keys the log can hand over. A bound would leave every
+        // event without a verdict once it is reached, and a device can
+        // need many passes: a newcomer "with history" given only the
+        // current state takes one link back per pass, since a rotation's
+        // link back is in its sealed part, which the view opens only once
+        // it holds that rotation's key.
+        loop {
             let keyring = self.keyring();
             let rotations = Rotations {
                 log,
@@ -4702,16 +4701,14 @@ impl Replica {
                 self.bodies.entry(id).or_default().push(Zeroizing::new(key));
                 kept.push(id);
             }
-            // The last pass takes keys too, under this pass's resolution:
-            // each event placed has its deliveries tried before the
-            // refresh ends (units.md, 3.15 Partial replicas, "Keeping what
-            // it placed").
+            // The next pass takes the keys of what this one placed: the
+            // refresh ends only at a pass with nothing left to take, so
+            // each event placed has its deliveries tried before then
+            // (units.md, 3.15 Partial replicas, "Keeping what it placed").
             if !kept.is_empty() {
                 self.opening_generation = next_opening_generation();
                 refreshed.bodies.extend(kept);
-                if pass + 1 < passes {
-                    continue;
-                }
+                continue;
             }
             // List events that `frasil:list` units of the system stream
             // carry, for the persons' lists the device keeps.
@@ -4775,7 +4772,7 @@ impl Replica {
             );
             // The view is resolved again only with a key it lacked: a key
             // already held changes nothing, and resolving again for it
-            // would spend the bound on passes that take nothing.
+            // would never end.
             taken.drop_held(&self.secrets, &self.states);
             if !taken.is_empty() {
                 for (id, secrets) in taken.rotations {
