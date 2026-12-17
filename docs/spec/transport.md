@@ -728,8 +728,11 @@ for availability only.
 
 **Reconnecting elsewhere.** A peer MAY close a device-to-peer connection
 with `reconnect`, as a QUIC application close code 17 or a WebSocket close
-code 4017, such as to move load between the machines it runs on, or before
-one of them stops. It is not an error, and only a peer sends it.
+code 4017, such as to move load between the machines it runs on, before
+one of them stops, or when the same administrator pseudonym opened a newer
+administration connection of the space ([peers.md](peers.md),
+"Administration connections"). It is not an error, and only a peer sends
+it.
 
 - A peer MUST NOT close with `reconnect` a connection on which an import
   is in progress or a create is pending ([peers.md](peers.md), "Hosting a
@@ -751,6 +754,11 @@ one of them stops. It is not an error, and only a peer sends it.
   has not acknowledged ([units.md](units.md)).
 - A device that receives `reconnect` on a member connection treats it as
   `done`.
+- A device that receives `reconnect` on an administration connection
+  ends that connection, and does not connect again for the close alone:
+  it opens a fresh administration connection whenever a skeleton event
+  of its own waits, which carries what [peers.md](peers.md),
+  "Administration connections", lets it send.
 
 | Purpose | Carries | Never carries |
 |---|---|---|
