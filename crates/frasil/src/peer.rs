@@ -5977,6 +5977,7 @@ mod server {
     use tokio_tungstenite::tungstenite::Message as WsMessage;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
     /// The subprotocol of the connect route.
     const SUBPROTOCOL: &str = "frasil.p1";
@@ -5985,20 +5986,61 @@ mod server {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
+    /// How long a connection this device closes may take to send its
+    /// `Close`, and then to read the peer's.
+    const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Closes the WebSocket when dropped, as a connection whose future is
+    /// dropped part way does.
     pub(super) struct Sink {
-        sink: futures_util::stream::SplitSink<Socket, WsMessage>,
+        /// The socket's writing half, and the task that reads the other;
+        /// none once closed.
+        open: Option<(
+            futures_util::stream::SplitSink<Socket, WsMessage>,
+            tokio::task::JoinHandle<()>,
+        )>,
     }
 
     impl Sink {
         pub(super) async fn send(&mut self, message: &[u8]) -> Result<()> {
-            self.sink
-                .send(WsMessage::Binary(message.to_vec().into()))
+            let Some((sink, _)) = &mut self.open else {
+                return Err(Error::Connection("closed by the device".into()));
+            };
+            sink.send(WsMessage::Binary(message.to_vec().into()))
                 .await
                 .map_err(|error| Error::Connection(error.to_string()))
         }
 
+        /// Closes the WebSocket with `done` (transport.md, 3.10: a device
+        /// closes an administration connection when done). The reader holds
+        /// the socket's other half and answers the peer's keep-alives, so
+        /// the socket stays open, and counts at the peer, until the reader
+        /// ends: it ends with the peer's `Close`, or is stopped.
         pub(super) fn close(&mut self) {
-            // Dropping the sink with the reader ends the WebSocket.
+            let Some((mut sink, mut reader)) = self.open.take() else {
+                return;
+            };
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                reader.abort();
+                return;
+            };
+            runtime.spawn(async move {
+                let frame = CloseFrame {
+                    code: frasil_transport::Code::Done.websocket().into(),
+                    reason: "".into(),
+                };
+                let sent = sink.send(WsMessage::Close(Some(frame)));
+                if matches!(tokio::time::timeout(CLOSE_WAIT, sent).await, Ok(Ok(()))) {
+                    let _ = tokio::time::timeout(CLOSE_WAIT, &mut reader).await;
+                }
+                reader.abort();
+            });
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            self.close();
         }
     }
 
@@ -6129,7 +6171,7 @@ mod server {
         let reader = tx.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let ending = ended.clone();
-        tokio::spawn(async move {
+        let reading = tokio::spawn(async move {
             let why = loop {
                 match stream.next().await {
                     Some(Ok(WsMessage::Binary(bytes))) => match read(&bytes) {
@@ -6162,6 +6204,9 @@ mod server {
             ending.store(true, Ordering::Release);
             let _ = reader.send(Incoming::Closed(why));
         });
+        let sink = Sink {
+            open: Some((sink, reading)),
+        };
         // reqwest takes its TLS provider from the process default, and ring is
         // the only provider linked. An application that installed one keeps it.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -6170,7 +6215,7 @@ mod server {
             .build()
             .map_err(|error| Error::Connection(error.to_string()))?;
         Ok((
-            Sink { sink },
+            sink,
             Http {
                 client,
                 origin: origin.trim_end_matches('/').to_owned(),

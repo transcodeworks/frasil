@@ -8,7 +8,7 @@ use frasil::advanced::peer::{
     PeerHandle, administer_iroh, administer_server, connect_iroh_origin, connect_server,
 };
 use frasil::advanced::{AdapterRegistry, Connect, Engine, Platform};
-use frasil::{Device, Options, SpaceId, Storage};
+use frasil::{Device, Level, MemberId, Options, SpaceId, Storage};
 use frasil_conformance::spawn_loopback;
 use frasil_events::EventId;
 use frasil_peers::body::StorageBody;
@@ -560,4 +560,42 @@ async fn the_devices_round_sends_an_erasure_after_a_cut_whose_record_the_peer_re
     .await;
     alice.close().await.unwrap();
     peer.shutdown().await;
+}
+
+/// A device closes each administration connection when done with it, so an
+/// administrator who changes who administers more often than the peer
+/// allows the space administration connections at once has each change
+/// stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn administration_goes_on_past_the_peers_bound_on_open_connections() {
+    let mut options = frasil_conformance::options();
+    options.settings.connections.admin_connections_per_space = 2;
+    let peer = spawn_with(options).await.unwrap();
+    let (alice, carol) = (device(1).await, device(2).await);
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let joining = carol
+        .join_via_peer(&peer.origin, "Carol", |_, _| async { true })
+        .await
+        .unwrap();
+    space
+        .admit(joining.text(), Level::Write, "Alice", |_, _| async { true })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), joining.joined())
+        .await
+        .expect("within the deadline")
+        .unwrap();
+    let member = MemberId::from_bytes(carol.engine().device_id().0);
+    for change in 1..=8 {
+        if change % 2 == 1 {
+            space.raise(member, 100).await.unwrap();
+        } else {
+            space.set_level(member, Level::Write).await.unwrap();
+        }
+        space
+            .wait_durable(Duration::from_secs(30))
+            .await
+            .unwrap_or_else(|error| panic!("change {change}: {error}"));
+    }
 }
