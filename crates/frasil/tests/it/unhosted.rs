@@ -235,6 +235,84 @@ async fn two_devices_sync_documents_and_a_blob_with_no_peer() {
     bob.close().await.unwrap();
 }
 
+/// A checkpoint made with no peer reaches a member already connected: the
+/// device that makes it announces its record object as an object that
+/// became whole, so the member follows the checkpoint without connecting
+/// again, and its next edit is valid at both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connected_member_follows_a_checkpoint_made_with_no_peer() {
+    let alice = device(161).await;
+    let bob = device(162).await;
+    for device in [&alice, &bob] {
+        device.set_checkpoint_policy(frasil::CheckpointPolicy::MANUAL);
+    }
+    let space = alice.create_unhosted_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "before"))
+        .await
+        .unwrap();
+    let bobs = joined(&space, &bob, Level::Write).await;
+    until(|| async { text(&bobs, note.id()).await.as_deref() == Some("before") }).await;
+
+    let checkpoint = space.propose_checkpoint().await.unwrap();
+    assert_eq!(
+        space.checkpoints().await.unwrap().in_effect,
+        Some(checkpoint)
+    );
+    until(|| async { bobs.checkpoints().await.unwrap().in_effect == Some(checkpoint) }).await;
+    assert!(
+        space.connected_members().contains(&bob.id()),
+        "still connected"
+    );
+
+    // Bob's next edit builds on the checkpoint: valid at both, not late.
+    let of = frasil_events::EventId(*space.id().as_bytes());
+    let me = bob.engine().device_id();
+    let before = bob
+        .engine()
+        .read(&of, |r| r.log().unwrap().chain(&me).len())
+        .await
+        .unwrap();
+    let theirs = bobs.document(note.id()).await.unwrap();
+    theirs
+        .edit(|doc| doc.get_text("body").insert(6, ", after"))
+        .await
+        .unwrap();
+    let units: Vec<frasil_events::EventId> = bob
+        .engine()
+        .read(&of, |r| {
+            let log = r.log().unwrap();
+            log.chain(&me)
+                .into_iter()
+                .skip(before)
+                .filter(|id| log.event(*id).unwrap().kind() == frasil_events::kind::UNIT)
+                .collect()
+        })
+        .await
+        .unwrap();
+    assert!(!units.is_empty());
+    until(|| async { text(&space, note.id()).await.as_deref() == Some("before, after") }).await;
+    for device in [&alice, &bob] {
+        for id in &units {
+            let verdict = device
+                .engine()
+                .read(&of, |r| {
+                    r.status(id).map(|s| {
+                        (
+                            s.is_valid(),
+                            s.class().map(frasil_base::errors::Class::name),
+                        )
+                    })
+                })
+                .await
+                .unwrap();
+            assert_eq!(verdict, Some((true, None)), "{id:?}");
+        }
+    }
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+}
+
 /// A change is durable once the other member's device acknowledges it,
 /// and the wait's failure names a member, not a peer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

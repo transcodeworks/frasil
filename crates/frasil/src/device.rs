@@ -5878,6 +5878,28 @@ impl Engine {
             withdrawn: Vec::new(),
             wanted: Vec::new(),
         });
+        // An object this commit made whole that none of its units names, as
+        // the record object a checkpoint's skeleton cut keeps, is told of
+        // as any object that becomes whole: member connections announce it
+        // (units.md, "Sync", sources between members, item 1). One a unit
+        // names is announced with the unit.
+        if !stored.is_empty() {
+            let named: BTreeSet<frasil_adapter::Locator> = events
+                .into_iter()
+                .filter(|event| event.kind() == kind::UNIT)
+                .filter_map(|event| frasil_units::Unit::from_event(event).ok())
+                .flat_map(|unit| unit.body.objects)
+                .collect();
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            let whole: BTreeSet<frasil_adapter::Locator> = stored
+                .iter()
+                .map(|part| part.locator)
+                .filter(|locator| !named.contains(locator) && replica.holds_object(locator))
+                .collect();
+            for locator in whole {
+                self.arrived(space, locator);
+            }
+        }
         Ok(id)
     }
 
