@@ -690,13 +690,28 @@ impl Engine {
     /// secure deletion where it has one) and the log's `state` names the
     /// kept checkpoint (key 7) beside the stubs of the dropped events its
     /// kept events cite. This device's own events not yet durable are never
-    /// forgotten. Returns how many events it dropped.
+    /// forgotten. Nor is the past of a space that a space this device holds
+    /// grants, or did, or is restricted under or carved out of (roster.md,
+    /// 3.15.8): nothing is dropped then. Returns how many events it
+    /// dropped.
     ///
     /// # Errors
     ///
     /// The store's.
     pub async fn forget_before_checkpoint(&self, space: EventId) -> Result<usize> {
         let mut state = self.lock().await;
+        // A space this device holds that grants this one, or did, or is
+        // restricted under it, judges what members wrote there by their
+        // paths at places of this past (roster.md, 3.11, "Paths"), which
+        // nothing kept in their stead gives: the past is kept while one
+        // does (roster.md, 3.15.6).
+        if state
+            .replicas
+            .iter()
+            .any(|(id, above)| *id != space && above.reads_facts_of(&space))
+        {
+            return Ok(0);
+        }
         let keep: BTreeSet<EventId> = state
             .outboxes
             .get(&space)

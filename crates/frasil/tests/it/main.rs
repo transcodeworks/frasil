@@ -35,6 +35,7 @@ mod file_versions;
 mod from_now_on;
 mod grant_collapses;
 mod granted;
+mod granted_checkpoints;
 mod guest_history;
 mod guests;
 mod held;

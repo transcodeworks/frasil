@@ -568,6 +568,36 @@ pub(crate) struct Held {
     /// judgement freezes each unit of that past
     /// ([`Checkpointed::frozen_units`]).
     pub freeze: Option<EventId>,
+    /// What the stretches of the chain before its last checkpoint that the
+    /// replica read for other spaces were judged under ([`earlier_key`]):
+    /// a judgement under the same does not judge them again. Empty when it
+    /// holds none.
+    pub earlier_key: Vec<u8>,
+    /// What those stretches read besides the log's events: the inputs of a
+    /// judgement, of the other spaces only those they may read. Read at each
+    /// pass, as [`Self::inputs`] is.
+    pub earlier_inputs: Vec<u8>,
+}
+
+/// What the stretches before the last checkpoint of `chain` are judged
+/// under: the chain, the kept checkpoint and what they read (`inputs`,
+/// [`Held::earlier_inputs`]). Empty for a chain with no stretch before its
+/// last checkpoint.
+pub(crate) fn earlier_key(chain: &[EventId], kept: Option<EventId>, inputs: &[u8]) -> Vec<u8> {
+    if chain.is_empty() || (chain.len() < 2 && kept.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for c in chain {
+        out.extend_from_slice(&c.0);
+    }
+    out.push(0xff);
+    if let Some(kept) = kept {
+        out.extend_from_slice(&kept.0);
+    }
+    out.push(0xff);
+    out.extend_from_slice(inputs);
+    out
 }
 
 /// Whether a storage event of a checkpoint's past is one a replica that
@@ -709,6 +739,13 @@ pub(crate) struct Judgement {
     pub policy: Policy,
     /// The world of the last checkpoint in effect, if one is.
     pub world: Option<KeyWorld>,
+    /// The stretches of the chain in effect before that checkpoint, for
+    /// what other spaces read of this one; `None` while the replica holds
+    /// what they give under [`Self::earlier_key`] already.
+    pub earlier: Option<Vec<frasil_space::Earlier>>,
+    /// What those stretches are judged under: the chain in effect, the kept
+    /// checkpoint and what they read ([`Held::earlier_key`]).
+    pub earlier_key: Vec<u8>,
     /// The records read, by checkpoint.
     pub records: BTreeMap<EventId, Arc<Record>>,
     /// The kept checkpoint, once its record reads.
@@ -732,7 +769,82 @@ pub(crate) fn resolve_world<'a>(
     log: &'a Log,
     options: Options<'a>,
 ) -> Option<frasil_space::Space<'a>> {
-    let world = judgement.world.as_ref()?;
+    resolve_key_world(judgement.world.as_ref()?, &judgement.statuses, log, options)
+}
+
+/// What other spaces read of a space with a checkpoint in effect
+/// ([`crate::granted`]): `world`, its last world resolved, with each earlier
+/// stretch of its chain in effect as the view that judges its events gives
+/// it, and the events outside all of them held and void (roster.md,
+/// 3.15.5, "Verdicts"). `earlier` is what the stretches gave under
+/// `judgement.earlier_key`, made again when the judgement judged them.
+pub(crate) fn granted_facts(
+    judgement: &Judgement,
+    world: &Space<'_>,
+    plain: &Space<'_>,
+    log: &Log,
+    options: Options<'_>,
+    earlier: &mut Option<Arc<crate::granted::Stretches>>,
+) -> crate::granted::GrantedFacts {
+    let mut facts = crate::granted::GrantedFacts::of(world, log);
+    if judgement.earlier_key.is_empty() {
+        *earlier = None;
+    } else if let Some(stretches) = &judgement.earlier {
+        *earlier = Some(Arc::new(stretches_facts(
+            stretches,
+            &judgement.statuses,
+            plain,
+            log,
+            options,
+        )));
+    }
+    if let Some(stretches) = earlier.as_deref() {
+        facts.join_earlier(stretches);
+    }
+    facts.hold_rest(plain.view());
+    facts
+}
+
+/// What the stretches give, each resolved in the view that judges its
+/// events, the last first.
+fn stretches_facts(
+    stretches: &[frasil_space::Earlier],
+    statuses: &BTreeMap<EventId, Status>,
+    plain: &Space<'_>,
+    log: &Log,
+    options: Options<'_>,
+) -> crate::granted::Stretches {
+    let mut out = crate::granted::Stretches::default();
+    for stretch in stretches.iter().rev() {
+        let space = match stretch {
+            frasil_space::Earlier::Past { view, presets } => Space::resolve_checkpointed_as(
+                log,
+                Some(view),
+                options,
+                plain.replica(),
+                frasil_space::Checkpointing {
+                    presets: presets.clone(),
+                    world: None,
+                },
+            )
+            .ok(),
+            frasil_space::Earlier::World(world) => resolve_key_world(world, statuses, log, options),
+        };
+        if let Some(space) = space {
+            out.add_earlier(&space, log.id());
+        }
+    }
+    out
+}
+
+/// [`resolve_world`], for `world` with the verdicts `statuses` of the
+/// judgement that built it.
+fn resolve_key_world<'a>(
+    world: &'a KeyWorld,
+    statuses: &BTreeMap<EventId, Status>,
+    log: &'a Log,
+    options: Options<'a>,
+) -> Option<frasil_space::Space<'a>> {
     let checkpoint = world.checkpoint();
     let cut = log
         .event(checkpoint)
@@ -756,8 +868,7 @@ pub(crate) fn resolve_world<'a>(
     let skeleton = frasil_peers::skeleton::Skeleton::after_cut(log, cut, &body, members, cuts);
     // Ordinary valid roster events must be resolved, rather than preset:
     // only the checkpoint procedure decides checkpoint verdicts in advance.
-    let presets = judgement
-        .statuses
+    let presets = statuses
         .iter()
         .filter(|(_, status)| {
             !status.is_valid() || matches!(status, Status::Valid(frasil_space::Valid::Checkpoint))
@@ -1230,6 +1341,12 @@ pub(crate) fn judge(
         &view,
         &judged.statuses,
     );
+    // The stretches before the last checkpoint in effect are judged again
+    // only when the chain, the kept checkpoint or what they read changed:
+    // their views are pasts of checkpoints of the chain, which the log
+    // keeps.
+    let earlier_key = earlier_key(&judged.chain, kept_now, &held.earlier_inputs);
+    let earlier = (held.earlier_key != earlier_key).then(|| checkpointed.earlier(&view));
     // What forgetting the past of `held.freeze` will keep of each unit
     // there, read in the view that judged it: the reading above, when the
     // replica holds every event of the view.
@@ -1285,6 +1402,8 @@ pub(crate) fn judge(
         roster: judged.roster.clone(),
         policy: judged.policy,
         world,
+        earlier,
+        earlier_key,
         records: read,
         world_resolved,
         world_unreadable,

@@ -2410,7 +2410,7 @@ impl Engine {
         }
         if awaited.is_some() || streams || records || found {
             let reading = self.read_timeline(&mut state).await?;
-            Box::pin(self.settle_one(&mut state, space, Vec::new(), reading)).await?;
+            Box::pin(self.settle(&mut state, space, Vec::new(), reading)).await?;
         }
         drop(state);
         // A blob whose entry is current now, stored sealed, is held.

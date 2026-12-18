@@ -25,7 +25,10 @@ An application does not need to call anything. By default:
 - every other administrator's device votes for it by writing anything
   after it, and writes an empty event when it has nothing else to write;
 - once the checkpoint is in effect, each device forgets what came before it,
-  in memory and at rest;
+  in memory and at rest, unless a space it holds grants this one, or did,
+  or is restricted under it: that space judges what members wrote there
+  through this one by the roster they had then, so the device keeps this
+  space's past;
 - a device of a person does the same for the person's device list.
 
 A device keeps working while a checkpoint waits for votes: members read and
@@ -43,6 +46,19 @@ A newcomer that starts from a checkpoint holds none of that past. It reads
 each document and table as the state the sender signed at the checkpoint,
 holds no unit from before it, and its history shows no author for those
 edits: it begins at the checkpoint.
+
+A space that grants another space, or is restricted under it, reads that
+space's whole history, each part as it was judged. A device that started
+from the granted space's checkpoint, or forgot its past before it followed
+the granting space, cannot tell whether someone who left before that
+checkpoint wrote in the granting space through it, nor in a space that
+grants the granting space. It keeps such units pending: it shows none of
+them, nor the later edits of a document that build on them, and never
+deletes them, while devices that hold that past show them. Such a device
+also cannot tell that someone who left before that checkpoint and was
+added again after it had their earlier access answered: it shows what
+they write in the granting space afterwards, which devices that hold the
+past refuse.
 
 ## What an application shows
 
@@ -239,7 +255,7 @@ the device does by itself:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `propose` | on | Whether an administrator's device proposes checkpoints by itself, and a device proposes them for its person's device list. Off, the application proposes with `Space::propose_checkpoint` (`space.proposeCheckpoint()`) and `Device::propose_list_checkpoint`, or never. |
-| `forget` | on | Whether the device forgets what came before a checkpoint once it is in effect. Off, it keeps the whole history. |
+| `forget` | on | Whether the device forgets what came before a checkpoint once it is in effect. Off, it keeps the whole history. A space that a space the device holds grants, or granted, or is restricted under, keeps its history either way. |
 | `roster_events` (`rosterEvents`) | 1,024 (`PROPOSE_AT_ROSTER_EVENTS`) | How many membership changes, or device-list events, since the last checkpoint call for the next one. |
 | `frame_bytes` (`frameBytes`) | 4 MiB (`PROPOSE_AT_FRAME_BYTES`) | How many bytes of frame events since the last checkpoint call for the next one. |
 

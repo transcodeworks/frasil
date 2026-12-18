@@ -288,6 +288,16 @@ pub trait GrantedSpace {
         None
     }
 
+    /// Whether this replica holds its history whole: `false` when it
+    /// forgot the events before its kept checkpoint, or started from one
+    /// (roster.md, 3.15.6). A device that does not write and propagate in
+    /// it as this replica holds it may have done so at a place the replica
+    /// no longer holds, so such a path cannot be judged (roster.md, 3.11,
+    /// "Paths"; 3.15.8, "Granted spaces and lists across logs").
+    fn history_held(&self) -> bool {
+        true
+    }
+
     /// Whether a grant of its log names a device, valid or void.
     fn names(&self, device: &DeviceId) -> bool;
 

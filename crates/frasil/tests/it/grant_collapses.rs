@@ -737,11 +737,18 @@ async fn an_admission_from_now_on_after_a_checkpoint_of_the_team_breaks_at_most_
             let done = scene.devices[at].maintain(scene.project).await.unwrap();
             rotations += usize::from(done.rotation.is_some());
             scene.devices[at].maintain(scene.team).await.unwrap();
+            // Nina, who is away, may rank first: the next two are then due
+            // at the same pass, so each hears of the one before it.
+            scene.exchange(&online).await;
         }
-        scene.exchange(&online).await;
         scene.clock.advance(5);
     }
-    assert!(rotations <= 1, "{rotations} rotations of the project");
+    assert_eq!(rotations, 1, "the project answers the removal once");
+    scene.write(0, "AFTER ").await.unwrap();
+    let removed = scene.text_at(0, &scene.devices[3]).await;
+    assert!(!removed.contains("AFTER"), "{removed:?}");
+    let admitted = scene.text_at(0, &nina).await;
+    assert!(!admitted.contains("start"), "{admitted:?}");
 }
 
 /// While nobody can collapse the team's state, a person's new device still

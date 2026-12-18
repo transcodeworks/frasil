@@ -624,7 +624,14 @@ principal** of this space. Its devices are the devices of T that hold
   every valid rotation of T that any valid event of this space names in its
   sealed refs. Every other principal of T is **out of force**: it receives
   nothing more, and no later notice brings it back. This follows from the
-  responses alone, in whatever order they arrive.
+  responses alone, in whatever order they arrive. A named event of T that
+  the replica does not hold may be such a rotation, so it holds the
+  principal out of force until the replica holds it; one it forgot before
+  T's kept checkpoint is held and no valid rotation, since T's kept
+  checkpoint, which has it in its past, stands for it ([roster.md](roster.md),
+  section 3.15.8). T's rotations are read in each stretch of its chain in
+  effect as it was judged (roster.md, section 3.15.8), not only in its
+  last world.
 - For each space the roster grants, a rotator seals one space wrap to each
   principal in force, normally one.
 - A principal's devices count as **inside** only while this space's
@@ -887,12 +894,12 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   a key event that rotates. It is a grant rotation, carries `break` when it
   breaks for an admission "from now on", and links back to X's previous
   state or carries the gap records of a break.
-- While a principal of C is in force in X, a response breaks for every
-  admission "from now on" in C that it is the first answer to: one at a
-  grant rotation of C that those principals neither are nor follow, and
-  that the rotation it notices follows. So an admission beside a removal,
-  or one that a later change in C follows before X has answered it, breaks
-  too.
+- A response breaks for every admission "from now on" in C that it is the
+  first answer to: one at a grant rotation of C that the rotation it
+  notices is or follows, and that no principal of C in force in X is or
+  follows. So an admission beside a removal, or one that a later change in
+  C follows before X has answered it, breaks too, also where the replica
+  finds no principal of C in force.
 - When X loses nothing, the response only delivers: a notice for C's new
   grant rotation and a space wrap of X's current state to it.
 - Every response to a change in a space X grants carries a notice for C's

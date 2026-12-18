@@ -387,6 +387,11 @@ impl KeyRing {
         self.add_keys(device.keys) || new
     }
 
+    /// The IDs of the devices whose three keys the ring holds, ascending.
+    pub fn device_ids(&self) -> impl Iterator<Item = DeviceId> + '_ {
+        self.by_id.keys().copied()
+    }
+
     /// Adds every entry of `other`. Returns whether anything was new.
     pub fn extend(&mut self, other: &KeyRing) -> bool {
         let mut new = false;

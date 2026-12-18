@@ -248,20 +248,21 @@ pub(crate) fn narrow_by_parent(
 /// Whether a device reaches a resolved restricted space's parent at
 /// `write`: at its merged roster or at the place of any of its valid roster
 /// events, as a writer of a granted space does until a response to the end
-/// of its path. `None` while the parent is not held; `Some(true)` for any
-/// other space.
+/// of its path. `None` while the parent is not held, or when the device
+/// does not write there and the replica does not hold the parent's history
+/// whole, since it may have written at a place the replica forgot
+/// (roster.md, 3.15.8); `Some(true)` for any other space.
 fn writes_in_parent(space: &Space<'_>, device: &[u8; 32]) -> Option<bool> {
     let Some(parent) = held_parent(space) else {
         return Some(true);
     };
     let parent = parent?;
-    Some(
-        parent.propagating_writers().contains(device)
-            || parent
-                .effective(0, &[])
-                .get(device)
-                .is_some_and(|&(level, _)| level >= Level::Write),
-    )
+    let writes = parent.propagating_writers().contains(device)
+        || parent
+            .effective(0, &[])
+            .get(device)
+            .is_some_and(|&(level, _)| level >= Level::Write);
+    (writes || parent.history_held()).then_some(writes)
 }
 
 /// The write rule's paths in a restricted space: P is on every path into
