@@ -63,6 +63,20 @@ use frasil_store::{Table, TableValue};
 use frasil_units::unit::Draft;
 use std::collections::BTreeSet;
 
+/// A record without its last member, for a device that
+/// [`crate::checkpoints::SHORT_RECORD`] names.
+#[cfg(test)]
+fn short_record(me: &DeviceId, mut record: frasil_space::Record) -> frasil_space::Record {
+    let named = crate::checkpoints::SHORT_RECORD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(me);
+    if named {
+        record.members.pop();
+    }
+    record
+}
+
 /// A record's plaintext with record key 9 added, for a device that
 /// [`crate::checkpoints::LATER_RECORD_KEY`] names.
 #[cfg(test)]
@@ -130,6 +144,9 @@ impl Engine {
                 return Err(Error::NotAllowed("a checkpoint waits for votes"));
             }
         }
+        // Its own removals beside a checkpoint it follows go before any
+        // event after it (roster.md, 3.15.7).
+        Box::pin(self.resign_beside_locked(state, space)).await?;
         let (seq, prev) = Self::next(state, &space, &me);
         let parents = state
             .replicas
@@ -157,6 +174,8 @@ impl Engine {
         ))?;
         let parents = proposal.parents;
         let record = proposal.record;
+        #[cfg(test)]
+        let record = short_record(&me, record);
         let standing = proposal.standing;
         let plaintext = record.encode();
         #[cfg(test)]
@@ -411,11 +430,14 @@ impl Engine {
     /// effect"): whether or not the space has a peer, so that the cut takes
     /// effect from the votes replicas hold, and the next checkpoint's cut
     /// counts its epoch from it. Members carry the acknowledgement to each
-    /// other; an administration connection, to a peer.
+    /// other; an administration connection, to a peer. This device's own
+    /// removals and demotions beside the checkpoint are signed again first
+    /// ([`Engine::resign_beside_waiting`]).
     ///
     /// # Errors
     ///
-    /// The store's.
+    /// The store's; as [`Engine::resign_beside_waiting`], and then it does
+    /// not vote.
     pub async fn acknowledge_checkpoint(&self, space: EventId) -> Result<Option<EventId>> {
         let mut state = self.lock().await;
         Box::pin(self.acknowledge_locked(&mut state, space)).await
@@ -433,6 +455,14 @@ impl Engine {
             || Self::check_view(state, &space, false).is_err()
         {
             return Ok(None);
+        }
+        // Its own removals beside the checkpoint before the vote. While
+        // they wait for a space event this device cannot judge yet, the
+        // vote waits with them.
+        match Box::pin(self.resign_beside_locked(state, space)).await {
+            Ok(_) => {}
+            Err(Error::SyncBeforeWriting) => return Ok(None),
+            Err(error) => return Err(error),
         }
         let me = self.device_id();
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -513,6 +543,9 @@ impl Engine {
         if Self::check_may_write_units(&state, &space).is_err() {
             return Ok(Vec::new());
         }
+        // Its own removals beside a waiting checkpoint before these units,
+        // the first of which may be its vote (roster.md, 3.15.7).
+        Box::pin(self.resign_beside_locked(&mut state, space)).await?;
         let me = self.device_id();
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&me) < Some(Level::Write) {
@@ -672,11 +705,15 @@ impl Engine {
 
     /// Re-signs, after the checkpoint in effect, each removal and demotion
     /// among this device's late roster events that the roster still needs,
-    /// one roster event each. Returns the new roster events.
+    /// one roster event each. One that can never be signed, whose event is
+    /// too large even alone, is listed for the administrator instead
+    /// ([`Engine::late_changes`]).
+    /// Returns the new roster events.
     ///
     /// # Errors
     ///
-    /// As [`Engine::sign_roster`].
+    /// As [`Engine::sign_roster`], but for a change that can never be
+    /// signed.
     pub async fn resign_late_removals(&self, space: EventId) -> Result<Vec<EventId>> {
         let changes = {
             let state = self.lock().await;
@@ -688,9 +725,122 @@ impl Engine {
         };
         let mut out = Vec::new();
         for change in changes {
-            out.push(self.sign_roster(space, vec![change]).await?);
+            match self.sign_roster(space, vec![change.clone()]).await {
+                Ok(id) => out.push(id),
+                // One that can never be signed is listed instead, and the
+                // others are signed all the same (roster.md, 3.15.7, "Work
+                // concurrent with a checkpoint").
+                Err(error) if never_clears(&error) => {
+                    let mut state = self.lock().await;
+                    if let (Some(replica), Some(member)) =
+                        (state.replicas.get_mut(&space), change.member)
+                    {
+                        replica.mark_unsignable(member);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(out)
+    }
+
+    /// Signs again, after the checkpoint this device follows while it waits
+    /// for votes, each of this device's own removals and demotions beside it
+    /// ([`crate::checkpoints::Facts::beside`]) that the checkpoint's world
+    /// accepts, in roster events of at most 256 changes. The checkpoint
+    /// does not take effect before this device votes, and every event this
+    /// device signs in the space signs them first, so a removal signed
+    /// again is never late (roster.md, 3.15.7, "Work concurrent with a
+    /// checkpoint"). A change that can never be signed, whose event is too
+    /// large even alone, is left out: it becomes late with the checkpoint's
+    /// effect, and is listed then. Returns the new roster events.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::sign_roster`], but for a change that can never be
+    /// signed. While they cannot be signed, this device signs nothing else
+    /// in the space but the heartbeat that keeps an elapsed bounded window
+    /// open (ext-guests.md, 3.4), which is then its vote.
+    pub async fn resign_beside_waiting(&self, space: EventId) -> Result<Vec<EventId>> {
+        let mut state = self.lock().await;
+        Box::pin(self.resign_beside_locked(&mut state, space)).await
+    }
+
+    /// [`Engine::resign_beside_waiting`] under the device's lock. Each event
+    /// this device signs in a space calls it first, since the first one after
+    /// the checkpoint it follows is its vote, whatever its kind (roster.md,
+    /// 3.15.4, "Votes and effect"). It signs nothing when nothing is beside:
+    /// the facts of the last judgement say so without a walk.
+    pub(crate) async fn resign_beside_locked(
+        &self,
+        state: &mut State,
+        space: EventId,
+    ) -> Result<Vec<EventId>> {
+        let changes: Vec<Change> = {
+            let Some(replica) = state.replicas.get(&space) else {
+                return Ok(Vec::new());
+            };
+            let beside = &replica.checkpoint_facts().beside;
+            if beside.is_empty() || replica.level_of(&self.device_id()) != Some(Level::Administer) {
+                return Ok(Vec::new());
+            }
+            beside
+                .iter()
+                .filter(|change| !change.member.is_some_and(|m| replica.unsignable(&m)))
+                .cloned()
+                .collect()
+        };
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        // While the device may not sign them yet, as during a sync or while
+        // it holds a space event it cannot judge, it signs nothing else in
+        // the space either: the caller's event may be its vote (roster.md,
+        // 3.15.7, "Work concurrent with a checkpoint").
+        Self::check_may_sign(state, &space)?;
+        #[cfg(test)]
+        if crate::checkpoints::BESIDE_FAILS
+            .lock()
+            .is_ok_and(|fails| fails.contains(&self.device_id()))
+        {
+            return Err(Error::NotAllowed("the removal cannot be signed"));
+        }
+        // At most 256 changes to a roster event (roster.md, 2.7 Labels and
+        // limits); an event too large in bytes goes again one change to an
+        // event, and a change too large alone is left out.
+        let mut todo: Vec<Vec<Change>> = changes
+            .chunks(frasil_space::limits::MAX_CHANGES)
+            .rev()
+            .map(<[Change]>::to_vec)
+            .collect();
+        let mut signed = Vec::new();
+        while let Some(batch) = todo.pop() {
+            // Before the device's list copies too, which vote as much.
+            let result = Box::pin(self.sign_roster_in(
+                state,
+                space,
+                batch.clone(),
+                Vec::new(),
+                |_| Ok(()),
+                |_, _| Ok(Vec::new()),
+                false,
+            ))
+            .await;
+            match result {
+                Ok((id, _, _)) => signed.push(id),
+                Err(error) if never_clears(&error) && batch.len() > 1 => {
+                    todo.extend(batch.into_iter().rev().map(|change| vec![change]));
+                }
+                Err(error) if never_clears(&error) => {
+                    let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
+                    for member in batch.iter().filter_map(|change| change.member) {
+                        replica.mark_unsignable(member);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(signed)
     }
 
     // -- Forgetting (roster.md, 3.15.6)
@@ -852,13 +1002,16 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The store's.
+    /// The store's; as [`Engine::resign_beside_waiting`].
     pub async fn maintain_checkpoints(&self, space: EventId) -> Result<CheckpointWork> {
         let policy: CheckpointPolicy = self.checkpoint_policy();
         // A device whose enrolment turned late enrols its slot again first,
         // so that what follows can sign twins (peers.md, "Skeleton cuts",
         // "A late enrolment").
         let _ = self.enrol(&space).await;
+        // Before the vote, which may be the last: then they are never late.
+        // While they cannot be signed, nothing below is.
+        let beside = Box::pin(self.resign_beside_waiting(space)).await?;
         let mut work = CheckpointWork {
             acknowledged: Box::pin(self.acknowledge_checkpoint(space)).await?,
             ..CheckpointWork::default()
@@ -886,6 +1039,7 @@ impl Engine {
             Err(Error::NotAllowed(_) | Error::Invalid(_) | Error::Class(_)) => Vec::new(),
             Err(error) => return Err(error),
         };
+        work.resigned.extend(beside);
         if policy.propose {
             let due = {
                 let mut state = self.lock().await;
@@ -904,6 +1058,14 @@ impl Engine {
         }
         Ok(work)
     }
+}
+
+/// Whether signing a roster event failed for a reason that never clears by
+/// itself, so that waiting cannot help (roster.md, 3.15.7, "Work concurrent
+/// with a checkpoint"): an event too large in bytes, or a change of an
+/// administrator of a higher rank in this device's view.
+fn never_clears(error: &Error) -> bool {
+    matches!(error, Error::Class("TooLarge" | "HigherRank"))
 }
 
 /// The removals and demotions among `me`'s late roster events that the
@@ -962,7 +1124,10 @@ pub(crate) fn late_resigns(replica: &crate::replica::Replica, me: &DeviceId) -> 
             let Some(member) = change.member else {
                 continue;
             };
-            if out.iter().any(|done| done.member == Some(member)) {
+            if out.iter().any(|done| done.member == Some(member))
+                || replica.checkpoint_facts().settled.contains(&member)
+                || replica.unsignable(&member)
+            {
                 continue;
             }
             let needed = match change.op {

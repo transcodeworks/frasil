@@ -332,6 +332,28 @@ impl GrantedFacts {
         self.generation = next_generation();
     }
 
+    /// Leaves as holders of each rotation of `reached` only the devices its
+    /// grant key reached, where the roster at its place holds more.
+    pub fn reached_only(&mut self, reached: &BTreeMap<EventId, BTreeSet<[u8; 32]>>) {
+        for (id, devices) in reached {
+            if let Some(holders) = self.holders.get_mut(id) {
+                holders.retain(|device| devices.contains(device));
+            }
+        }
+    }
+
+    /// Whether `id` is a rotation these facts hold as valid.
+    pub(crate) fn valid_rotation(&self, id: EventId) -> bool {
+        self.rotations.get(&id).is_some_and(|r| r.valid)
+    }
+
+    /// Whether `id` is a rotation these facts hold as void: a notice that
+    /// names it admits no principal (keys.md, "Notices and space
+    /// principals", check 2).
+    pub(crate) fn void_rotation(&self, id: EventId) -> bool {
+        self.rotations.get(&id).is_some_and(|r| !r.valid)
+    }
+
     /// Holds every event of the space this device has, those no view of its
     /// chain judges among them: void, whatever they are.
     pub fn hold_rest(&mut self, all: &BTreeSet<EventId>) {

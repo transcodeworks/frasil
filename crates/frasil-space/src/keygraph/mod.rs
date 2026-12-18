@@ -44,7 +44,7 @@ pub use frasil_keys::links::LinkKind as Kind;
 
 pub use cascade::{Cascade, ChangeKind, cascade, cascade_candidates};
 pub use graph::{KeyGraph, Member, Principal, Roster};
-pub use holdings::{Artifact, Heal, Holdings, heal_candidates, heal_due};
+pub use holdings::{Artifact, Heal, Holdings, heal_candidates, heal_due, outside_derives};
 pub use notices::{GrantedNotices, check_notice};
 pub use plan::{
     OwnDelivery, Plan, PlannedLink, PlannedWrap, Unreached, Why, checkpoint_delivery,

@@ -691,6 +691,10 @@ impl Engine {
         }
         let opening = self.new_stream(&type_)?;
         let new = opening.stream();
+        // Its own removals beside a waiting checkpoint go before anything it
+        // seals in the space, which a member they remove must not open
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, to)).await?;
         // The seed's stream snapshot object, sealed under the target's
         // state and kept before the unit that names it.
         let (reference, key) = self.sealing(&state, &to)?;

@@ -910,6 +910,10 @@ impl Engine {
         // replicas, "Keeping what it placed"). Before the lists' copies,
         // which mark a person's new devices reached.
         Self::check_may_sign(state, &space)?;
+        // A key event after a waiting checkpoint may be this device's vote:
+        // its own removals beside it go first (roster.md, 3.15.7), before
+        // the lists' copies too.
+        Box::pin(self.resign_beside_locked(state, space)).await?;
         self.publish_own_lists(state, space).await?;
         let recipients = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -1119,6 +1123,10 @@ impl Engine {
         // replicas, "Keeping what it placed"). Before the lists' copies,
         // which mark a person's new devices reached.
         Self::check_may_sign(state, &space)?;
+        // A key event after a waiting checkpoint may be this device's vote:
+        // its own removals beside it go first (roster.md, 3.15.7), before
+        // the lists' copies too.
+        Box::pin(self.resign_beside_locked(state, space)).await?;
         self.publish_own_lists(state, space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {

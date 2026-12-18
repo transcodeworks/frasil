@@ -111,7 +111,11 @@ impl Engine {
         // A lent document's operations reach a unit before the export.
         #[cfg(feature = "adapter-loro")]
         self.flush_lent_in(*space).await?;
-        let state = self.lock().await;
+        let mut state = self.lock_to_write().await;
+        // Its own removals beside a waiting checkpoint go before anything it
+        // seals in the space, which a member they remove must not open
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, *space)).await?;
         let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
         // What a snapshot not yet attributed handed is not passed on under
         // this device's name (units.md, "The space snapshot", "Using it").
@@ -318,6 +322,10 @@ impl Engine {
         }
         let admission = RotationSet::single(admitting);
         let mut state = self.lock_to_write().await;
+        // Its own removals beside a waiting checkpoint go before anything it
+        // seals in the space, which a member they remove must not open
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, *space)).await?;
         let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
         if let Some((recipient, under)) = recipient
             && (replica.level_of(&recipient).is_none()

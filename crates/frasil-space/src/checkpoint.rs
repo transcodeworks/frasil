@@ -133,7 +133,7 @@ use frasil_events::{Event, EventId, Log, kind};
 use frasil_keys::context::{Context, check_context};
 use frasil_peers::body::SlotId;
 use frasil_peers::cut::RecordSlot;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -707,10 +707,15 @@ pub struct Checkpointed<'a> {
     /// The checkpoints this judgement found stable, each over the events
     /// it was found stable over ([`Self::found_stable`]).
     found_stable: RefCell<BTreeMap<EventId, BTreeSet<EventId>>>,
-    /// The checkpoint whose world's resolutions are kept
-    /// ([`Self::keep_world`]), and those kept, by the events of the world.
-    keep_world: Cell<Option<EventId>>,
-    kept_worlds: RefCell<BTreeMap<BTreeSet<EventId>, crate::space::Resolved>>,
+    /// The checkpoints whose worlds' resolutions are kept
+    /// ([`Self::keep_world`]), and those kept, by root and the events of
+    /// the world.
+    keep_world: RefCell<BTreeSet<EventId>>,
+    kept_worlds: RefCell<BTreeMap<(EventId, BTreeSet<EventId>), crate::space::Resolved>>,
+    /// The view whose resolution without a chain in effect is kept
+    /// ([`Self::keep_plain`]), and that resolution once made.
+    keep_plain: RefCell<Option<BTreeSet<EventId>>>,
+    kept_plain: RefCell<Option<crate::space::Resolved>>,
     /// The views whose units are frozen as they are resolved
     /// ([`Self::freeze_views`]), and those frozen: worlds, and pasts with
     /// no checkpoint in effect.
@@ -747,8 +752,10 @@ impl<'a> Checkpointed<'a> {
             judged: RefCell::default(),
             stable_seed: BTreeMap::new(),
             found_stable: RefCell::default(),
-            keep_world: Cell::new(None),
+            keep_world: RefCell::default(),
             kept_worlds: RefCell::default(),
+            keep_plain: RefCell::default(),
+            kept_plain: RefCell::default(),
             freezing: Freezing::None,
             frozen_worlds: RefCell::default(),
             frozen_plains: RefCell::default(),
@@ -777,10 +784,11 @@ impl<'a> Checkpointed<'a> {
 
     /// Keeps the resolutions of `c`'s world this judgement makes, so that
     /// [`Self::take_world`] hands one over: a replica resumes it as units
-    /// after `c` arrive ([`Space::resolve_appended_world`]) instead of
-    /// judging the world again.
+    /// after `c` arrive ([`Space::resolve_appended_world`]), or reads the
+    /// key graph of a checkpoint it follows from it, instead of judging the
+    /// world again. Each call adds a checkpoint to those kept.
     pub fn keep_world(&self, c: EventId) {
-        self.keep_world.set(Some(c));
+        self.keep_world.borrow_mut().insert(c);
     }
 
     /// Freezes the units of each view this judgement resolves, a world or
@@ -825,14 +833,14 @@ impl<'a> Checkpointed<'a> {
     }
 
     /// The resolution of `c`'s world over the events of `held` that are
-    /// `c` or follow it, as this judgement made it, when `c` is the
+    /// `c` or follow it, as this judgement made it, when `c` is a
     /// checkpoint [`Self::keep_world`] named and the world resolved.
     pub fn take_world(
         &self,
         c: EventId,
         held: &BTreeSet<EventId>,
     ) -> Option<crate::space::Resolved> {
-        if self.keep_world.get() != Some(c) {
+        if !self.keep_world.borrow().contains(&c) {
             return None;
         }
         let members: BTreeSet<EventId> = held
@@ -840,7 +848,35 @@ impl<'a> Checkpointed<'a> {
             .copied()
             .filter(|&id| id == c || self.follows_known(id, c))
             .collect();
-        self.kept_worlds.borrow_mut().remove(&members)
+        self.kept_worlds.borrow_mut().remove(&(c, members))
+    }
+
+    /// Keeps the resolution of the events `held` without a chain in
+    /// effect that this judgement makes (roster.md, 3.15.5, "Verdicts":
+    /// each checkpoint with its own verdict), so that [`Self::take_plain`]
+    /// hands it over: what a replica derives its levels, keys and the facts
+    /// other logs read from while its first checkpoint waits for votes.
+    pub fn keep_plain(&self, held: &BTreeSet<EventId>) {
+        *self.keep_plain.borrow_mut() = Some(held.clone());
+    }
+
+    /// The resolution [`Self::keep_plain`] asked for, when this judgement
+    /// made it and it can be resumed ([`Space::into_resolved_world`]):
+    /// `None` when the judgement read the events another way, as with a
+    /// checkpoint whose record it cannot read.
+    pub fn take_plain(&self) -> Option<crate::space::Resolved> {
+        self.kept_plain.borrow_mut().take()
+    }
+
+    /// The verdicts decided before the procedure for the events `held`
+    /// resolved without a chain in effect (roster.md, 3.15.5, "Verdicts"):
+    /// `BadCuts` and the holds of the cuts check, each checkpoint's own
+    /// verdict (section 3.15.2), and the holds of what follows a checkpoint
+    /// whose record this replica cannot read. With them,
+    /// [`Space::resolve_checkpointed`] resolves the events as a judgement
+    /// with no chain in effect does.
+    pub fn presets_without_chain(&self, held: &BTreeSet<EventId>) -> BTreeMap<EventId, Status> {
+        self.presets_outside(held)
     }
 
     /// The checkpoints among `members` other than `c` whose record this
@@ -1243,7 +1279,11 @@ impl<'a> Checkpointed<'a> {
                         .borrow_mut()
                         .insert(view.clone(), Self::frozen_in(&space, view));
                 }
-                Outcome::of(&space, true)
+                let outcome = Outcome::of(&space, true);
+                if self.keep_plain.borrow().as_ref() == Some(view) {
+                    *self.kept_plain.borrow_mut() = space.into_resolved_world();
+                }
+                outcome
             }
             Err(class) => unusable(view, class),
         };
@@ -1285,12 +1325,12 @@ impl<'a> Checkpointed<'a> {
                             (outcome.slots, outcome.out_slots) =
                                 self.world_slots(c, &record, &members, &space);
                         }
-                        if self.keep_world.get() == Some(c)
+                        if self.keep_world.borrow().contains(&c)
                             && let Some(resolved) = space.into_resolved_world()
                         {
                             self.kept_worlds
                                 .borrow_mut()
-                                .insert(members.clone(), resolved);
+                                .insert((c, members.clone()), resolved);
                         }
                         outcome
                     }
@@ -2947,6 +2987,11 @@ impl KeyWorld {
         &self.record
     }
 
+    /// The verdicts decided before the procedure in this world.
+    pub fn presets(&self) -> &BTreeMap<EventId, Status> {
+        &self.presets
+    }
+
     /// Its world's log, which a replica keeps to resume the world's
     /// resolution as units arrive ([`WorldLog::append`]).
     pub fn into_log(self) -> WorldLog {
@@ -2975,8 +3020,10 @@ impl Checkpointed<'_> {
     }
 
     /// The world of checkpoint `c` over the events of `held` that are `c`
-    /// or follow it, whether `c` is in effect or not. `None` while `c`'s
-    /// record does not read.
+    /// or follow it, whether `c` is in effect or not: for a checkpoint that
+    /// still waits for votes, the world whose current state a device that
+    /// follows it seals under (roster.md, 3.15.7 Clients, "Following").
+    /// `None` while `c`'s record does not read.
     pub fn key_world_at(&self, c: EventId, held: &BTreeSet<EventId>) -> Option<KeyWorld> {
         let members: BTreeSet<EventId> = held
             .iter()

@@ -1433,6 +1433,10 @@ impl Engine {
                     .clone()
                     .ok_or(Error::NotAllowed("the device has no object provider"))?,
             };
+            // Its own removals beside a waiting checkpoint go before anything it
+            // seals in the space, which a member they remove must not open
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             let (reference, key) = self.sealing(&state, &space)?;
             (held.is_some(), provider, reference, key)
         };
@@ -1522,6 +1526,10 @@ impl Engine {
             let Some(provider) = self.provider_of(&state, &space) else {
                 return Ok(None);
             };
+            // Its own removals beside a waiting checkpoint go before anything it
+            // seals in the space, which a member they remove must not open
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             let (_, key) = self.sealing(&state, &space)?;
             (provider, key)
         };

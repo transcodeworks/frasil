@@ -319,6 +319,8 @@ mod admitting;
 #[cfg(test)]
 mod announce_tests;
 mod at_rest;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod beside_checkpoint_tests;
 #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
 pub mod browser;
 mod checkpoints;
@@ -460,6 +462,8 @@ mod unhosted_tests;
 mod unjudged;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod update_state_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod void_checkpoint_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
 #[cfg(all(test, feature = "adapter-loro"))]

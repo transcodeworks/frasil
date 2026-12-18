@@ -267,17 +267,7 @@ pub fn heal_due<H: History>(
 ) -> Option<Heal> {
     let current = graph.current(kind)?;
     let inside = graph.inside(kind);
-    let neither = graph.neither(kind);
-    let outside: Vec<H::Device> = holdings
-        .holders()
-        .into_iter()
-        .filter(|d| !inside.contains(d) && !neither.contains(d))
-        .collect();
-    #[cfg(feature = "ext-restricted-spaces")]
-    let outside: Vec<H::Device> = outside
-        .into_iter()
-        .filter(|d| graph.history().counts_outside(d))
-        .collect();
+    let outside = outside(graph, holdings, kind);
     if !outside.is_empty() && holdings.reaches(&outside, &current) {
         return Some(Heal::Outside);
     }
@@ -289,6 +279,53 @@ pub fn heal_due<H: History>(
         return Some(Heal::Unreachable);
     }
     None
+}
+
+/// The holders the heal test counts as outside: every holder that is
+/// neither inside nor, for a replica that lacks a principal's space's log,
+/// neither.
+fn outside<H: History>(
+    graph: &KeyGraph<'_, H>,
+    holdings: &Holdings<H::Device>,
+    kind: Kind,
+) -> Vec<H::Device> {
+    let inside = graph.inside(kind);
+    let neither = graph.neither(kind);
+    let outside: Vec<H::Device> = holdings
+        .holders()
+        .into_iter()
+        .filter(|d| !inside.contains(d) && !neither.contains(d))
+        .collect();
+    #[cfg(feature = "ext-restricted-spaces")]
+    let outside: Vec<H::Device> = outside
+        .into_iter()
+        .filter(|d| graph.history().counts_outside(d))
+        .collect();
+    outside
+}
+
+/// The heal test's `outside` half for a state other than the graph's
+/// current one, the state a device seals under while a checkpoint waits
+/// for votes (keys.md, "Healing"; roster.md, 3.15.7, "Following"):
+/// whether the holders outside the inside, as `holdings`
+/// counts them, together derive `state`. A merged state counts as derived
+/// when every rotation of it is, whether or not the view names it.
+pub fn outside_derives<H: History>(
+    graph: &KeyGraph<'_, H>,
+    holdings: &Holdings<H::Device>,
+    kind: Kind,
+    state: &RotationSet,
+) -> bool {
+    let outside = outside(graph, holdings, kind);
+    if outside.is_empty() {
+        return false;
+    }
+    let derived = holdings.reach(&outside);
+    derived.contains(state)
+        || state
+            .ids()
+            .iter()
+            .all(|&id| derived.contains(&RotationSet::single(id)))
 }
 
 /// The devices that may heal a graph, by the merged roster: for the

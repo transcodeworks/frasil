@@ -1643,7 +1643,11 @@ impl Engine {
         plaintext: &[u8],
     ) -> Result<(Locator, Vec<u8>, Vec<ObjectPart>)> {
         let (reference, key) = {
-            let state = self.lock().await;
+            let mut state = self.lock_to_write().await;
+            // Its own removals beside a waiting checkpoint go before anything it
+            // seals in the space, which a member they remove must not open
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             self.sealing(&state, &space)?
         };
         let sealed = seal_object(&space, &key, &reference, plaintext).map_err(Error::class)?;

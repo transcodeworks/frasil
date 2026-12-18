@@ -263,6 +263,22 @@ pub(crate) struct Facts {
     pub mixed: BTreeSet<EventId>,
     /// The late roster events this replica opened.
     pub late_roster: Vec<LateRoster>,
+    /// This device's own removals and demotions concurrent with the
+    /// checkpoint it follows, which still waits for votes, that the view
+    /// counts and that checkpoint's record does not: signed again after the
+    /// checkpoint before it takes effect, they are not late (roster.md,
+    /// 3.15.7, "Work concurrent with a checkpoint").
+    pub beside: Vec<Change>,
+    /// The members a valid roster event after the checkpoint in effect
+    /// granted again, or raised above the level they held at its place,
+    /// whoever signed it: this device signs no late removal or demotion of
+    /// theirs again, which would undo what was decided since, and lists it
+    /// for its administrator instead (roster.md, 3.15.7, "Work concurrent
+    /// with a checkpoint"). A lowering or any other change leaves the late
+    /// one to sign again.
+    pub settled: BTreeSet<frasil_space::MemberRef>,
+    /// The members of those removals that propagate by that record.
+    pub beside_propagates: BTreeSet<frasil_space::MemberRef>,
     /// The roster history since the last checkpoint in effect.
     pub growth: Growth,
     /// The record a proposal asked for, over the parents it named.
@@ -499,6 +515,28 @@ impl Facts {
 pub(crate) static LATER_RECORD_KEY: std::sync::Mutex<BTreeSet<DeviceId>> =
     std::sync::Mutex::new(BTreeSet::new());
 
+/// The devices whose next checkpoint records leave out their last member:
+/// a record other than the one its past gives, so that the checkpoint is
+/// void (`BadCheckpoint`, roster.md, 3.15.2), for tests.
+#[cfg(test)]
+pub(crate) static SHORT_RECORD: std::sync::Mutex<BTreeSet<DeviceId>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// The devices whose removals beside a waiting checkpoint cannot be signed
+/// again (`Engine::resign_beside_waiting`), as when signing fails, for
+/// tests.
+#[cfg(test)]
+pub(crate) static BESIDE_FAILS: std::sync::Mutex<BTreeSet<DeviceId>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// For each device, the members whose roster events it signs are too large
+/// in bytes when they hold more than one change or name one of them, for
+/// tests.
+#[cfg(test)]
+pub(crate) static TOO_LARGE: std::sync::Mutex<
+    BTreeMap<DeviceId, BTreeSet<frasil_space::MemberRef>>,
+> = std::sync::Mutex::new(BTreeMap::new());
+
 /// What a replica keeps of its checkpoints between refreshes, beside the
 /// facts its last judgement gave.
 #[derive(Debug, Clone, Default)]
@@ -577,6 +615,13 @@ pub(crate) struct Held {
     /// judgement, of the other spaces only those they may read. Read at each
     /// pass, as [`Self::inputs`] is.
     pub earlier_inputs: Vec<u8>,
+    /// The members of this device's own removals and demotions beside a
+    /// checkpoint, or late, that it found it can never sign again, their
+    /// event too large even alone: it signs nothing else before them no
+    /// longer, and lists them once late (roster.md, 3.15.7, "Work
+    /// concurrent with a checkpoint"). Kept in memory only: after a
+    /// restart, the device finds them again.
+    pub unsignable: BTreeSet<frasil_space::MemberRef>,
 }
 
 /// What the stretches before the last checkpoint of `chain` are judged
@@ -746,6 +791,14 @@ pub(crate) struct Judgement {
     /// What those stretches are judged under: the chain in effect, the kept
     /// checkpoint and what they read ([`Held::earlier_key`]).
     pub earlier_key: Vec<u8>,
+    /// With no checkpoint in effect and one in the view, the view resolved
+    /// with each checkpoint's own verdict: what the device's levels, keys
+    /// and the facts other logs read come from, whether it follows a
+    /// waiting checkpoint, avoids one or holds only void ones.
+    pub waiting: Option<WaitingView>,
+    /// The world of the checkpoint the device follows, when that one still
+    /// waits for votes: the device seals under its current state.
+    pub following_world: Option<FollowingWorld>,
     /// The records read, by checkpoint.
     pub records: BTreeMap<EventId, Arc<Record>>,
     /// The kept checkpoint, once its record reads.
@@ -759,6 +812,98 @@ pub(crate) struct Judgement {
     /// The judgement of the past of the first checkpoint of the chain, for
     /// the next one ([`Held::before`]).
     pub before: Option<(Vec<u8>, BTreeSet<EventId>, frasil_space::Judged)>,
+}
+
+/// The view of a replica that holds a checkpoint and none in effect, as
+/// its judgement read it (roster.md, 3.15.5, "Verdicts": without a chain
+/// in effect, the view is resolved with each checkpoint's own verdict).
+/// The events after a waiting or void checkpoint count there: a member
+/// removed after it is out at once, for the levels, the key graph and what
+/// other logs read of this one, as it is out of the roster, whether the
+/// device follows that checkpoint or not. A view resolved without those
+/// verdicts holds the checkpoint, and with it everything after it.
+pub(crate) struct WaitingView {
+    /// The resolution the judgement made, at a full replica.
+    resolved: Option<frasil_space::Resolved>,
+    /// The verdicts it decided before the procedure, to resolve the view
+    /// again where it made none to hand over: at a partial replica, which
+    /// judges in proven order, or when it read the view without the
+    /// events after a checkpoint whose record it cannot read.
+    presets: BTreeMap<EventId, Status>,
+}
+
+/// The world of a checkpoint the device follows while it waits for votes
+/// (roster.md, 3.15.7 Clients, "Following"), and its resolution as the
+/// judgement made it, when it kept it.
+pub(crate) struct FollowingWorld {
+    world: KeyWorld,
+    resolved: Option<frasil_space::Resolved>,
+}
+
+impl FollowingWorld {
+    /// The world, and its resolution when the judgement kept it.
+    pub(crate) fn into_parts(self) -> (KeyWorld, Option<frasil_space::Resolved>) {
+        (self.world, self.resolved)
+    }
+}
+
+/// The view a replica that follows a checkpoint waiting for votes, with
+/// none in effect, derives what it reads from ([`WaitingView`]), for the
+/// view `plain` resolved without the checkpoints' verdicts. `None` when it
+/// does not resolve, where the replica keeps `plain`.
+pub(crate) fn resolve_waiting<'a>(
+    waiting: WaitingView,
+    plain: &Space<'a>,
+    log: &'a Log,
+    options: Options<'a>,
+) -> Option<Space<'a>> {
+    match waiting.resolved {
+        Some(resolved) => Some(Space::resolve_appended_world(
+            log,
+            log,
+            options,
+            resolved,
+            &[],
+            &BTreeMap::new(),
+        )),
+        None => Space::resolve_checkpointed_as(
+            log,
+            Some(plain.view()),
+            options,
+            plain.replica(),
+            frasil_space::Checkpointing {
+                presets: waiting.presets,
+                world: None,
+            },
+        )
+        .ok(),
+    }
+}
+
+/// The world of the checkpoint the device follows while it waits for
+/// votes, resolved: the key graph rooted there gives the state the device
+/// seals under (roster.md, 3.15.7 Clients, "Following"). `None` when the
+/// device follows none that waits, or its world does not resolve.
+/// `world` is that checkpoint's world, `resolved` its resolution as the
+/// judgement kept it ([`FollowingWorld::into_parts`]), and `statuses` the
+/// judgement's verdicts.
+pub(crate) fn resolve_following<'a>(
+    world: &'a KeyWorld,
+    resolved: Option<frasil_space::Resolved>,
+    log: &'a Log,
+    options: Options<'a>,
+) -> Option<Space<'a>> {
+    match resolved {
+        Some(resolved) => Some(Space::resolve_appended_world(
+            world.log().log(),
+            log,
+            options,
+            resolved,
+            &[],
+            &BTreeMap::new(),
+        )),
+        None => resolve_key_world(world, world.presets(), log, options),
+    }
 }
 
 /// Opens the key world with the same cut-based skeleton the judgement
@@ -879,6 +1024,236 @@ fn resolve_key_world<'a>(
         .log()
         .resolve_with_skeleton(options, world.record(), presets, Some(skeleton))
         .ok()
+}
+
+/// [`Facts::beside`] for checkpoint `c`, with `record` its record: each
+/// removal, and each demotion, of a member the record keeps (above the
+/// level set) that `me` signed beside `c`, whose effect the judged view
+/// still shows, unless `me` signed it again after `c`.
+fn beside_waiting(
+    checkpointed: &Checkpointed<'_>,
+    plain: &Space<'_>,
+    judged: &frasil_space::Judged,
+    c: EventId,
+    record: &Record,
+    log: &Log,
+    me: &DeviceId,
+) -> Vec<Change> {
+    let mut after: Vec<Change> = Vec::new();
+    let mut own: Vec<Change> = Vec::new();
+    for &id in plain.view() {
+        if log.event(id).is_none_or(|event| event.author() != me) {
+            continue;
+        }
+        let Some(opened) = plain.opened(id).filter(|o| o.checkpoint().is_none()) else {
+            continue;
+        };
+        if checkpointed.follows(id, c) == Ok(true) {
+            after.extend(opened.changes().iter().cloned());
+        } else if checkpointed.concurrent(id, c) == Ok(true)
+            && judged.statuses.get(&id).is_some_and(Status::is_valid)
+        {
+            own.extend(opened.changes().iter().cloned());
+        }
+    }
+    let mut out: Vec<Change> = Vec::new();
+    for change in own {
+        let Some(member) = change.member else {
+            continue;
+        };
+        // Lowering an administrator takes a twin, which the skeleton allows
+        // once: that change is signed again when it is late.
+        let Some(kept) = record
+            .members
+            .iter()
+            .find(|entry| entry.member == member && entry.level != frasil_space::Level::Administer)
+        else {
+            continue;
+        };
+        let stands = match change.op {
+            frasil_space::Op::Remove => !judged.roster.is_in(&member),
+            frasil_space::Op::Change => change.level.is_some_and(|level| {
+                kept.level > level
+                    && judged
+                        .roster
+                        .state(&member)
+                        .is_some_and(|state| state.level <= level)
+            }),
+            _ => false,
+        };
+        let again = after.iter().any(|done| {
+            done.member == Some(member)
+                && (done.op == frasil_space::Op::Remove
+                    || (done.op == change.op && done.level <= change.level))
+        });
+        if stands && !again && !out.iter().any(|o| o.member == Some(member)) {
+            out.push(change);
+        }
+    }
+    out
+}
+
+/// Leaves out of `beside`, `me`'s own removals and demotions beside the
+/// checkpoint it follows ([`Facts::beside`]), each change that
+/// checkpoint's world, resolved as `world`, refuses, so that each event
+/// that signs them again is valid there (roster.md, 3.15.7, "Work
+/// concurrent with a checkpoint"): a change of a member the world holds out
+/// already or at `administer`, a demotion to a level the member holds
+/// already or above, and every change when `me` does not administer there.
+/// Those stay concurrent with the checkpoint, and become late once it takes
+/// effect.
+pub(crate) fn accepted_in_world(beside: &mut Vec<Change>, world: &Space<'_>, me: &DeviceId) {
+    use frasil_space::{Level, Op};
+    let roster = world.roster();
+    let own = frasil_space::MemberRef::device(*me);
+    if roster
+        .state(&own)
+        .is_none_or(|state| state.level != Level::Administer)
+    {
+        beside.clear();
+        return;
+    }
+    beside.retain(|change| {
+        let Some(state) = change.member.and_then(|member| roster.state(&member)) else {
+            return false;
+        };
+        if state.level == Level::Administer {
+            return false;
+        }
+        match change.op {
+            Op::Remove => true,
+            Op::Change => change.level.is_some_and(|level| state.level > level),
+            _ => false,
+        }
+    });
+}
+
+/// [`Facts::settled`] after checkpoint `c` in effect, with `record` its
+/// record: each member that a valid roster event after `c` grants, or
+/// raises to a level above the one it holds at that event's place.
+fn let_in_after(
+    plain: &Space<'_>,
+    judged: &frasil_space::Judged,
+    log: &Log,
+    c: EventId,
+    record: &Record,
+) -> BTreeSet<frasil_space::MemberRef> {
+    use frasil_space::Op;
+    let changes: Vec<(EventId, Change)> = plain
+        .view()
+        .iter()
+        .copied()
+        .filter(|&id| log.follows(id, c) == Ok(true))
+        .filter(|id| judged.statuses.get(id).is_some_and(Status::is_valid))
+        .filter_map(|id| Some((id, plain.opened(id)?)))
+        .filter(|(_, opened)| opened.checkpoint().is_none())
+        .flat_map(|(id, opened)| {
+            opened
+                .changes()
+                .iter()
+                .filter(|change| change.member.is_some())
+                .map(move |change| (id, change.clone()))
+        })
+        .collect();
+    let mut read = BTreeMap::new();
+    changes
+        .iter()
+        .filter(|(id, change)| match change.op {
+            Op::Grant => true,
+            Op::Change => change.level.is_some_and(|level| {
+                level_at(&changes, log, record, change.member, *id, &mut read)
+                    .is_none_or(|held| level > held)
+            }),
+            _ => false,
+        })
+        .filter_map(|(_, change)| change.member)
+        .collect()
+}
+
+/// The levels [`level_at`] has worked out, by member and place.
+type LevelsRead = BTreeMap<(Option<frasil_space::MemberRef>, EventId), Option<frasil_space::Level>>;
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many levels [`level_at`] has worked out on this thread rather
+    /// than read from what it kept, and the most it may before it panics,
+    /// for tests that count its work.
+    pub(crate) static LEVELS_WORKED: core::cell::Cell<(u64, u64)> =
+        const { core::cell::Cell::new((0, u64::MAX)) };
+}
+
+/// The level `member` holds at the place of event `at` in the world of a
+/// checkpoint with `record`, as roster.md, 3.4, reads it, from `changes`,
+/// the valid changes after the checkpoint: out when one of the maximal
+/// changes of it in `at`'s past removes it; otherwise the lowest of the
+/// levels they give, a change that sets none giving the one at its own
+/// place; with none, the record's. `None` when it is not in. `read` keeps
+/// each level worked out, so that each member's level at each place is
+/// worked out once, however the changes that set none cross.
+fn level_at(
+    changes: &[(EventId, Change)],
+    log: &Log,
+    record: &Record,
+    member: Option<frasil_space::MemberRef>,
+    at: EventId,
+    read: &mut LevelsRead,
+) -> Option<frasil_space::Level> {
+    if let Some(level) = read.get(&(member, at)) {
+        return *level;
+    }
+    #[cfg(test)]
+    LEVELS_WORKED.with(|worked| {
+        let (done, most) = worked.get();
+        assert!(done < most, "level_at worked out more than {most} levels");
+        worked.set((done + 1, most));
+    });
+    let level = level_at_unread(changes, log, record, member, at, read);
+    read.insert((member, at), level);
+    level
+}
+
+/// [`level_at`], for a level not kept in `read`.
+fn level_at_unread(
+    changes: &[(EventId, Change)],
+    log: &Log,
+    record: &Record,
+    member: Option<frasil_space::MemberRef>,
+    at: EventId,
+    read: &mut LevelsRead,
+) -> Option<frasil_space::Level> {
+    use frasil_space::Op;
+    let of: Vec<&(EventId, Change)> = changes
+        .iter()
+        .filter(|(id, change)| {
+            change.member == member
+                && matches!(change.op, Op::Grant | Op::Change | Op::Remove)
+                && log.precedes(*id, at)
+        })
+        .collect();
+    let maximal: Vec<&(EventId, Change)> = of
+        .iter()
+        .copied()
+        .filter(|(id, _)| !of.iter().any(|(other, _)| log.precedes(*id, *other)))
+        .collect();
+    if maximal.is_empty() {
+        return record
+            .members
+            .iter()
+            .find(|entry| Some(entry.member) == member)
+            .map(|entry| entry.level);
+    }
+    let mut lowest = None;
+    for (id, change) in maximal {
+        let level = match change.op {
+            Op::Remove => return None,
+            Op::Change if change.level.is_none() => {
+                level_at(changes, log, record, member, *id, read)?
+            }
+            _ => change.level?,
+        };
+        lowest = Some(lowest.map_or(level, |low: frasil_space::Level| low.min(level)));
+    }
+    lowest
 }
 
 impl core::fmt::Debug for Judgement {
@@ -1023,9 +1398,24 @@ pub(crate) fn judge(
         Some(&c) if again => checkpointed.freeze_world(c),
         _ => checkpointed.freeze_views(),
     }
-    // The world the last judgement had in effect is kept, to be resumed.
+    // The world the last judgement had in effect is kept, to be resumed,
+    // and so are those of the checkpoints that waited for votes: the
+    // device reads the key graph of the one it follows from its world.
     if let Some(c) = held.facts.chain.last() {
         checkpointed.keep_world(*c);
+    }
+    for p in &held.facts.pending {
+        checkpointed.keep_world(p.checkpoint);
+    }
+    // With no checkpoint in effect, the view resolved with each one's own
+    // verdict is what the device reads while one waits for votes: a full
+    // replica takes the resolution the judgement makes. A replica that
+    // forgot a past, its kept checkpoint's record read or not yet, has a
+    // checkpoint in effect.
+    let full = plain.replica() == frasil_space::Replica::Full;
+    let forgot = kept.is_some() || held.kept_id.is_some() || !frozen.is_empty();
+    if full && !forgot {
+        checkpointed.keep_plain(&view);
     }
     let judged = checkpointed.judge(&view);
     let world_resolved = judged
@@ -1258,6 +1648,11 @@ pub(crate) fn judge(
             })
         })
         .collect();
+    let beside = following
+        .filter(|&c| Some(c) != last)
+        .and_then(|c| Some((c, read.get(&c)?)))
+        .map(|(c, record)| beside_waiting(&checkpointed, plain, &judged, c, record, log, me))
+        .unwrap_or_default();
     // The record a proposal asked for: that of the past of the parents it
     // will cite (roster.md, 3.15.3).
     let proposal = held.propose.as_ref().and_then(|parents| {
@@ -1347,6 +1742,25 @@ pub(crate) fn judge(
     // keeps.
     let earlier_key = earlier_key(&judged.chain, kept_now, &held.earlier_inputs);
     let earlier = (held.earlier_key != earlier_key).then(|| checkpointed.earlier(&view));
+    // A device that follows a checkpoint still waiting for votes seals
+    // under the current state of that checkpoint's world (roster.md,
+    // 3.15.7, "Following"); with none in effect, any device reads the view
+    // with each checkpoint's own verdict (3.15.5, "Verdicts").
+    let waits = following.filter(|&c| Some(c) != last);
+    let following_world = waits.and_then(|c| {
+        Some(FollowingWorld {
+            world: checkpointed.key_world_at(c, &view)?,
+            resolved: checkpointed.take_world(c, &view),
+        })
+    });
+    let waiting = (!parts.is_empty() && judged.chain.is_empty() && !forgot).then(|| {
+        let resolved = checkpointed.take_plain();
+        let presets = match &resolved {
+            Some(_) => BTreeMap::new(),
+            None => checkpointed.presets_without_chain(&view),
+        };
+        WaitingView { resolved, presets }
+    });
     // What forgetting the past of `held.freeze` will keep of each unit
     // there, read in the view that judged it: the reading above, when the
     // replica holds every event of the view.
@@ -1374,6 +1788,20 @@ pub(crate) fn judge(
         late,
         mixed,
         late_roster,
+        settled: last
+            .and_then(|c| Some((c, read.get(&c)?)))
+            .map(|(c, record)| let_in_after(plain, &judged, log, c, record))
+            .unwrap_or_default(),
+        beside_propagates: following
+            .and_then(|c| read.get(&c))
+            .into_iter()
+            .flat_map(|record| &record.members)
+            .filter(|entry| {
+                entry.session.is_none() && beside.iter().any(|b| b.member == Some(entry.member))
+            })
+            .map(|entry| entry.member)
+            .collect(),
+        beside,
         growth,
         proposal,
         agreement,
@@ -1404,6 +1832,8 @@ pub(crate) fn judge(
         world,
         earlier,
         earlier_key,
+        waiting,
+        following_world,
         records: read,
         world_resolved,
         world_unreadable,
@@ -1479,6 +1909,18 @@ pub(crate) fn fence(
 }
 
 impl crate::replica::Replica {
+    /// Whether this device found it can never sign its own removal or
+    /// demotion of `member` again ([`Held::unsignable`]).
+    pub(crate) fn unsignable(&self, member: &frasil_space::MemberRef) -> bool {
+        self.checkpoints.unsignable.contains(member)
+    }
+
+    /// Notes that this device can never sign its own removal or demotion of
+    /// `member` again ([`Held::unsignable`]).
+    pub(crate) fn mark_unsignable(&mut self, member: frasil_space::MemberRef) {
+        self.checkpoints.unsignable.insert(member);
+    }
+
     /// What the last judgement said of the space's checkpoints.
     pub(crate) fn checkpoint_facts(&self) -> &Facts {
         &self.checkpoints.facts

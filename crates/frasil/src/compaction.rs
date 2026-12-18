@@ -62,6 +62,10 @@ impl Engine {
     /// as [`Engine::write_unit`].
     pub async fn compact(&self, space: EventId, stream: StreamId) -> Result<EventId> {
         let mut state = self.lock_to_write().await;
+        // Its own removals beside a waiting checkpoint go before anything it
+        // seals in the space, which a member they remove must not open
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, space)).await?;
         let (reference, key) = self.sealing(&state, &space)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.snapshot_unconfirmed() {
@@ -388,6 +392,9 @@ impl Engine {
         let restored = due.clone();
         for snapshot in due {
             Self::check_may_write_units(&state, &space)?;
+            // Its own removals beside a waiting checkpoint before this
+            // restore, which may be its vote (roster.md, 3.15.7).
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             let (seq, prev) = Self::next(&state, &space, &me);
             let mut parents = replica.parents(prev);

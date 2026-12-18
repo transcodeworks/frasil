@@ -236,7 +236,8 @@ fn collapses_awaited(state: &State, space: &EventId) -> Vec<EventId> {
         .map(|(member, _)| EventId(member.id))
         .filter(|granted| {
             state.replicas.get(granted).is_some_and(|other| {
-                other.grant_current().is_some_and(|g| g.ids().len() > 1)
+                (other.grant_current().is_some_and(|g| g.ids().len() > 1)
+                    || other.grant_unnoticed())
                     && !lost_through(replica, other, *granted, &reached)
                         .1
                         .is_empty()
@@ -375,8 +376,35 @@ impl Engine {
             let [rotation] = grant_state.ids() else {
                 continue;
             };
+            // Nor does a rotation void in the view other spaces read: its
+            // notice would admit no principal at any replica, so the
+            // response would be owed again at once.
+            if other.grant_unnoticed() {
+                continue;
+            }
             let (in_force, lost) = lost_through(replica, other, granted, &reached);
             if in_force.contains(rotation) {
+                continue;
+            }
+            // Nor a response whose notice would admit nothing: a valid
+            // rotation of C that an event of this space already names is
+            // neither the rotation nor in its past, so the notice would be
+            // stale (keys.md, 3.4, check 4), and naming the rotation would
+            // only put the principal in force out of it. Two devices fenced
+            // apart by a checkpoint that waits each use a rotation of C the
+            // other cannot cite; the first response stands until a rotation
+            // of C follows both. While a principal in force still stands
+            // for a device the space no longer reaches, the response is
+            // made all the same: it rotates and leaves no principal of C
+            // in force, which keeps that device out.
+            let stale = other.log().is_some_and(|log| {
+                replica.named_in(&granted).into_iter().any(|named| {
+                    named != *rotation
+                        && !log.precedes(named, *rotation)
+                        && other.facts().is_some_and(|f| f.valid_rotation(named))
+                })
+            });
+            if stale && lost.is_empty() {
                 continue;
             }
             // A break for every admission "from now on" in C since the
@@ -485,7 +513,7 @@ impl Engine {
         if crate::invite_links::claim_unpublished(state, space) {
             return None;
         }
-        let merged = replica.grant_current().filter(|g| g.ids().len() > 1)?;
+        let (merged, in_world) = replica.grant_to_collapse()?;
         let responds = state.replicas.iter().any(|(id, above)| {
             id != space
                 && above.level_of(&me) >= Some(Level::Write)
@@ -511,7 +539,10 @@ impl Engine {
                 *parent == waiting.checkpoint || log.precedes(waiting.checkpoint, *parent)
             })
         });
-        (follows && !after_waiting).then(|| merged.clone())
+        // The world of a checkpoint that waits for votes, with none in
+        // effect: the view counts what follows the checkpoint (roster.md,
+        // 3.15.5, "Verdicts"), so the collapse counts at once.
+        (follows && (in_world || !after_waiting)).then(|| merged.clone())
     }
 
     /// Whether a change that cost `space` a device, or a checkpoint in
@@ -533,11 +564,19 @@ impl Engine {
         self.owed(state, space).iter().any(Owed::holds_writing)
             || checkpoint_awaits_collapse(state, space)
             || collapses_awaited(state, space).iter().any(|granted| {
-                self.grant_collapse(state, granted).is_some_and(|merged| {
-                    state.replicas.get(granted).is_some_and(|other| {
-                        collapses_since_change(other, &merged) < COLLAPSES_COUNTED
+                // A grant state of one rotation that no notice can name
+                // holds every device, as the response it stands in for
+                // would: until the key change that follows it is answered,
+                // the space's state is still open to the device it lost.
+                state
+                    .replicas
+                    .get(granted)
+                    .is_some_and(crate::replica::Replica::grant_unnoticed)
+                    || self.grant_collapse(state, granted).is_some_and(|merged| {
+                        state.replicas.get(granted).is_some_and(|other| {
+                            collapses_since_change(other, &merged) < COLLAPSES_COUNTED
+                        })
                     })
-                })
             })
     }
 
@@ -561,7 +600,9 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::UnknownSpace`]; [`Error::SyncBeforeWriting`]; the store's;
-    /// a failed delivery of those states, which it tries again next time.
+    /// a failed delivery of those states, which it tries again next time;
+    /// as [`Engine::resign_beside_waiting`], which signs this device's own
+    /// removals beside a waiting checkpoint again before anything else.
     pub async fn maintain(&self, space: EventId) -> Result<Maintained> {
         let mut state = self.lock().await;
         let me = self.device_id();
@@ -574,6 +615,12 @@ impl Engine {
         {
             return Ok(Maintained::default());
         }
+        // Whatever this pass signs may be the device's vote for a waiting
+        // checkpoint: its own removals beside it go first, before the heals
+        // are weighed, since they change the state to heal (roster.md,
+        // 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, space)).await?;
+        let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let propagates = replica.propagates(&me);
         // Responses this device may make: it propagates in both spaces and
         // can notice the granted space's rotation.
@@ -1112,11 +1159,13 @@ impl Engine {
 
     /// [`Engine::maintain`] for every space the device holds, each once;
     /// what each signed. With `ext-invite-links`, each space's invites are
-    /// maintained first.
+    /// maintained first. A space whose upkeep fails is left there, and the
+    /// spaces after it are kept up all the same.
     ///
     /// # Errors
     ///
-    /// The store's.
+    /// The store's; the first failure of a space's upkeep, once every
+    /// space had its turn.
     pub async fn maintain_all(&self) -> Result<Vec<(EventId, Maintained)>> {
         let mut out = Vec::new();
         self.forget_stale_claims().await?;
@@ -1148,102 +1197,135 @@ impl Engine {
         // has yet to take, and those kept to read again (admission.md, 3.10
         // Welcomes, "The person's other devices").
         self.take_notices_again().await?;
+        // One space's failure ends upkeep for that space only: the
+        // spaces after it are kept up all the same, and the first
+        // failure is returned once every space had its turn.
+        let mut failed = None;
         for space in self.presentable_spaces().await {
-            // Invites' closes and revocations (ext-invite-links.md,
-            // "Administering devices").
-            #[cfg(feature = "ext-invite-links")]
-            match self.maintain_invites(space).await {
-                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                Err(error) => return Err(error),
-            }
-            // An agent's adds relayed, and the members newly vouched for
-            // delivered to (ext-recovery-agent.md).
-            #[cfg(feature = "ext-recovery-agent")]
-            match self.relay_agent_adds(space).await {
-                Ok(()) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                Err(error) => return Err(error),
-            }
-            match Box::pin(self.maintain(space)).await {
-                Ok(done) if done != Maintained::default() => out.push((space, done)),
-                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                Err(error) => return Err(error),
-            }
-            // Checkpoints: votes, late work, proposals and forgetting
-            // (roster.md, 3.15.7 Clients).
-            match Box::pin(self.maintain_checkpoints(space)).await {
-                Ok(_)
-                | Err(
-                    Error::UnknownSpace
-                    | Error::NotAllowed(_)
-                    | Error::SyncBeforeWriting
-                    | Error::Class(_),
-                ) => {}
-                Err(error) => return Err(error),
-            }
-            // Body keys owed to members admitted "from now on"
-            // (admission.md, "Top-ups").
-            match self.top_up(space).await {
-                Ok(_)
-                | Err(
-                    Error::UnknownSpace
-                    | Error::NotAllowed(_)
-                    | Error::SyncBeforeWriting
-                    | Error::Class(_),
-                ) => {}
-                Err(error) => return Err(error),
-            }
-            // Snapshots settled, used and collected; restores of false
-            // ones (units.md, "Checking, using and settling a snapshot").
-            match self.collect(space).await {
-                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                Err(error) => return Err(error),
-            }
-            match self.restore_compactions(space).await {
-                Ok(_)
-                | Err(
-                    Error::UnknownSpace
-                    | Error::NotAllowed(_)
-                    | Error::SyncBeforeWriting
-                    | Error::Class(_),
-                ) => {}
-                Err(error) => return Err(error),
-            }
-            // Live ephemeral slots published again under a new state
-            // (ext-ephemeral.md, "Sending").
-            #[cfg(feature = "ephemeral")]
-            let _ = self.republish_slots(space, false).await;
-            // Members due by their leave requests (admission.md, 3.17
-            // Leave requests), and with ext-guests.md guests due by their
-            // session's expiry.
-            match self.act_on_leave_requests(space).await {
-                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
-                Err(error) => return Err(error),
-            }
-            // Heartbeats under a bounded window (ext-guests.md).
-            #[cfg(feature = "ext-guests")]
-            match self.heartbeat(space).await {
-                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
-                Err(error) => return Err(error),
-            }
-            // A restricted space's mirrors of its parent's removals, and the
-            // late writes of moved documents (ext-restricted-spaces.md).
-            #[cfg(feature = "ext-restricted-spaces")]
-            {
-                match self.mirror_parent(space).await {
-                    Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                    Err(error) => return Err(error),
-                }
-                match self.mirror_administrators(space).await {
-                    Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                    Err(error) => return Err(error),
-                }
-                match self.reapply_late_writes(space).await {
-                    Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
-                    Err(error) => return Err(error),
-                }
+            if let Err(error) = Box::pin(self.maintain_space(space, &mut out)).await {
+                failed.get_or_insert(error);
             }
         }
-        Ok(out)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(out),
+        }
+    }
+
+    /// The upkeep of one space in [`Engine::maintain_all`], pushing what
+    /// [`Engine::maintain`] signed there to `out`.
+    async fn maintain_space(
+        &self,
+        space: EventId,
+        out: &mut Vec<(EventId, Maintained)>,
+    ) -> Result<()> {
+        let done = Box::pin(self.maintain_space_writes(space, out)).await;
+        // Heartbeats under a bounded window (ext-guests.md), last, and
+        // whatever the rest did: only another member's answer to one opens
+        // an elapsed window again, which the rest may have waited for
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        #[cfg(feature = "ext-guests")]
+        match self.heartbeat(space).await {
+            Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
+            Err(error) => return done.and(Err(error)),
+        }
+        done
+    }
+
+    /// [`Engine::maintain_space`] but the heartbeat.
+    async fn maintain_space_writes(
+        &self,
+        space: EventId,
+        out: &mut Vec<(EventId, Maintained)>,
+    ) -> Result<()> {
+        // Invites' closes and revocations (ext-invite-links.md,
+        // "Administering devices").
+        #[cfg(feature = "ext-invite-links")]
+        match self.maintain_invites(space).await {
+            Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
+            Err(error) => return Err(error),
+        }
+        // An agent's adds relayed, and the members newly vouched for
+        // delivered to (ext-recovery-agent.md).
+        #[cfg(feature = "ext-recovery-agent")]
+        match self.relay_agent_adds(space).await {
+            Ok(()) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
+            Err(error) => return Err(error),
+        }
+        match Box::pin(self.maintain(space)).await {
+            Ok(done) if done != Maintained::default() => out.push((space, done)),
+            Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
+            Err(error) => return Err(error),
+        }
+        // Checkpoints: votes, late work, proposals and forgetting
+        // (roster.md, 3.15.7 Clients).
+        match Box::pin(self.maintain_checkpoints(space)).await {
+            Ok(_)
+            | Err(
+                Error::UnknownSpace
+                | Error::NotAllowed(_)
+                | Error::SyncBeforeWriting
+                | Error::Class(_),
+            ) => {}
+            Err(error) => return Err(error),
+        }
+        // Body keys owed to members admitted "from now on"
+        // (admission.md, "Top-ups").
+        match self.top_up(space).await {
+            Ok(_)
+            | Err(
+                Error::UnknownSpace
+                | Error::NotAllowed(_)
+                | Error::SyncBeforeWriting
+                | Error::Class(_),
+            ) => {}
+            Err(error) => return Err(error),
+        }
+        // Snapshots settled, used and collected; restores of false
+        // ones (units.md, "Checking, using and settling a snapshot").
+        match self.collect(space).await {
+            Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
+            Err(error) => return Err(error),
+        }
+        match self.restore_compactions(space).await {
+            Ok(_)
+            | Err(
+                Error::UnknownSpace
+                | Error::NotAllowed(_)
+                | Error::SyncBeforeWriting
+                | Error::Class(_),
+            ) => {}
+            Err(error) => return Err(error),
+        }
+        // Live ephemeral slots published again under a new state
+        // (ext-ephemeral.md, "Sending").
+        #[cfg(feature = "ephemeral")]
+        let _ = self.republish_slots(space, false).await;
+        // Members due by their leave requests (admission.md, 3.17
+        // Leave requests), and with ext-guests.md guests due by their
+        // session's expiry.
+        match self.act_on_leave_requests(space).await {
+            Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_) | Error::Class(_)) => {}
+            Err(error) => return Err(error),
+        }
+        // A restricted space's mirrors of its parent's removals, and the
+        // late writes of moved documents (ext-restricted-spaces.md).
+        #[cfg(feature = "ext-restricted-spaces")]
+        {
+            match self.mirror_parent(space).await {
+                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
+            match self.mirror_administrators(space).await {
+                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
+            match self.reapply_late_writes(space).await {
+                Ok(_) | Err(Error::UnknownSpace | Error::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     /// The renewed principals of a rotation of `space`: each principal in
@@ -1313,6 +1395,10 @@ impl Engine {
         owed: &[Owed],
         breaks: bool,
     ) -> Result<EventId> {
+        // A key change after a waiting checkpoint may be this device's vote:
+        // its own removals beside it go first (roster.md, 3.15.7, "Work
+        // concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(state, space)).await?;
         self.publish_own_lists(state, space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let (principals, notices, refs) = self.renewed_principals(state, &space, owed)?;
@@ -1370,6 +1456,7 @@ impl Engine {
         space: EventId,
         owed: &[Owed],
     ) -> Result<EventId> {
+        Box::pin(self.resign_beside_locked(state, space)).await?;
         self.publish_own_lists(state, space).await?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;

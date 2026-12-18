@@ -512,25 +512,21 @@ async fn concurrent_with_a_checkpoint(
     (alice, bob, space, late)
 }
 
+/// Bob's removal of Dave is late once the checkpoint takes effect, but Bob
+/// signed it again after the checkpoint before he voted (roster.md, 3.15.7,
+/// "Work concurrent with a checkpoint"): Dave stays out, and nothing is
+/// left to sign again or list.
 #[tokio::test]
-async fn a_late_removal_is_signed_again() {
+async fn a_removal_concurrent_with_a_checkpoint_is_signed_again_before_the_vote() {
     let dave_keys = device().await;
     let dave = MemberRef::device(dave_keys.device_id());
     let (alice, bob, space, _) =
         concurrent_with_a_checkpoint(&dave_keys, vec![Change::remove(dave)]).await;
-    // The removal is late, so Dave is still in, until Bob signs it again.
-    assert!(bob.read(&space, |r| r.roster().is_in(&dave)).await.unwrap());
-    let again = bob.resign_late_removals(space).await.unwrap();
-    assert_eq!(again.len(), 1);
+    for at in [&alice, &bob] {
+        assert!(!at.read(&space, |r| r.roster().is_in(&dave)).await.unwrap());
+    }
     assert!(bob.resign_late_removals(space).await.unwrap().is_empty());
     assert!(bob.late_changes(&space).await.unwrap().is_empty());
-    carry(&bob, &alice, space).await;
-    assert!(
-        !alice
-            .read(&space, |r| r.roster().is_in(&dave))
-            .await
-            .unwrap()
-    );
 }
 
 #[tokio::test]
