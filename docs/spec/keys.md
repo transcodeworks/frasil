@@ -844,8 +844,54 @@ costs a second delivery, never a missed one.
   and forked devices, and the devices of a principal that are no longer
   inside, count as outside; for the grant graph, so does a member whose
   grant does not propagate. [ext-invite-links.md](ext-invite-links.md)
-  says when an invite key does; or
+  says when an invite key does. A grant the view voids, as one beside a
+  removal of the same member that wins, still wrapped its deliveries for
+  the member it names, whom the roster at its place lacks: its wraps count
+  for that member's devices too; or
 - **unreachable:** no inside device derives the current state.
+
+While a checkpoint waits for votes, a device cites nothing beyond its
+fence ([roster.md](roster.md), section 3.15.7, "Following"): nothing
+beside the checkpoint it follows, or, following none, nothing at or after
+a checkpoint it avoids. It may then seal under a state other than the
+content graph's current one: that of the followed checkpoint's world, or
+one from before the checkpoints it avoids. No key change it signs can
+replace a current state that holds a rotation beyond its fence, so neither
+test is made of such a state, in either graph. In either graph, the test
+also fires when:
+
+- **used outside:** the holders outside the inside together derive the
+  state the device uses where that is not the graph's current state: in
+  the content graph the state it seals under, in the grant graph the one
+  below. The healed state is that state.
+
+No notice can name a merged grant state. While a checkpoint waits and the
+grant graph's current state is merged, a device uses in its place, for its
+events and for what other spaces notice of this one, the current grant
+state of the view that holds the waiting checkpoints back, else that of
+the followed checkpoint's world: the first that is one rotation and that
+the holders outside do not derive. With neither, it uses the merged state,
+and a space that grants this one answers no change here until it is
+collapsed.
+
+Another device behind such a fence may hold a removal it cannot cite, so
+the roster at the place of an event it signs may still hold a member it
+has put out. For the used-outside test, and for both tests at a device
+that avoids a checkpoint, a delivery at an event where an author so fenced
+may have signed it (after the checkpoint followed; neither at nor after an
+avoided one) counts for every device of its place only when it carries
+more bundle wraps than that place holds inside devices, together with the
+devices of members the view admitted where such an author cannot cite the
+admission (beside the checkpoint followed; at or after one avoided).
+Otherwise it counts for the inside devices alone. A heal by a device that
+holds every removal this replica holds wraps for no more than those
+devices, so it ends the test for the state it heals. A heal by a device
+that lacked one of those removals wraps for more, counts for every device,
+and is healed once more. A device that learns of removals one after
+another heals once for each. While no checkpoint is in effect, a space
+that grants this one takes as the holders of such a grant rotation only
+the devices its wraps count for here (section 3.4): the roster at its
+place may still hold a member the rotation left out.
 
 Each replica computes the test from what it holds, and replicas that hold
 different artifacts may disagree; the cost is an extra heal, which merges
