@@ -17,13 +17,19 @@
 //! Units appended without a full resolution are kept out of the top-up set
 //! only while each follows every break: [`Frontier`] says so from its
 //! parents, and a unit it cannot place calls for a full resolution.
+//!
+//! Every member is owed, besides, the body keys of the space events sealed
+//! under a state that no delivery reaches: one with a rotation that is void,
+//! or late under the chain in effect ([`uncounted`]; roster.md, 3.9 Space
+//! events a replica cannot open, "Body keys of states no delivery reaches").
 
 use crate::replica::visible;
+use frasil_base::ErrorClass;
 use frasil_base::collect::CollectMap;
 use frasil_crypto::device::DeviceId;
 use frasil_events::{Event, EventId, Log, kind};
-use frasil_space::Space;
-use std::collections::BTreeMap;
+use frasil_space::{RosterClass, Space, SpaceClass, Status};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A set of breaks, one bit per break, by its position among the view's
 /// breaks.
@@ -245,4 +251,82 @@ pub(crate) fn owed(
         ids: out,
         frontier: Some(frontier),
     }
+}
+
+/// Whether a verdict is final and not valid: void, or late under the chain
+/// in effect. An event held (roster.md, 3.9 Space events a replica cannot
+/// open), or a checkpoint that waits for its predecessor, is not judged yet.
+fn void_or_late(status: &Status) -> bool {
+    status.class().is_some_and(|class| {
+        ![
+            ErrorClass::Sealed,
+            ErrorClass::Pending,
+            ErrorClass::NoHybridKey,
+            ErrorClass::ExtensionRequired,
+            ErrorClass::BadSeal,
+        ]
+        .iter()
+        .any(|held| class == RosterClass::from(*held))
+            && class != RosterClass::from(SpaceClass::CheckpointPending)
+    })
+}
+
+/// The space events of `view` whose body keys every member is owed
+/// (roster.md, 3.9 Space events a replica cannot open, "Body keys of states
+/// no delivery reaches"), in ID order: each space event other than the
+/// genesis that this replica judged, void, late or valid, sealed under a
+/// state with a rotation that is void or late (a rotation is sealed under
+/// itself), and whose body key no valid `frasil:body-keys` unit carries.
+///
+/// The key graph counts valid rotations alone, and under a checkpoint none
+/// that is late (keys.md, 3.17 Keys after a checkpoint), so no delivery or
+/// link reaches such a state: a member that was not inside when it was
+/// made, a member admitted "with history" afterwards or a new device, never
+/// opens the event, and holds it and every event after it.
+///
+/// `status` gives the view's verdicts, those under the chain in effect
+/// where a checkpoint is in effect, and `carried` names, for each event,
+/// the body-keys units that carry its key. A view with no void or late
+/// rotation is read once, by its verdicts, and its events no further.
+pub(crate) fn uncounted(
+    log: &Log,
+    view: &BTreeSet<EventId>,
+    status: impl Fn(&EventId) -> Option<Status>,
+    carried: &BTreeMap<EventId, Vec<EventId>>,
+) -> Vec<EventId> {
+    let judged = |id: &EventId| status(id).is_some_and(|s| s.is_valid() || void_or_late(&s));
+    let space_event = |id: &EventId| {
+        log.event(*id)
+            .filter(|event| event.kind() == kind::SPACE && !event.is_genesis())
+            .and_then(visible)
+    };
+    let rotations: BTreeSet<EventId> = view
+        .iter()
+        .copied()
+        .filter(|id| status(id).is_some_and(|s| void_or_late(&s)))
+        .filter(|id| space_event(id).is_some_and(|part| part.rotates()))
+        .collect();
+    if rotations.is_empty() {
+        return Vec::new();
+    }
+    view.iter()
+        .copied()
+        .filter(|id| {
+            let Some(part) = space_event(id) else {
+                return false;
+            };
+            let under = match part.sealed_under() {
+                Some(state) => state.ids().iter().any(|r| rotations.contains(r)),
+                None => rotations.contains(id),
+            };
+            let handed = || {
+                carried
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .any(|unit| status(unit).is_some_and(|s| s.is_valid()))
+            };
+            under && judged(id) && !handed()
+        })
+        .collect()
 }

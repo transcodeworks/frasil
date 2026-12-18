@@ -255,6 +255,10 @@ pub(crate) struct State {
     /// This device's first sight of each heal's trigger, by space, while
     /// it runs; after a restart it is derived again (`maintenance.rs`).
     pub(crate) heal_sights: BTreeMap<(EventId, Vec<u8>), Reading>,
+    /// When this device first found each space event owed to every member
+    /// because no delivery reaches its state (roster.md, 3.9, "Body keys
+    /// of states no delivery reaches"), by space, while it runs.
+    pub(crate) uncounted_sights: BTreeMap<(EventId, EventId), Reading>,
     /// The lacks this device delivered for (keys.md, "Deliveries", items 1
     /// and 2), each a state and the devices that lacked it, by space: each
     /// once while it runs and while the view calls for it.
@@ -770,6 +774,7 @@ impl Engine {
                     notices: crate::declined_elsewhere::Notices::default(),
                     recovering: None,
                     heal_sights: BTreeMap::new(),
+                    uncounted_sights: BTreeMap::new(),
                     delivered_states: BTreeSet::new(),
                     lack_sights: BTreeMap::new(),
                     cut_records_at: BTreeMap::new(),

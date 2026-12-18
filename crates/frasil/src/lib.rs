@@ -129,6 +129,9 @@
 //!   admission, such as a claim of another invite link or an edit, and
 //!   reads what follows them. A member whose admission merged with a
 //!   concurrent key change receives the merged key (keys.md, "Deliveries").
+//!   Every member receives, the same way, the body key of a removal or a
+//!   lowering that a checkpoint left late, or that is void, since no
+//!   delivery reaches the key it is sealed under (roster.md, 3.9).
 //!
 //! # Reading, following and caching
 //!
