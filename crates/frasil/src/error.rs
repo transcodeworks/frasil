@@ -61,9 +61,10 @@ pub enum Error {
     /// has; a change of members asked through [`Space`](crate::Space) waits
     /// a few seconds for that before it fails. Nothing was signed.
     SyncBeforeWriting,
-    /// The device knows of a change that cost the space a device, and the
-    /// space has not rotated since: it writes nothing there until it has
-    /// (keys.md, "Cascades", "Before the cascade").
+    /// The device knows of a change that cost the space a device, or of a
+    /// checkpoint in effect of a space it grants, and the space has not
+    /// rotated since: it writes nothing there until it has (keys.md,
+    /// "Cascades", "Before the cascade").
     RotationDue,
     /// An adapter refused the change before it was written.
     Adapter(String),

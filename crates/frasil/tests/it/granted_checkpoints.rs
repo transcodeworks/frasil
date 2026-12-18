@@ -296,8 +296,8 @@ impl Scene {
 const NO_FORGETTING: CheckpointPolicy = CheckpointPolicy::MANUAL.forgetting(false);
 
 /// The team's checkpoint takes effect: the space above answers it once, by
-/// a delivery that notices it, and then rests, whoever runs the upkeep, and
-/// every event it holds is valid.
+/// a key change that notices it, and then rests, whoever runs the upkeep,
+/// and every event it holds is valid.
 #[tokio::test]
 async fn a_team_checkpoint_is_answered_once_in_the_space_above() {
     for by in [None, Some(vec![4])] {
@@ -307,9 +307,10 @@ async fn a_team_checkpoint_is_answered_once_in_the_space_above() {
         assert_eq!(s.upkeep(&all, 2).await, [0, 0], "nothing is due before");
         s.checkpoint().await;
         let signed = s.upkeep(&by, 10).await;
-        assert!(
-            signed.iter().sum::<usize>() <= 1,
-            "at most one answer in ten passes, upkeep at {by:?}: {signed:?}"
+        assert_eq!(
+            signed.iter().sum::<usize>(),
+            1,
+            "one answer in ten passes, upkeep at {by:?}: {signed:?}"
         );
         for i in all {
             all_valid(s.at(i), s.above).await;

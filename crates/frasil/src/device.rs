@@ -7422,7 +7422,7 @@ impl Engine {
             if Self::check_view_current(state, &space).is_err() {
                 return Err(Error::SyncBeforeWriting);
             }
-            return Err(Error::NotAllowed("a cascaded rotation is due"));
+            return Err(Error::RotationDue);
         }
         let (key_reference, key) = self.sealing(state, &space)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;

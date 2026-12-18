@@ -67,6 +67,13 @@ added again after it had their earlier access answered: it shows what
 they write in the granting space afterwards, which devices that hold the
 past refuse.
 
+A space that grants another space changes its own keys each time a
+checkpoint of that space takes effect, by itself, at the first of its
+writers able to. Until it has, its devices write nothing there: a write
+fails with `Error::RotationDue` (`"rotation_due"`), which asks for nothing
+but staying connected, and goes through once the keys have changed,
+usually within half a minute.
+
 ## What an application shows
 
 A few outcomes need a person to decide or to know. The device reports each
