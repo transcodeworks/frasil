@@ -2079,10 +2079,41 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   duties"): the peer counts the pseudonym's vote where replicas count the
   device's.
 - **Work concurrent with a checkpoint.** A client whose units become late
-  re-submits them (section 3.14). An administrator whose roster events
-  become late re-signs, after the checkpoint, each removal and demotion
-  among them that the roster still needs, and lists the others for the
-  administrator to decide, as for a duel. An administrator whose skeleton
+  re-submits them (section 3.14). An administrator that follows a
+  checkpoint still waiting for votes signs again after it, before its
+  vote, each of its own removals and demotions concurrent with the
+  checkpoint that its view counts and the checkpoint's record does not, of
+  a member the record keeps below `administer`: when the checkpoint takes
+  effect after that vote, the new event is not late. While the checkpoint
+  waits, where the first one counts, the new one is void (`NoSuchMember`
+  for a removal); in the checkpoint's world it counts. Its vote is its
+  first event after the checkpoint, of any kind (section 3.15.4), so it
+  signs them before any other event there, in roster events of at most
+  256 changes (section 2.7), each valid in the checkpoint's world: it
+  leaves out a removal of a member that world already holds out, and any
+  change of a member at `administer` there, which stay concurrent with
+  the checkpoint as they were. A failure to sign them that clears by
+  itself, without an event of this device (a sync before writing, a key
+  not yet delivered, a fetch or a connection it waits for), stops every
+  other event there until they are signed. One that never clears by
+  itself does not: a change whose roster event exceeds the size limit
+  ([events.md](events.md), 2.7 Limits) even alone, or that the device's
+  rank no longer allows (`HigherRank`), is left out, as above.
+  A bounded window that has elapsed ([ext-guests.md](ext-guests.md), 3.4
+  The writer's decision) clears only once another member follows an
+  anchor of this device: the device still signs its heartbeats there,
+  which seal nothing, and nothing else; the first one after the
+  checkpoint is then its vote, and once the window is open again it signs
+  those removals and demotions before anything else. An administrator
+  whose roster events become late all the same re-signs, after the
+  checkpoint, each removal and demotion among them that the roster still
+  needs, unless a valid roster event after the checkpoint granted that
+  member again or raised its level above the one it held at that event's
+  place, and lists the others for the administrator to decide, as for a
+  duel, with each one it cannot sign for a reason that never clears by
+  itself. Any other change after the checkpoint, a lowering, a label or a
+  capability, leaves the removal or demotion to sign again. An
+  administrator whose skeleton
   enrolment becomes late enrols again after the checkpoint before it signs
   a twin there ([peers.md](peers.md), "A late enrolment"). A writer signs
   again after the checkpoint each release and restore of its own that
