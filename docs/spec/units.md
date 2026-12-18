@@ -1631,7 +1631,10 @@ it has not been sent fork evidence:
   connection does, and a sync over that connection brings the parents
   first. A stub of such an event does not end the wait: a stub stands for
   an event the view does not hold, and a carrier may name one from a view
-  older than this one.
+  older than this one. Every replica, full or partial, refuses the same
+  events, in the same spaces, for a bounded time while it holds a space
+  event by an author that administered that it cannot judge yet
+  ([roster.md](roster.md), section 3.18).
 
   Such an event stops counting once the replica can tell that it never
   placed it: an event of another device's that delivers the key of its

@@ -888,9 +888,15 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// [`Error::NotAllowed`] when the device holds none of them; as
+    /// [`Error::NotAllowed`] when the device holds none of them;
+    /// [`Error::SyncBeforeWriting`] while its view of the space is not
+    /// current, as the unit hands keys to whoever holds its state
+    /// (roster.md, 3.18 Handing out keys while an event waits); as
     /// [`Engine::write_system`].
     pub async fn publish_body_keys(&self, space: EventId, events: &[EventId]) -> Result<EventId> {
+        if self.view_waits(&space).await {
+            return Err(Error::SyncBeforeWriting);
+        }
         let pairs: Vec<(EventId, [u8; 32])> = self
             .read(&space, |replica| {
                 let mut pairs: Vec<(EventId, [u8; 32])> = events

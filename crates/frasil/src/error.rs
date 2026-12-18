@@ -38,18 +38,28 @@ pub enum Error {
     /// The device must sync before it signs this. Either it was restored,
     /// and has not synced this log since, and writes nothing there until
     /// it has (at-rest.md, "After a restore"; events.md, "Restored devices
-    /// sync before writing"). Or, after a restart, its store holds a change
-    /// of members it may have seen placed before and cannot place yet, and
-    /// it changes no members or keys until it can: no admission, grant,
-    /// invite link, rotation, key delivery or removal of another member.
-    /// That change may be in this space, or in another space whose members
-    /// this space's keys reach: the parent of a restricted space, the space
-    /// a carve-out was made from, or a space granted to one of these, in
-    /// turn. It reads and edits meanwhile, and
+    /// sync before writing"). Or it holds a change of members that it
+    /// cannot judge yet, and it changes no members or keys until it can: no
+    /// admission, grant, invite link, rotation, checkpoint, key delivery,
+    /// top-up of body keys or removal of another member. That change may be
+    /// one it may have seen placed before a restart and cannot place yet
+    /// (units.md, 3.15 Partial replicas, "Keeping what it placed"); or one
+    /// by an administrator that arrived before what it rests on, such as
+    /// the record object of a checkpoint before it, which holds the device
+    /// back for a bounded time: 60 seconds at most per administrator, and
+    /// per space 180 for those that administer and 60 for those that no
+    /// longer do, coming back a second for every ten that pass (roster.md, 3.18 Handing out keys while an event waits). It may be
+    /// in this space, or in another space whose members this space's keys
+    /// reach: the parent of a restricted space, the space a carve-out was
+    /// made from, or a space granted to one of these, in turn. It reads and
+    /// edits meanwhile, and
     /// [`Space::is_write_ready`](crate::Space::is_write_ready) stays
-    /// `true`. A sync with a peer, or with a member that holds what that
-    /// change rests on, ends it (units.md, 3.15 Partial replicas, "Keeping
-    /// what it placed"). Nothing was signed.
+    /// `true`, except in a space that owes a rotation for a member it lost:
+    /// an edit there waits for that rotation, and fails with this error
+    /// too. The device fetches what that change rests on by itself, from a
+    /// peer or a member that holds it, and the call goes through once it
+    /// has; a change of members asked through [`Space`](crate::Space) waits
+    /// a few seconds for that before it fails. Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, and the
     /// space has not rotated since: it writes nothing there until it has

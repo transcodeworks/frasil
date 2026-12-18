@@ -234,6 +234,10 @@ impl Engine {
     pub async fn deliver_vouched(&self, space: EventId) -> Result<()> {
         let recipients: Vec<Recipient> = {
             let mut state = self.lock().await;
+            // Kept for the next round while nothing may be delivered.
+            if state.agents.deliveries.contains_key(&space) {
+                Self::check_may_sign(&state, &space)?;
+            }
             let Some(devices) = state.agents.deliveries.remove(&space) else {
                 return Ok(());
             };

@@ -425,7 +425,12 @@ impl Engine {
         state: &mut State,
         space: EventId,
     ) -> Result<Option<EventId>> {
-        if Self::check_may_sign(state, &space).is_err() {
+        // A vote hands out no keys: a space event this device cannot judge
+        // yet does not hold it back (roster.md, 3.18 Handing out keys while
+        // an event waits).
+        if Self::check_may_write_units(state, &space).is_err()
+            || Self::check_view(state, &space, false).is_err()
+        {
             return Ok(None);
         }
         let me = self.device_id();
@@ -1613,6 +1618,7 @@ impl Space {
     ///
     /// As [`Engine::propose_checkpoint`].
     pub async fn propose_checkpoint(&self) -> Result<CheckpointId> {
+        self.settle_view().await;
         let id = self
             .device
             .engine()

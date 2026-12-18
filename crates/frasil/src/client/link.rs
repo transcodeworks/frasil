@@ -131,6 +131,7 @@ pub(super) async fn invite_link(
     space
         .refuse_unhosted("an invite link's drop is kept at peers")
         .await?;
+    space.settle_view().await;
     let device = space.device();
     let peers: Vec<Peer> = device
         .peers()
@@ -196,6 +197,8 @@ pub(super) async fn revoke_invite_link(space: &Space, link: &str) -> Result<()> 
             "revoking an invite link needs administer",
         ));
     }
+    // Before the drops go: the revocation rotates.
+    space.settle_view().await;
     let device = space.device();
     // The drops go first: a peer deletes one only on a connection that
     // proved the upload entry it was placed under, and the revocation

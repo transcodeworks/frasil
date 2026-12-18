@@ -401,6 +401,7 @@ impl Engine {
                 return Err(Error::UnknownStream);
             }
             // Before the new space is made.
+            Self::check_view_current(&state, &parent)?;
             refuses_to_move(replica)?;
             replica
                 .devices()

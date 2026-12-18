@@ -8,6 +8,12 @@ use frasil_store::store::MaybeSend;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 use std::future::Future;
 
+/// How long a change of members or keys waits at most, before it is
+/// refused, for this device to judge the space events it holds
+/// ([`Space::settle_view`]): a checkpoint's record object usually arrives
+/// within a second of the events that need it.
+pub(super) const SETTLE_VIEW: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A space this device holds. Clones name the same space.
 #[derive(Debug, Clone)]
 pub struct Space {
@@ -241,8 +247,8 @@ impl Space {
     /// [`Error::Invalid`] when no member has this ID; [`Error::NotAllowed`]
     /// unless this device administers the space;
     /// [`Error::SyncBeforeWriting`] until this device has synced the space,
-    /// as after a restore, or when it must first see again a change of
-    /// members it may have seen: nothing was signed.
+    /// as after a restore, or when it must first judge a change of
+    /// members it holds: nothing was signed.
     pub async fn remove(&self, member: MemberId) -> Result<()> {
         let found: Option<MemberRef> = self
             .read(|replica| {
@@ -254,6 +260,7 @@ impl Space {
             })
             .await?;
         let member = found.ok_or(Error::Invalid("no member of the space has this ID"))?;
+        self.settle_view().await;
         self.device
             .engine()
             .remove(self.id.event(), member)
@@ -421,9 +428,10 @@ impl Space {
     /// every write fails with [`Error::SyncBeforeWriting`]. The device's
     /// level is a separate question: see [`Space::level`].
     ///
-    /// After a restart, a device may also have to sync before it changes
-    /// members or keys there while this is `true`, and its edits go
-    /// through meanwhile: see [`Error::SyncBeforeWriting`].
+    /// A device may also have to sync before it changes members or keys
+    /// there while this is `true`, after a restart or while it holds a
+    /// change of members it cannot judge yet, and its edits go through
+    /// meanwhile: see [`Error::SyncBeforeWriting`].
     pub async fn is_write_ready(&self) -> bool {
         self.device.engine().may_write(&self.id.event()).await
     }
@@ -460,6 +468,23 @@ impl Space {
             self.device.sleep(step).await;
             waited += step;
         }
+    }
+
+    /// Waits, [`SETTLE_VIEW`] at most, while this device holds back from
+    /// changing members or keys in the space because it holds a space
+    /// event it cannot judge yet, or one it had placed waits again, so that
+    /// a change asked for while the space syncs is signed once what it
+    /// waits for has arrived (roster.md, 3.18 Handing out keys while an
+    /// event waits). Each refresh wakes it, and it returns as soon as the
+    /// device may sign; what still holds it back after that the signing
+    /// refuses with [`Error::SyncBeforeWriting`].
+    pub(super) async fn settle_view(&self) {
+        let within = self.device.sleep(SETTLE_VIEW);
+        let _ = self
+            .device
+            .engine()
+            .view_settled(&self.id.event(), within)
+            .await;
     }
 
     /// The history mode this device admits a newcomer with when the caller
@@ -538,8 +563,8 @@ impl Space {
     ///
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// [`Error::SyncBeforeWriting`] until this device has synced the space,
-    /// as after a restore, or when it must first see again a change of
-    /// members it may have seen; [`Error::Connection`] when its
+    /// as after a restore, or when it must first judge a change of
+    /// members it holds; [`Error::Connection`] when its
     /// endpoint does not bind.
     #[cfg(feature = "iroh")]
     pub async fn invite<F>(
@@ -611,8 +636,8 @@ impl Space {
     /// is connected to a peer, or without a wall clock; [`Error::Invalid`]
     /// for `administer` or a lifetime out of range;
     /// [`Error::SyncBeforeWriting`] until this device has synced the space,
-    /// as after a restore, or when it must first see again a change of
-    /// members it may have seen; [`Error::Connection`] when no
+    /// as after a restore, or when it must first judge a change of
+    /// members it holds; [`Error::Connection`] when no
     /// peer keeps the link's drop, or the snapshot;
     /// [`Error::Unhosted`](crate::Error::Unhosted) in an unhosted space, at
     /// once.
@@ -720,8 +745,8 @@ impl Space {
     /// [`Space::admit_administrator`] gives at a rank;
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// [`Error::SyncBeforeWriting`] until this device has synced the space,
-    /// as after a restore, or when it must first see again a change of
-    /// members it may have seen; the code's classes;
+    /// as after a restore, or when it must first judge a change of
+    /// members it holds; the code's classes;
     /// `CommitmentMismatch` when the mailbox's Request is not the one the
     /// code names; `Mismatch` when this device's person
     /// did not confirm the code, or when the newcomer's person did not:

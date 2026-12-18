@@ -772,12 +772,50 @@ itself once they are placed; try the call again after that sync. No event
 reports the end of this wait. An event that hands this device the key
 of its own rotation does not hold it back, if the device holds no such
 key and no event it signed itself waits too: the device can then tell
-that it never placed that event. Otherwise, if nobody holds those parents
+that it never placed that event, and holds back only as for an event it
+cannot judge yet, below. Otherwise, if nobody holds those parents
 any longer, the wait does not end. That fails safe, since no key reaches
 a removed member, but it lasts, and if this was the only device that
 administers the space, nobody can change its members any more. Another
 device waits too only if it restarts holding such an event
 ([units.md](spec/units.md), 3.15 "Partial replicas").
+
+A device can also receive an administrator's space event before what it
+needs to judge it: events after a checkpoint arrive before the
+checkpoint's record object, or an event before its parents. Such an
+event may remove a member that the device still counts, so the device
+waits for it in the same way, in the same spaces, before it changes
+members or keys: an admission, a grant, an invite link, a rotation, a
+checkpoint, a key delivery, a top-up of body keys or the removal of
+another member fails with `SyncBeforeWriting`. It fetches what is
+missing by itself, and the wait ends as soon as the event is judged. A
+call through `Space` that changes members waits up to five seconds for
+that before it fails, which covers the usual case of a record object a
+moment behind its checkpoint. What the device held back by itself it
+does later without being asked again: its upkeep makes a heal, a
+cascade or a delivery in its next round, a person's new device or new
+recovery key is linked at once and reached in that space by upkeep, and
+a welcome request stays in the mailbox until the device can answer it.
+Its own removal, the claim of an invite link, its votes and every edit
+go through meanwhile, except in a space that owes a rotation for a
+member it lost, where edits wait for that rotation and fail with
+`SyncBeforeWriting` too.
+
+The wait is bounded. Each administrator's events hold the device back
+for 60 seconds at most. The events of all those that administer a space
+hold it back for 180 seconds at most, and those of all that administered
+it and no longer do for 60 seconds more, kept apart, so that removed
+administrators spend nothing of the wait for an administrator's event.
+Time is counted in whole seconds of the device's clock, and time comes
+back a second for every ten that pass while none of them holds it back.
+An event that outlasted the time it had never holds the device back
+again. Over a long time, the administrators of a space, present and
+past, together can hold a device back for about two seconds in eleven,
+so neither they nor a peer that keeps a record object back can stop a
+device from changing members. Past that the
+device acts on the members it counts
+([roster.md](spec/roster.md), 3.18 "Handing out keys while an event
+waits"). The time is kept in memory, and a start gives it back in full.
 
 When another pseudonym holds this device's administrator slot, `SlotHeld`
 (`slotHeld` in JavaScript) names the space and holding root or enrolment,

@@ -485,21 +485,30 @@ impl Engine {
             keys: member.signer().keys().clone(),
         };
         for (space, level) in self.spaces_granting(person).await {
-            self.publish_list(space, person).await?;
             // Nothing where the member is not inside the space when the
             // key event is signed. Wrapped for every inside device too, so
             // that every replica reads whom it reached (identity.md,
-            // "Adding list members"; keys.md, "Deliveries", item 1).
-            self.deliver_if(
-                space,
-                vec![Recipient {
-                    keys: keys.clone(),
-                    writes: level >= Level::Write,
-                    propagates: true,
-                }],
-                true,
-            )
-            .await?;
+            // "Adding list members"; keys.md, "Deliveries", item 1). The
+            // delivery first, and the list's copy once it is signed, as
+            // upkeep does: the copy marks the member reached. A space whose
+            // view is not current is left to upkeep, which delivers once it
+            // is (roster.md, 3.18 Handing out keys while an event waits).
+            let delivered = self
+                .deliver_if(
+                    space,
+                    vec![Recipient {
+                        keys: keys.clone(),
+                        writes: level >= Level::Write,
+                        propagates: true,
+                    }],
+                    true,
+                )
+                .await;
+            match delivered {
+                Err(Error::SyncBeforeWriting) => continue,
+                delivered => delivered?,
+            };
+            self.publish_list(space, person).await?;
         }
         let entry = RecoveryEntry::for_member(personal_space.0, *fetch, *member.device_id());
         self.write_system(personal_space, RECOVERY_ENTRY, entry.encode())

@@ -78,6 +78,10 @@ pub const MAX_PENDING_EVENTS: usize = 8_192;
 /// place (events.md, "Placement and order").
 pub const MAX_PENDING_BYTES: usize = 64 << 20;
 
+pub use crate::unjudged::{
+    UNJUDGED_BOUND, UNJUDGED_FORMER_BOUND, UNJUDGED_RETURN, UNJUDGED_SPACE_BOUND,
+};
+
 /// The most witnesses a partial replica keeps at rest in one log, as
 /// events kept alone (units.md, 3.15 Partial replicas, "Keeping what it
 /// placed"; at-rest.md, the `event` table, state 6), those a space event
@@ -933,6 +937,29 @@ pub struct Replica {
     /// an event waits; `None` while none does, and from the moment one
     /// does until such a resolution, every author then counting.
     administered: Option<BTreeSet<DeviceId>>,
+    /// The devices that administered in the replica's view, as
+    /// [`administered`] counts them, worked out at
+    /// each resolution whose roster does not wait for heights: whose space
+    /// events, while the replica cannot judge them, hold it back
+    /// ([`Replica::awaits_judgement`]).
+    administrators: BTreeSet<DeviceId>,
+    /// Those of them that administer in the view now, worked out with
+    /// them: the events of the others hold the replica back on an
+    /// allowance of their own (`crate::unjudged`).
+    administering: BTreeSet<DeviceId>,
+    /// Whether the roster of the last resolution waited for heights: no
+    /// event holds the replica back for judgement meanwhile, as it signs
+    /// only as the founder (units.md, 3.15 Partial replicas, "Keeping what
+    /// it placed").
+    for_heights: bool,
+    /// The placed space events whose verdict the last resolution left
+    /// pending or held, by author, but those held for a later version
+    /// (roster.md, 3.18 Handing out keys while an event waits).
+    unjudged_placed: BTreeMap<EventId, DeviceId>,
+    /// How long space events of other authors that administered, which
+    /// the replica cannot judge yet, may still hold it back
+    /// ([`Replica::awaits_judgement`]).
+    allowances: crate::unjudged::Allowances,
     /// Whether an event kept the device waiting
     /// ([`Replica::waits_again`]) as the last refresh left it. While one
     /// does, the pending limits leave every event of `waiting` alone: the
@@ -1410,6 +1437,11 @@ impl Replica {
             witnessed_held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             administered: None,
+            administrators: BTreeSet::new(),
+            administering: BTreeSet::new(),
+            for_heights: false,
+            unjudged_placed: BTreeMap::new(),
+            allowances: crate::unjudged::Allowances::default(),
             spares_waiting: false,
             never_placed: BTreeSet::new(),
             own_wraps: BTreeMap::new(),
@@ -2205,6 +2237,60 @@ impl Replica {
         self.waiting
             .keys()
             .any(|id| !Self::settled_in(log, *id) && self.keeps_waiting(*id))
+    }
+
+    /// The space events of other authors that administered that this
+    /// replica cannot judge yet, by author: those pending for a parent or a
+    /// twin, and those placed whose verdict the last resolution left
+    /// pending or held (roster.md, 3.18 Handing out keys while an event
+    /// waits). `None` while its roster waits for heights, when it cannot
+    /// tell.
+    fn unjudged_by_author(&self, me: &DeviceId) -> Option<BTreeMap<DeviceId, Vec<EventId>>> {
+        let mut out: BTreeMap<DeviceId, Vec<EventId>> = BTreeMap::new();
+        let Some(log) = &self.log else {
+            return Some(out);
+        };
+        if self.for_heights {
+            return None;
+        }
+        let pending = log
+            .pending()
+            .filter(|event| event.kind() == kind::SPACE)
+            .map(|event| (event.id(), *event.author()));
+        let placed = self
+            .unjudged_placed
+            .iter()
+            .map(|(id, author)| (*id, *author));
+        for (id, author) in pending.chain(placed) {
+            if author != *me && self.administrators.contains(&author) {
+                out.entry(author).or_default().push(id);
+            }
+        }
+        Some(out)
+    }
+
+    /// Notes, after a refresh at `now` on the device's monotonic clock,
+    /// which space events of other authors that administered this replica
+    /// cannot judge yet, and brings up to date how long they may still
+    /// hold it back (roster.md, 3.18 Handing out keys while an event
+    /// waits, "The bound"; `crate::unjudged`).
+    pub(crate) fn note_unjudged(&mut self, me: &DeviceId, now: u64) {
+        let waiting = self.unjudged_by_author(me);
+        self.allowances.note(now, waiting, &self.administering);
+    }
+
+    /// Whether, at `now` on the device's monotonic clock, a space event of
+    /// another author that administered, which this replica cannot judge
+    /// yet, holds it back: the event may remove a member its view still
+    /// names, so the device hands out no keys on that view (roster.md, 3.18
+    /// Handing out keys while an event waits). Each author's events, and
+    /// the space's, hold it back for a bounded time ([`UNJUDGED_BOUND`],
+    /// [`UNJUDGED_SPACE_BOUND`], [`UNJUDGED_FORMER_BOUND`]), so that none
+    /// can keep it from changing members or keys for good. It ends as soon
+    /// as a refresh judges or drops them
+    /// ([`note_unjudged`](Self::note_unjudged)).
+    pub(crate) fn awaits_judgement(&self, now: u64) -> bool {
+        self.allowances.holds(now)
     }
 
     /// Whether an event is one of those [`waits_again`](Self::waits_again)
@@ -4995,12 +5081,25 @@ impl Replica {
             // again, worked out only while one waits: a roster that waits
             // for heights holds every verdict, and says nothing of it
             // (units.md, 3.15 Partial replicas, "Keeping what it placed").
-            // Unknown, every author counts, until the next resolution.
+            // Unknown, every author counts, until the next resolution. The
+            // same authors' space events that the replica cannot judge yet
+            // hold it back for a bounded time (roster.md, 3.18 Handing out
+            // keys while an event waits), and while the roster waits for
+            // heights none does.
             self.waiting.retain(|id, _| !Self::settled_in(log, *id));
+            self.for_heights = space.held_for_heights();
+            if !self.for_heights {
+                self.administrators = administered(&space);
+                self.administering = space
+                    .roster()
+                    .administrators()
+                    .map(|device| DeviceId(*device))
+                    .collect();
+            }
             if self.waiting.is_empty() {
                 self.administered = None;
-            } else if !space.held_for_heights() {
-                self.administered = Some(administered(&space));
+            } else if !self.for_heights {
+                self.administered = Some(self.administrators.clone());
             }
             self.spares_waiting = self.waits_again();
             if self.partial.is_some() {
@@ -5471,6 +5570,25 @@ impl Replica {
                 .class()
                 .is_some_and(|class| class.sort() != Sort::Final)
         });
+        // The space events whose verdict waits: a content unit placed
+        // later changes none of them (roster.md, 3.18 Handing out keys
+        // while an event waits).
+        let extension = RosterClass::from(frasil_base::ErrorClass::ExtensionRequired);
+        self.unjudged_placed = match self.holds_back {
+            false => BTreeMap::new(),
+            true => self
+                .statuses
+                .iter()
+                .filter(|(_, status)| {
+                    status.class().is_some_and(|class| {
+                        matches!(class.sort(), Sort::Pending | Sort::Held) && class != extension
+                    })
+                })
+                .filter_map(|(id, _)| log.event(*id))
+                .filter(|event| event.kind() == kind::SPACE)
+                .map(|event| (event.id(), *event.author()))
+                .collect(),
+        };
         self.appendable = carried_on;
         let citable = log.citable(|event| accepts(&self.statuses, &event.id()));
         let heads = log.heads_in(&citable).into_iter().collect();
