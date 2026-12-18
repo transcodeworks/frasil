@@ -527,3 +527,79 @@ fn a_partial_replica_and_a_full_one_never_disagree() {
     assert!(checked >= 20, "{checked} histories");
     assert!(fetched >= 1, "{fetched} histories fetched for heights");
 }
+
+/// roster.json's re-entry history (roster.md, 3.11 "Re-entries"), at a
+/// partial replica that holds T0's unit after its response as a stub: t1's
+/// later units rest on it and on t1's unit written while out, so the
+/// response is not proven in their past. The unit that names t1's return
+/// stands there as at a full replica; the one that names nothing waits for
+/// that order, where the full replica refuses it.
+#[test]
+fn a_return_needs_no_proven_order_and_its_absence_waits_for_it() {
+    let name = "a member added to a granted team again";
+    let history = family("across_logs")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| text(h, "name") == name)
+        .unwrap()
+        .clone();
+    let fixture = Fixture::new(&prefix(name), &history["events"]);
+    let team = Fixture::new(text(&history, "team_prefix"), &history["team"]);
+    let none = OtherLogs::none();
+    let team_space = team.resolve(None, &team.keys, &none).unwrap();
+    let others = OtherLogs::none().with_space(&team_space);
+    let notices = GrantedNotices::new(&others);
+
+    let stubbed = fixture.id("T0 writes after its response");
+    let full = &fixture.log;
+    let mut log = Log::new(full.genesis().clone()).unwrap();
+    for id in full.canonical() {
+        if id != stubbed && id != full.id() {
+            log.place(full.event(id).unwrap().clone()).unwrap();
+        }
+    }
+    let event = full.event(stubbed).unwrap();
+    log.add_stub(Stub {
+        id: stubbed,
+        author: *event.author(),
+        seq: event.seq(),
+        height: full.height(stubbed).unwrap(),
+        kind: event.kind(),
+        cuts: frasil_events::Cuts::of(event),
+    });
+
+    let whole = resolve(&fixture, full, &others, &notices, Replica::Full);
+    let partial = resolve(&fixture, &log, &others, &notices, Replica::Partial);
+    let show = |space: &Space<'_>, name: &str| {
+        fixture.show(space.status(fixture.id(name)).expect("judged"))
+    };
+    let named = "t1 writes, naming its return";
+    let bare = "t1 writes, naming nothing";
+    assert_eq!(show(&whole, named), "valid");
+    assert_eq!(show(&partial, named), "valid");
+    assert_eq!(
+        show(&whole, bare),
+        "RefusedAfterResponse by T0 responds to t1's removal"
+    );
+    assert_eq!(
+        show(&partial, bare),
+        "Pending by T0 responds to t1's removal"
+    );
+    // Nothing the partial replica decides differs from the full one.
+    for id in log.canonical() {
+        if id == stubbed {
+            continue;
+        }
+        let status = partial.status(id).expect("judged");
+        if status.class() == Some(frasil_base::ErrorClass::Pending.into()) {
+            continue;
+        }
+        assert_eq!(
+            fixture.show(status),
+            fixture.show(whole.status(id).unwrap()),
+            "{}",
+            fixture.event_names[&id]
+        );
+    }
+}

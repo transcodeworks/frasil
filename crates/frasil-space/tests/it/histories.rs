@@ -976,3 +976,153 @@ fn a_later_list_event_copy_does_not_place_its_add_after_list_forgetting() {
         }
     }
 }
+
+/// A granted space as a replica of an earlier version reads it: every
+/// answer the same, but no re-entry.
+struct OldRule<'t>(&'t dyn GrantedSpace);
+
+impl GrantedSpace for OldRule<'_> {
+    fn space_id(&self) -> EventId {
+        self.0.space_id()
+    }
+    fn holds(&self, event: EventId) -> bool {
+        self.0.holds(event)
+    }
+    fn precedes(&self, earlier: EventId, later: EventId) -> bool {
+        self.0.precedes(earlier, later)
+    }
+    fn is_restricted(&self) -> bool {
+        self.0.is_restricted()
+    }
+    fn descriptor_kind(&self) -> frasil_space::DescriptorKind {
+        self.0.descriptor_kind()
+    }
+    fn other_logs(&self) -> &OtherLogs<'_> {
+        self.0.other_logs()
+    }
+    fn keys(&self) -> &frasil_crypto::device::KeyRing {
+        self.0.keys()
+    }
+    fn world_keys(&self) -> Option<&frasil_crypto::device::KeyRing> {
+        self.0.world_keys()
+    }
+    fn history_held(&self) -> bool {
+        self.0.history_held()
+    }
+    fn names(&self, device: &frasil_crypto::device::DeviceId) -> bool {
+        self.0.names(device)
+    }
+    fn effective(
+        &self,
+        depth: usize,
+        seen: &[EventId],
+    ) -> BTreeMap<[u8; 32], (Level, Option<Level>)> {
+        self.0.effective(depth, seen)
+    }
+    fn effective_counted(
+        &self,
+        depth: usize,
+        seen: &[EventId],
+        verdicts: &frasil_space::graph::Verdicts,
+    ) -> BTreeMap<[u8; 32], (Level, Option<Level>)> {
+        self.0.effective_counted(depth, seen, verdicts)
+    }
+    fn reach(
+        &self,
+        device: &[u8; 32],
+        paths: frasil_space::PathsFor,
+    ) -> Option<frasil_space::graph::Reach> {
+        self.0.reach(device, paths)
+    }
+    fn space_grants(&self) -> Vec<(EventId, EventId)> {
+        self.0.space_grants()
+    }
+    fn rotation(&self, id: EventId) -> Option<frasil_space::GranteeRotation> {
+        self.0.rotation(id)
+    }
+    fn propagates_at(&self, device: &[u8; 32], rotation: EventId) -> Option<bool> {
+        self.0.propagates_at(device, rotation)
+    }
+    fn grant_holders(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
+        self.0.grant_holders(rotation)
+    }
+    fn propagating(&self) -> BTreeSet<[u8; 32]> {
+        self.0.propagating()
+    }
+    fn propagating_writers(&self) -> BTreeSet<[u8; 32]> {
+        self.0.propagating_writers()
+    }
+    fn unwaiting_writers(&self) -> BTreeSet<[u8; 32]> {
+        self.0.unwaiting_writers()
+    }
+    fn ends(&self, device: &[u8; 32]) -> Vec<frasil_events::Ref> {
+        self.0.ends(device)
+    }
+}
+
+/// roster.md, 3.11 "Re-entries": a re-entry counts for units only. Each
+/// re-entry history judged with re-entries and as a replica of an earlier
+/// version judges it, without them: every event other than a unit has the
+/// same verdict, and the key graph (its current state and its members, of
+/// content and grant keys) is the same; only units differ, and in the first
+/// history the unit that names the return does.
+#[test]
+fn a_reentry_leaves_every_key_event_and_the_key_graph_as_they_were() {
+    let mut differed = BTreeSet::new();
+    for name in [
+        "a member added to a granted team again",
+        "a grant beside the removal is no re-entry",
+        "a second removal after a re-entry",
+        "a re-entry voided later counts no more",
+    ] {
+        let history = family("across_logs")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| text(h, "name") == name)
+            .unwrap()
+            .clone();
+        let fixture = Fixture::new(&prefix(name), &history["events"]);
+        let team = Fixture::new(&team_prefix(&history), &history["team"]);
+        let none = OtherLogs::none();
+        let team_space = team.resolve(None, &team.keys, &none).unwrap();
+        let old = OldRule(&team_space);
+        let new_others = OtherLogs::none().with_space(&team_space);
+        let old_others = OtherLogs::none().with_space(&old);
+        let new = fixture.resolve(None, &fixture.keys, &new_others).unwrap();
+        let old = fixture.resolve(None, &fixture.keys, &old_others).unwrap();
+        for id in fixture.log.canonical() {
+            let (a, b) = (
+                fixture.show(new.status(id).unwrap()),
+                fixture.show(old.status(id).unwrap()),
+            );
+            let unit = fixture.log.event(id).unwrap().kind() == frasil_events::kind::UNIT;
+            if unit && a != b {
+                differed.insert(fixture.event_names[&id].clone());
+            }
+            assert!(
+                unit || a == b,
+                "{name}: {}: {a}, not {b}",
+                fixture.event_names[&id]
+            );
+        }
+        let (new_history, old_history) = (SpaceHistory::new(&new), SpaceHistory::new(&old));
+        let (new_graph, old_graph) = (new_history.key_graph(), old_history.key_graph());
+        for kind in [Kind::Content, Kind::Grant] {
+            assert_eq!(
+                new_graph.current(kind).map(|c| c.ids().to_vec()),
+                old_graph.current(kind).map(|c| c.ids().to_vec()),
+                "{name}: current state"
+            );
+            assert_eq!(
+                format!("{:?}", new_graph.members(kind)),
+                format!("{:?}", old_graph.members(kind)),
+                "{name}: members"
+            );
+        }
+    }
+    assert!(
+        differed.contains("t1 writes, naming its return"),
+        "{differed:?}"
+    );
+}

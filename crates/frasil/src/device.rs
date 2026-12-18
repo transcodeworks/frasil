@@ -5637,6 +5637,96 @@ impl Engine {
         }
     }
 
+    /// The spaces this device holds whose roster the write rule of `space`
+    /// reads, at any depth: each space it grants, its parent and the space
+    /// it is carved out of, then theirs in turn.
+    fn rosters_read(state: &State, space: &EventId) -> BTreeSet<EventId> {
+        let mut read = BTreeSet::new();
+        let mut todo = vec![*space];
+        while let Some(at) = todo.pop() {
+            let Some(replica) = state.replicas.get(&at) else {
+                continue;
+            };
+            for id in state.replicas.keys() {
+                if id != space && replica.reads_facts_of(id) && read.insert(*id) {
+                    todo.push(*id);
+                }
+            }
+        }
+        read
+    }
+
+    /// Whether forgetting the past of `space` before its checkpoint waits
+    /// for a re-entry (roster.md, 3.11, "Re-entries"; 3.15.6): a unit of
+    /// that past this replica refuses is by a device whose path ended in
+    /// a space whose roster the write rule reads, where this replica
+    /// counts no re-entry for now, since it holds an event there that it
+    /// cannot judge yet. The re-entry itself may be among the events it
+    /// cannot judge, so the end is what it looks for. Once a writer hands it that event's key the unit
+    /// may stand, and a forgotten past would keep it refused. A device `me`
+    /// whose own path there ended, with no re-entry after it, is owed no
+    /// key there, and forgets as before.
+    pub(crate) fn forgetting_waits_for_reentry(
+        state: &State,
+        space: &EventId,
+        me: &DeviceId,
+    ) -> bool {
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        let held: Vec<&crate::granted::GrantedFacts> = Self::rosters_read(state, space)
+            .iter()
+            .filter_map(|id| state.replicas.get(id)?.facts())
+            .filter(|facts| facts.holds_unopened() && !facts.left(&me.0))
+            .collect();
+        if held.is_empty() {
+            return false;
+        }
+        replica
+            .refused_authors_before_checkpoint()
+            .iter()
+            .any(|author| held.iter().any(|facts| facts.ended_here(author)))
+    }
+
+    /// The refs of a unit this device writes in `space` (units.md, 2.5,
+    /// "Refs"): the heads of the valid roster events of each space whose
+    /// roster the space's write rule reads, at any depth (each space it
+    /// grants, its parent and the space it is carved out of, then theirs),
+    /// where this device's path ended once or whose past this device does
+    /// not hold, so that the unit stands after a re-entry there
+    /// (roster.md, 3.11, "Re-entries"). At most 64: the heads that have
+    /// one of this device's re-entries in their past first, then the rest,
+    /// each part by log and event.
+    pub(crate) fn unit_refs(
+        state: &State,
+        space: &EventId,
+        me: &DeviceId,
+    ) -> Vec<frasil_events::Ref> {
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        for id in Self::rosters_read(state, space) {
+            let Some(other) = state.replicas.get(&id) else {
+                continue;
+            };
+            let Some(facts) = other.facts().filter(|f| f.cited_by(&me.0)) else {
+                continue;
+            };
+            for head in other.roster_heads() {
+                let reference = frasil_events::Ref { log: id, id: head };
+                if facts.follows_reentry(&me.0, head) {
+                    first.push(reference);
+                } else {
+                    rest.push(reference);
+                }
+            }
+        }
+        first.sort_unstable_by_key(|r| (r.log.0, r.id.0));
+        rest.sort_unstable_by_key(|r| (r.log.0, r.id.0));
+        first.extend(rest);
+        first.truncate(64);
+        first.sort_unstable_by_key(|r| (r.log.0, r.id.0));
+        first
+    }
+
     /// Whether this device may sign every kind of event in a space now, as
     /// [`check_may_write_units`](Self::check_may_write_units) and
     /// [`check_view_current`](Self::check_view_current) both allow.
@@ -7459,6 +7549,7 @@ impl Engine {
             Some(unit) if replica.system_stream() == Some(stream) => Some(unit.id),
             _ => replica.last_unit_in(&stream, &self.device_id()),
         };
+        let refs = Self::unit_refs(state, &space, &self.device_id());
         // One unit of these parts, at this place in the chain.
         let sign = |parts: UnitParts,
                     seq: u64,
@@ -7468,6 +7559,7 @@ impl Engine {
          -> Result<Vec<u8>> {
             let mut inner = frasil_units::Inner::new(adapter_type, parts.content);
             inner.excluded = parts.excluded;
+            inner.refs = refs.clone();
             #[cfg(feature = "ext-restricted-spaces")]
             {
                 inner.copied_from = parts.copied_from;

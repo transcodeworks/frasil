@@ -7657,6 +7657,20 @@ impl Replica {
         out
     }
 
+    /// The authors of the units of the past of the last checkpoint in
+    /// effect that this replica does not accept: what forgetting that past
+    /// would freeze refused (roster.md, 3.15.6, "What must be kept").
+    pub(crate) fn refused_authors_before_checkpoint(&self) -> BTreeSet<[u8; 32]> {
+        let (Some(log), Some(c)) = (self.log.as_ref(), self.checkpoints.facts.last()) else {
+            return BTreeSet::new();
+        };
+        log.events()
+            .filter(|event| event.kind() == kind::UNIT && log.precedes(event.id(), c))
+            .filter(|event| !self.statuses.get(&event.id()).is_some_and(Status::is_valid))
+            .map(|event| event.author().0)
+            .collect()
+    }
+
     /// Forgets what came before the last checkpoint in effect (roster.md,
     /// 3.15.6 Forgetting): once the replica judged that checkpoint on its
     /// whole past, it drops the frame events of that past and keeps what the
@@ -8660,6 +8674,17 @@ impl Replica {
         log.heads_in(&citable)
     }
 
+    /// The heads of the valid roster events of the merged view, a
+    /// checkpoint that roots its world among them: what a unit cites of a
+    /// space it writes through after its path there ended once (units.md,
+    /// 2.5, "Refs").
+    pub fn roster_heads(&self) -> Vec<EventId> {
+        self.log
+            .as_ref()
+            .map(|log| log.heads_in(&self.roster_events))
+            .unwrap_or_default()
+    }
+
     /// The heads of everything placed: what this replica tells another in
     /// `Heads`.
     pub fn heads(&self) -> Vec<EventId> {
@@ -9054,30 +9079,7 @@ impl Taken {
 /// that a valid roster event names at `administer`, removed since or not
 /// (units.md, 3.15 Partial replicas, "Keeping what it placed").
 fn administered(space: &Space<'_>) -> BTreeSet<DeviceId> {
-    use frasil_space::{Change, Op};
-    let named = |change: &Change| {
-        change
-            .member
-            .filter(|member| {
-                member.kind == MemberType::Device
-                    && matches!(change.op, Op::Grant | Op::Change)
-                    && change.level == Some(Level::Administer)
-            })
-            .map(|member| DeviceId(member.id))
-    };
-    let mut out = BTreeSet::new();
-    out.insert(*space.log().genesis().author());
-    if let Some(world) = space.world() {
-        out.extend(world.changes.iter().filter_map(named));
-    }
-    for id in space.view() {
-        if space.status(*id).is_some_and(Status::is_valid)
-            && let Some(opened) = space.opened(*id)
-        {
-            out.extend(opened.changes().iter().filter_map(named));
-        }
-    }
-    out
+    space.administered().into_iter().map(DeviceId).collect()
 }
 
 /// The `Path`s a partial replica asks for (units.md, "Partial replicas",

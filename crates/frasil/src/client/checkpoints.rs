@@ -703,7 +703,9 @@ impl Engine {
     /// kept events cite. This device's own events not yet durable are never
     /// forgotten. Nor is the past of a space that a space this device holds
     /// grants, or did, or is restricted under or carved out of (roster.md,
-    /// 3.15.8): nothing is dropped then. Returns how many events it
+    /// 3.15.8), nor a past with a unit refused while a re-entry into a
+    /// space this one reads does not count yet (roster.md, 3.11,
+    /// "Re-entries"): nothing is dropped then. Returns how many events it
     /// dropped.
     ///
     /// # Errors
@@ -721,6 +723,14 @@ impl Engine {
             .iter()
             .any(|(id, above)| *id != space && above.reads_facts_of(&space))
         {
+            return Ok(0);
+        }
+        // A unit of this past refused while a space this one reads, where
+        // this device is a member, holds an event it cannot judge yet, by a
+        // device that re-entered there, may stand once that event is
+        // judged; forgetting would freeze it refused (roster.md, 3.11,
+        // "Re-entries"; 3.15.6).
+        if Self::forgetting_waits_for_reentry(&state, &space, &self.device_id()) {
             return Ok(0);
         }
         let keep: BTreeSet<EventId> = state

@@ -575,3 +575,66 @@ async fn a_carve_outs_guest_is_never_mirrored() {
     assert_eq!(in_n(&alice, n, &dave).await, (true, Some(Level::Write)));
     assert_eq!(in_n(&alice, n, &bob).await, (false, None));
 }
+
+/// The class of an event of a space at a device.
+async fn class_at(device: &Engine, space: EventId, id: EventId) -> String {
+    device
+        .read(&space, |r| match r.status(&id) {
+            None => "none".to_owned(),
+            Some(status) => status.class().map_or("Valid".to_owned(), |class| {
+                frasil_base::errors::Class::name(class).to_owned()
+            }),
+        })
+        .await
+        .unwrap()
+}
+
+/// A re-entry seen from a restricted space (ext-restricted-spaces.md, 3.3
+/// "Writes"; roster.md, 3.11 "Re-entries"; units.md, 2.5 "Refs"): Bob is
+/// removed from the parent, F mirrors the removal, which answers that end
+/// in F, and Alice takes him back in both. His unit in F names the
+/// parent's roster heads, which have his return in their past, so it
+/// stands; what he signed while out stays refused.
+#[tokio::test]
+async fn a_member_added_back_to_the_parent_writes_again_in_the_restricted_space() {
+    let (alice, bob, _carol, p, f) = parent_and_restricted().await;
+    let note = alice.new_document().unwrap();
+    alice
+        .edit_document(f, &note, |doc| {
+            doc.get_text("body").insert(0, "Secret").unwrap();
+        })
+        .await
+        .unwrap();
+    carry(&alice, &bob, f).await;
+    alice
+        .remove(p, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    assert!(alice.mirror_parent(f).await.unwrap().is_some());
+    // Bob has heard of neither and writes on.
+    let out = bob
+        .edit_document(f, &note, |doc| {
+            doc.get_text("body").insert(0, "OUT ").unwrap();
+        })
+        .await
+        .unwrap();
+    carry(&bob, &alice, f).await;
+    assert_eq!(class_at(&alice, f, out).await, "RefusedByRemoval");
+    // Back in the parent and in F.
+    grant(&alice, p, &bob, Level::Write).await;
+    grant(&alice, f, &bob, Level::Write).await;
+    for space in [p, f] {
+        carry(&alice, &bob, space).await;
+    }
+    let back = bob
+        .edit_document(f, &note, |doc| {
+            doc.get_text("body").insert(0, "BACK ").unwrap();
+        })
+        .await
+        .unwrap();
+    carry(&bob, &alice, f).await;
+    assert_eq!(class_at(&alice, f, back).await, "Valid");
+    assert_ne!(class_at(&alice, f, out).await, "Valid");
+    let shown = text(&alice.document(&f, &note.stream()).await.unwrap());
+    assert!(shown.contains("BACK") && !shown.contains("OUT"), "{shown}");
+}

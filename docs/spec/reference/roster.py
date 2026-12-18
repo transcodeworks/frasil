@@ -2339,6 +2339,75 @@ class Space:
                 out += self.spaces[m[1]].ends(device)
         return out
 
+    def writes_after(self, device: bytes) -> list[bytes]:
+        """The valid roster events of this log after which `device`
+        reaches it at write and propagates: at whose place, the event
+        included, it does (section 3.11, "Re-entries"), in canonical
+        order."""
+        return [x for x in self.log.canonical(self.valid_roster)
+                if device in self._propagating_at(self.place(x, self.valid_roster) | {x})]
+
+    def administered(self) -> set:
+        """Section 3.18, "The events that count": the devices that
+        administered in this view: the founder, the administrators a
+        checkpoint's record names (in a world, the root's changes), and each
+        device a valid roster event names at administer, removed or lowered
+        since or not."""
+        out = {self.base["founder"] if self.base is not None
+               else self.ev(self.log.genesis).author}
+        for x in self.valid_roster:
+            out |= {c.member[1] for c in self.changes(x)
+                    if c.member is not None and c.member[0] == DEVICE
+                    and c.op in (GRANT, CHANGE) and c.level == ADMINISTER}
+        return out
+
+    def holds_unopened(self) -> bool:
+        """Section 3.11, "Only where the replica can judge Y": whether this
+        replica holds a space event of this log that it cannot judge for
+        want of a key, by an author that administered here: one it cannot
+        open, Sealed or held for an extension (sections 3.9, 3.16), or one
+        with such an event in its past. Not BadSeal, which no replica that
+        holds the state ever opens."""
+        held = self._sealed | self._extension
+        if not held:
+            return False
+        admins = self.administered()
+        return any(self.ev(i).kind == KIND_SPACE and self.ev(i).author in admins
+                   and (i in held or self.log.anc[i] & held)
+                   for i in self.view)
+
+    def _granted(self, log_id: bytes):
+        """The granted space `log_id` among the other logs this replica
+        reads, at any depth."""
+        todo, seen = list(self.spaces.values()), set()
+        while todo:
+            sp = todo.pop(0)
+            if sp.log.id in seen:
+                continue
+            seen.add(sp.log.id)
+            if sp.log.id == log_id:
+                return sp
+            todo += list(sp.spaces.values())
+        return None
+
+    def _reentered(self, u: bytes, log_id: bytes, end: bytes) -> bool:
+        """Section 3.11, "Re-entries": `u` is a unit whose own refs name a
+        re-entry of its author into granted space `log_id` after `end`, or
+        an event of that log that has one in its past. A key event, a writer
+        request and every other kind never are."""
+        if self.ev(u).kind != KIND_UNIT:
+            return False
+        refs = [r for r in self.refs(u) if r[0] == log_id]
+        sp = self._granted(log_id)
+        if not refs or sp is None:
+            return False
+        # "Only where the replica opens Y": a space event of Y that this
+        # replica cannot open may end the path again.
+        if sp.holds_unopened():
+            return False
+        return any(end in sp.log.anc[x] and any(self.covers(r, log_id, x) for r in refs)
+                   for x in sp.writes_after(self.ev(u).author))
+
     def lowered(self, x: bytes) -> set:
         return {c.member for c in self.changes(x) if c.member and (c.op == REMOVE or (
             c.op == CHANGE and c.level is not None and c.level < WRITE))}
@@ -2461,7 +2530,10 @@ class Space:
                 ends = self.spaces[m[1]].ends(author)
             else:
                 ends = []
-            hit = next((k for log_id, x in ends for k in self.responses(log_id, x, author)
+            # Section 3.11, "Re-entries": a unit that names a re-entry
+            # after an end stands whatever the responses to that end.
+            hit = next((k for log_id, x in ends if not self._reentered(u, log_id, x)
+                        for k in self.responses(log_id, x, author)
                         if not self.log.le(u, k)), None)
             if hit:
                 ended_by = ended_by or hit
@@ -4752,6 +4824,129 @@ def _roster_parts() -> dict:
     e["team"] = team.hist.describe()
     e["team_prefix"] = team.prefix
 
+    # Re-entries (section 3.11): t1 leaves the team, T0 answers in the
+    # project, and the team takes t1 back. A unit of t1 that names the
+    # return, or a later event of the team, stands whatever the responses
+    # to its removal; one that names nothing, a key event, and a unit that
+    # names a grant beside the removal do not. Each end needs a return of
+    # its own, and a return voided later counts no more.
+    def reentry_scene(tag, admins=()):
+        team = Roster("T0", f"roster/reentry/{tag}/team", grant_keys=True)
+        for a in admins:
+            team.grant("T0", a, ADMINISTER)
+        team.grant("T0", "t1", WRITE)
+        team.sync("T0", "t1", *admins)
+        r = Roster("P", f"roster/reentry/{tag}",
+                   keys={n: team.hist.seed(n) for n in ("T0", "t1")})
+        r.spaces[team.id] = "team T"
+        r.grant("P", "team T", WRITE, label="P grants team T write")
+        r.grant("P", "T0", WRITE, label="P grants T0 write")
+        r.sync("P", "T0", "t1")
+        r.unit("t1", "t1 writes through the team")
+        r.sync("P", "T0", "t1")
+        return team, r
+
+    def respond(team, r, x, label):
+        r.sync("P", "T0")
+        k = r.heal("T0", label, refs=[(team.id, x)], notices=[team.notice(x)])
+        r.sync("P", "T0", "t1")
+        return k
+
+    def reentry_case(name, team, r, checks, notes, spaces_by_view=None):
+        views = spaces_by_view or {"all": {team.id: team.resolve()}}
+        e = case(name, r, {v: r.all() for v in views}, spaces_by_view=views,
+                 checks={v: (lambda sp, s, c=checks[v]: all(
+                     s["events"][k].startswith(w) for k, w in c.items())) for v in views},
+                 notes=notes)
+        e["team"] = team.hist.describe()
+        e["team_prefix"] = team.prefix
+        return e
+
+    team, r = reentry_scene("named")
+    x = team.remove("T0", "t1", "T0 removes t1 from the team")
+    # t1 writes before it hears of the response, and T0 writes after it:
+    # t1's later units rest on both, so a partial replica that holds T0's
+    # unit as a stub does not prove the response in their past.
+    r.unit("t1", "t1 writes while out of the team")
+    r.sync("P", "T0")
+    r.heal("T0", "T0 responds to t1's removal", refs=[(team.id, x)], notices=[team.notice(x)])
+    r.unit("T0", "T0 writes after its response")
+    r.sync("P", "T0", "t1")
+    g = team.grant("T0", "t1", WRITE, label="T0 grants t1 again")
+    team.sync("T0", "t1")
+    r.unit("t1", "t1 writes, naming its return", refs=[(team.id, g)])
+    r.unit("t1", "t1 writes, naming nothing")
+    r.heal("t1", "t1 rotates, naming its return", refs=[(team.id, g)])
+    r.sync("P", "T0", "t1")
+    reentry_case("a member added to a granted team again", team, r, {"all": {
+        "t1 writes through the team": "valid",
+        "t1 writes while out of the team": "RefusedAfterResponse",
+        "T0 writes after its response": "valid",
+        "t1 writes, naming its return": "valid",
+        "t1 writes, naming nothing": "RefusedAfterResponse",
+        "t1 rotates, naming its return": "RefusedAfterResponse"}},
+        "t1's removal from the team is answered by T0's response; t1's unit written before "
+        "it heard of the response is refused. The team then grants t1 again: a unit whose "
+        "refs name that return stands, a unit that names nothing is "
+        "refused, and so is a key event that names the return, since a re-entry counts for "
+        "units only.")
+
+    team, r = reentry_scene("beside", admins=("A2",))
+    x = team.remove("T0", "t1", "T0 removes t1 from the team")
+    beside = team.grant("A2", "t1", WRITE, label="A2 grants t1 write, beside its removal")
+    team.sync("T0", "t1", "A2")
+    respond(team, r, x, "T0 responds to t1's removal")
+    r.unit("t1", "t1 writes, naming the grant beside its removal", refs=[(team.id, beside)])
+    r.sync("P", "T0", "t1")
+    reentry_case("a grant beside the removal is no re-entry", team, r, {"all": {
+        "t1 writes, naming the grant beside its removal": "RefusedAfterResponse"}},
+        "A2's grant does not have the removal in its past, so it is no re-entry after it.")
+
+    team, r = reentry_scene("again")
+    x = team.remove("T0", "t1", "T0 removes t1 from the team")
+    respond(team, r, x, "T0 responds to t1's removal")
+    g = team.grant("T0", "t1", WRITE, label="T0 grants t1 again")
+    team.sync("T0", "t1")
+    r.unit("t1", "t1 writes, naming its return", refs=[(team.id, g)])
+    r.sync("P", "T0", "t1")
+    x2 = team.remove("T0", "t1", "T0 removes t1 from the team a second time")
+    team.sync("T0", "t1")
+    respond(team, r, x2, "T0 responds to the second removal")
+    r.unit("t1", "t1 writes after the second removal, naming the team's heads",
+           refs=Roster.heads_ref(team.id, team.log))
+    r.sync("P", "T0", "t1")
+    reentry_case("a second removal after a re-entry", team, r, {"all": {
+        "t1 writes, naming its return": "valid",
+        "t1 writes after the second removal, naming the team's heads":
+            "RefusedAfterResponse"}},
+        "Each end is judged by itself: the unit written before the second response is in "
+        "its past and stands; the one after it names the first return, which is before "
+        "the second removal, and no return after it.")
+
+    team, r = reentry_scene("voided", admins=("A2",))
+    x = team.remove("T0", "t1", "T0 removes t1 from the team")
+    team.sync("T0", "A2", "t1")
+    respond(team, r, x, "T0 responds to t1's removal")
+    g = team.grant("T0", "t1", WRITE, label="T0 grants t1 again")
+    as_t0 = set(team.hist.view["T0"])
+    team.remove("A2", "T0", "A2 removes T0, beside the return")
+    team.sync("T0", "t1", "A2")
+    r.unit("t1", "t1 writes, naming its return", refs=[(team.id, g)])
+    r.sync("P", "T0", "t1")
+    full_team, t0_team = team.resolve(), team.resolve(as_t0)
+    assert not full_team.status[g][0] and t0_team.status[g][0], full_team.status[g]
+    e = reentry_case("a re-entry voided later counts no more", team, r, {
+        "with the team as T0 holds it": {"t1 writes, naming its return": "valid"},
+        "with the team in full": {"t1 writes, naming its return": "RefusedAfterResponse"}},
+        "A2's removal of T0 is concurrent with T0's grant of t1, which it voids. A replica "
+        "that holds the team as T0 does holds the return valid, and the unit stands; one "
+        "that holds A2's removal too refuses it.",
+        spaces_by_view={"with the team as T0 holds it": {team.id: t0_team},
+                        "with the team in full": {team.id: full_team}})
+    e["views"]["with the team as T0 holds it"]["team_held"] = [
+        team.name(i) for i in team.log.canonical(as_t0)]
+    e["views"]["with the team in full"]["team_held"] = "every event"
+
     # A notice decides no verdict (keys.md, "Notices and space principals"):
     # the same events at a replica that holds the team's log as T0 does, at
     # one that also holds A2's concurrent removal of T0, which voids T0's
@@ -5383,6 +5578,10 @@ FAMILIES = {
         ("a device revoked before its person's grant: the grant carries the list's heads", None),
         ("a device revoked before its person's grant: a grant that carries nothing", None),
         ("a device that left a granted team before the grant", None),
+        ("a member added to a granted team again", None),
+        ("a grant beside the removal is no re-entry", None),
+        ("a second removal after a re-entry", None),
+        ("a re-entry voided later counts no more", None),
         ("a notice decides no verdict", None),
         ("two key events that each respond to the end of the other's author", None),
         ("a device rooted in an agent writes, and makes no key event until confirmed", None),

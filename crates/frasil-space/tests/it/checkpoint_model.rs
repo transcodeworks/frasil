@@ -4223,3 +4223,112 @@ fn a_first_epoch_recovery_member_reads_its_granters_rank_from_the_record() {
         );
     }
 }
+
+/// Each unit opens with the refs named for it here, else none.
+struct Named(BTreeMap<EventId, Vec<Ref>>);
+
+impl UnitBodies for Named {
+    fn list_copy(&self, unit: &Event) -> Vec<Event> {
+        Plain.list_copy(unit)
+    }
+
+    fn open(&self, unit: &Event) -> UnitBody {
+        UnitBody::Opened(self.0.get(&unit.id()).cloned().unwrap_or_default())
+    }
+}
+
+/// The team inside the team a history grants.
+fn inner_of(h: &mut History) -> &mut History {
+    h.team.as_mut().unwrap().team.as_mut().unwrap()
+}
+
+/// roster.md, 3.11, "Re-entries", at any depth: the space grants team O,
+/// O grants team T, and t1 writes here through both. T removes t1 and the
+/// founder P responds here, naming that end; T then grants t1 again. A
+/// unit of t1 that names the return stands, though the space reads T only
+/// through O; one written while out, naming nothing, stays refused.
+#[test]
+fn a_return_to_a_team_inside_the_granted_team_counts() {
+    let mut inner = History::granted("reentry/inner", "T0");
+    inner.grant("T0", "t1", Level::Write).expect("T grants t1");
+    inner.sync(&["T0", "t1"]);
+    let mut outer = History::granted("reentry/outer", "O0");
+    for name in ["T0", "t1"] {
+        outer.aliases.insert(name.to_owned(), inner.prefix.clone());
+    }
+    outer.team = Some(Box::new(inner));
+    outer.grant_team("O0").expect("O grants T");
+    let mut h = History::new("reentry/space", "P");
+    h.aliases.insert("O0".to_owned(), outer.prefix.clone());
+    for name in ["T0", "t1"] {
+        h.aliases
+            .insert(name.to_owned(), "reentry/inner".to_owned());
+    }
+    h.team = Some(Box::new(outer));
+    h.grant_team("P").expect("the space grants O");
+    h.sync(&["P", "t1"]);
+    let before = h.unit("t1", None, None, None, true).expect("t1 writes");
+    h.sync(&["P", "t1"]);
+    let end = inner_of(&mut h)
+        .remove("T0", "t1", None)
+        .expect("T removes t1");
+    inner_of(&mut h).sync(&["T0", "t1"]);
+    let inner_id = inner_of(&mut h).log().id();
+    let sealed = Sealed {
+        grant_rotation: true,
+        refs: vec![Ref {
+            log: inner_id,
+            id: end,
+        }],
+        ..Sealed::default()
+    };
+    let response = h
+        .space_event_with("P", None, true, sealed, None, true)
+        .expect("P responds");
+    h.sync(&["P", "t1"]);
+    let out = h.unit("t1", None, None, None, true).expect("t1 writes");
+    let back = inner_of(&mut h)
+        .grant("T0", "t1", Level::Write)
+        .expect("T grants t1 again");
+    inner_of(&mut h).sync(&["T0", "t1"]);
+    let named = h.unit("t1", None, None, None, true).expect("t1 writes");
+    let units = Named(BTreeMap::from([(
+        named,
+        vec![Ref {
+            log: inner_id,
+            id: back,
+        }],
+    )]));
+
+    let outer = h.team.as_ref().unwrap();
+    let inner = outer.team.as_ref().unwrap();
+    let inner_keys = inner.keyring();
+    let inner_space =
+        Space::resolve(inner.log(), None, options(&inner_keys, no_others())).expect("T resolves");
+    let outer_others = OtherLogs::none().with_space(&inner_space);
+    let outer_keys = outer.keyring();
+    let outer_space =
+        Space::resolve(outer.log(), None, options(&outer_keys, &outer_others)).expect("O resolves");
+    // The space reads O, and T only through O.
+    let others = OtherLogs::none().with_space(&outer_space);
+    let keys = h.keyring();
+    let space = Space::resolve(
+        h.log(),
+        None,
+        Options {
+            units: &units,
+            ..options(&keys, &others)
+        },
+    )
+    .expect("the space resolves");
+    let class = |id: EventId| match space.status(id) {
+        None => "none".to_owned(),
+        Some(status) => status
+            .class()
+            .map_or("Valid".to_owned(), |c| c.name().to_owned()),
+    };
+    assert_eq!(class(before), "Valid", "before the removal");
+    assert_eq!(class(response), "Valid", "the response");
+    assert_eq!(class(out), "RefusedAfterResponse", "written while out");
+    assert_eq!(class(named), "Valid", "naming the return");
+}

@@ -8,7 +8,7 @@
 //! effective membership and propagating writers (and those that reach it
 //! through a path that is not waiting), how each of those devices
 //! reaches it with its capabilities, the ends of each device's
-//! path, its rotations with their grant commitments and grant holders, the
+//! path and the re-entries after them, its rotations with their grant commitments and grant holders, the
 //! devices its grants name, valid or void, and the keys they carry. It reads the granted space's own
 //! lists, and the spaces it grants in turn only as far as its own
 //! resolution did.
@@ -69,6 +69,15 @@ pub(crate) struct GrantedFacts {
     /// waiting (roster.md, 3.10 The write rule, step 3).
     unwaiting: BTreeSet<[u8; 32]>,
     ends: BTreeMap<[u8; 32], Vec<Ref>>,
+    /// Each device's re-entries after the ends of its path in this log
+    /// (roster.md, 3.11, "Re-entries"), over every stretch: only devices
+    /// whose path ended here have any.
+    reentries: BTreeMap<[u8; 32], Vec<Ref>>,
+    /// Whether this replica holds a space event of this log, in any
+    /// stretch, that it cannot judge for want of a key, by an author that
+    /// administered there: no re-entry counts then
+    /// ([`GrantedSpace::holds_unopened`]).
+    unopened: bool,
     restricted: bool,
     /// Its descriptor's kind: an edge to a space whose descriptor a later
     /// document defines never counts (roster.md, 3.3).
@@ -173,6 +182,38 @@ fn ends_of(
     devices.iter().map(|d| (*d, space.ends(d))).collect_map()
 }
 
+/// The re-entries a resolved space's own roster gives each device whose
+/// path ended there.
+fn reentries_of(
+    space: &Space<'_>,
+    ends: &BTreeMap<[u8; 32], Vec<Ref>>,
+) -> BTreeMap<[u8; 32], Vec<Ref>> {
+    ends.keys()
+        .map(|d| (*d, GrantedSpace::reentries(space, d)))
+        .filter(|(_, events)| !events.is_empty())
+        .collect_map()
+}
+
+/// The devices whose path ends in `log` itself, among `ends`.
+fn ended_in(ends: &BTreeMap<[u8; 32], Vec<Ref>>, log: EventId) -> Vec<[u8; 32]> {
+    ends.iter()
+        .filter(|(_, ends)| ends.iter().any(|end| end.log == log))
+        .map(|(device, _)| *device)
+        .collect()
+}
+
+/// A resolved space's [`Space::first_places`], as refs of its log.
+fn first_places_of(space: &Space<'_>, log: EventId) -> BTreeMap<[u8; 32], Vec<Ref>> {
+    space
+        .first_places()
+        .iter()
+        .map(|(device, ids)| {
+            let refs = ids.iter().map(|&id| Ref { log, id }).collect();
+            (*device, refs)
+        })
+        .collect_map()
+}
+
 /// What the stretches of a space's chain in effect before its last
 /// checkpoint give other spaces (roster.md, 3.15.5, "Verdicts"), each read
 /// in the view that judges its events: the past of the first checkpoint,
@@ -193,6 +234,17 @@ pub(crate) struct Stretches {
     /// ([`Space::written_reaches`]).
     written: BTreeMap<[u8; 32], Reach>,
     ends: BTreeMap<[u8; 32], Vec<Ref>>,
+    /// The re-entries found so far: those of each stretch's own roster,
+    /// and the first places of a later stretch for a device whose path
+    /// ended in an earlier one.
+    reentries: BTreeMap<[u8; 32], Vec<Ref>>,
+    /// The first places of the stretches added so far, for each device
+    /// whose path no stretch added yet ends: a re-entry once an earlier
+    /// one does.
+    firsts: BTreeMap<[u8; 32], Vec<Ref>>,
+    /// Whether a stretch holds a space event this replica cannot judge for
+    /// want of a key, by an author that administered there.
+    unopened: bool,
     /// The spaces their rosters name, in or out, whose facts they read.
     /// Neither the last world nor the whole view need name them: a late
     /// event can void in the whole view a grant that stood in a stretch.
@@ -217,9 +269,25 @@ impl Stretches {
                 self.written.insert(device, merged);
             }
         }
-        for (device, ends) in ends_of(space, &effective, &writers) {
+        let ends = ends_of(space, &effective, &writers);
+        // A device whose path ends here re-enters at the first places of
+        // each later stretch where it writes (roster.md, 3.15.8, "Each
+        // stretch as it was judged").
+        for device in ended_in(&ends, genesis) {
+            if let Some(firsts) = self.firsts.remove(&device) {
+                join_ends(self.reentries.entry(device).or_default(), firsts);
+            }
+        }
+        for (device, found) in reentries_of(space, &ends) {
+            join_ends(self.reentries.entry(device).or_default(), found);
+        }
+        for (device, firsts) in first_places_of(space, genesis) {
+            join_ends(self.firsts.entry(device).or_default(), firsts);
+        }
+        for (device, ends) in ends {
             join_ends(self.ends.entry(device).or_default(), ends);
         }
+        self.unopened |= space.holds_unopened();
         let (keys, named) = keys_and_named(space);
         self.keys.extend(&keys);
         self.named.extend(named);
@@ -270,13 +338,16 @@ impl GrantedFacts {
         }
         let (keys, named) = keys_and_named(space);
         let (rotations, holders, propagating) = rotations_of(space, log.id());
+        let ends = ends_of(space, &effective, &writers);
         Self {
             space: log.id(),
             log: log.clone(),
             view: space.view().clone(),
             named,
             keys,
-            ends: ends_of(space, &effective, &writers),
+            reentries: reentries_of(space, &ends),
+            unopened: space.holds_unopened(),
+            ends,
             effective,
             reach,
             unit,
@@ -298,11 +369,14 @@ impl GrantedFacts {
     /// to the facts of its last world: their events, the devices and keys
     /// their grants and records name, their rotations, their propagating
     /// writers with the places where they wrote, and the ends of their
-    /// paths. The merged roster, and what it gives, stay the last world's.
+    /// paths, with the re-entries after them: a device whose path ended in
+    /// an earlier stretch re-enters at the first places in `world`, the
+    /// last world, where it writes again. The merged roster, and what it
+    /// gives, stay the last world's.
     /// A device that writes and propagates there reaches the space for a
     /// unit as it does there; one that no longer does, over every earlier
     /// place where it did, merged as paths are (roster.md, 3.11, "Paths").
-    pub fn join_earlier(&mut self, earlier: &Stretches) {
+    pub fn join_earlier(&mut self, earlier: &Stretches, world: &Space<'_>) {
         self.view.extend(earlier.view.iter().copied());
         self.named.extend(earlier.named.iter().copied());
         self.keys.extend(&earlier.keys);
@@ -326,6 +400,16 @@ impl GrantedFacts {
                 self.reach.insert((PathsFor::Unit, *device), found);
             }
         }
+        self.unopened |= earlier.unopened;
+        for (device, found) in &earlier.reentries {
+            join_ends(self.reentries.entry(*device).or_default(), found.clone());
+        }
+        let mut firsts = first_places_of(world, self.space);
+        for device in ended_in(&earlier.ends, self.space) {
+            if let Some(found) = firsts.remove(&device) {
+                join_ends(self.reentries.entry(device).or_default(), found);
+            }
+        }
         for (device, ends) in &earlier.ends {
             join_ends(self.ends.entry(*device).or_default(), ends.clone());
         }
@@ -342,6 +426,61 @@ impl GrantedFacts {
     /// before it or started from it.
     pub fn set_kept(&mut self, kept: Option<EventId>) {
         self.kept = kept;
+    }
+
+    /// Whether a unit `device` writes in a space that reads this one
+    /// carries this space's heads (units.md, 2.5, "Refs"): its path ended
+    /// here once, or may have in the past this device does not hold.
+    pub fn cited_by(&self, device: &[u8; 32]) -> bool {
+        self.kept.is_some()
+            || self
+                .ends
+                .get(device)
+                .is_some_and(|ends| ends.iter().any(|end| end.log == self.space))
+    }
+
+    /// Whether this replica holds an event of this space, in any stretch,
+    /// that it cannot judge for want of a key and whose author administered
+    /// here: it then counts no re-entry into it
+    /// ([`GrantedSpace::holds_unopened`]).
+    pub fn holds_unopened(&self) -> bool {
+        self.unopened
+    }
+
+    /// Whether a path of `device` ended in this space's own log, as this
+    /// replica holds it. A re-entry after that end may be among the events
+    /// the replica cannot judge yet, so the re-entries it found do not
+    /// answer this.
+    pub fn ended_here(&self, device: &[u8; 32]) -> bool {
+        self.ends
+            .get(device)
+            .is_some_and(|ends| ends.iter().any(|end| end.log == self.space))
+    }
+
+    /// Whether `device` is out of this space as this replica holds it: an
+    /// end of its path in this space's own log has no re-entry after it.
+    pub fn left(&self, device: &[u8; 32]) -> bool {
+        let reentries = self.reentries.get(device).map_or(&[][..], Vec::as_slice);
+        self.ends.get(device).is_some_and(|ends| {
+            ends.iter().any(|end| {
+                end.log == self.space
+                    && !reentries
+                        .iter()
+                        .any(|entry| self.precedes(end.id, entry.id))
+            })
+        })
+    }
+
+    /// Whether an event of this space this device holds is a re-entry of
+    /// `device` or has one in its past: a ref to it lets a unit of the
+    /// device stand against the responses to the end before that
+    /// re-entry.
+    pub fn follows_reentry(&self, device: &[u8; 32], event: EventId) -> bool {
+        self.reentries.get(device).is_some_and(|found| {
+            found
+                .iter()
+                .any(|entry| entry.id == event || self.precedes(entry.id, event))
+        })
     }
 
     /// What [`Self::set_reads_forgotten`] noted.
@@ -488,6 +627,18 @@ impl GrantedSpace for GrantedView<'_> {
     fn ends(&self, device: &[u8; 32]) -> Vec<Ref> {
         self.facts.ends(device)
     }
+
+    fn holds_unopened(&self) -> bool {
+        self.facts.unopened
+    }
+
+    fn reentries(&self, device: &[u8; 32]) -> Vec<Ref> {
+        self.facts
+            .reentries
+            .get(device)
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 impl GrantedFacts {
@@ -507,6 +658,8 @@ impl GrantedFacts {
             && self.writers == other.writers
             && self.unwaiting == other.unwaiting
             && self.ends == other.ends
+            && self.reentries == other.reentries
+            && self.unopened == other.unopened
             && self.restricted == other.restricted
             && self.kind == other.kind
             && self.kept == other.kept

@@ -817,7 +817,8 @@ impl Engine {
         }
         let me = self.device_id();
         let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
-        let inner = frasil_units::Inner::new(types::KEY_SET, statement);
+        let mut inner = frasil_units::Inner::new(types::KEY_SET, statement);
+        inner.refs = Self::unit_refs(state, space, &me);
         let draft = frasil_units::unit::Draft {
             log: *space,
             seq,

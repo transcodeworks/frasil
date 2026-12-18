@@ -866,6 +866,18 @@ impl ScreenedLog {
             .collect()
     }
 
+    /// The space events held that the replica may still open: `Sealed`
+    /// and `ExtensionRequired`, not `BadSeal`, which no replica that holds
+    /// the state ever opens (roster.md, 3.9), in canonical order.
+    pub fn held_unopened(&self) -> Vec<EventId> {
+        let bad = RosterClass::from(ErrorClass::BadSeal);
+        self.order
+            .iter()
+            .copied()
+            .filter(|id| matches!(self.bodies[id], Body::Held(class) if class != bad))
+            .collect()
+    }
+
     /// The events of a log, of every kind, that are held or have a held
     /// event in their past (roster.md, "Space events a replica cannot
     /// open").
