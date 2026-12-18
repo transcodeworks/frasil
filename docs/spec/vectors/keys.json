@@ -13100,6 +13100,14 @@
           "T2",
           "T3",
           "T4"
+        ],
+        "T5": [
+          "T0",
+          "T1",
+          "T2",
+          "T3",
+          "T4",
+          "T5"
         ]
       },
       "members": {
@@ -13129,6 +13137,10 @@
           "f1"
         ],
         "T@T4": [
+          "a1",
+          "f1"
+        ],
+        "T@T5": [
           "a1",
           "f1"
         ],
@@ -13420,6 +13432,50 @@
           },
           "refs": [
             "T@T4"
+          ]
+        },
+        {
+          "label": "X-rotates-beside-the-response",
+          "id": "7fa219684f38aa31157d2fc6a740213619336da022cb7b8bab8bb8b9372a0e19",
+          "kind": "key",
+          "author": "X1",
+          "parents": [
+            "a-responds-to-T4"
+          ],
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "d0f7737cec12cfb428136eba435930699fd1178e3c163a8875f66202ec911b68",
+            "upload": "766cf39cc3c8d02dc2400a9148a163864c51f8a38301506d3d29614f621c7070"
+          },
+          "refs": [
+            "T@T5"
+          ]
+        },
+        {
+          "label": "a-responds-to-T5",
+          "id": "6ade3eca8746a08683ce9913f61ea168f1f99eb895249e4bbadcd2021268da5c",
+          "kind": "key",
+          "author": "a1",
+          "parents": [
+            "a-responds-to-T4"
+          ],
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "1fbb55345dc1ecc05898c209bbdd305c99bc4df7e4af8b330c673a78fcd84d59",
+            "upload": "0ea41a8d167560e3e89dcd3e1a17ecff7d5b2388c21f9085981b26ef2d424279",
+            "grant": "fd173a2501cc5f4e4acf1f7d021bdae0be1d3a0c16e7dfa572a1354b407e02e7"
+          },
+          "notice": {
+            "principal": "T@T5",
+            "grantee_rotation": "T5",
+            "from_now_on": false
+          },
+          "refs": [
+            "T@T5"
           ]
         }
       ],
@@ -14920,6 +14976,632 @@
           },
           "principal_floor": {
             "T@T4": [
+              "a-breaks-for-T3"
+            ]
+          }
+        },
+        {
+          "name": "a rotation beside a response, made with no principal of T in force: the merged state is delivered to the principal the response admits",
+          "view_of": "P1",
+          "room": [
+            "P1",
+            "X1",
+            "a1",
+            "b1",
+            "c1",
+            "f1"
+          ],
+          "events": [
+            "genesis",
+            "grant-X",
+            "grant-C",
+            "P-grants-T",
+            "X-rotates",
+            "a-responds-to-T1",
+            "a-responds-to-T2",
+            "a-puts-out-of-force-and-re-admits",
+            "c-re-notices-T0",
+            "P-rotates-after-re-notices",
+            "X-plants-a-notice",
+            "a-notices-T3-without-its-break",
+            "P-rotates",
+            "a-breaks-for-T3",
+            "a-responds-to-T4",
+            "X-rotates-beside-the-response",
+            "a-responds-to-T5"
+          ],
+          "valid": [
+            "P-grants-T",
+            "P-rotates",
+            "P-rotates-after-re-notices",
+            "X-plants-a-notice",
+            "X-rotates",
+            "X-rotates-beside-the-response",
+            "a-breaks-for-T3",
+            "a-notices-T3-without-its-break",
+            "a-puts-out-of-force-and-re-admits",
+            "a-responds-to-T1",
+            "a-responds-to-T2",
+            "a-responds-to-T4",
+            "a-responds-to-T5",
+            "c-re-notices-T0",
+            "genesis",
+            "grant-C",
+            "grant-X"
+          ],
+          "artifacts": [
+            "gap content P-rotates",
+            "gap grant a-responds-to-T1",
+            "link content P-grants-T > grant-C",
+            "link content P-rotates > P-rotates-after-re-notices",
+            "link content P-rotates-after-re-notices > a-responds-to-T1",
+            "link content X-rotates > P-grants-T",
+            "link content X-rotates-beside-the-response > a-responds-to-T4",
+            "link content a-responds-to-T1 > X-rotates",
+            "link content a-responds-to-T4 > a-breaks-for-T3",
+            "link content a-responds-to-T5 > a-responds-to-T4",
+            "link content grant-C > grant-X",
+            "link content grant-X > genesis",
+            "link grant a-responds-to-T1 > genesis",
+            "link grant a-responds-to-T4 > a-breaks-for-T3",
+            "link grant a-responds-to-T5 > a-responds-to-T4",
+            "wrap content P-grants-T to P1",
+            "wrap content P-grants-T to X1",
+            "wrap content P-grants-T to a1",
+            "wrap content P-grants-T to b1",
+            "wrap content P-grants-T to c1",
+            "wrap content P-rotates to P1",
+            "wrap content P-rotates to X1",
+            "wrap content P-rotates to a1",
+            "wrap content P-rotates to c1",
+            "wrap content P-rotates-after-re-notices to P1",
+            "wrap content P-rotates-after-re-notices to X1",
+            "wrap content P-rotates-after-re-notices to a1",
+            "wrap content P-rotates-after-re-notices to c1",
+            "wrap content X-rotates to P1",
+            "wrap content X-rotates to X1",
+            "wrap content X-rotates to a1",
+            "wrap content X-rotates to b1",
+            "wrap content X-rotates to c1",
+            "wrap content X-rotates-beside-the-response to P1",
+            "wrap content X-rotates-beside-the-response to X1",
+            "wrap content X-rotates-beside-the-response to c1",
+            "wrap content a-breaks-for-T3 to P1",
+            "wrap content a-breaks-for-T3 to X1",
+            "wrap content a-breaks-for-T3 to a1",
+            "wrap content a-breaks-for-T3 to c1",
+            "wrap content a-breaks-for-T3 to f1",
+            "wrap content a-responds-to-T1 to P1",
+            "wrap content a-responds-to-T1 to X1",
+            "wrap content a-responds-to-T1 to a1",
+            "wrap content a-responds-to-T1 to c1",
+            "wrap content a-responds-to-T4 to P1",
+            "wrap content a-responds-to-T4 to X1",
+            "wrap content a-responds-to-T4 to a1",
+            "wrap content a-responds-to-T4 to c1",
+            "wrap content a-responds-to-T4 to f1",
+            "wrap content a-responds-to-T5 to P1",
+            "wrap content a-responds-to-T5 to X1",
+            "wrap content a-responds-to-T5 to a1",
+            "wrap content a-responds-to-T5 to c1",
+            "wrap content a-responds-to-T5 to f1",
+            "wrap content genesis to P1",
+            "wrap content grant-C to P1",
+            "wrap content grant-C to X1",
+            "wrap content grant-C to c1",
+            "wrap content grant-X to P1",
+            "wrap content grant-X to X1",
+            "wrap grant a-breaks-for-T3 to P1",
+            "wrap grant a-breaks-for-T3 to X1",
+            "wrap grant a-breaks-for-T3 to a1",
+            "wrap grant a-breaks-for-T3 to c1",
+            "wrap grant a-breaks-for-T3 to f1",
+            "wrap grant a-responds-to-T1 to P1",
+            "wrap grant a-responds-to-T1 to X1",
+            "wrap grant a-responds-to-T1 to a1",
+            "wrap grant a-responds-to-T1 to c1",
+            "wrap grant a-responds-to-T4 to P1",
+            "wrap grant a-responds-to-T4 to X1",
+            "wrap grant a-responds-to-T4 to a1",
+            "wrap grant a-responds-to-T4 to c1",
+            "wrap grant a-responds-to-T4 to f1",
+            "wrap grant a-responds-to-T5 to P1",
+            "wrap grant a-responds-to-T5 to X1",
+            "wrap grant a-responds-to-T5 to a1",
+            "wrap grant a-responds-to-T5 to c1",
+            "wrap grant a-responds-to-T5 to f1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to X1",
+            "wrap grant genesis to a1",
+            "wrap grant genesis to b1",
+            "wrap grant genesis to c1"
+          ],
+          "roster": {
+            "C": {
+              "level": "write",
+              "session": false
+            },
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "T@T5": {
+              "level": "write",
+              "session": false
+            },
+            "X": {
+              "level": "write",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "a-responds-to-T5+X-rotates-beside-the-response",
+            "content_key": "f052380aa7def3c63fc34c1eac984fd8a31961470f8a0dddabcdfa4c34cfa7de",
+            "grant": "a-responds-to-T5",
+            "grant_seed": "fd173a2501cc5f4e4acf1f7d021bdae0be1d3a0c16e7dfa572a1354b407e02e7"
+          },
+          "plan": {
+            "content": {
+              "wraps": [
+                "a-responds-to-T5+X-rotates-beside-the-response to a1 by P1 (current)",
+                "a-responds-to-T5+X-rotates-beside-the-response to f1 by P1 (current)",
+                "X-rotates-beside-the-response to a1 by P1 (entitled)",
+                "X-rotates-beside-the-response to f1 by P1 (entitled)"
+              ],
+              "links": [
+                "a-responds-to-T5+X-rotates-beside-the-response > a-responds-to-T5 by P1",
+                "a-responds-to-T5+X-rotates-beside-the-response > X-rotates-beside-the-response by P1"
+              ],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            },
+            "grant": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            }
+          },
+          "entitlement": {
+            "C": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "P": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "T@T5": {
+              "content": [
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "X-rotates-beside-the-response",
+                "a-breaks-for-T3"
+              ],
+              "grant": [
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "X": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [
+            {
+              "devices": [
+                "a1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": false
+            },
+            {
+              "devices": [
+                "f1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": false
+            },
+            {
+              "devices": [
+                "X1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": true
+            }
+          ],
+          "foreign_current": {
+            "T": [
+              "a1",
+              "f1"
+            ]
+          },
+          "principal_floor": {
+            "T@T5": [
+              "a-breaks-for-T3"
+            ]
+          }
+        },
+        {
+          "name": "once delivered, T's devices hold the merged state",
+          "view_of": "P1",
+          "room": [
+            "P1",
+            "X1",
+            "a1",
+            "b1",
+            "c1",
+            "f1"
+          ],
+          "events": [
+            "genesis",
+            "grant-X",
+            "grant-C",
+            "P-grants-T",
+            "X-rotates",
+            "a-responds-to-T1",
+            "a-responds-to-T2",
+            "a-puts-out-of-force-and-re-admits",
+            "c-re-notices-T0",
+            "P-rotates-after-re-notices",
+            "X-plants-a-notice",
+            "a-notices-T3-without-its-break",
+            "P-rotates",
+            "a-breaks-for-T3",
+            "a-responds-to-T4",
+            "X-rotates-beside-the-response",
+            "a-responds-to-T5"
+          ],
+          "valid": [
+            "P-grants-T",
+            "P-rotates",
+            "P-rotates-after-re-notices",
+            "X-plants-a-notice",
+            "X-rotates",
+            "X-rotates-beside-the-response",
+            "a-breaks-for-T3",
+            "a-notices-T3-without-its-break",
+            "a-puts-out-of-force-and-re-admits",
+            "a-responds-to-T1",
+            "a-responds-to-T2",
+            "a-responds-to-T4",
+            "a-responds-to-T5",
+            "c-re-notices-T0",
+            "genesis",
+            "grant-C",
+            "grant-X"
+          ],
+          "artifacts": [
+            "gap content P-rotates",
+            "gap grant a-responds-to-T1",
+            "link content P-grants-T > grant-C",
+            "link content P-rotates > P-rotates-after-re-notices",
+            "link content P-rotates-after-re-notices > a-responds-to-T1",
+            "link content X-rotates > P-grants-T",
+            "link content X-rotates-beside-the-response > a-responds-to-T4",
+            "link content a-responds-to-T1 > X-rotates",
+            "link content a-responds-to-T4 > a-breaks-for-T3",
+            "link content a-responds-to-T5 > a-responds-to-T4",
+            "link content a-responds-to-T5+X-rotates-beside-the-response > X-rotates-beside-the-response",
+            "link content a-responds-to-T5+X-rotates-beside-the-response > a-responds-to-T5",
+            "link content grant-C > grant-X",
+            "link content grant-X > genesis",
+            "link grant a-responds-to-T1 > genesis",
+            "link grant a-responds-to-T4 > a-breaks-for-T3",
+            "link grant a-responds-to-T5 > a-responds-to-T4",
+            "wrap content P-grants-T to P1",
+            "wrap content P-grants-T to X1",
+            "wrap content P-grants-T to a1",
+            "wrap content P-grants-T to b1",
+            "wrap content P-grants-T to c1",
+            "wrap content P-rotates to P1",
+            "wrap content P-rotates to X1",
+            "wrap content P-rotates to a1",
+            "wrap content P-rotates to c1",
+            "wrap content P-rotates-after-re-notices to P1",
+            "wrap content P-rotates-after-re-notices to X1",
+            "wrap content P-rotates-after-re-notices to a1",
+            "wrap content P-rotates-after-re-notices to c1",
+            "wrap content X-rotates to P1",
+            "wrap content X-rotates to X1",
+            "wrap content X-rotates to a1",
+            "wrap content X-rotates to b1",
+            "wrap content X-rotates to c1",
+            "wrap content X-rotates-beside-the-response to P1",
+            "wrap content X-rotates-beside-the-response to X1",
+            "wrap content X-rotates-beside-the-response to a1",
+            "wrap content X-rotates-beside-the-response to c1",
+            "wrap content X-rotates-beside-the-response to f1",
+            "wrap content a-breaks-for-T3 to P1",
+            "wrap content a-breaks-for-T3 to X1",
+            "wrap content a-breaks-for-T3 to a1",
+            "wrap content a-breaks-for-T3 to c1",
+            "wrap content a-breaks-for-T3 to f1",
+            "wrap content a-responds-to-T1 to P1",
+            "wrap content a-responds-to-T1 to X1",
+            "wrap content a-responds-to-T1 to a1",
+            "wrap content a-responds-to-T1 to c1",
+            "wrap content a-responds-to-T4 to P1",
+            "wrap content a-responds-to-T4 to X1",
+            "wrap content a-responds-to-T4 to a1",
+            "wrap content a-responds-to-T4 to c1",
+            "wrap content a-responds-to-T4 to f1",
+            "wrap content a-responds-to-T5 to P1",
+            "wrap content a-responds-to-T5 to X1",
+            "wrap content a-responds-to-T5 to a1",
+            "wrap content a-responds-to-T5 to c1",
+            "wrap content a-responds-to-T5 to f1",
+            "wrap content a-responds-to-T5+X-rotates-beside-the-response to a1",
+            "wrap content a-responds-to-T5+X-rotates-beside-the-response to f1",
+            "wrap content genesis to P1",
+            "wrap content grant-C to P1",
+            "wrap content grant-C to X1",
+            "wrap content grant-C to c1",
+            "wrap content grant-X to P1",
+            "wrap content grant-X to X1",
+            "wrap grant a-breaks-for-T3 to P1",
+            "wrap grant a-breaks-for-T3 to X1",
+            "wrap grant a-breaks-for-T3 to a1",
+            "wrap grant a-breaks-for-T3 to c1",
+            "wrap grant a-breaks-for-T3 to f1",
+            "wrap grant a-responds-to-T1 to P1",
+            "wrap grant a-responds-to-T1 to X1",
+            "wrap grant a-responds-to-T1 to a1",
+            "wrap grant a-responds-to-T1 to c1",
+            "wrap grant a-responds-to-T4 to P1",
+            "wrap grant a-responds-to-T4 to X1",
+            "wrap grant a-responds-to-T4 to a1",
+            "wrap grant a-responds-to-T4 to c1",
+            "wrap grant a-responds-to-T4 to f1",
+            "wrap grant a-responds-to-T5 to P1",
+            "wrap grant a-responds-to-T5 to X1",
+            "wrap grant a-responds-to-T5 to a1",
+            "wrap grant a-responds-to-T5 to c1",
+            "wrap grant a-responds-to-T5 to f1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to X1",
+            "wrap grant genesis to a1",
+            "wrap grant genesis to b1",
+            "wrap grant genesis to c1"
+          ],
+          "roster": {
+            "C": {
+              "level": "write",
+              "session": false
+            },
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "T@T5": {
+              "level": "write",
+              "session": false
+            },
+            "X": {
+              "level": "write",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "a-responds-to-T5+X-rotates-beside-the-response",
+            "content_key": "f052380aa7def3c63fc34c1eac984fd8a31961470f8a0dddabcdfa4c34cfa7de",
+            "grant": "a-responds-to-T5",
+            "grant_seed": "fd173a2501cc5f4e4acf1f7d021bdae0be1d3a0c16e7dfa572a1354b407e02e7"
+          },
+          "plan": {
+            "content": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            },
+            "grant": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            }
+          },
+          "entitlement": {
+            "C": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "P": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "T@T5": {
+              "content": [
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "X-rotates-beside-the-response",
+                "a-breaks-for-T3"
+              ],
+              "grant": [
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            },
+            "X": {
+              "content": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "grant-X",
+                "X-rotates",
+                "a-responds-to-T5",
+                "a-responds-to-T5+X-rotates-beside-the-response",
+                "grant-C",
+                "X-rotates-beside-the-response",
+                "P-rotates-after-re-notices",
+                "genesis",
+                "P-grants-T",
+                "a-breaks-for-T3",
+                "P-rotates"
+              ],
+              "grant": [
+                "a-responds-to-T1",
+                "a-responds-to-T4",
+                "a-responds-to-T5",
+                "genesis",
+                "a-breaks-for-T3"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [
+            {
+              "devices": [
+                "a1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": true
+            },
+            {
+              "devices": [
+                "f1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": true
+            },
+            {
+              "devices": [
+                "b1"
+              ],
+              "kind": "content",
+              "state": "a-responds-to-T5+X-rotates-beside-the-response",
+              "result": false
+            }
+          ],
+          "foreign_current": {
+            "T": [
+              "a1",
+              "f1"
+            ]
+          },
+          "principal_floor": {
+            "T@T5": [
               "a-breaks-for-T3"
             ]
           }

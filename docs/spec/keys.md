@@ -1211,6 +1211,22 @@ state is still the current one. A member removed, or lowered to `read`,
 before the key event is signed receives nothing of the state the removal
 or the lowering made, nor the upload seed it no longer holds.
 
+A space principal in force (section 3.4) receives items 1 and 2 as a
+space wrap to the grant public key of its rotation (section 2.6), which
+every device that holds that rotation's grant seed opens; it lacks a state
+when an inside device of its own lacks it, and is owed only states it is
+entitled to (section 3.7, "Space principals' entitlement"). A writer MAY
+leave to the bundle wraps of item 2 a state that does not follow every
+valid break of the space: there the principal's entitlement turns on how
+each of its devices was admitted, and bundle wraps reach exactly the
+devices entitled to it. A rotation signed while no principal of a granted
+space is in force, as beside a response that puts the old one out of
+force, wraps nothing for that space's devices; these items are how the
+principal the response admits receives it, and the merged state of the
+two. The vectors' histories give the plan. When a device runs these
+completions, and how it groups them with deliveries to devices, is device
+behaviour, which the frasil crate's integration tests cover.
+
 Items 1 and 2 cost, for each state delivered, one wrap of 1,236 bytes
 (section 2.9) per inside device entitled to it. In a space of 50 members
 with three devices each, that is about 185 kB per state; a newcomer "with

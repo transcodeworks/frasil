@@ -4228,6 +4228,7 @@ def history_space_principals() -> dict:
                         "T2": frozenset({"T0", "T1", "T2"}),
                         "T3": frozenset({"T0", "T1", "T2", "T3"}),
                         "T4": frozenset({"T0", "T1", "T2", "T3", "T4"}),
+                        "T5": frozenset({"T0", "T1", "T2", "T3", "T4", "T5"}),
                         "FAKE": frozenset({"FAKE"})}
     w.g.foreign_current = {"T": {"a1", "b1", "c1"}}
     w.genesis("P", ["P1"])
@@ -4345,6 +4346,32 @@ def history_space_principals() -> dict:
                            ({"f1"}, (break_response,), KIND_CONTENT, True),
                            ({"f1"}, before, KIND_CONTENT, False),
                            ({"a1"}, before, KIND_CONTENT, True)]))
+    # T heals its grant key again (T5). a responds, and X, beside it, rotates
+    # with T5 in its refs and no notice: in X's view no principal of T is in
+    # force, so its rotation wraps nothing for T's devices. The merged state
+    # is owed to T@T5, which a's response admits: the plan delivers it to
+    # the principal, by a space wrap that reaches every device holding T5's
+    # grant seed (section 3.13, item 1).
+    w.new_member("T@T5", ["a1", "f1"])
+    w.g.principal_floor["T@T5"] = w.g.principal_floor.pop("T@T4")
+    w.act("a1", "key", "a-responds-to-T5", rotates=True, grant=True,
+          notice=("T@T5", "T5", False), refs=(("T", "T5"),))
+    w.act("X1", "key", "X-rotates-beside-the-response", rotates=True, refs=(("T", "T5"),))
+    w.sync(devs)
+    W, V, _ = w.view("P1")
+    K = w.g.current(V)
+    assert len(K) == 2 and "T@T5" in w.g.members(V) and "T@T4" not in w.g.members(V)
+    cps.append(checkpoint(w, "a rotation beside a response, made with no principal of T in force: "
+                             "the merged state is delivered to the principal the response admits",
+                          "P1", devs, [({"a1"}, K, KIND_CONTENT, False),
+                                       ({"f1"}, K, KIND_CONTENT, False),
+                                       ({"X1"}, K, KIND_CONTENT, True)]))
+    w.repair(devs)
+    W, V, _ = w.view("P1")
+    assert w.g.current(V) == K
+    cps.append(checkpoint(w, "once delivered, T's devices hold the merged state", "P1", devs,
+                          [({"a1"}, K, KIND_CONTENT, True), ({"f1"}, K, KIND_CONTENT, True),
+                           ({"b1"}, K, KIND_CONTENT, False)]))
     h_ = _history(w, "space principals: a grant, notices, a principal out of force, cascades, a "
                      "break and refused notices",
                   "Members named T@R are the principal of space T at its grant rotation R, "
