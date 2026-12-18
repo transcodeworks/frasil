@@ -455,15 +455,18 @@ def cascade(before: dict, after: dict, persons: dict, changed: str, change: str)
     """keys.md, "Cascades": which spaces rotate after a change to `changed`,
     and how.
     `change` is "removal" (a roster or device-list change that may lose
-    devices), "break" (a from-now-on admission of a propagating member) or
-    "grant-heal". Returns {space: "rotates" | "breaks" | reason it does not}."""
+    devices), "break" (a from-now-on admission of a propagating member),
+    "grant-heal", or "checkpoint" (a checkpoint of `changed` takes effect,
+    which every space it reaches answers as a heal of its grant key).
+    Returns {space: "rotates" | "breaks" | reason it does not}."""
     out = {}
     names = sorted(after)
     for s in names:
         if s == changed:
             continue
-        if change in ("break", "grant-heal"):
-            out[s] = ({"break": "breaks", "grant-heal": "rotates"}[change]
+        if change in ("break", "grant-heal", "checkpoint"):
+            out[s] = ({"break": "breaks", "grant-heal": "rotates",
+                       "checkpoint": "rotates"}[change]
                       if s in reached_by(after, changed) else "not reached")
             continue
         old = unrestricted(before, persons, s)
@@ -716,6 +719,9 @@ def cascade_vectors(core: bool = False) -> list:
     assert r["P"] == "breaks" and r["Q"] == "breaks" and (core or r["N"] == "breaks")
     r = case("the team heals its grant key", base, base, "T", "grant-heal")
     assert r["P"] == "rotates" and (core or r["F"] == "not reached")
+    r = case("a checkpoint of the team takes effect: every space it reaches rotates, though "
+             "none loses a device", base, base, "T", "checkpoint")
+    assert r["P"] == "rotates" and r["Q"] == "rotates" and (core or r["F"] == "not reached")
     return out
 
 

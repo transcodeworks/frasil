@@ -881,6 +881,11 @@ and after, by its effective membership ([roster.md](roster.md)):
   read their history through C's new grant key.
 - **C healed its grant key:** every space C reaches through grants,
   transitively, rotates.
+- **A checkpoint of C takes effect:** every space C reaches through
+  grants, transitively, rotates, as after a heal of C's grant key. The
+  events the checkpoint leaves late count for nothing in C, but a key one
+  of them handed out may open what such a space sealed, and no holder
+  count names its device (section 3.17).
 - **A guest leaves C:** C rotates its content key only, and nothing C
   reaches rotates.
 - [ext-restricted-spaces.md](ext-restricted-spaces.md) says when a
@@ -890,18 +895,19 @@ and after, by its effective membership ([roster.md](roster.md)):
 whose sealed refs name the change, or a later event of C's log that has it
 in its past, one pair per change it covers ([roster.md](roster.md)).
 
-- When X loses a device, or C broke or healed its grant key, the response is
-  a key event that rotates. It is a grant rotation, carries `break` when it
-  breaks for an admission "from now on", and links back to X's previous
-  state or carries the gap records of a break.
+- When X loses a device, C broke or healed its grant key, or a checkpoint
+  of C took effect, the response is a key event that rotates. It is a
+  grant rotation, carries `break` when it breaks for an admission "from
+  now on", and links back to X's previous state or carries the gap records
+  of a break.
 - A response breaks for every admission "from now on" in C that it is the
   first answer to: one at a grant rotation of C that the rotation it
   notices is or follows, and that no principal of C in force in X is or
   follows. So an admission beside a removal, or one that a later change in
   C follows before X has answered it, breaks too, also where the replica
   finds no principal of C in force.
-- When X loses nothing, the response only delivers: a notice for C's new
-  grant rotation and a space wrap of X's current state to it.
+- Otherwise, when X loses nothing, the response only delivers: a notice
+  for C's new grant rotation and a space wrap of X's current state to it.
 - Every response to a change in a space X grants carries a notice for C's
   resulting grant rotation (section 3.3, step 8).
 - A response that only delivers where X lost a device leaves an outside
@@ -919,12 +925,13 @@ whose notice for C is valid at the candidate. Two that rotate anyway
 merge.
 
 **Before the cascade.** Until X has rotated after a change that cost it a
-device, a device that knows of the change MUST NOT write to X: no unit, not
-even the `frasil:list` copy that carries a list's revocation, no key event
-other than the rotation or X's own collapse (section 3.12), and no
-ephemeral message. The copy follows the rotation. While a collapse of C's
-grant state is awaited first, only the devices that section 3.12 names
-hold back ("Writing meanwhile").
+device, or after a checkpoint of C took effect, a device that knows of the
+change (of the checkpoint: one at which it is in effect) MUST NOT write to
+X: no unit, not even the `frasil:list` copy that carries a list's
+revocation, no key event other than the rotation or X's own collapse
+(section 3.12), and no ephemeral message. The copy follows the rotation.
+While a collapse of C's grant state is awaited first, only the devices that
+section 3.12 names hold back ("Writing meanwhile").
 
 **Limits.** A client warns when a change would cascade into more than 1,024
 spaces; a peer, which sees no grants, cannot count them. Only a writer of X
@@ -1279,7 +1286,12 @@ is the key graph's too:
   that kept them. No delivery reaches the state of a late rotation either,
   so the body keys of the events sealed under it reach members as
   [roster.md](roster.md), section 3.9 ("Body keys of states no delivery
-  reaches") says.
+  reaches") says. All of that holds within the space. A late event may
+  still have given a device the grant key of a rotation before the
+  checkpoint, to which a space that grants this one sealed its state; so
+  every such space answers the checkpoint with a rotation for the
+  checkpoint's grant key, which no late event carries (section 3.10;
+  roster.md, section 3.15.8).
 - **The inside at the root** is that of the record: its members, an
   invite key of status 0 or 3 inside and one of status 2 outside
   ([ext-invite-links.md](ext-invite-links.md)), and the principals of its
@@ -1498,10 +1510,11 @@ Those of section 3.4 are a notice's own, and change no verdict.
   cascade after a person leaves its team, and the devices that are not
   candidates, with why.
 - `rotation_delay`: section 3.11's delay at and around each bound.
-- `cascades`: for seven changes (a person leaves the team; the team's guest
+- `cascades`: for eight changes (a person leaves the team; the team's guest
   leaves; a person leaves the project; a person leaves the team but is in
   the project directly; a list revokes a device; the team admits a person
-  "from now on"; the team heals its grant key), each space's verdict:
+  "from now on"; the team heals its grant key; a checkpoint of the team
+  takes effect), each space's verdict:
   rotates and the devices it loses, keeps its key, breaks, or not reached.
 - `gap_keys`: section 3.8's decision at and around each bound.
 - `histories`: a cross-removal; a void rotation; a guest "from now on"; a

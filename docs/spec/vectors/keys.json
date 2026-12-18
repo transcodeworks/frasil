@@ -4856,6 +4856,331 @@
         "Q": "rotates",
         "S": "not reached"
       }
+    },
+    {
+      "name": "a checkpoint of the team takes effect: every space it reaches rotates, though none loses a device",
+      "changed": "T",
+      "change": "checkpoint",
+      "before": [
+        {
+          "name": "T",
+          "id": "91c0601cfce999963e751088f9400bc4a33b4077cfee85196e321bdbfc1d136a",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "115f98e3c9d134f08894a588be79c005ce1777f7c33d51de73fabd74aebd2397",
+              "kind": "person",
+              "target": "alice",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "f174da7acfe376d145e28ac2ddbfd5bab19604e34e825b676ace983a6c6090bd",
+              "kind": "person",
+              "target": "bob",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": [
+                [
+                  "suggest",
+                  "narrows"
+                ]
+              ]
+            },
+            {
+              "event": "bb43f62783bd5aa310b1a34ee843b9152823658fd6e9b977e617e2ae124e0c1b",
+              "kind": "person",
+              "target": "carol",
+              "level": "read",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "72b317c33468d10d8b47dbe523164b314dcebcedcf8aed5eee2dceaa10e47858",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "22f393a022a4c3702303c72a5448b43f0214ed315432b91eaee50b4f35e79941",
+              "kind": "device",
+              "target": "tg-device",
+              "level": "write",
+              "session": true,
+              "from_now_on": true,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "P",
+          "id": "a7b138ed8524f13f10b4d878eb0be373accdaad6ff20010fd4afb68454d68339",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "267fe59bff586de332eeb02061ea72fbf1fe443bbb36cb0f50f82070263c0e04",
+              "kind": "space",
+              "target": "T",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "16843cdb6b2f1f62fc0db4884955dbc38a24eda7a44591aeb4ae3f86484cdb45",
+              "kind": "person",
+              "target": "erin",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "2dfd52f4c7d74750c387317dd635a67b457038b8db8218301fed75413fa8534b",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "Q",
+          "id": "abff4d27ea1774b384b4a85d61642c72b36aac424ea3729d67b7fd36de083523",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "f98188cd24fea42a3d7ef38e91235bb10e722b52a64fae29f78574dac93787ca",
+              "kind": "space",
+              "target": "T",
+              "level": "read",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "157fa00ca091a8593b5ae91911691974f013546ab625efa1e5c5a2a285df1c68",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "S",
+          "id": "25ba3843a3a6aae7ff24070a116febe26423ca02d870b96e16183e6eceeace3b",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "f18b092c58f7bd2fd08f4fb36b06256cc61775735fdebb240427af35d7effd62",
+              "kind": "person",
+              "target": "erin",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "5d58c83eb918b2bb949d5c2390df911ac5097bcc0d989bdf037201a3a98fe43c",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        }
+      ],
+      "after": [
+        {
+          "name": "T",
+          "id": "91c0601cfce999963e751088f9400bc4a33b4077cfee85196e321bdbfc1d136a",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "115f98e3c9d134f08894a588be79c005ce1777f7c33d51de73fabd74aebd2397",
+              "kind": "person",
+              "target": "alice",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "f174da7acfe376d145e28ac2ddbfd5bab19604e34e825b676ace983a6c6090bd",
+              "kind": "person",
+              "target": "bob",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": [
+                [
+                  "suggest",
+                  "narrows"
+                ]
+              ]
+            },
+            {
+              "event": "bb43f62783bd5aa310b1a34ee843b9152823658fd6e9b977e617e2ae124e0c1b",
+              "kind": "person",
+              "target": "carol",
+              "level": "read",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "72b317c33468d10d8b47dbe523164b314dcebcedcf8aed5eee2dceaa10e47858",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "22f393a022a4c3702303c72a5448b43f0214ed315432b91eaee50b4f35e79941",
+              "kind": "device",
+              "target": "tg-device",
+              "level": "write",
+              "session": true,
+              "from_now_on": true,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "P",
+          "id": "a7b138ed8524f13f10b4d878eb0be373accdaad6ff20010fd4afb68454d68339",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "267fe59bff586de332eeb02061ea72fbf1fe443bbb36cb0f50f82070263c0e04",
+              "kind": "space",
+              "target": "T",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "16843cdb6b2f1f62fc0db4884955dbc38a24eda7a44591aeb4ae3f86484cdb45",
+              "kind": "person",
+              "target": "erin",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "2dfd52f4c7d74750c387317dd635a67b457038b8db8218301fed75413fa8534b",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "Q",
+          "id": "abff4d27ea1774b384b4a85d61642c72b36aac424ea3729d67b7fd36de083523",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "f98188cd24fea42a3d7ef38e91235bb10e722b52a64fae29f78574dac93787ca",
+              "kind": "space",
+              "target": "T",
+              "level": "read",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "157fa00ca091a8593b5ae91911691974f013546ab625efa1e5c5a2a285df1c68",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        },
+        {
+          "name": "S",
+          "id": "25ba3843a3a6aae7ff24070a116febe26423ca02d870b96e16183e6eceeace3b",
+          "kind": "space",
+          "parent": null,
+          "grants": [
+            {
+              "event": "f18b092c58f7bd2fd08f4fb36b06256cc61775735fdebb240427af35d7effd62",
+              "kind": "person",
+              "target": "erin",
+              "level": "write",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            },
+            {
+              "event": "5d58c83eb918b2bb949d5c2390df911ac5097bcc0d989bdf037201a3a98fe43c",
+              "kind": "device",
+              "target": "a-laptop",
+              "level": "administer",
+              "session": false,
+              "from_now_on": false,
+              "capabilities": []
+            }
+          ]
+        }
+      ],
+      "persons": {
+        "alice": [
+          "a-laptop",
+          "a-phone"
+        ],
+        "bob": [
+          "b-laptop"
+        ],
+        "carol": [
+          "c-laptop"
+        ],
+        "dave": [
+          "d-laptop"
+        ],
+        "erin": [
+          "e-laptop"
+        ],
+        "frank": [
+          "f-laptop"
+        ]
+      },
+      "result": {
+        "P": "rotates",
+        "Q": "rotates",
+        "S": "not reached"
+      }
     }
   ],
   "gap_keys": [

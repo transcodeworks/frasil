@@ -542,6 +542,15 @@ each team device in every project would add 3,560 wraps, about 4.4 MB.
   Until the cascade rotates, a device that knows of the change writes
   nothing there. A response that only delivers leaves an outside holder,
   so the heal test fires: one candidate cannot suppress a cascade.
+- **A granted space's checkpoint is answered with a rotation.** The events
+  it leaves late count for nothing in the space's own heal test, which is
+  right there, since the checkpoint is itself a new key. A late grant may
+  still have handed a device a grant key that a granting space sealed its
+  state to, and no holder count names that device. A rotation for the
+  checkpoint's grant key, which no late event carries, costs one larger
+  key event per granting space and closes that without telling which
+  events, if any, handed something out; a rotation only where a late
+  event is known would miss one that arrives after the response.
 - **No grant key per level.** A reader reached through a write grant holds
   the upload seed and can spend quota, though its units are refused.
   Closing that would multiply every rotation's keys and wraps.
