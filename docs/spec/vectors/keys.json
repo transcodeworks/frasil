@@ -18335,6 +18335,1121 @@
       ]
     }
   ],
+  "fenced_heals": [
+    {
+      "name": "a removal beside a waiting checkpoint",
+      "note": "keys.md, \"Healing\": a device behind a waiting checkpoint's fence makes no test of a current state that holds a rotation beyond its fence, and tests the state it uses instead; one that avoids the checkpoint and has no other state tests the current state in its place (roster.md, 3.15.7, \"Following\").",
+      "space": "80e2b5296fe55c90f54a5e529306e0d490b8c03aff4a9d73105552a814b0d7b6",
+      "members": {
+        "M": [
+          "M1"
+        ],
+        "N": [
+          "N1"
+        ],
+        "P": [
+          "P1"
+        ],
+        "Q": [
+          "Q1"
+        ]
+      },
+      "events": [
+        {
+          "label": "genesis",
+          "id": "5bf765514b989e21f8a0897d1889af2216296625f23b0d3175a8477b8d345e21",
+          "kind": "genesis",
+          "author": "P1",
+          "parents": [],
+          "target": "P",
+          "level": "administer",
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "4f8287af25de70e464e7c24e04945125a1d407478c91578d6962b08a79e09378",
+            "upload": "b58b5601dfe375b9b1e5a8ec813d1a02eb411619c584548de64606621e63c5e8",
+            "grant": "ce4fc9e567b77ccec58c5492ce1b2ac389c781f15e274d06121f8cd6231bbb50"
+          }
+        },
+        {
+          "label": "grant-Q",
+          "id": "30cf8a5aeec251055ead469aa73c3ff747253e9b30a354b7eb96a9989954e4b5",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "genesis"
+          ],
+          "target": "Q",
+          "level": "administer",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "ab9fced47c95488cf01705214e0abbb7e4808a6f87607b701423bb0d2bc4e1c5",
+            "upload": "bdfb99c215ae74418b4f97a54c0476501d0dbf294011c05f65c6706544887721"
+          }
+        },
+        {
+          "label": "grant-M",
+          "id": "b9cd737a4d09b2a0314a89eb23aa72a7e91edb912b41527165466ab9f82279a5",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "grant-Q"
+          ],
+          "target": "M",
+          "level": "write",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "704eede4e4ea514863424d8d2a57d54af48cb2a4282e6036b2967ebb03695a8e",
+            "upload": "2b7cef98a5819873ae19b2a4c8e38ce4a611932eca9c35c040b6d278127d699e"
+          }
+        },
+        {
+          "label": "grant-N",
+          "id": "2f921765d72feb55d7dd84b0e156a48ff97af2f4603801c33dc8f5acf2168f6e",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "grant-M"
+          ],
+          "target": "N",
+          "level": "write",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "91de31300c5cc5270af2b0e007ddf8ae0fd501836ae60ee260b1a74e4a453679",
+            "upload": "5fc526a13f9fa028562f267f8be5cbdab11e1b7a3f4a90b0252490903a0785ff"
+          }
+        },
+        {
+          "label": "K0",
+          "id": "44c2bc89b2cbb8e8444179357cb7f58a3ab8017bde227851c3291cc9bb17a251",
+          "kind": "key",
+          "author": "P1",
+          "parents": [
+            "grant-N"
+          ],
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "10293b29d8ec40affe99e7ebc3b8553e9c35cccfcce581579df9cf20d378e71d",
+            "upload": "019d5382f9fda0332acf7028c18e7f7de28a83e810a6685464bf4541be3a6534"
+          }
+        },
+        {
+          "label": "C",
+          "id": "2c27bd5daadfbc9e84d3c6684cf5c61108c22a45f5e38463f1956f6d7f86f270",
+          "kind": "checkpoint",
+          "author": "P1",
+          "parents": [
+            "K0"
+          ],
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "a303dd07b10af79f4176de0426f694e18423c21b4ac6637b554e66fccf996317",
+            "upload": "291e2381d27b6c044df34ecdcbb46861ade6413cea8c14bc40d4d3a32d682557",
+            "grant": "c9d5050eeb0e1a7ec310384f574676d2a3b79e073d64a47ab3edc3719e29067d"
+          },
+          "record": {
+            "members": {
+              "M": {
+                "level": "write",
+                "history": true,
+                "session": false
+              },
+              "N": {
+                "level": "write",
+                "history": true,
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "history": true,
+                "session": false
+              },
+              "Q": {
+                "level": "administer",
+                "history": true,
+                "session": false
+              }
+            },
+            "raced": [],
+            "floor": [],
+            "named": []
+          }
+        },
+        {
+          "label": "remove-M",
+          "id": "092d63dddd98a813bfbb3eb43093932c4ad471b7f2edc1f2e206d2e1137faa8c",
+          "kind": "remove",
+          "author": "Q1",
+          "parents": [
+            "K0"
+          ],
+          "target": "M",
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "6c64e3e43bbe97e73d2bcea477a97385507aa4adbd5cbd7058b41545bd800a1d",
+            "upload": "34e8c555385a1dd47f09db9282a84e5096f65fce386d011873cdfbafb68c6f32",
+            "grant": "bdece30a92355f84daed7217d9d97ca0a681ab74c8142a4828fb9b8e0beb3965"
+          }
+        }
+      ],
+      "checkpoints": [
+        {
+          "name": "P follows C: the current state holds Q's removal beyond its fence, so it is not tested; M holds C, the state of C's world that P uses, so P heals it, which the test of the current state alone misses",
+          "view_of": "P1",
+          "room": [
+            "M1",
+            "N1",
+            "P1",
+            "Q1"
+          ],
+          "events": [
+            "genesis",
+            "grant-Q",
+            "grant-M",
+            "grant-N",
+            "K0",
+            "C",
+            "remove-M"
+          ],
+          "valid": [
+            "C",
+            "K0",
+            "genesis",
+            "grant-M",
+            "grant-N",
+            "grant-Q",
+            "remove-M"
+          ],
+          "artifacts": [
+            "link content C > K0",
+            "link content K0 > grant-N",
+            "link content grant-M > grant-Q",
+            "link content grant-N > grant-M",
+            "link content grant-Q > genesis",
+            "link content remove-M > K0",
+            "link grant C > genesis",
+            "link grant remove-M > genesis",
+            "wrap content C to M1",
+            "wrap content C to N1",
+            "wrap content C to P1",
+            "wrap content C to Q1",
+            "wrap content K0 to M1",
+            "wrap content K0 to N1",
+            "wrap content K0 to P1",
+            "wrap content K0 to Q1",
+            "wrap content genesis to P1",
+            "wrap content grant-M to M1",
+            "wrap content grant-M to P1",
+            "wrap content grant-M to Q1",
+            "wrap content grant-N to M1",
+            "wrap content grant-N to N1",
+            "wrap content grant-N to P1",
+            "wrap content grant-N to Q1",
+            "wrap content grant-Q to P1",
+            "wrap content grant-Q to Q1",
+            "wrap content remove-M to N1",
+            "wrap content remove-M to P1",
+            "wrap content remove-M to Q1",
+            "wrap grant C to M1",
+            "wrap grant C to N1",
+            "wrap grant C to P1",
+            "wrap grant C to Q1",
+            "wrap grant genesis to M1",
+            "wrap grant genesis to N1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to Q1",
+            "wrap grant remove-M to N1",
+            "wrap grant remove-M to P1",
+            "wrap grant remove-M to Q1"
+          ],
+          "roster": {
+            "N": {
+              "level": "write",
+              "session": false
+            },
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "Q": {
+              "level": "administer",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "remove-M+C",
+            "content_key": "4bb70fab31e8fdfceef7253c5c695fc14f54a1d3738dcd3452220b8ef34741fa",
+            "grant": "remove-M+C",
+            "grant_seed": "a1e7aa385412bed9caf765bb9854f8aabe83b894f9125b69c8298d7ef6348eed"
+          },
+          "plan": {
+            "content": {
+              "wraps": [],
+              "links": [
+                "remove-M+C > remove-M by N1",
+                "remove-M+C > C by N1"
+              ],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            },
+            "grant": {
+              "wraps": [],
+              "links": [
+                "remove-M+C > remove-M by N1",
+                "remove-M+C > C by N1"
+              ],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            }
+          },
+          "entitlement": {
+            "N": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            },
+            "P": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            },
+            "Q": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [],
+          "fence": {
+            "beyond": [
+              "remove-M"
+            ],
+            "avoiding": false,
+            "used": {
+              "content": "C",
+              "grant": "C"
+            }
+          },
+          "fenced_heal": {
+            "content": {
+              "heal": "outside",
+              "state": "C"
+            },
+            "grant": {
+              "heal": "outside",
+              "state": "C"
+            }
+          }
+        },
+        {
+          "name": "Q avoids C and uses its removal, from before C: no device outside holds it, so no heal is due",
+          "view_of": "Q1",
+          "room": [
+            "M1",
+            "N1",
+            "P1",
+            "Q1"
+          ],
+          "events": [
+            "genesis",
+            "grant-Q",
+            "grant-M",
+            "grant-N",
+            "K0",
+            "C",
+            "remove-M"
+          ],
+          "valid": [
+            "C",
+            "K0",
+            "genesis",
+            "grant-M",
+            "grant-N",
+            "grant-Q",
+            "remove-M"
+          ],
+          "artifacts": [
+            "link content C > K0",
+            "link content K0 > grant-N",
+            "link content grant-M > grant-Q",
+            "link content grant-N > grant-M",
+            "link content grant-Q > genesis",
+            "link content remove-M > K0",
+            "link grant C > genesis",
+            "link grant remove-M > genesis",
+            "wrap content C to M1",
+            "wrap content C to N1",
+            "wrap content C to P1",
+            "wrap content C to Q1",
+            "wrap content K0 to M1",
+            "wrap content K0 to N1",
+            "wrap content K0 to P1",
+            "wrap content K0 to Q1",
+            "wrap content genesis to P1",
+            "wrap content grant-M to M1",
+            "wrap content grant-M to P1",
+            "wrap content grant-M to Q1",
+            "wrap content grant-N to M1",
+            "wrap content grant-N to N1",
+            "wrap content grant-N to P1",
+            "wrap content grant-N to Q1",
+            "wrap content grant-Q to P1",
+            "wrap content grant-Q to Q1",
+            "wrap content remove-M to N1",
+            "wrap content remove-M to P1",
+            "wrap content remove-M to Q1",
+            "wrap grant C to M1",
+            "wrap grant C to N1",
+            "wrap grant C to P1",
+            "wrap grant C to Q1",
+            "wrap grant genesis to M1",
+            "wrap grant genesis to N1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to Q1",
+            "wrap grant remove-M to N1",
+            "wrap grant remove-M to P1",
+            "wrap grant remove-M to Q1"
+          ],
+          "roster": {
+            "N": {
+              "level": "write",
+              "session": false
+            },
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "Q": {
+              "level": "administer",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "remove-M+C",
+            "content_key": "4bb70fab31e8fdfceef7253c5c695fc14f54a1d3738dcd3452220b8ef34741fa",
+            "grant": "remove-M+C",
+            "grant_seed": "a1e7aa385412bed9caf765bb9854f8aabe83b894f9125b69c8298d7ef6348eed"
+          },
+          "plan": {
+            "content": {
+              "wraps": [],
+              "links": [
+                "remove-M+C > remove-M by N1",
+                "remove-M+C > C by N1"
+              ],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            },
+            "grant": {
+              "wraps": [],
+              "links": [
+                "remove-M+C > remove-M by N1",
+                "remove-M+C > C by N1"
+              ],
+              "gaps": [],
+              "waiting": [],
+              "heal": null
+            }
+          },
+          "entitlement": {
+            "N": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            },
+            "P": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            },
+            "Q": {
+              "content": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "grant-N",
+                "grant-Q",
+                "K0",
+                "genesis",
+                "grant-M"
+              ],
+              "grant": [
+                "remove-M",
+                "remove-M+C",
+                "C",
+                "genesis"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [],
+          "fence": {
+            "beyond": [
+              "C"
+            ],
+            "avoiding": true,
+            "used": {
+              "content": "remove-M",
+              "grant": "remove-M"
+            }
+          },
+          "fenced_heal": {
+            "content": {
+              "heal": null,
+              "state": null
+            },
+            "grant": {
+              "heal": null,
+              "state": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a removal beside a waiting checkpoint, and one after it",
+      "note": "keys.md, \"Healing\": a device behind a waiting checkpoint's fence makes no test of a current state that holds a rotation beyond its fence, and tests the state it uses instead; one that avoids the checkpoint and has no other state tests the current state in its place (roster.md, 3.15.7, \"Following\").",
+      "space": "945c01842d3dc2c87a68e8636d0a04300bb636f897854bf124428f08dd190230",
+      "members": {
+        "M": [
+          "M1"
+        ],
+        "N": [
+          "N1"
+        ],
+        "P": [
+          "P1"
+        ],
+        "Q": [
+          "Q1"
+        ]
+      },
+      "events": [
+        {
+          "label": "genesis",
+          "id": "ecea6073ee5199ed3ec7d604ea2eb0bcb9ce114e1183edde562413115a076cfe",
+          "kind": "genesis",
+          "author": "P1",
+          "parents": [],
+          "target": "P",
+          "level": "administer",
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "63549403c9d4148b8a066090d7f9c7f0a8f57340a52401f0147215a9e222d70f",
+            "upload": "0438cb2c0cef464626c96289e9c34be93a5909bae892045f34f0c3e75277f356",
+            "grant": "dcebb7533c5fd49b72af9e5be0b32fcd0c585162b0516cacebd3f809404cda72"
+          }
+        },
+        {
+          "label": "grant-Q",
+          "id": "8f7116a5b1b8955e399e4a7f523f22fdad1942157748477c5524603c12903f53",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "genesis"
+          ],
+          "target": "Q",
+          "level": "administer",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "5f863c0d8fec47f5b401c445209acd46062c386e973c75a840c387fb1c54bd66",
+            "upload": "2e6664a123b892b2d5ec2d11bc76de4fd9d0616cafd220fe53befdb441527f5d"
+          }
+        },
+        {
+          "label": "grant-M",
+          "id": "69932a22fd6a1abe46e096cc102454a232ed3922f361bdc9ad4b46afda596f63",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "grant-Q"
+          ],
+          "target": "M",
+          "level": "write",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "322253dd41d2354c2e7afdb098a8b360a71db9d7be0de6f89fafdf7901ea9c69",
+            "upload": "aaac55d0d85998aa4ef0dc7107847da1a3e8e8382a393da943766a534ea2668d"
+          }
+        },
+        {
+          "label": "grant-N",
+          "id": "a0d02a7222f5094b04388686821886dad6376c4851833162db8047f95a4c9ad4",
+          "kind": "grant",
+          "author": "P1",
+          "parents": [
+            "grant-M"
+          ],
+          "target": "N",
+          "level": "write",
+          "history": "with history",
+          "session": false,
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "fcd8c604cb645ddcc1077d1e2f272606cc5db9ce3169906d579d76cbfc6185ff",
+            "upload": "5d273505cfb7cafea7b5d96164539f39805dd4de89e3c3db5fc4d6bd2d223cb2"
+          }
+        },
+        {
+          "label": "K0",
+          "id": "411e84c7df9f0d18b0d3d34f6f5275fe220415217777a550208ad17b884eb4b0",
+          "kind": "key",
+          "author": "P1",
+          "parents": [
+            "grant-N"
+          ],
+          "rotates": true,
+          "grant_rotation": false,
+          "break": false,
+          "secrets": {
+            "content": "0dbe9fc3ba6e7f5af2bea0dcfebdd7a9c4dce83a97a40bc5ee6f81cebb4e3b06",
+            "upload": "0c79b47c37aeee09d01b453e0c6d62a0c90dfbfab8e10f55b4bdd76ab5c271b9"
+          }
+        },
+        {
+          "label": "C",
+          "id": "15887afba116ca960454ac0e1a5c30871e396410ee49b4b09118fc5da19ac900",
+          "kind": "checkpoint",
+          "author": "P1",
+          "parents": [
+            "K0"
+          ],
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "a1f0bbbb14817920170cd8e19e37b4fd3383a1b517b8789fb1481606449531eb",
+            "upload": "4aaec55887916f8bd9da48f469fe09edad95a9805cabaa09b179c38c86334047",
+            "grant": "d6b34d651cef0a7ba42646c7a222595dc51d7f7ba1a4373b6670616d3de82e1d"
+          },
+          "record": {
+            "members": {
+              "M": {
+                "level": "write",
+                "history": true,
+                "session": false
+              },
+              "N": {
+                "level": "write",
+                "history": true,
+                "session": false
+              },
+              "P": {
+                "level": "administer",
+                "history": true,
+                "session": false
+              },
+              "Q": {
+                "level": "administer",
+                "history": true,
+                "session": false
+              }
+            },
+            "raced": [],
+            "floor": [],
+            "named": []
+          }
+        },
+        {
+          "label": "remove-M",
+          "id": "dbcbd69076ce61f766349a78c87df3c7eb6449c40090e1078f1ac49ddebd3289",
+          "kind": "remove",
+          "author": "Q1",
+          "parents": [
+            "K0"
+          ],
+          "target": "M",
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "190c424ae4a5a29e78a58a169636781f62c1ac0bb5cefdcc921841c1c9063a73",
+            "upload": "53e57f273ac430348a143208b38e45f92997bd7420416fd8e3a189012234500e",
+            "grant": "1f962dd90be6434c2927a5a8e7eb6d52772ba994792fe5efac0f86af749f4996"
+          }
+        },
+        {
+          "label": "remove-N",
+          "id": "f8f5e4e50f8da941d3fd1f449583ccd0f2b50586568dfa94707fa05df8e9f270",
+          "kind": "remove",
+          "author": "P1",
+          "parents": [
+            "C"
+          ],
+          "target": "N",
+          "rotates": true,
+          "grant_rotation": true,
+          "break": false,
+          "secrets": {
+            "content": "b1a7a8f07f833ce3cdb0048953d18a2e8b6836be43525437f9e8d3a2f47a9873",
+            "upload": "c538568da562ce61e272c93b5a99270216ff953b2fcf50acdb769d4fa4d90dbc",
+            "grant": "8abcb3808a682a874c84ff42f3da8507ed4ede64d91b4f1e7878b5569d513807"
+          }
+        }
+      ],
+      "checkpoints": [
+        {
+          "name": "P follows C: the current state holds Q's removal beyond its fence, so it is not tested; M holds the state of C's world that P uses, so P heals it",
+          "view_of": "P1",
+          "room": [
+            "M1",
+            "N1",
+            "P1",
+            "Q1"
+          ],
+          "events": [
+            "genesis",
+            "grant-Q",
+            "grant-M",
+            "grant-N",
+            "K0",
+            "C",
+            "remove-M",
+            "remove-N"
+          ],
+          "valid": [
+            "C",
+            "K0",
+            "genesis",
+            "grant-M",
+            "grant-N",
+            "grant-Q",
+            "remove-M",
+            "remove-N"
+          ],
+          "artifacts": [
+            "link content C > K0",
+            "link content K0 > grant-N",
+            "link content grant-M > grant-Q",
+            "link content grant-N > grant-M",
+            "link content grant-Q > genesis",
+            "link content remove-M > K0",
+            "link content remove-N > C",
+            "link grant C > genesis",
+            "link grant remove-M > genesis",
+            "link grant remove-N > C",
+            "wrap content C to M1",
+            "wrap content C to N1",
+            "wrap content C to P1",
+            "wrap content C to Q1",
+            "wrap content K0 to M1",
+            "wrap content K0 to N1",
+            "wrap content K0 to P1",
+            "wrap content K0 to Q1",
+            "wrap content genesis to P1",
+            "wrap content grant-M to M1",
+            "wrap content grant-M to P1",
+            "wrap content grant-M to Q1",
+            "wrap content grant-N to M1",
+            "wrap content grant-N to N1",
+            "wrap content grant-N to P1",
+            "wrap content grant-N to Q1",
+            "wrap content grant-Q to P1",
+            "wrap content grant-Q to Q1",
+            "wrap content remove-M to N1",
+            "wrap content remove-M to P1",
+            "wrap content remove-M to Q1",
+            "wrap content remove-N to M1",
+            "wrap content remove-N to P1",
+            "wrap content remove-N to Q1",
+            "wrap grant C to M1",
+            "wrap grant C to N1",
+            "wrap grant C to P1",
+            "wrap grant C to Q1",
+            "wrap grant genesis to M1",
+            "wrap grant genesis to N1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to Q1",
+            "wrap grant remove-M to N1",
+            "wrap grant remove-M to P1",
+            "wrap grant remove-M to Q1",
+            "wrap grant remove-N to M1",
+            "wrap grant remove-N to P1",
+            "wrap grant remove-N to Q1"
+          ],
+          "roster": {
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "Q": {
+              "level": "administer",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "remove-M+remove-N",
+            "content_key": "6c35fdd3d10bc40f9d928531cb971fdd92926f79ec872c0e3bd9913e09dd662d",
+            "grant": "remove-M+remove-N",
+            "grant_seed": "bf08031cc58274ee6ddfad87a5080da3167835777c46a2747c841903f892b709"
+          },
+          "plan": {
+            "content": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": "outside"
+            },
+            "grant": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": "outside"
+            }
+          },
+          "entitlement": {
+            "P": {
+              "content": [
+                "C",
+                "K0",
+                "grant-M",
+                "grant-Q",
+                "grant-N",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "grant": [
+                "C",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "pending_stability": []
+            },
+            "Q": {
+              "content": [
+                "C",
+                "K0",
+                "grant-M",
+                "grant-Q",
+                "grant-N",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "grant": [
+                "C",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [],
+          "fence": {
+            "beyond": [
+              "remove-M"
+            ],
+            "avoiding": false,
+            "used": {
+              "content": "remove-N",
+              "grant": "remove-N"
+            }
+          },
+          "fenced_heal": {
+            "content": {
+              "heal": "outside",
+              "state": "remove-N"
+            },
+            "grant": {
+              "heal": "outside",
+              "state": "remove-N"
+            }
+          }
+        },
+        {
+          "name": "Q avoids C and has no state of its own from before it: the current state is tested in its place, and M and N together derive it",
+          "view_of": "Q1",
+          "room": [
+            "M1",
+            "N1",
+            "P1",
+            "Q1"
+          ],
+          "events": [
+            "genesis",
+            "grant-Q",
+            "grant-M",
+            "grant-N",
+            "K0",
+            "C",
+            "remove-M",
+            "remove-N"
+          ],
+          "valid": [
+            "C",
+            "K0",
+            "genesis",
+            "grant-M",
+            "grant-N",
+            "grant-Q",
+            "remove-M",
+            "remove-N"
+          ],
+          "artifacts": [
+            "link content C > K0",
+            "link content K0 > grant-N",
+            "link content grant-M > grant-Q",
+            "link content grant-N > grant-M",
+            "link content grant-Q > genesis",
+            "link content remove-M > K0",
+            "link content remove-N > C",
+            "link grant C > genesis",
+            "link grant remove-M > genesis",
+            "link grant remove-N > C",
+            "wrap content C to M1",
+            "wrap content C to N1",
+            "wrap content C to P1",
+            "wrap content C to Q1",
+            "wrap content K0 to M1",
+            "wrap content K0 to N1",
+            "wrap content K0 to P1",
+            "wrap content K0 to Q1",
+            "wrap content genesis to P1",
+            "wrap content grant-M to M1",
+            "wrap content grant-M to P1",
+            "wrap content grant-M to Q1",
+            "wrap content grant-N to M1",
+            "wrap content grant-N to N1",
+            "wrap content grant-N to P1",
+            "wrap content grant-N to Q1",
+            "wrap content grant-Q to P1",
+            "wrap content grant-Q to Q1",
+            "wrap content remove-M to N1",
+            "wrap content remove-M to P1",
+            "wrap content remove-M to Q1",
+            "wrap content remove-N to M1",
+            "wrap content remove-N to P1",
+            "wrap content remove-N to Q1",
+            "wrap grant C to M1",
+            "wrap grant C to N1",
+            "wrap grant C to P1",
+            "wrap grant C to Q1",
+            "wrap grant genesis to M1",
+            "wrap grant genesis to N1",
+            "wrap grant genesis to P1",
+            "wrap grant genesis to Q1",
+            "wrap grant remove-M to N1",
+            "wrap grant remove-M to P1",
+            "wrap grant remove-M to Q1",
+            "wrap grant remove-N to M1",
+            "wrap grant remove-N to P1",
+            "wrap grant remove-N to Q1"
+          ],
+          "roster": {
+            "P": {
+              "level": "administer",
+              "session": false
+            },
+            "Q": {
+              "level": "administer",
+              "session": false
+            }
+          },
+          "current": {
+            "content": "remove-M+remove-N",
+            "content_key": "6c35fdd3d10bc40f9d928531cb971fdd92926f79ec872c0e3bd9913e09dd662d",
+            "grant": "remove-M+remove-N",
+            "grant_seed": "bf08031cc58274ee6ddfad87a5080da3167835777c46a2747c841903f892b709"
+          },
+          "plan": {
+            "content": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": "outside"
+            },
+            "grant": {
+              "wraps": [],
+              "links": [],
+              "gaps": [],
+              "waiting": [],
+              "heal": "outside"
+            }
+          },
+          "entitlement": {
+            "P": {
+              "content": [
+                "C",
+                "K0",
+                "grant-M",
+                "grant-Q",
+                "grant-N",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "grant": [
+                "C",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "pending_stability": []
+            },
+            "Q": {
+              "content": [
+                "C",
+                "K0",
+                "grant-M",
+                "grant-Q",
+                "grant-N",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "grant": [
+                "C",
+                "remove-M",
+                "remove-M+remove-N",
+                "genesis",
+                "remove-N"
+              ],
+              "pending_stability": []
+            }
+          },
+          "reaches": [],
+          "fence": {
+            "beyond": [
+              "C",
+              "remove-N"
+            ],
+            "avoiding": true,
+            "used": {
+              "content": null,
+              "grant": null
+            }
+          },
+          "fenced_heal": {
+            "content": {
+              "heal": "outside",
+              "state": "remove-M+remove-N"
+            },
+            "grant": {
+              "heal": "outside",
+              "state": "remove-M+remove-N"
+            }
+          }
+        }
+      ]
+    }
+  ],
   "sealed_names": {
     "labels": {
       "frasil/name/v1": "66726173696c2f6e616d652f7631",

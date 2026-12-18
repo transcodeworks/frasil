@@ -137,6 +137,7 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "histories",
             "sealed_names",
             "checkpoint_worlds",
+            "fenced_heals",
         ],
     ),
     (

@@ -2035,7 +2035,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   contested for it or whose record it refuses or cannot derive yet
   included (below); it still cites every space event that is maximal among
   those that reach none of them, and its pseudonym's skeleton heads leave
-  out the skeleton events that reach one.
+  out the skeleton events that reach one. While no checkpoint is in
+  effect, a checkpoint the device holds and does not accept in full
+  ([events.md](events.md), 3.4 Accepted in full, and what is cited), such
+  as one whose order waits at a partial replica for events it does not
+  hold, is one it builds on no event of: the device counts it among the
+  checkpoints it avoids, whose fence its key tests read
+  ([keys.md](keys.md), 3.9 Healing).
 - **Contested checkpoints.** A device never writes an event that follows a
   valid checkpoint `c` that is not in effect in its view, and so never
   votes for it, while either holds:

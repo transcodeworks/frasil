@@ -1668,6 +1668,46 @@ def heal_due(g: Graph, W, V, arts, kind: int) -> str | None:
     return None
 
 
+def outside_derives(g: Graph, W, V, arts, kind: int, state) -> bool:
+    """keys.md, "Healing", the used-outside test: whether the holders
+    outside the inside together derive `state`, a state other than the
+    graph's current one. A merged state counts as derived when every
+    rotation of it is, whether or not the view names it."""
+    hold = Holdings(g, W, arts, V, kind)
+    inside = g.inside_devices(V, kind, W)
+    outside = sorted(hold.holders - inside - g.neither_devices(V, kind, W))
+    if not outside:
+        return False
+    reach = hold.reach(outside)
+    return state in reach or all((i,) in reach for i in state)
+
+
+def fenced_heal_due(g: Graph, W, V, arts, kind: int, beyond, used=None,
+                    avoiding: bool = False) -> tuple:
+    """keys.md, "Healing", at a device behind a waiting checkpoint's fence
+    (roster.md, 3.15.7, "Following"). `beyond` holds the events beyond its
+    fence, which its own events cite nothing of; `used` is the state it
+    uses where that is not the current one (None when it has none);
+    `avoiding` says its fence is a checkpoint it avoids. No test is made of
+    a current state that holds a rotation beyond the fence; a device that
+    avoids a checkpoint and has no other state to use tests that state in
+    its place. Returns the test's verdict and the state it heals."""
+    K = g.current(V, kind)
+    if not K:
+        return None, None
+    if any(i in beyond for i in K):
+        due = None
+        if used is None and avoiding:
+            used = K
+    else:
+        due = heal_due(g, W, V, arts, kind)
+    if due:
+        return due, K
+    if used and outside_derives(g, W, V, arts, kind, used):
+        return "outside", used
+    return None, None
+
+
 def plan(g: Graph, W, V, arts, kind: int, room, timed_out=False) -> dict:
     """The deliveries a view calls for, each with the first room
     device that can make it (a writer that derives what it delivers), or
@@ -4639,6 +4679,95 @@ def checkpoint_mixed_rotation() -> dict:
                     "no rotation of the world.", cps)
 
 
+def fenced_checkpoint(w: World, title: str, device: str, room, beyond, used,
+                      avoiding: bool, expected: dict) -> dict:
+    """keys.md, "Healing", at a device behind a waiting checkpoint's fence:
+    the view as `checkpoint` gives it, the fence (the events beyond it,
+    whether the device avoids the checkpoint, and the state it uses in each
+    graph), and the fenced heal test's verdict and healed state."""
+    out = checkpoint(w, title, device, room)
+    W, V, arts = w.view(device)
+    g = w.g
+    out["fence"] = {
+        "beyond": sorted(w.labels[i] for i in beyond),
+        "avoiding": avoiding,
+        "used": {KIND_NAMES[k]: (_name(w, used[k]) if used.get(k) else None)
+                 for k in (KIND_CONTENT, KIND_GRANT)},
+    }
+    out["fenced_heal"] = {}
+    for k in (KIND_CONTENT, KIND_GRANT):
+        due, state = fenced_heal_due(g, W, V, arts, k, beyond, used.get(k), avoiding)
+        got = (due, _name(w, state) if state else None)
+        assert got == expected[k], (w.name, title, KIND_NAMES[k], got)
+        out["fenced_heal"][KIND_NAMES[k]] = {"heal": due, "state": got[1]}
+    return out
+
+
+def fenced_heals(after: bool) -> dict:
+    """P proposes a checkpoint C, which waits for votes; Q, before it holds
+    C, removes M beside it; with `after`, P, before it holds that removal,
+    removes N after C. P follows C: its fence holds Q's removal beyond it,
+    and it uses the current states of C's world. Q avoids C: its fence holds
+    C and what follows, and it uses its own states from before C, else the
+    current ones in their place."""
+    name = "fenced-after" if after else "fenced-beside"
+    w, devs = _setup(name, [("P", ADMIN), ("Q", ADMIN), ("M", WRITE), ("N", WRITE)])
+    w.act("P1", "key", "K0", rotates=True)
+    w.sync(devs)
+    w.repair(devs)
+    c = w.make_checkpoint("P1", "C")
+    w.sync(["P1", "M1", "N1"])
+    rm = w.act("Q1", "remove", "remove-M", target="M")
+    rn = w.act("P1", "remove", "remove-N", target="N") if after else None
+    w.sync(devs)
+    g = w.g
+    W, V, _ = w.view("P1")
+    wg, _, Vc, _ = w.world_view("P1", c.id)
+    world = {k: wg.current(Vc, k) for k in (KIND_CONTENT, KIND_GRANT)}
+    past = {k: g.current(frozenset(i for i in V if c.id not in g.anc[i] and i != c.id), k)
+            for k in (KIND_CONTENT, KIND_GRANT)}
+    beyond_follower = {rm.id}
+    beyond_avoider = {i for i in W if i == c.id or c.id in g.anc[i]}
+    cps = []
+    if after:
+        both = "remove-M+remove-N"
+        cps.append(fenced_checkpoint(
+            w, "P follows C: the current state holds Q's removal beyond its fence, so it "
+               "is not tested; M holds the state of C's world that P uses, so P heals it",
+            "P1", devs, beyond_follower, world, False,
+            {KIND_CONTENT: ("outside", "remove-N"), KIND_GRANT: ("outside", "remove-N")}))
+        cps.append(fenced_checkpoint(
+            w, "Q avoids C and has no state of its own from before it: the current state "
+               "is tested in its place, and M and N together derive it",
+            "Q1", devs, beyond_avoider, {}, True,
+            {KIND_CONTENT: ("outside", both), KIND_GRANT: ("outside", both)}))
+    else:
+        cps.append(fenced_checkpoint(
+            w, "P follows C: the current state holds Q's removal beyond its fence, so it "
+               "is not tested; M holds C, the state of C's world that P uses, so P heals "
+               "it, which the test of the current state alone misses",
+            "P1", devs, beyond_follower, world, False,
+            {KIND_CONTENT: ("outside", "C"), KIND_GRANT: ("outside", "C")}))
+        assert heal_due(g, W, V, w.view("P1")[2], KIND_CONTENT) is None
+        cps.append(fenced_checkpoint(
+            w, "Q avoids C and uses its removal, from before C: no device outside holds "
+               "it, so no heal is due",
+            "Q1", devs, beyond_avoider, past, True,
+            {KIND_CONTENT: (None, None), KIND_GRANT: (None, None)}))
+    return _history(w, "a removal beside a waiting checkpoint" + (
+        ", and one after it" if after else ""),
+        "keys.md, \"Healing\": a device behind a waiting checkpoint's fence makes no "
+        "test of a current state that holds a rotation beyond its fence, and tests "
+        "the state it uses instead; one that avoids the checkpoint and has no other "
+        "state tests the current state in its place (roster.md, 3.15.7, "
+        "\"Following\").", cps)
+
+
+def fenced_heals_family() -> list:
+    """keys.json's fenced_heals."""
+    return [fenced_heals(False), fenced_heals(True)]
+
+
 def checkpoint_worlds_family() -> list:
     """keys.json's checkpoint_worlds."""
     return [checkpoint_heal(), checkpoint_entitlement(), checkpoint_raced_invite(False),
@@ -4728,6 +4857,7 @@ def keys_vectors() -> dict:
         "gap_keys": decisions["gap_keys"],
         "histories": _histories(),
         "checkpoint_worlds": checkpoint_worlds_family(),
+        "fenced_heals": fenced_heals_family(),
         "sealed_names": sealed_names_family(),
     }
 
