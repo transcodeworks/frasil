@@ -1126,6 +1126,20 @@ cannot open one cannot judge it, nor what follows it.
   sender's signature ([admission.md](admission.md), [units.md](units.md)).
   A member that later opens a space event that such a member could not open
   MUST send it that event's body key.
+- **Body keys of states no delivery reaches.** A space event sealed under a
+  state with a rotation that is void, or late under the chain in effect (a
+  rotation is sealed under itself), is sealed under a state that no
+  delivery or link reaches, since the key graph counts neither
+  ([keys.md](keys.md), "Keys after a checkpoint"). A member that was not
+  inside that state when it was made, one admitted afterwards "with
+  history" or a member's new device, never opens such an event: it holds
+  it and every event after it, and of an event that names it as a parent
+  it cannot tell whether that event declares the right cuts
+  ([events.md](events.md), "Cuts"). Every member is owed the body key of
+  each such event. A member at `write` or above that opened one under keys
+  it holds, not under a body key handed to it, and judged it, publishes its
+  body key by [admission.md](admission.md)'s top-up rules (section 3.12),
+  until a valid `frasil:body-keys` unit carries it.
 - **A removed device** cannot derive the body key of the rotation that
   removes it. The rotation's removal wrap hands that body key to it
   ([keys.md](keys.md), "Bundle wraps, space wraps and removal wraps"), so
@@ -1578,6 +1592,8 @@ holds it when valid. In order:
    of both (section 2.8). A replica may compare the two as the
    record streams, or compare a SHA-256 of each compared form;
    either gives this step's verdict.                               else BadCheckpoint
+   A record that differs while a space event of that past is
+   Sealed at this replica holds the checkpoint instead.            Pending (held)
 9. The cut agrees with the record (section 3.15.8).               else BadTwin
 ```
 
@@ -1600,6 +1616,12 @@ section 3.15.5 resolves it.
   as they wait for any checkpoint. One that passes all of them stays
   `ExtensionRequired`. A replica that forgot the checkpoint's past cannot
   run them, and holds it.
+- **Step 8 at a replica that cannot open part of the past.** Such a
+  replica derives the record without the `Sealed` event and every event
+  after it (section 3.9), so a record that differs from that derivation
+  proves nothing against the checkpoint: it is held, and judged again once
+  the key arrives. A replica that opens every space event of the past
+  decides as without this rule.
 - **Why the twin comes before the record.** The record's `slot` entries
   (key 13) read the skeleton of the past: from the root without a
   predecessor, and from `p`'s cut with one (section 3.15.5, Skeleton). A
