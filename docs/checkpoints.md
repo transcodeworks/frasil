@@ -29,7 +29,14 @@ An application does not need to call anything. By default:
   or is restricted under it: that space judges what members wrote there
   through this one by the roster they had then, so the device keeps this
   space's past;
-- a device of a person does the same for the person's device list.
+- a device of a person does the same for the person's device list;
+- a membership change that removes or lowers someone changes the space's
+  keys, and when a checkpoint leaves such a change out (it is late) or the
+  change is void, no new member is ever given the key it is sealed under.
+  The first writer in turn that read the change publishes its key once,
+  sealed for the current members, so that members who join later, and a
+  member's new devices, read it, take the checkpoint into effect, and see
+  the member list everyone else sees.
 
 A device keeps working while a checkpoint waits for votes: members read and
 write as before.
@@ -207,9 +214,12 @@ a removal made at the same time removes, with that removal.
 
 `Event::BadCheckpoint` (`"badCheckpoint"`) reports a checkpoint whose
 record does not match its past: it never takes effect, and this device
-never votes for it. `Event::MixedCut` (`"mixedCut"`) reports an event that
-mixes history from both sides of a checkpoint; it is void. Neither needs a
-person's decision, but both are worth logging.
+never votes for it. A device that cannot yet read a membership change in
+that past, such as a member that joined after a void one, holds the
+checkpoint instead, and judges it once a writer hands it that change's key.
+`Event::MixedCut` (`"mixedCut"`) reports an event that mixes history from
+both sides of a checkpoint; it is void. Neither needs a person's decision,
+but both are worth logging.
 
 ## Ranks
 

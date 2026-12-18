@@ -813,6 +813,10 @@ pub struct Replica {
     /// The space events and units whose body keys members admitted "from
     /// now on" are owed (admission.md, "Top-ups").
     top_ups: Vec<EventId>,
+    /// The space events whose body keys every member is owed, since no
+    /// delivery reaches the state they are sealed under (roster.md, 3.9,
+    /// "Body keys of states no delivery reaches").
+    uncounted: Vec<EventId>,
     /// The body keys of the units among `top_ups` this device holds.
     top_up_keys: BTreeMap<EventId, Secret>,
     /// The events known to follow every break of the view, when it holds
@@ -1396,6 +1400,7 @@ impl Replica {
             principals: Vec::new(),
             heals: Vec::new(),
             top_ups: Vec::new(),
+            uncounted: Vec::new(),
             top_up_keys: BTreeMap::new(),
             break_frontier: None,
             lacking: None,
@@ -5331,6 +5336,15 @@ impl Replica {
                 .collect();
             self.top_ups = owed.ids;
             self.break_frontier = owed.frontier;
+            // The verdicts under the chain in effect, late ones included.
+            let verdict = |id: &EventId| {
+                judgement
+                    .as_ref()
+                    .and_then(|judgement| judgement.statuses.get(id).copied())
+                    .or_else(|| skeleton_view.status(*id).copied())
+            };
+            self.uncounted =
+                crate::top_ups::uncounted(log, skeleton_view.view(), verdict, &carried);
             if self.system_stream.is_none() {
                 self.system_stream = space
                     .opened(log.id())
@@ -8246,6 +8260,20 @@ impl Replica {
         &self.top_ups
     }
 
+    /// The space events whose body keys every member is owed, at the last
+    /// resolution (roster.md, 3.9, "Body keys of states no delivery
+    /// reaches"). For tests; never for an application.
+    #[doc(hidden)]
+    pub fn uncounted(&self) -> &[EventId] {
+        &self.uncounted
+    }
+
+    /// Whether this device opened an event, or derived its body key, under
+    /// keys it holds: not under a body key handed over.
+    pub(crate) fn opened_itself(&self, id: &EventId) -> bool {
+        self.opened_bodies.contains_key(id)
+    }
+
     /// Inside devices that derive no current state, at the last resolution
     /// (keys.md, "Deliveries").
     pub(crate) fn lacking(&self) -> Option<&crate::healing::Lacking> {
@@ -9129,7 +9157,17 @@ fn body_key_carriers(
 ) -> BTreeMap<EventId, Vec<EventId>> {
     let mut out: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     for (unit, pairs) in body_key_units(log, reads, keys, system) {
-        for (id, _) in pairs {
+        for (id, key) in pairs {
+            // A pair whose key is not the space event's own carries nothing
+            // (keys.md, "Body keys"): a replica that takes it drops it, so
+            // it must not count as handed.
+            if log
+                .event(id)
+                .and_then(visible)
+                .is_some_and(|part| frasil_keys::derive::body_commitment(&key) != part.commitment)
+            {
+                continue;
+            }
             out.entry(id).or_default().push(unit);
         }
     }

@@ -1276,7 +1276,10 @@ is the key graph's too:
   whether a replica kept them or not. They cannot reach a state of the
   world, whose rotations none of them has in its past, so leaving them out
   changes no heal test, and a replica that dropped them decides as one
-  that kept them.
+  that kept them. No delivery reaches the state of a late rotation either,
+  so the body keys of the events sealed under it reach members as
+  [roster.md](roster.md), section 3.9 ("Body keys of states no delivery
+  reaches") says.
 - **The inside at the root** is that of the record: its members, an
   invite key of status 0 or 3 inside and one of status 2 outside
   ([ext-invite-links.md](ext-invite-links.md)), and the principals of its

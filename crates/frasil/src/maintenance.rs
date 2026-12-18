@@ -923,6 +923,14 @@ impl Engine {
     /// units of the system stream, sealed under the current state. Returns
     /// the units written.
     ///
+    /// Every member is owed, the same way, the body key of each space event
+    /// sealed under a state that no delivery reaches, whose rotation is
+    /// void or late under the chain in effect (roster.md, 3.9, "Body keys
+    /// of states no delivery reaches"): where this device opened the event
+    /// itself and holds a final verdict for it, with the rank delay counted
+    /// from when this device first found it owed, so that the first device
+    /// in rank order writes it and the others find it carried.
+    ///
     /// # Errors
     ///
     /// [`Error::UnknownSpace`]; as [`Engine::publish_body_keys`].
@@ -932,7 +940,15 @@ impl Engine {
             let me = self.device_id();
             let now = self.read_timeline(&mut state).await?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            if replica.top_ups().is_empty()
+            // The uncounted events this device can hand: opened under keys
+            // it holds, never under a body key handed to it.
+            let uncounted: Vec<EventId> = replica
+                .uncounted()
+                .iter()
+                .copied()
+                .filter(|id| replica.opened_itself(id) && !replica.top_ups().contains(id))
+                .collect();
+            if (replica.top_ups().is_empty() && uncounted.is_empty())
                 || replica.level_of(&me) < Some(Level::Write)
                 || Self::check_may_sign(&state, &space).is_err()
             {
@@ -966,6 +982,21 @@ impl Engine {
                         .entry((space, id.0.to_vec()))
                         .or_insert(latest.unwrap_or(now)),
                 };
+                if rank::position(&space.0, &id.0, &candidates, &me.0)
+                    .is_some_and(|position| rank::due(&first, &now, position, rotation_step()))
+                {
+                    due.push(id);
+                }
+            }
+            // An uncounted event became owed when a checkpoint left its
+            // rotation late or the view found it void, long after its
+            // first sight: its delay counts from when this device first
+            // found it owed, kept while the device runs.
+            state
+                .uncounted_sights
+                .retain(|(of, id), _| *of != space || uncounted.contains(id));
+            for id in uncounted {
+                let first = *state.uncounted_sights.entry((space, id)).or_insert(now);
                 if rank::position(&space.0, &id.0, &candidates, &me.0)
                     .is_some_and(|position| rank::due(&first, &now, position, rotation_step()))
                 {

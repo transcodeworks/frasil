@@ -1789,21 +1789,35 @@ impl<'a> Checkpointed<'a> {
             self.twin_cut(c, event)?;
         }
         // 8. Its record, byte for byte, space members' keys 18 to 20 left
-        //    out of both (roster.md, 2.8).
-        let derived = self
-            .record_of(&world, previous)
-            .ok_or(SpaceClass::BadCheckpoint)?;
+        //    out of both (roster.md, 2.8). A record that differs while a
+        //    space event of that past is `Sealed` here holds the
+        //    checkpoint (`Pending`): the view derived without that event
+        //    and those after it is not its past (roster.md, 3.9 Space
+        //    events a replica cannot open, "Held").
+        let differs = || -> RosterClass {
+            let sealed = RosterClass::from(ErrorClass::Sealed);
+            let held = world.view.iter().any(|&x| {
+                world.status(x).and_then(|s| s.class()) == Some(sealed)
+                    && log.event(x).is_some_and(|e| e.kind() == kind::SPACE)
+            });
+            if held {
+                ErrorClass::Pending.into()
+            } else {
+                SpaceClass::BadCheckpoint.into()
+            }
+        };
+        let derived = self.record_of(&world, previous).ok_or_else(differs)?;
         let record = match state {
             RecordState::Summary(summary) => {
                 if derived.compared_digest() != summary.compared_digest {
-                    return Err(SpaceClass::BadCheckpoint.into());
+                    return Err(differs());
                 }
                 Arc::new(derived.with_space_fields(&summary.space_fields))
             }
             _ => {
                 let record = record.ok_or(SpaceClass::BadCheckpoint)?;
                 if derived.compared_digest() != record.compared_digest() {
-                    return Err(SpaceClass::BadCheckpoint.into());
+                    return Err(differs());
                 }
                 record
             }

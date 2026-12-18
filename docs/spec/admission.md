@@ -1894,6 +1894,23 @@ event's sealed part and nothing of any state ([keys.md](keys.md), "The
 space event's body"; [units.md](units.md), "The seal"). A writer that
 cannot upload hands the keys over the member channel in the same form.
 
+**States no delivery reaches.** Every member is owed, the same way, the
+body key of each space event that [roster.md](roster.md), section 3.9
+("Body keys of states no delivery reaches") names: one sealed under a
+state with a rotation that is void, or late under the chain in effect. A
+writer publishes it only for an event it opened under keys it holds, never
+under a body key handed to it, and only once it judged the event. The
+event's ID is the trigger, and the rank delay counts from when the writer
+first found the event owed: when the checkpoint that leaves its rotation
+late took effect at the writer, or when the writer found the rotation
+void. Its first sight of the event may be much earlier, and every writer
+would then be due at once. A writer that restarts counts again from when
+it next finds the event owed. A body-keys unit that is not valid, such as
+one that is itself late, does not count. The unit is sealed under the
+current state, so it opens only at the devices that hold that state: the
+members inside it, at every level, and the devices of each space member
+that its space wraps reach.
+
 ### 3.13 Granted rosters after the snapshot
 
 A newcomer that is no member of a granted space cannot fetch that space's

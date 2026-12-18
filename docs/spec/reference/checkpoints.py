@@ -665,9 +665,14 @@ def _validity(ctx: Ctx, c: bytes) -> tuple:
         bad = _twin_cut(ctx, c)
         if bad is not None:
             return (False, bad, None)
-    # 8. The record, byte for byte.
+    # 8. The record, byte for byte. One that differs while a space event of
+    # that past is Sealed here holds the checkpoint: the view derived
+    # without that event and those after it is not its past.
     derived = record_of(ctx, sp, previous)
     if R.encode_record(_compared(derived)) != R.encode_record(_compared(record)):
+        if any(v[1] == "Sealed" and ctx.log.events[i].kind == KIND_SPACE
+               for i, v in sp.status.items() if i in ctx.log.events):
+            return (False, "Pending", None)
         return (False, "BadCheckpoint", None)
     # 9. The cut against the record: its slot entries, and its standing
     # entries exactly those the record gives.
@@ -3591,6 +3596,26 @@ def self_test() -> None:
     ctx2 = Ctx(r2.log, r2.keyring(), objects=getattr(r2, "objects", {}))
     assert checkpoint_validity(ctx2, bad) == (False, "BadCheckpoint", None)
     assert judge(ctx2, set(r2.log.events)).chain == []
+    # A replica that cannot open a space event of a checkpoint's past
+    # derives its record without that event and those after it: a record
+    # that then differs holds the checkpoint, and a replica that holds the
+    # key finds it valid.
+    r4 = R.Roster("P", "checkpoints/sealed-past")
+    attach(r4)
+    r4.grant("P", "A", R.ADMINISTER)
+    r4.grant("P", "B", R.WRITE)
+    r4.sync("P", "A")
+    removal = r4.remove("A", "B")
+    r4.sync("A", "P")
+    r4.grant("P", "D", R.WRITE, label="P grants D after A's removal")
+    c4 = make_checkpoint(r4, "P", "P checkpoints over the removal")
+    full4 = Ctx(r4.log, r4.keyring(), objects=r4.objects)
+    assert checkpoint_validity(full4, c4) == (True, "checkpoint", None)
+    lacking4 = r4.keyring()
+    lacking4.rotations.pop(removal)
+    part4 = Ctx(r4.log, lacking4, objects=r4.objects)
+    assert R.Space(r4.log, keys=lacking4).status[removal][1] == "Sealed"
+    assert checkpoint_validity(part4, c4) == (False, "Pending", None)
     # The record reads back.
     d = ctx.checkpoint(ev["checkpoint"])
     plain = R.encode_record(ctx.record(ev["checkpoint"]))
