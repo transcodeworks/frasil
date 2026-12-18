@@ -6448,6 +6448,7 @@ impl Engine {
                                 content,
                             },
                             with_history.clone(),
+                            Vec::new(),
                         ))
                     })
                     .collect();

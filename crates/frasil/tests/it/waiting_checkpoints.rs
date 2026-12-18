@@ -13,7 +13,7 @@
 
 use frasil::CheckpointPolicy;
 use frasil::advanced::platform::ManualClock;
-use frasil::advanced::{AdapterRegistry, Engine, Platform};
+use frasil::advanced::{AdapterRegistry, Engine, Platform, Random};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
 use frasil_units::stream::Opening;
@@ -37,13 +37,61 @@ async fn device_on(key: u8, platform: Platform) -> Engine {
     device
 }
 
+/// Randomness drawn from a seed, so that a scene's space IDs, keys and
+/// event IDs, and with them every rank order, are the same on every run.
+struct Seeded {
+    seed: [u8; 32],
+    drawn: std::sync::Mutex<u64>,
+}
+
+impl Seeded {
+    fn new(seed: u64, device: u8) -> Self {
+        let mut bytes = [device; 32];
+        bytes[..8].copy_from_slice(&seed.to_be_bytes());
+        Self {
+            seed: bytes,
+            drawn: std::sync::Mutex::new(0),
+        }
+    }
+}
+
+impl Random for Seeded {
+    fn fill(&self, out: &mut [u8]) -> frasil::Result<()> {
+        let mut drawn = self.drawn.lock().unwrap();
+        for chunk in out.chunks_mut(32) {
+            *drawn += 1;
+            let block = frasil_crypto::primitives::sha256(&[&self.seed, &drawn.to_be_bytes()]);
+            chunk.copy_from_slice(&block[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// A platform on `clock`, drawing from `seed` when one is given.
+fn platform_on(clock: &Arc<ManualClock>, seed: Option<u64>, key: u8) -> Platform {
+    let platform = Platform::memory().with_clock(clock.clone());
+    match seed {
+        Some(seed) => platform.with_random(Arc::new(Seeded::new(seed, key))),
+        None => platform,
+    }
+}
+
 async fn write(device: &Engine, space: EventId, doc: &Opening, line: &str) {
+    assert!(try_write(device, space, doc, line).await, "{line}");
+}
+
+/// Writes `line`, or returns false when the space refuses the unit.
+async fn try_write(device: &Engine, space: EventId, doc: &Opening, line: &str) -> bool {
     device
         .edit_document(space, doc, |doc| {
+            // A change carries its writer's wall clock, which the scene's
+            // clock does not drive: a fixed one keeps a seeded scene's
+            // events the same on every run.
+            doc.set_next_commit_timestamp(1_800_000_000);
             doc.get_text("body").insert(0, line).unwrap();
         })
         .await
-        .unwrap();
+        .is_ok()
 }
 
 async fn text(device: &Engine, space: EventId, doc: &Opening) -> String {
@@ -178,11 +226,18 @@ struct Scene {
     space: EventId,
     doc: Opening,
     clock: Arc<ManualClock>,
+    seed: Option<u64>,
 }
 
 async fn scene() -> Scene {
+    scene_with(None).await
+}
+
+/// The scene, its devices drawing their randomness from `seed` when one is
+/// given: then the same scene, with the same rank orders, on every run.
+async fn scene_with(seed: Option<u64>) -> Scene {
     let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
-    let on = |key| device_on(key, Platform::memory().with_clock(clock.clone()));
+    let on = |key| device_on(key, platform_on(&clock, seed, key));
     let alice = on(1).await;
     let bob = on(2).await;
     let carol = on(3).await;
@@ -204,13 +259,14 @@ async fn scene() -> Scene {
         space,
         doc,
         clock,
+        seed,
     }
 }
 
 impl Scene {
     /// Another device on the scene's clock.
     async fn device(&self, key: u8) -> Engine {
-        device_on(key, Platform::memory().with_clock(self.clock.clone())).await
+        device_on(key, platform_on(&self.clock, self.seed, key)).await
     }
 
     /// Upkeep at each of `devices` in turn, the clock moving on a second
@@ -2014,6 +2070,7 @@ async fn away_past_the_window() -> Scene {
         space,
         doc,
         clock,
+        seed: None,
     }
 }
 
@@ -2366,13 +2423,31 @@ async fn upkeep_passes(
 /// above answers that, and upkeep rests: a few key changes, none in the
 /// last passes, both administrators write above, and neither removed
 /// member reads it.
+///
+/// The scenes are seeded, so each has one rank order and its counts are
+/// exact. Devices that take each other's events before their upkeep heal
+/// the team once, or twice when the second administrator cannot count the
+/// first one's heal, and answer once above. Devices that act before they
+/// exchange each sign, and change keys again for the changes that crossed
+/// (keys.md, 3.12 Collapsing, "Collapses that cross"): in the first seed's
+/// order, five key changes in the team and one or three above; in the
+/// second's, one in the team and two above.
 #[tokio::test]
 async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
-    for (proposer_removes_after, in_turn) in
-        [(true, true), (false, true), (true, false), (false, false)]
-    {
-        let case = format!("proposer removes after: {proposer_removes_after}, in turn: {in_turn}");
-        let scene = scene().await;
+    for (seed, proposer_removes_after, in_turn, team_changes, above_changes) in [
+        (1, true, true, 2, 1),
+        (1, false, true, 1, 1),
+        (1, true, false, 5, 1),
+        (1, false, false, 5, 3),
+        (2, true, true, 1, 1),
+        (2, false, true, 1, 1),
+        (2, true, false, 1, 2),
+        (2, false, false, 1, 2),
+    ] {
+        let case = format!(
+            "seed {seed}, proposer removes after: {proposer_removes_after}, in turn: {in_turn}"
+        );
+        let scene = scene_with(Some(seed)).await;
         let (alice, bob, carol, erin, team) = (
             &scene.alice,
             &scene.bob,
@@ -2409,21 +2484,8 @@ async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
         let (in_team, in_above, late, gained) =
             upkeep_passes(&scene, &[alice, carol], above, 16, in_turn).await;
         assert!(in_effect(alice, team).await.is_none(), "{case}");
-        // Devices that take each other's events before their upkeep change
-        // the team's keys once or twice and answer once above. Devices that
-        // act before they exchange each sign, and change keys again for
-        // the changes that crossed (keys.md, 3.12 Collapsing, "Collapses
-        // that cross"): up to five in the team and four above before
-        // upkeep rests.
-        let (team_most, above_most) = if in_turn { (2, 1) } else { (5, 4) };
-        assert!(
-            in_team <= team_most,
-            "{case}: {in_team} key changes in the team"
-        );
-        assert!(
-            in_above <= above_most,
-            "{case}: {in_above} key changes above"
-        );
+        assert_eq!(in_team, team_changes, "{case}: key changes in the team");
+        assert_eq!(in_above, above_changes, "{case}: key changes above");
         assert_eq!(late, 0, "{case}: key changes in the last passes");
         assert_eq!(gained, 0, "{case}: events in the last passes");
         for _ in 0..2 {
@@ -2461,6 +2523,17 @@ async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
 /// waits. Returns Dave, Pam, the space above and its document.
 #[cfg(feature = "partial-replicas")]
 async fn partial_around_checkpoint(scene: &Scene) -> (Engine, Engine, EventId, Opening) {
+    partial_around_checkpoint_with(scene, &[], None).await
+}
+
+/// The partial scene, with `members` writing in the team too, and `gone`,
+/// when given, a member Alice removes before she proposes the checkpoint.
+#[cfg(feature = "partial-replicas")]
+async fn partial_around_checkpoint_with(
+    scene: &Scene,
+    members: &[&Engine],
+    gone: Option<&Engine>,
+) -> (Engine, Engine, EventId, Opening) {
     let (alice, bob, carol, erin, team) = (
         &scene.alice,
         &scene.bob,
@@ -2472,20 +2545,35 @@ async fn partial_around_checkpoint(scene: &Scene) -> (Engine, Engine, EventId, O
     let pam = scene.device(6).await;
     grant(alice, &dave, team, Level::Write).await;
     grant(alice, &pam, team, Level::Write).await;
+    for member in members.iter().chain(gone.as_slice()) {
+        grant(alice, member, team, Level::Write).await;
+    }
     let above = alice.create_space().await.unwrap();
     alice.grant_space(above, team, Level::Write).await.unwrap();
     let doc = alice.new_document().unwrap();
     write(alice, above, &doc, "shared ").await;
     pam.hold_streams_only();
+    let others = [bob, carol, erin, &dave, &pam];
     for _ in 0..2 {
         for space in [team, above] {
-            for other in [bob, carol, erin, &dave, &pam] {
+            for other in others.iter().chain(members).chain(gone.as_slice()) {
                 carry(alice, other, space).await;
             }
         }
     }
     pam.hold_stream(above, doc.stream()).await.unwrap();
     carry(alice, &pam, above).await;
+    if let Some(gone) = gone {
+        alice
+            .remove(team, MemberRef::device(gone.device_id()))
+            .await
+            .unwrap();
+        for space in [team, above] {
+            for other in others.iter().chain(members) {
+                carry(alice, other, space).await;
+            }
+        }
+    }
     alice.propose_checkpoint(team).await.unwrap();
     carol
         .remove(team, MemberRef::device(bob.device_id()))
@@ -2503,27 +2591,29 @@ async fn partial_around_checkpoint(scene: &Scene) -> (Engine, Engine, EventId, O
 /// order waits at Pam for events she does not hold, so she accepts neither
 /// the checkpoint nor what follows, and signs beside it for as long as it
 /// waits; Alice, who follows the checkpoint, signs after it. Neither can
-/// cite the other's key change. Each heals the team once, the space above
-/// is answered two or three times, and upkeep rests: no key change and no
-/// event in the last passes, and neither removed member reads what is
-/// written above from then on.
+/// cite the other's key change. Each heals the team once. Above, each
+/// answers its own heal, and Alice answers Pam's too, which in the view
+/// Alice follows still reaches Dave: three key changes. Then upkeep rests:
+/// no key change and no event in the last passes, and neither removed
+/// member reads what is written above from then on. The scenes are seeded,
+/// so each has one rank order; the counts are the same in the sixteen
+/// orders of seeds one to eight.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
-    for in_turn in [true, false] {
-        let scene = scene().await;
+    for (seed, in_turn) in [(1, true), (1, false), (2, true), (2, false)] {
+        let case = format!("seed {seed}, in turn {in_turn}");
+        let scene = scene_with(Some(seed)).await;
         let (alice, bob, team) = (&scene.alice, &scene.bob, scene.space);
         let (dave, pam, above, doc) = partial_around_checkpoint(&scene).await;
         let (in_team, in_above, late, gained) =
             upkeep_passes(&scene, &[alice, &pam], above, 16, in_turn).await;
+        assert_eq!(in_team, 2, "{case}: key changes in the team");
+        assert_eq!(in_above, 3, "{case}: key changes above");
         assert!(in_effect(alice, team).await.is_none());
-        assert_eq!(in_team, 2, "in turn {in_turn}: key changes in the team");
-        assert!(
-            (2..=3).contains(&in_above),
-            "in turn {in_turn}: {in_above} key changes above"
-        );
-        assert_eq!(late, 0, "in turn {in_turn}: key changes in the last passes");
-        assert_eq!(gained, 0, "in turn {in_turn}: events in the last passes");
+
+        assert_eq!(late, 0, "{case}: key changes in the last passes");
+        assert_eq!(gained, 0, "{case}: events in the last passes");
         write(alice, above, &doc, "SECRET-alice ").await;
         for (name, out) in [("Bob", bob), ("Dave", &dave)] {
             for from in [alice, &pam] {
@@ -2548,12 +2638,19 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
 /// all of it. Either way they keep `write` there and Alice reads what they
 /// write, and neither removed member reads anything. Once the checkpoint
 /// takes effect and Alice, Carol and Pam run upkeep, Carol and Pam read
-/// everything Alice wrote within four passes.
+/// everything Alice wrote. The scenes are seeded, so each has one rank
+/// order: the answers cross in the first two and not in the third, and
+/// Carol and Pam read again at the second, first and second pass.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpoint_takes_effect() {
-    for in_turn in [true, false, true, false] {
-        let scene = scene().await;
+    for (seed, in_turn, crossed, pass_back) in [
+        (1, true, true, 1),
+        (1, false, true, 0),
+        (9, false, false, 1),
+    ] {
+        let case = format!("seed {seed}, in turn {in_turn}");
+        let scene = scene_with(Some(seed)).await;
         let (alice, bob, carol, erin, team) = (
             &scene.alice,
             &scene.bob,
@@ -2584,12 +2681,13 @@ async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpo
         exchange().await;
         let alices = text(alice, above, &doc).await;
         assert!(alices.contains("WAIT-carol") && alices.contains("WAIT-pam"));
-        let reads = text(carol, above, &doc).await.contains("WAIT-alice");
-        assert_eq!(
-            text(&pam, above, &doc).await.contains("WAIT-alice"),
-            reads,
-            "in turn {in_turn}"
-        );
+        for who in [carol, &pam] {
+            assert_eq!(
+                text(who, above, &doc).await.contains("WAIT-alice"),
+                !crossed,
+                "{case}: read while waiting"
+            );
+        }
         for who in [carol, &pam] {
             assert_eq!(level(alice, above, who).await, Some(Level::Write));
         }
@@ -2621,12 +2719,7 @@ async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpo
             // space refuses her units (keys.md, 3.10, "Before the
             // cascade").
             let line = format!("AFTER{pass}-alice ");
-            let written = alice
-                .edit_document(above, &doc, |doc| {
-                    doc.get_text("body").insert(0, &line).unwrap();
-                })
-                .await
-                .is_ok();
+            let written = try_write(alice, above, &doc, &line).await;
             exchange().await;
             let mut all = written;
             for who in [carol, &pam] {
@@ -2638,10 +2731,162 @@ async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpo
                 break;
             }
         }
-        assert!(
-            back.is_some(),
-            "in turn {in_turn}, read while waiting {reads}: Carol and Pam read again"
+        assert_eq!(back, Some(pass_back), "{case}: Carol and Pam read again");
+    }
+}
+
+/// Upkeep at Alice and Carol, the partial scene's full devices, then a
+/// line from Alice above, for up to eight passes, until Carol and Pam read
+/// that line and every one of `lines`: the pass at which they do.
+#[cfg(feature = "partial-replicas")]
+async fn full_devices_until_read(
+    scene: &Scene,
+    pam: &Engine,
+    above: EventId,
+    doc: &Opening,
+    lines: &[String],
+    tag: &str,
+    exchange: impl AsyncFn(),
+) -> (Option<usize>, Vec<String>) {
+    let (alice, carol, team) = (&scene.alice, &scene.carol, scene.space);
+    let mut written = Vec::new();
+    for pass in 0..8 {
+        for at in [alice, carol] {
+            for space in [team, above] {
+                at.maintain(space).await.unwrap();
+            }
+        }
+        exchange().await;
+        scene.clock.advance(60);
+        let line = format!("{tag}{pass}-alice ");
+        let wrote = try_write(alice, above, doc, &line).await;
+        if wrote {
+            written.push(line.clone());
+        }
+        exchange().await;
+        let mut all = wrote;
+        for who in [carol, pam] {
+            let seen = text(who, above, doc).await;
+            all &=
+                seen.contains(line.trim()) && lines.iter().all(|line| seen.contains(line.trim()));
+        }
+        if all {
+            return (Some(pass), written);
+        }
+    }
+    (None, written)
+}
+
+/// The partial scene, seeded so that Pam's answers above and Alice's cross
+/// while the checkpoint waits, in the three rank orders where, once it
+/// takes effect, Alice seals above under a merged state that holds her own
+/// answer, given to no device of the team's. Gus is removed before the
+/// checkpoint, and Fay is a member through the wait. Once it takes effect,
+/// only the full devices, Alice's and Carol's, run upkeep. Carol's answers
+/// the team's last key change above; Alice's then delivers the state she
+/// seals under to the team's principal in force there, and the earlier
+/// states the team is entitled to after it, one delivery per pass (keys.md,
+/// 3.13 Deliveries, items 1 and 2): by the third pass Carol and Pam read
+/// every line Alice wrote while it waited and one she writes then. Alice
+/// then removes Fay, and they read again what she writes after that. No
+/// removed member holds a level above or reads anything written there
+/// after its removal.
+#[cfg(feature = "partial-replicas")]
+#[tokio::test]
+async fn members_reached_through_the_team_read_again_with_only_full_devices_upkeep() {
+    for (seed, in_turn) in [(1, true), (6, false), (8, false)] {
+        let case = format!("seed {seed}, in turn {in_turn}");
+        let scene = scene_with(Some(seed)).await;
+        let (alice, bob, carol, erin, team) = (
+            &scene.alice,
+            &scene.bob,
+            &scene.carol,
+            &scene.erin,
+            scene.space,
         );
+        let gus = scene.device(7).await;
+        let fay = scene.device(8).await;
+        let (dave, pam, above, doc) =
+            partial_around_checkpoint_with(&scene, &[&fay], Some(&gus)).await;
+        upkeep_passes(&scene, &[alice, &pam], above, 16, in_turn).await;
+        let exchange = async || {
+            for space in [team, above, team, above] {
+                for (from, to) in [
+                    (alice, carol),
+                    (carol, alice),
+                    (alice, &pam),
+                    (&pam, alice),
+                    (alice, &fay),
+                ] {
+                    carry(from, to, space).await;
+                }
+            }
+        };
+        exchange().await;
+        let mut waited = Vec::new();
+        for k in 0..6 {
+            let line = format!("WAIT{k}-alice ");
+            write(alice, above, &doc, &line).await;
+            waited.push(line);
+            exchange().await;
+            scene.clock.advance(60);
+            for at in [alice, &pam] {
+                for space in [team, above] {
+                    at.maintain(space).await.unwrap();
+                }
+            }
+            exchange().await;
+        }
+        for who in [carol, &pam] {
+            let seen = text(who, above, &doc).await;
+            assert!(
+                waited.iter().all(|line| !seen.contains(line.trim())),
+                "{case}: the answers did not cross"
+            );
+        }
+        for _ in 0..4 {
+            for at in [alice, carol, erin] {
+                for other in [alice, carol, erin] {
+                    carry(other, at, team).await;
+                }
+                at.acknowledge_checkpoint(team).await.unwrap();
+            }
+        }
+        assert!(in_effect(alice, team).await.is_some(), "{case}");
+        let (back, after) =
+            full_devices_until_read(&scene, &pam, above, &doc, &waited, "AFTER", exchange).await;
+        assert!(
+            back.is_some_and(|pass| pass <= 2),
+            "{case}: Carol and Pam read again at {back:?}"
+        );
+        alice
+            .remove(team, MemberRef::device(fay.device_id()))
+            .await
+            .unwrap();
+        let (again, gone) =
+            full_devices_until_read(&scene, &pam, above, &doc, &after, "GONE", exchange).await;
+        assert!(
+            again.is_some_and(|pass| pass <= 1),
+            "{case}: Carol and Pam read again after Fay's removal at {again:?}"
+        );
+        for (name, out, unread) in [
+            ("Gus", &gus, [&waited[..], &after[..], &gone[..]].concat()),
+            ("Bob", bob, [&waited[..], &after[..], &gone[..]].concat()),
+            ("Dave", &dave, [&waited[..], &after[..], &gone[..]].concat()),
+            ("Fay", &fay, gone.clone()),
+        ] {
+            for from in [alice, carol, &pam] {
+                for space in [above, team, above] {
+                    carry(from, out, space).await;
+                }
+            }
+            agree_out(alice, team, out, name).await;
+            assert_eq!(level(alice, above, out).await, None, "{case}: {name}");
+            let seen = text(out, above, &doc).await;
+            for line in unread {
+                assert!(!seen.contains(line.trim()), "{case}: {name} reads {line}");
+            }
+        }
     }
 }
 
@@ -2721,5 +2966,106 @@ async fn the_removers_upkeep_signs_the_removal_again_and_no_key_change_after_it(
         assert_eq!(in_effect(carol, space).await.is_some(), last_vote);
         assert_eq!(level(carol, space, bob).await, None);
         scene.no_more_key_changes(&[carol]).await;
+    }
+}
+
+/// A vote hands out no keys, so a space event the device cannot judge yet
+/// does not hold it back; a removal does wait for that event. An
+/// administrator whose removal beside the checkpoint cannot be signed again
+/// yet, as while a sync is under way, therefore signs nothing else in the
+/// space: neither its vote nor an edit, which would be its vote. Once the
+/// event is judged it signs the removal again and votes, and the member
+/// stays out when the checkpoint takes effect.
+#[tokio::test]
+async fn a_vote_waits_while_a_removal_beside_it_cannot_be_signed_again() {
+    for first in ["vote", "edit"] {
+        let scene = scene().await;
+        let (alice, bob, carol, erin, space, doc) = (
+            &scene.alice,
+            &scene.bob,
+            &scene.carol,
+            &scene.erin,
+            scene.space,
+            &scene.doc,
+        );
+        let dave = scene.device(4).await;
+        let gil = scene.device(15).await;
+        grant(alice, &dave, space, Level::Write).await;
+        for other in [bob, carol, erin, &dave] {
+            carry(alice, other, space).await;
+        }
+        alice.propose_checkpoint(space).await.unwrap();
+        carol
+            .remove(space, MemberRef::device(bob.device_id()))
+            .await
+            .unwrap();
+        // Erin votes: the checkpoint waits for Carol alone.
+        carry(alice, erin, space).await;
+        erin.acknowledge_checkpoint(space).await.unwrap();
+        carry(erin, alice, space).await;
+        // Carol receives the checkpoint and a later event of Alice's whose
+        // parent has not reached her yet.
+        let parent = alice
+            .remove(space, MemberRef::device(dave.device_id()))
+            .await
+            .unwrap();
+        grant(alice, &gil, space, Level::Write).await;
+        let events: Vec<Vec<u8>> = alice
+            .events(&space)
+            .await
+            .into_iter()
+            .filter(|signed| frasil_events::decode(signed).unwrap().id() != parent)
+            .collect();
+        carol.ingest(space, events).await.unwrap();
+        for locator in carol.missing_objects(&space).await {
+            if let Some(object) = alice.stored_object(&space, &locator).await {
+                carol
+                    .receive_object(space, &locator, &object)
+                    .await
+                    .unwrap();
+            }
+        }
+        let before = carol.events(&space).await.len();
+        if first == "vote" {
+            assert_eq!(
+                carol.acknowledge_checkpoint(space).await.unwrap(),
+                None,
+                "{first}"
+            );
+        } else {
+            assert!(!try_write(carol, space, doc, "held ").await, "{first}");
+        }
+        assert_eq!(
+            carol.events(&space).await.len(),
+            before,
+            "{first}: nothing is signed"
+        );
+        // The parent arrives: the removal signed again is her vote.
+        carry(alice, carol, space).await;
+        if first == "vote" {
+            carol.acknowledge_checkpoint(space).await.unwrap();
+        } else {
+            assert!(try_write(carol, space, doc, "voted ").await, "{first}");
+        }
+        assert!(
+            carol.events(&space).await.len() > before,
+            "{first}: the removal is signed again"
+        );
+        for _ in 0..2 {
+            for at in [alice, carol, erin] {
+                for other in [alice, carol, erin] {
+                    carry(other, at, space).await;
+                }
+            }
+        }
+        assert!(in_effect(alice, space).await.is_some(), "{first}");
+        for at in [alice, carol, erin] {
+            assert_eq!(level(at, space, bob).await, None, "{first}");
+        }
+        write(alice, space, doc, "AFTER ").await;
+        for from in [alice, carol, erin] {
+            carry(from, bob, space).await;
+        }
+        assert!(!text(bob, space, doc).await.contains("AFTER"), "{first}");
     }
 }

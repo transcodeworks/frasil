@@ -931,22 +931,25 @@ impl Engine {
             if !current {
                 earlier_state_seeds(replica, &mut to);
             }
-            if to.is_empty() {
+            let principals = principal_recipients(replica, &lacking);
+            if to.is_empty() && principals.is_empty() {
                 continue;
             }
             match &mut chosen {
-                None => chosen = Some((current, vec![(key, lacking.state)], to)),
-                Some((false, states, planned))
+                None => chosen = Some((current, vec![(key, lacking.state)], to, principals)),
+                Some((false, states, planned, through))
                     if !current
-                        && states.len() < writer::states_per_event(0, planned.len())
-                        && same_recipients(planned, &to) =>
+                        && states.len()
+                            < writer::states_per_event(0, planned.len() + through.len())
+                        && same_recipients(planned, &to)
+                        && same_principals(through, &principals) =>
                 {
                     states.push((key, lacking.state));
                 }
                 Some(_) => {}
             }
         }
-        let Some((current, states, to)) = chosen else {
+        let Some((current, states, to, principals)) = chosen else {
             return Ok(Maintained::default());
         };
         let (keys, delivered): (Vec<Vec<u8>>, Vec<frasil_keys::RotationSet>) =
@@ -963,11 +966,12 @@ impl Engine {
                 false,
                 delivered.first(),
                 false,
+                principals,
             ))
             .await?
             .map(|(id, _)| id)
         } else {
-            Box::pin(self.deliver_states_in(&mut state, space, delivered, to))
+            Box::pin(self.deliver_states_in(&mut state, space, delivered, to, principals))
                 .await?
                 .first()
                 .copied()
@@ -1036,7 +1040,9 @@ impl Engine {
         }
         let mut out = Vec::new();
         for (states, to) in groups {
-            out.extend(Box::pin(self.deliver_states_in(&mut state, space, states, to)).await?);
+            out.extend(
+                Box::pin(self.deliver_states_in(&mut state, space, states, to, Vec::new())).await?,
+            );
         }
         // Marked once signed: what a failed signing left stays owed, and
         // this device's upkeep delivers it too.
@@ -1594,12 +1600,47 @@ fn delivery_recipients(
 }
 
 /// A delivery upkeep planned: whether it is of the current state; each
-/// state with the key of its lack; whom the key event wraps for.
+/// state with the key of its lack; whom the key event wraps for; the space
+/// principals it seals a space wrap to.
 type Planned = (
     bool,
     Vec<(Vec<u8>, frasil_keys::RotationSet)>,
     Vec<writer::Recipient>,
+    Vec<SpacePrincipal>,
 );
+
+/// The space principals in force that a lack names, each with the grant
+/// key its notice names, as a delivery seals space wraps to them (keys.md,
+/// 3.13 Deliveries, items 1 and 2).
+fn principal_recipients(
+    replica: &crate::replica::Replica,
+    lacking: &crate::healing::Lacking,
+) -> Vec<SpacePrincipal> {
+    replica
+        .principals()
+        .iter()
+        .filter(|(t, r, ..)| {
+            lacking
+                .principals
+                .iter()
+                .any(|p| p.space == *t && p.rotation == *r)
+        })
+        .map(|(t, r, public, level)| SpacePrincipal {
+            space: *t,
+            rotation: *r,
+            public: public.clone(),
+            writes: *level >= Level::Write,
+        })
+        .collect()
+}
+
+/// Whether two deliveries seal space wraps to the same principals.
+fn same_principals(a: &[SpacePrincipal], b: &[SpacePrincipal]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.space == b.space && a.rotation == b.rotation && a.writes == b.writes)
+}
 
 /// The key that names a lack: its state's trigger, then the devices that
 /// lack it.

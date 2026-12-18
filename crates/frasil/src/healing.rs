@@ -59,8 +59,8 @@ use frasil_keys::body::Delivery;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::change::Op;
 use frasil_space::keygraph::{
-    Artifact, Heal, Holdings, KeyGraph, Kind, Member, SpaceHistory, Unreached, entitled_lacking,
-    heal_candidates, heal_due, outside_derives,
+    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, SpaceHistory, Unreached,
+    entitled_lacking, heal_candidates, heal_due, outside_derives,
 };
 use frasil_space::{Level, MemberRef, MemberType, Space};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,12 +91,17 @@ pub(crate) struct HealDue {
 pub(crate) struct Lacking {
     /// The state: its `encode_set` is the trigger.
     pub state: RotationSet,
-    /// The devices that lack it, ascending.
+    /// The devices that lack it, ascending: those of the roster's members
+    /// and those of the space principals below.
     pub devices: Vec<[u8; 32]>,
     /// The devices a delivery of it wraps for, ascending: every inside
     /// device of every member of the merged roster entitled to it, those
     /// that lack it among them.
     pub recipients: Vec<[u8; 32]>,
+    /// The space principals in force, entitled to it, with an inside
+    /// device that lacks it, ascending: a delivery seals each one space
+    /// wrap of it (keys.md, 3.13 Deliveries, items 1 and 2).
+    pub principals: Vec<Principal>,
     /// The devices that may deliver it: the writer devices, less those
     /// that lack it.
     pub candidates: Vec<[u8; 32]>,
@@ -278,7 +283,7 @@ pub(crate) fn heals(
                 let reached = artifacts(space, log, graph, Count::Lack, None);
                 let reached = Holdings::new(graph, &reached, Kind::Content);
                 lacking = lacking_current(graph, &reached);
-                entitled = lacking_entitled(graph, &reached);
+                entitled = lacking_entitled(space, graph, &reached);
             }
             continue;
         };
@@ -311,13 +316,16 @@ pub(crate) fn heals(
 /// left out ([`cover`]): a device that lacks a long history is owed one
 /// state per merge input and per break, not one per rotation.
 fn lacking_entitled(
+    space: &Space<'_>,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
     holdings: &Holdings<[u8; 32]>,
 ) -> Vec<Lacking> {
     let inside = graph.inside(Kind::Content);
     let mut recipients: BTreeMap<RotationSet, BTreeSet<[u8; 32]>> = BTreeMap::new();
     let mut owed: BTreeMap<[u8; 32], BTreeSet<RotationSet>> = BTreeMap::new();
-    for (state, device, pending) in entitled_lacking(graph, holdings, Kind::Content, false, false) {
+    let lacks = entitled_lacking(graph, holdings, Kind::Content, false, false);
+    let principals = principals_lacking(space, graph, holdings, &inside, &lacks);
+    for (state, device, pending) in lacks {
         if pending || !inside.contains(&device) {
             continue;
         }
@@ -343,15 +351,40 @@ fn lacking_entitled(
             by_state.entry(state.clone()).or_default().push(device);
         }
     }
+    let mut to_principals: BTreeMap<RotationSet, (BTreeSet<Principal>, BTreeSet<[u8; 32]>)> =
+        BTreeMap::new();
+    for (principal, (owed, lacking)) in principals {
+        let held = lacking
+            .iter()
+            .map(|device| holdings.reach(std::iter::once(device)))
+            .reduce(|a, b| a.intersection(&b).cloned().collect())
+            .unwrap_or_default();
+        for state in cover(holdings, &owed, &held) {
+            let (principals, devices) = to_principals.entry(state).or_default();
+            principals.insert(principal);
+            devices.extend(lacking.iter().copied());
+        }
+    }
+    let mut states: BTreeSet<RotationSet> = by_state.keys().cloned().collect();
+    states.extend(to_principals.keys().cloned());
     let writers = heal_candidates(graph, Kind::Content);
-    by_state
+    states
         .into_iter()
-        .map(|(state, devices)| {
-            let recipients = recipients
+        .map(|state| {
+            let (principals, through) = to_principals.remove(&state).unwrap_or_default();
+            let mut devices: BTreeSet<[u8; 32]> = by_state
                 .remove(&state)
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            devices.extend(through);
+            let devices: Vec<[u8; 32]> = devices.into_iter().collect();
+            let recipients = match recipients.remove(&state) {
+                Some(to) => to.into_iter().collect(),
+                None => entitled_devices(graph, &state, &inside)
+                    .into_iter()
+                    .collect(),
+            };
             Lacking {
                 candidates: writers
                     .iter()
@@ -361,9 +394,73 @@ fn lacking_entitled(
                 state,
                 devices,
                 recipients,
+                principals: principals.into_iter().collect(),
             }
         })
         .collect()
+}
+
+/// "Deliveries", item 2, for the space principals in force: each principal
+/// that may be wrapped for, with the states other than the current one it
+/// is entitled to and an inside device of it lacks, and those devices. A
+/// space wrap to the principal reaches every device that holds its
+/// rotation's grant seed at once, so one delivery serves all of them
+/// (keys.md, 3.7, "Space principals' entitlement"; 3.13 Deliveries).
+fn principals_lacking(
+    space: &Space<'_>,
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    holdings: &Holdings<[u8; 32]>,
+    inside: &BTreeSet<[u8; 32]>,
+    lacks: &[(RotationSet, [u8; 32], bool)],
+) -> BTreeMap<Principal, (BTreeSet<RotationSet>, BTreeSet<[u8; 32]>)> {
+    let mut out: BTreeMap<Principal, (BTreeSet<RotationSet>, BTreeSet<[u8; 32]>)> = BTreeMap::new();
+    // A device its space admitted "from now on" is entitled here only from
+    // this space's response to that break (keys.md, 3.7, "Space principals'
+    // entitlement"), and a principal stands for it whenever its rotation
+    // follows the admission, whether or not a notice named the break
+    // itself. So a state goes to a principal only when every rotation of
+    // it is or follows every valid break of this space: never one before
+    // or beside a response that broke.
+    let breaks: Vec<EventId> = graph
+        .valid()
+        .iter()
+        .copied()
+        .filter(|&id| {
+            graph.is_rotation(id, Kind::Content)
+                && space.opened(id).is_none_or(|opened| opened.inner.is_break)
+        })
+        .collect();
+    let after_breaks = |state: &RotationSet| {
+        state
+            .ids()
+            .iter()
+            .all(|&r| breaks.iter().all(|&b| graph.le(b, r)))
+    };
+    for member in graph.receiving(Kind::Content).keys() {
+        let Member::Principal(principal) = member else {
+            continue;
+        };
+        let devices: BTreeSet<[u8; 32]> = graph
+            .wrap_devices(member)
+            .into_iter()
+            .filter(|d| inside.contains(d))
+            .collect();
+        for (state, device, pending) in lacks {
+            if *pending
+                || !after_breaks(state)
+                || !devices.contains(device)
+                || holdings.reaches(std::iter::once(device), state)
+                || !graph.may_wrap(member, state)
+                || !graph.entitled(member, state, Kind::Content)
+            {
+                continue;
+            }
+            let (states, lacking) = out.entry(*principal).or_default();
+            states.insert(state.clone());
+            lacking.insert(*device);
+        }
+    }
+    out
 }
 
 /// The states of `owed` to deliver to a device that holds `held`: each
@@ -425,11 +522,33 @@ fn lacking_current(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let devices: Vec<[u8; 32]> = recipients
+    let mut devices: BTreeSet<[u8; 32]> = recipients
         .iter()
         .filter(|d| !holdings.reaches(std::iter::once(*d), &state))
         .copied()
         .collect();
+    // The space principals in force with an inside device that lacks it:
+    // each receives a space wrap of it, which reaches every device that
+    // holds its rotation's grant seed (keys.md, 3.13 Deliveries, item 1).
+    let mut principals = Vec::new();
+    for member in graph.receiving(Kind::Content).keys() {
+        let Member::Principal(principal) = member else {
+            continue;
+        };
+        if !graph.may_wrap(member, &state) {
+            continue;
+        }
+        let lacking: Vec<[u8; 32]> = graph
+            .wrap_devices(member)
+            .into_iter()
+            .filter(|d| inside.contains(d) && !holdings.reaches(std::iter::once(d), &state))
+            .collect();
+        if !lacking.is_empty() {
+            principals.push(*principal);
+            devices.extend(lacking);
+        }
+    }
+    let devices: Vec<[u8; 32]> = devices.into_iter().collect();
     if devices.is_empty() {
         return None;
     }
@@ -441,6 +560,7 @@ fn lacking_current(
         state,
         devices,
         recipients,
+        principals,
         candidates,
     })
 }

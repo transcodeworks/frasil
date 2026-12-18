@@ -61,8 +61,11 @@ until it takes effect. If that device and another member answered the
 team's key changes in the space above at the same time, members who reach
 that space only through the team read nothing written there from then on
 while the checkpoint waits. They keep `write`, and others read what they
-write. Once the checkpoint takes effect and the partial device runs
-upkeep, they read everything again.
+write. Once the checkpoint takes effect, they read everything again within
+a few upkeep passes, also when only full devices run upkeep: a member's
+device that holds the space's keys delivers them to the team, which every
+current member of the team then reads with, and a member removed from the
+team before then does not.
 
 A member admitted "from now on" after a checkpoint that still waits cannot
 open that checkpoint's record, which their snapshot does not carry, so they

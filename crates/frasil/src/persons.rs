@@ -757,9 +757,18 @@ impl Engine {
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
         let mut state = self.lock().await;
-        self.deliver_current_in(&mut state, space, recipients, None, false, None, false)
-            .await?
-            .ok_or(Error::NotAllowed("no recipient is still inside"))
+        self.deliver_current_in(
+            &mut state,
+            space,
+            recipients,
+            None,
+            false,
+            None,
+            false,
+            Vec::new(),
+        )
+        .await?
+        .ok_or(Error::NotAllowed("no recipient is still inside"))
     }
 
     /// A key event that only delivers the current state, and the grant
@@ -786,8 +795,41 @@ impl Engine {
         )>,
     > {
         let mut state = self.lock().await;
-        self.deliver_current_in(&mut state, space, named, None, false, None, full)
-            .await
+        self.deliver_current_in(
+            &mut state,
+            space,
+            named,
+            None,
+            false,
+            None,
+            full,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// The space principals of `planned` still in force as the space
+    /// stands now, each with the grant key and the level they have now: a
+    /// principal a response or a notice put out of force since receives
+    /// nothing (keys.md, 3.4, "Space principals"; 3.13 Deliveries).
+    pub(crate) fn principals_in_force(
+        replica: &crate::replica::Replica,
+        planned: Vec<writer::SpacePrincipal>,
+    ) -> Vec<writer::SpacePrincipal> {
+        planned
+            .into_iter()
+            .filter_map(|planned| {
+                let (_, _, public, level) = replica
+                    .principals()
+                    .iter()
+                    .find(|(t, r, ..)| *t == planned.space && *r == planned.rotation)?;
+                Some(writer::SpacePrincipal {
+                    public: public.clone(),
+                    writes: planned.writes && *level >= Level::Write,
+                    ..planned
+                })
+            })
+            .collect()
     }
 
     /// The recipients a delivery wraps for once its key event is signed:
@@ -877,15 +919,16 @@ impl Engine {
         recipients: Vec<Recipient>,
     ) -> Result<Vec<EventId>> {
         let mut state = self.lock().await;
-        self.deliver_states_in(&mut state, space, delivered, recipients)
+        self.deliver_states_in(&mut state, space, delivered, recipients, Vec::new())
             .await
     }
 
     /// [`deliver_states`](Self::deliver_states) under the device lock its
     /// caller holds, so that what it planned there is what it signs. The
     /// recipients are taken as the space stands at signing
-    /// ([`still_inside`](Self::still_inside)); none left, nothing is
-    /// signed.
+    /// ([`still_inside`](Self::still_inside)), and so are `principals`,
+    /// each sealed a space wrap of every state while it is still in force
+    /// ([`principals_in_force`](Self::principals_in_force)); none left, nothing is signed.
     ///
     /// # Errors
     ///
@@ -896,6 +939,7 @@ impl Engine {
         space: EventId,
         delivered: Vec<frasil_keys::RotationSet>,
         recipients: Vec<Recipient>,
+        principals: Vec<writer::SpacePrincipal>,
     ) -> Result<Vec<EventId>> {
         // Not in a space followed only to check a welcome, nor one held
         // for the application.
@@ -915,14 +959,17 @@ impl Engine {
         // the lists' copies too.
         Box::pin(self.resign_beside_locked(state, space)).await?;
         self.publish_own_lists(state, space).await?;
-        let recipients = {
+        let (recipients, principals) = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            self.still_inside(state, replica, recipients, false)
+            (
+                self.still_inside(state, replica, recipients, false),
+                Self::principals_in_force(replica, principals),
+            )
         };
-        if recipients.is_empty() {
+        if recipients.is_empty() && principals.is_empty() {
             return Ok(Vec::new());
         }
-        let per_event = writer::states_per_event(0, recipients.len());
+        let per_event = writer::states_per_event(0, recipients.len() + principals.len());
         if per_event == 0 {
             return Err(Error::NotAllowed("too many recipients for one delivery"));
         }
@@ -959,6 +1006,7 @@ impl Engine {
                             content,
                         },
                         recipients.clone(),
+                        principals.clone(),
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1078,7 +1126,14 @@ impl Engine {
     )> {
         let mut state = self.lock().await;
         self.deliver_current_in(
-            &mut state, space, recipients, expected, returning, None, false,
+            &mut state,
+            space,
+            recipients,
+            expected,
+            returning,
+            None,
+            false,
+            Vec::new(),
         )
         .await?
         .ok_or(Error::NotAllowed("no recipient is still inside"))
@@ -1107,6 +1162,7 @@ impl Engine {
         returning: bool,
         state_planned: Option<&frasil_keys::RotationSet>,
         full: bool,
+        principals: Vec<writer::SpacePrincipal>,
     ) -> Result<
         Option<(
             EventId,
@@ -1135,7 +1191,8 @@ impl Engine {
         if state_planned.is_some_and(|planned| replica.current() != Some(planned)) {
             return Ok(None);
         }
-        let planned = !recipients.is_empty();
+        let planned = !recipients.is_empty() || !principals.is_empty();
+        let principals = Self::principals_in_force(replica, principals);
         let recipients = match expected {
             None => self.still_inside(state, replica, recipients, full),
             // The check below names who may receive it; the seeds follow
@@ -1150,7 +1207,7 @@ impl Engine {
                 })
                 .collect(),
         };
-        if planned && recipients.is_empty() {
+        if planned && recipients.is_empty() && principals.is_empty() {
             return Ok(None);
         }
         if let Some(keys) = expected
@@ -1220,8 +1277,8 @@ impl Engine {
                 refs: Vec::new(),
                 twin: None,
                 notices: Vec::new(),
-                principals: Vec::new(),
-                grantless: false,
+                principals,
+                grantless: !Self::draws_grant(replica),
             },
         )?;
         let id = self.commit_signed(state, space, &signed.signed).await?;
