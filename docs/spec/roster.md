@@ -1174,8 +1174,9 @@ seal opening, as [units.md](units.md) says), in order:
    with u ends. At least one left.                              else RefusedByRemoval
 5. Drop each path through a person or a space that another log
    has ended for d (section 3.11), where some response does not
-   have u in its past. For a key event, only responses decided
-   valid before it count. At least one left.                    else RefusedAfterResponse
+   have u in its past, unless u is a unit whose refs name a
+   re-entry after that end (section 3.11). For a key event, only
+   responses decided valid before it count. At least one left.  else RefusedAfterResponse
 6. A key event: keys.md's checks against the event and its
    place.                                                       else that class
 7. u is valid.
@@ -1352,7 +1353,8 @@ through persons are fixed by its own past:
 signed by a device other than `d`, whose refs name `X` or an event of `X`'s
 log that has `X` in its past: a valid roster event, or a key event valid
 under section 3.10. From the first response on, `d`'s events through that
-path stand only if they are in the past of **every** response to `X`.
+path stand only if they are in the past of **every** response to `X`, or,
+for a unit, if it names a re-entry after `X` (below).
 
 - Until a response exists, `d`'s units through that path stand: removal
   across logs is eventual. A device that knows of the end writes nothing to
@@ -1360,6 +1362,47 @@ path stand only if they are in the past of **every** response to `X`.
 - If `X` is voided later in its own log, its responses lose this effect.
 - A grant that carries the member's heads is a response to every end in
   that past.
+
+**Re-entries.** A **re-entry** of `d` into a granted space `Y` after an end
+`X` of `d`'s path in `Y`'s own log is a valid event of `Y` that has `X` in
+its past and after which `d` reaches `Y` at `write` and propagates: a valid
+roster event at whose place, the event included, it does, or, with a chain
+in effect in `Y`, a checkpoint that roots a later stretch's world and whose
+record gives it that (section 3.15.8). A unit of `d` whose own refs name a
+re-entry after `X`, or an event of `Y` that has one in its past, stands
+whatever the responses to `X`: from the re-entry on, `d` writes through `Y`
+as it did before `X`.
+
+- **Each end is judged by itself.** A later end of `d`'s path in `Y` needs
+  a re-entry after it; one before it does not help against it, and
+  neither does a re-entry after an earlier end. A unit that names no
+  re-entry is judged as before, so what `d` signed while out stays refused.
+- **Only what `Y` decides.** A grant concurrent with `X` has no `X` in its
+  past and is no re-entry. An event after which `d` does not reach `Y` at
+  `write`, a grant by an administrator removed beside it among them, is
+  none either. A re-entry counts only while it is valid in `Y` as the
+  replica holds and judges `Y`: once a later event voids it, or it is
+  late under a checkpoint, the unit is refused again.
+- **Only where the replica can judge `Y`.** A replica that holds a space
+  event of `Y` that it cannot judge for want of a key, by an author that
+  administered `Y` (section 3.18, "The events that count"), counts no
+  re-entry into `Y`, since that event may end `d`'s path again: one held
+  as `Sealed` or `ExtensionRequired` (sections 3.9 and 3.16), or one with
+  such an event in its past. The unit is judged as if it named none until
+  every such event is judged, or is late under a checkpoint of `Y` in
+  effect, and so outside every stretch the replica judges (section
+  3.15.8). An event held as `BadSeal`, which no replica that holds the
+  state ever opens, does not count, nor does an event by an author that
+  never administered `Y`, which ends no path. Unlike the hold of section
+  3.18, this has no bound in time: until the event is judged, the replica
+  cannot tell that it ends no path, and a verdict depends only on what the
+  replica holds.
+- **Units only.** `d`'s key events and writer requests through that path
+  stay refused once `X` is answered, whatever they name, so that a space's
+  key state never depends on a re-entry. Until another writer responds to
+  a change that is due, `d` signs no key event there, and its units wait
+  as any writer's do ([keys.md](keys.md)).
+- **Only a granted space.** An end in a person's list has no re-entry.
 
 **Frontiers.** The **frontier** of a valid event `x` that ends a member's
 write is, for each device that wrote through that member, its latest
@@ -1900,7 +1943,15 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   checkpoint**: its verdicts are then section 3.15.5's, starting from `c`,
   and read nothing it dropped. It does not forget the past of a space
   while a space it holds grants that space or did, or is restricted under
-  it or carved out of it, as section 3.15.8 says.
+  it or carved out of it, as section 3.15.8 says; nor while it refuses a
+  unit of `c`'s past whose author's path ended in a space whose roster
+  that space's write rule reads, where it counts no re-entry (section
+  3.11) for now because it cannot judge an event there (section 3.11,
+  "Only where the replica can judge `Y`"), whether it holds a re-entry of
+  that author or not, since one may be among the events it cannot judge:
+  once a member hands it that event's key the unit may stand, and a
+  frozen verdict would keep it refused. A replica whose own device's path in that space ended, with no
+  re-entry after that end, is owed no key there, and forgets as before.
 - **What must be kept.** The genesis (the space ID is its hash); the kept
   checkpoint, its skeleton cut and its record; the roots and enrolments
   that cut's slots name ([peers.md](peers.md), "Skeleton cuts"); the
@@ -2153,11 +2204,16 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
     after each checkpoint of the chain in that checkpoint's world. `Y`'s
     merged roster, its effective membership and the paths of the current
     view are those of its last world; the places, the paths at them and
-    their ends, the propagating writers, the rotations with their grant
-    holders, the devices grants name and the keys they carry are those of
-    every stretch, and a checkpoint's record names its members and gives
-    their keys. An event of `Y` the replica holds that no stretch judges,
-    a late one, is held and void there.
+    their ends, the re-entries after those ends (section 3.11), the
+    propagating writers, the rotations with their grant holders, the
+    devices grants name and the keys they carry are those of every
+    stretch, and a checkpoint's record names its members and gives their
+    keys. An end and a re-entry after it may lie in different stretches,
+    since every event of a later stretch has the earlier stretches' events
+    in its past: a device reaches `Y` after an event of a stretch as that
+    stretch's verdicts say, after the checkpoint that roots a world as its
+    record says. An event of `Y` the replica holds that no
+    stretch judges, a late one, is held and void there.
   - **What was forgotten.** An event of `Y` the replica forgot is held: it
     is in the past of `Y`'s kept checkpoint and of every event after it,
     and it is no valid rotation of `Y` ([keys.md](keys.md), section 3.4,
@@ -2181,13 +2237,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
     the replica keeps that checkpoint of `Y`, even if `Y`'s forgotten
     events reach it again, since the replica reads no stretch before its
     kept checkpoint. Such a replica also holds no end of a path through
-    `Y` before `Y`'s kept checkpoint. A member that left `Y` before it,
-    whose end that space answered, and that `Y` granted again after it,
-    writes in that space through `Y` valid at such a replica, while a
-    replica that holds `Y`'s past refuses those events
-    (`RefusedAfterResponse`): once the end is answered, the member's
-    events through `Y` stand only in the past of every response, and a
-    later grant in `Y` changes no response (section 3.11, "Responses").
+    `Y` before `Y`'s kept checkpoint, and so refuses no event for one. A
+    member granted again in `Y` names a re-entry in its units
+    ([units.md](units.md), 2.5, "Refs"), so replicas with and without
+    `Y`'s past accept them alike. Its key events through `Y`, and units
+    that name no re-entry, are valid at such a replica and
+    `RefusedAfterResponse` at one that holds `Y`'s past.
 - **A granting space checkpoints** (this space, X, grants `Y`): X's record
   carries, in `Y`'s member entry, the notices, floor and names that decide
   `Y`'s principals, so that in X's world `Y`'s principals are those of the

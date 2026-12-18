@@ -168,7 +168,9 @@ whose log holds every rotation of `S_P`; F's genesis, once held, decides.
   F: an event, in P's log or in a log P's paths depend on, after which a
   device no longer reaches P at `write` and propagates, as through a granted
   space, ends each of its paths in F, and an event of F whose refs name that
-  end is a response to it.
+  end is a response to it. A re-entry into P, or into a space P's paths
+  depend on, counts for a unit in F as [roster.md](roster.md), section
+  3.11, "Re-entries", says for a granted space.
 - **Never granted.** An edge to F never counts (`GrantOfRestricted`). F may
   grant spaces, devices and persons; its grant of a space delivers nothing
   to that space's members that do not reach P.

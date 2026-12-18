@@ -180,7 +180,20 @@ sealed      = nonce (24 random bytes) || commitment (32)
 - **Refs** are the unit's refs ([events.md](events.md)), kept inside the
   seal. A unit written through a person or a granted space MAY carry, as
   refs, the heads of that log its writer held, so that a replica knows what
-  to fetch to check the path.
+  to fetch to check the path. A unit MUST carry, for each space whose
+  roster this space's write rule reads, at any depth (each space it
+  grants, and under [ext-restricted-spaces.md](ext-restricted-spaces.md)
+  the space it is restricted under or carved out of, then the same for
+  each of those), where the writer's path ended once in that space's own
+  log, or whose past before its kept checkpoint the writer does not hold,
+  the heads of that space's valid roster events as the writer holds them,
+  a checkpoint that roots its world among them: then it stands after a
+  re-entry there at every replica, whether that replica holds that past or
+  not ([roster.md](roster.md), 3.11, "Re-entries"). At most 64 refs in
+  all: where there are more, it keeps the heads that have a re-entry of
+  the writer in their past first, then the others, each group taken in
+  ascending order; the refs it keeps are in ascending order, as
+  [events.md](events.md) requires.
 - **Padding** hides the plaintext's length. Nothing requires it.
 - A core implementation that lacks
   [ext-restricted-spaces.md](ext-restricted-spaces.md) ignores key 4.
