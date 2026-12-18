@@ -335,6 +335,7 @@ mod document {
             self.space
                 .refuse_unhosted("a carve-out of an unhosted space is not made")
                 .await?;
+            self.space.settle_view().await;
             let made = self
                 .space
                 .device

@@ -638,7 +638,11 @@ impl Engine {
             }
             ClaimStatus::Ready(_) => {}
         }
-        Self::check_may_sign(&state, &space)?;
+        // Its delivery is for this claimant alone, so it waits for no space
+        // event this device cannot judge yet, only for one it had placed
+        // (roster.md, 3.18 Handing out keys while an event waits).
+        Self::check_may_write_units(&state, &space)?;
+        Self::check_view(&state, &space, false)?;
         let claiming = state
             .invites
             .claiming
@@ -730,6 +734,7 @@ impl Engine {
                 crate::device::log_state_value(log_state),
             ),
         ];
+        state.meanwhile = Some(crate::device::Meanwhile::Claim);
         let id = self
             .commit_own_keeping(&mut state, space, &signed.signed, None, extra)
             .await?;

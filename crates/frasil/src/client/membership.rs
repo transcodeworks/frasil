@@ -184,6 +184,7 @@ impl Space {
             return Err(Error::Invalid("a person is granted read or write"));
         }
         self.refuse_without_member_connections().await?;
+        self.settle_view().await;
         let engine = self.device.engine();
         let space = self.id().event();
         engine
@@ -253,8 +254,8 @@ impl Space {
     /// no effect or the device forked there, when this space reaches the
     /// device already, and when it is restricted and its parent does not
     /// reach the device; [`Error::SyncBeforeWriting`] until this device
-    /// has synced the space, as after a restore, or when it must first see
-    /// again a change of members it may have seen;
+    /// has synced the space, as after a restore, or when it must first judge
+    /// a change of members it holds;
     /// [`Error::Unhosted`] in an unhosted space, in a build without member
     /// connections (no `iroh` feature), where no welcome reaches the
     /// device.
@@ -298,6 +299,7 @@ impl Space {
         rank: Option<u8>,
     ) -> Result<()> {
         self.refuse_without_member_connections().await?;
+        self.settle_view().await;
         self.device
             .engine()
             .admit_member(
@@ -338,11 +340,12 @@ impl Space {
     /// which [`Space::raise`] gives at a rank;
     /// [`Error::NotAllowed`] unless this device administers the space;
     /// [`Error::SyncBeforeWriting`] until this device has synced the space,
-    /// as after a restore, or when it must first see again a change of
-    /// members it may have seen; `AdministerNotDevice` for
+    /// as after a restore, or when it must first judge a change of
+    /// members it holds; `AdministerNotDevice` for
     /// `administer` on a person or a space.
     pub async fn set_level(&self, member: MemberId, level: Level) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .set_level(self.id().event(), member, level)
@@ -362,6 +365,7 @@ impl Space {
     /// [`Space::set_level`].
     pub async fn raise(&self, member: MemberId, rank: u8) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .raise(self.id().event(), member, rank)
@@ -380,6 +384,7 @@ impl Space {
     /// [`Space::raise`].
     pub async fn set_rank(&self, member: MemberId, rank: u8) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .set_rank(self.id().event(), member, rank)
@@ -399,6 +404,7 @@ impl Space {
     /// [`Space::raise`].
     pub async fn make_recovery_member(&self, member: MemberId) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .make_recovery_member(self.id().event(), member)
@@ -416,6 +422,7 @@ impl Space {
     /// `HigherRank` for one of a higher rank; as [`Space::set_level`].
     pub async fn set_dormant(&self, member: MemberId, dormant: bool) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .set_dormant(self.id().event(), member, dormant)
@@ -467,6 +474,7 @@ impl Space {
     /// As [`Space::set_level`].
     pub async fn set_suggester(&self, member: MemberId, suggester: bool) -> Result<()> {
         let member = self.member_ref(member).await?;
+        self.settle_view().await;
         self.device
             .engine()
             .set_suggester(self.id().event(), member, suggester)

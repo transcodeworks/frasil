@@ -317,3 +317,27 @@ async fn an_ordinary_checkpoint_tells_nobody_of_a_later_version() {
     assert_eq!(reports(&mut bobs, space).await, 0);
     assert_eq!(reports(&mut alices, space).await, 0);
 }
+
+/// A checkpoint held for a later version is no event the device waits to
+/// judge: it signs nothing in that space, and a project the space is
+/// granted to is not held back by it (roster.md, 3.18 Handing out keys
+/// while an event waits, "What does not count").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_held_for_a_later_version_holds_no_other_space_back() {
+    let alice = device(73).await;
+    let bob = device(74).await;
+    let team = shared_space(&alice, &bob).await;
+    let project = alice.engine().create_space().await.unwrap();
+    alice
+        .engine()
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    bob.engine().follow(project).await;
+    carry(&alice, &bob, project, true).await;
+    assert!(bob.engine().may_sign(&project).await);
+    later_checkpoint(&alice, team).await;
+    carry(&alice, &bob, team, true).await;
+    assert!(bob.engine().needs_later_version(&team).await.unwrap());
+    assert!(bob.engine().may_sign(&project).await);
+}

@@ -148,6 +148,20 @@ pub(crate) struct Keys {
 /// first sight of that lack.
 pub(crate) type LackSight = (Vec<[u8; 32]>, Reading);
 
+/// A space event a device signs while its view is not current, as it
+/// hands no keys to a member of that view (units.md, 3.15 Partial replicas,
+/// "Keeping what it placed"; roster.md, 3.18 Handing out keys while an
+/// event waits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Meanwhile {
+    /// A removal that neither rotates nor delivers keys.
+    Removal,
+    /// The claim of an invite link, whose delivery is for the claimant
+    /// alone: signed while a space event the device cannot judge waits,
+    /// though not while one it had placed waits again.
+    Claim,
+}
+
 /// What the device holds, behind its lock.
 pub(crate) struct State {
     pub(crate) vault: Vault,
@@ -157,11 +171,14 @@ pub(crate) struct State {
     /// committed with, as their verdicts were foreseen: the settle after
     /// it writes a record again only if the verdict differs.
     pub(crate) foreseen: Vec<(EventId, EventRecord)>,
-    /// Set by the roster signing for the event it commits next when that
-    /// event only removes members and hands out no keys: the one space
-    /// event a partial device signs while a space event it had placed is
-    /// not placed ([`Engine::check_view_current`]). Taken by the commit.
-    pub(crate) signs_removal: bool,
+    /// Set for the event committed next when it is one of the space events
+    /// a device signs while its view is not current
+    /// ([`Engine::check_view_current`]): a removal that hands out no keys,
+    /// or the claim of an invite link. Taken by the commit.
+    pub(crate) meanwhile: Option<Meanwhile>,
+    /// The device's clock, whose monotonic reading bounds how long space
+    /// events it cannot judge hold it back.
+    pub(crate) clock: Arc<dyn crate::platform::Clock>,
     pub(crate) replicas: BTreeMap<EventId, Replica>,
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
@@ -454,6 +471,9 @@ struct Shared {
     /// Serializes restoring and deciding an erasure while upkeep runs.
     erasure_settling: Mutex<()>,
     notices: broadcast::Sender<Notice>,
+    /// Woken after each refresh of a replica: what holds the device back
+    /// from handing out keys may have changed ([`Engine::view_settled`]).
+    refreshed: tokio::sync::Notify,
     /// What became of welcomes whose checks passed: a space held for the
     /// application, or kept.
     welcome_news: broadcast::Sender<WelcomeNews>,
@@ -664,6 +684,7 @@ impl Engine {
         let mono = platform.clock.monotonic();
         let wall = platform.clock.wall();
         let timeline = Timeline::start(kept, wall, mono);
+        let clock = Arc::clone(&platform.clock);
         let (notices, _) = broadcast::channel(1024);
         let (arrivals, _) = broadcast::channel(1024);
         let (wholes, _) = broadcast::channel(1024);
@@ -722,7 +743,8 @@ impl Engine {
                     timeline,
                     last_kept: mono,
                     foreseen: Vec::new(),
-                    signs_removal: false,
+                    meanwhile: None,
+                    clock,
                     replicas: BTreeMap::new(),
                     outboxes: BTreeMap::new(),
                     pseudonyms: BTreeMap::new(),
@@ -769,6 +791,7 @@ impl Engine {
                     later: crate::later_version::LaterVersions::new(later_news.clone()),
                 }),
                 notices,
+                refreshed: tokio::sync::Notify::new(),
                 welcome_news: broadcast::channel(256).0,
                 holds_unrequested: std::sync::atomic::AtomicBool::new(false),
                 fetches: Arc::default(),
@@ -1513,7 +1536,11 @@ impl Engine {
     /// (at-rest.md, "After a restore"), a space event it may have placed
     /// before waits again for its parents there or in a space whose view
     /// decides who receives keys there (units.md, 3.15 Partial replicas,
-    /// "Keeping what it placed"), or it follows the space only to check a
+    /// "Keeping what it placed"), it holds there or in such a space a space
+    /// event by another author that administered that it cannot judge yet,
+    /// for a bounded time, 60 seconds at most per author and 180 per space
+    /// (roster.md, 3.18 Handing out keys while an event waits), or it
+    /// follows the space only to check a
     /// welcome (admission.md, 3.10 Welcomes, "Taking a welcome").
     pub async fn may_sign(&self, space: &EventId) -> bool {
         Self::check_may_sign(&*self.lock().await, space).is_ok()
@@ -2593,8 +2620,10 @@ impl Engine {
                     changed.insert(*space);
                 }
                 replica.keep_changes(earlier_for_others || for_others, earlier_log || log);
+                replica.note_unjudged(&self.device_id(), state.clock.monotonic());
                 state.replicas.insert(*space, replica);
             }
+            self.shared.refreshed.notify_waiters();
             if filled > 0 {
                 if filled > spaces.len() {
                     break;
@@ -3638,10 +3667,12 @@ impl Engine {
             }
         }
         replica.release_chunks();
+        replica.note_unjudged(&me.device, state.clock.monotonic());
         earlier.absorb(refreshed);
         let refreshed = earlier;
         state.replicas.insert(space, replica);
         state.note_later_version(&space);
+        self.shared.refreshed.notify_waiters();
         // A guest asked to keep nothing at rest keeps the space in memory
         // only (ext-guests.md, "Nothing at rest").
         #[cfg(feature = "ext-guests")]
@@ -5503,18 +5534,23 @@ impl Engine {
     }
 
     /// Whether this device may sign a roster event or a key event in a
-    /// space now, as far as its copy goes: not while a space event it may
+    /// space now, as far as its copy goes: one place that decides whether
+    /// the device may hand out keys there. Not while a space event it may
     /// have placed before, by an author that administered, waits again for
     /// its parents, as after a store is read back without the witness it
     /// rests on or while its parents were still being fetched (units.md,
-    /// 3.15 Partial replicas, "Keeping what it placed"); nor while one
-    /// waits so in another space whose view decides who receives keys here,
-    /// followed through each such space in turn: a restricted space's
-    /// parent and a carve-out's space, whose members its keys reach
-    /// (ext-restricted-spaces.md), and each space granted to any of these,
-    /// whose grant key their rotations wrap for and whose members reach
-    /// them (roster.md, 3.3 Grants of spaces and effective membership).
-    /// Each could hand keys to a member it had seen removed.
+    /// 3.15 Partial replicas, "Keeping what it placed"); nor, for a bounded
+    /// time, while it holds a space event of another author that
+    /// administered that it cannot judge yet, as one after a checkpoint
+    /// whose record object has not arrived (roster.md, 3.18 Handing out
+    /// keys while an event waits); nor while either holds in another space
+    /// whose view decides who receives keys here, followed through each
+    /// such space in turn: a restricted space's parent and a carve-out's
+    /// space, whose members its keys reach (ext-restricted-spaces.md), and
+    /// each space granted to any of these, whose grant key their rotations
+    /// wrap for and whose members reach them (roster.md, 3.3 Grants of
+    /// spaces and effective membership). Each could hand keys to a member
+    /// that an event the device holds removed.
     /// [`commit_own_events`](Self::commit_own_events) checks it for every
     /// space event the device signs, and the key deliveries and notices of a
     /// granted space check it where they start.
@@ -5523,6 +5559,16 @@ impl Engine {
     ///
     /// [`Error::SyncBeforeWriting`].
     pub(crate) fn check_view_current(state: &State, space: &EventId) -> Result<()> {
+        Self::check_view(state, space, true)
+    }
+
+    /// [`check_view_current`](Self::check_view_current), with the bounded
+    /// wait for space events the device cannot judge yet only when
+    /// `judges`: what hands no keys to a member of the view, as a vote or
+    /// the claim of an invite link, whose delivery is for the claimant
+    /// alone, waits only for an event the device had placed.
+    pub(crate) fn check_view(state: &State, space: &EventId, judges: bool) -> Result<()> {
+        let now = state.clock.monotonic();
         // Every space whose view decides who receives keys here, followed
         // until there are no more: a restricted space's parent and a
         // carve-out's space, whose members its keys reach, and each space
@@ -5538,7 +5584,7 @@ impl Engine {
             let Some(replica) = state.replicas.get(&id) else {
                 continue;
             };
-            if replica.waits_again() {
+            if replica.waits_again() || (judges && replica.awaits_judgement(now)) {
                 return Err(Error::SyncBeforeWriting);
             }
             #[cfg(feature = "ext-restricted-spaces")]
@@ -5551,6 +5597,39 @@ impl Engine {
             next.extend(replica.principals().iter().map(|(granted, ..)| *granted));
         }
         Ok(())
+    }
+
+    /// Whether this device holds back from handing out keys in a space only
+    /// because its view there, or in a space whose view decides who
+    /// receives keys there, is not current
+    /// ([`check_view_current`](Self::check_view_current)).
+    pub(crate) async fn view_waits(&self, space: &EventId) -> bool {
+        Self::check_view_current(&*self.lock().await, space).is_err()
+    }
+
+    /// Waits, for at most `within`, while this device holds back from
+    /// handing out keys in a space because its view is not current
+    /// ([`view_waits`](Self::view_waits)): woken by each refresh, as one
+    /// that judges what waited ends it, with no poll. Returns whether its
+    /// view is current by then.
+    pub(crate) async fn view_settled(
+        &self,
+        space: &EventId,
+        within: frasil_store::BoxFuture<'static, ()>,
+    ) -> bool {
+        let mut within = within;
+        loop {
+            let refreshed = self.shared.refreshed.notified();
+            tokio::pin!(refreshed);
+            refreshed.as_mut().enable();
+            if !self.view_waits(space).await {
+                return true;
+            }
+            tokio::select! {
+                () = refreshed => {}
+                () = &mut within => return !self.view_waits(space).await,
+            }
+        }
     }
 
     /// Whether this device may sign every kind of event in a space now, as
@@ -5638,7 +5717,7 @@ impl Engine {
         records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
-        let removal = std::mem::take(&mut state.signs_removal);
+        let meanwhile = state.meanwhile.take();
         let events = signed
             .iter()
             .map(|signed| frasil_events::decode(signed))
@@ -5647,17 +5726,24 @@ impl Engine {
         let Some(event) = events.last() else {
             return Err(Error::NotAllowed("no event to commit"));
         };
-        // A view older than one it held signs no space event but a removal
-        // that hands out no keys: no rotation and no delivery, which its
-        // visible part shows (units.md, 3.15 Partial replicas, "Keeping
-        // what it placed"). Every space event this device signs, but the
-        // genesis of a space it makes, is committed here.
+        // While its view is not current, a device signs no space event but
+        // a removal that hands out no keys, with no rotation and no
+        // delivery, which its visible part shows; and, while it only
+        // cannot judge a space event yet, the claim of an invite link,
+        // whose delivery is for the claimant alone (units.md, 3.15 Partial
+        // replicas, "Keeping what it placed"; roster.md, 3.18 Handing out
+        // keys while an event waits). Every space event this device signs,
+        // but the genesis of a space it makes, is committed here.
+        let meanwhile = meanwhile.filter(|meanwhile| {
+            events.len() == 1
+                && crate::replica::visible(event).is_some_and(|visible| {
+                    !visible.rotates()
+                        && (*meanwhile == Meanwhile::Claim || visible.deliveries.is_empty())
+                })
+        });
         if events.iter().any(|event| event.kind() == kind::SPACE)
-            && Self::check_view_current(state, &space).is_err()
-            && !(removal
-                && events.len() == 1
-                && crate::replica::visible(event)
-                    .is_some_and(|visible| !visible.rotates() && visible.deliveries.is_empty()))
+            && meanwhile != Some(Meanwhile::Removal)
+            && Self::check_view(state, &space, meanwhile != Some(Meanwhile::Claim)).is_err()
         {
             return Err(Error::SyncBeforeWriting);
         }
@@ -6352,7 +6438,7 @@ impl Engine {
             .into_iter()
             .map(|(table, item, value)| (table, item, Some(value)))
             .collect();
-        state.signs_removal = removal_only;
+        state.meanwhile = removal_only.then_some(Meanwhile::Removal);
         let id = self
             .commit_own_keeping(&mut state, space, &signed.signed, rotation, records)
             .await?;
@@ -7302,6 +7388,13 @@ impl Engine {
             }
         }
         if self.cascade_waits(state, &space) {
+            // The rotation owed is a key change, which waits while the
+            // view is not current: so does the unit (roster.md, 3.18
+            // Handing out keys while an event waits, "What it still
+            // signs").
+            if Self::check_view_current(state, &space).is_err() {
+                return Err(Error::SyncBeforeWriting);
+            }
             return Err(Error::NotAllowed("a cascaded rotation is due"));
         }
         let (key_reference, key) = self.sealing(state, &space)?;

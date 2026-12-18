@@ -210,6 +210,7 @@ impl Space {
     /// [`Error::Invalid`] when no guest of the session is in;
     /// [`Error::NotAllowed`] unless this device administers the space.
     pub async fn end_session(&self, session: [u8; SESSION_BYTES]) -> Result<()> {
+        self.settle_view().await;
         self.device
             .engine()
             .end_session(self.id().event(), &session)

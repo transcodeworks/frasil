@@ -1772,6 +1772,11 @@ async fn collect_mailboxes(device: &Device) {
             // sends nothing. A welcome is taken from the whole mailbox
             // below (admission.md, 3.10 Welcomes).
             let welcome_answer = device.answer_welcome_request(peer.url(), &item).await;
+            // Refused only until the view is current: the request stays in
+            // the mailbox, for the next collection.
+            if matches!(welcome_answer, Err(Error::SyncBeforeWriting)) {
+                break;
+            }
             if welcome_answer.unwrap_or(false) {
                 peer.set_collected(id);
                 continue;

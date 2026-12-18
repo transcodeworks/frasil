@@ -601,7 +601,6 @@ impl Engine {
             if !grants {
                 continue;
             }
-            self.publish_list(space, &person).await?;
             let level = self
                 .read(&space, |replica| {
                     replica
@@ -619,7 +618,18 @@ impl Engine {
                 writes: level >= Level::Write,
                 propagates: true,
             }];
-            let Some((delivery, mut wraps)) = self.deliver_if(space, named, true).await? else {
+            // The delivery first, and the list's copy once it is signed, as
+            // upkeep does: the copy marks the device reached. A space whose
+            // view is not current is left to upkeep, which delivers and
+            // welcomes once it is (roster.md, 3.18 Handing out keys while
+            // an event waits): the `add` stands, and the device's other
+            // spaces reach it now.
+            let delivered = match self.deliver_if(space, named, true).await {
+                Err(Error::SyncBeforeWriting) => continue,
+                delivered => delivered?,
+            };
+            self.publish_list(space, &person).await?;
+            let Some((delivery, mut wraps)) = delivered else {
                 continue;
             };
             if let Some(wrap) = wraps.remove(&new) {
@@ -895,11 +905,12 @@ impl Engine {
         if delivered.is_empty() {
             return Ok(Vec::new());
         }
-        self.publish_own_lists(state, space).await?;
         // Not after a restore before a sync, nor while a space event this
         // device had placed is not placed (units.md, 3.15 Partial
-        // replicas, "Keeping what it placed").
+        // replicas, "Keeping what it placed"). Before the lists' copies,
+        // which mark a person's new devices reached.
         Self::check_may_sign(state, &space)?;
+        self.publish_own_lists(state, space).await?;
         let recipients = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             self.still_inside(state, replica, recipients, false)
@@ -1103,11 +1114,12 @@ impl Engine {
         if state.hidden(&space) {
             return Err(Error::UnknownSpace);
         }
-        self.publish_own_lists(state, space).await?;
         // Not after a restore before a sync, nor while a space event this
         // device had placed is not placed (units.md, 3.15 Partial
-        // replicas, "Keeping what it placed").
+        // replicas, "Keeping what it placed"). Before the lists' copies,
+        // which mark a person's new devices reached.
         Self::check_may_sign(state, &space)?;
+        self.publish_own_lists(state, space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) < Some(Level::Write) {
             return Err(Error::NotAllowed("key events need write"));

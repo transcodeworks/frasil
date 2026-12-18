@@ -695,6 +695,7 @@ where
                         // (admission.md, 3.2 The approver, "A device in
                         // the roster already").
                         let signed = change.clone();
+                        space.settle_view().await;
                         let (admitting, wraps) =
                             engine.sign_code_grant(id, change, || Ok(())).await?;
                         let wrap = wraps.get(&joiner).ok_or(Error::NotAllowed(

@@ -210,7 +210,24 @@
 //! "Keeping what it placed"). An event that hands this device the key of
 //! its own rotation, which the device does not hold, does not count while
 //! no event the device signed itself is pending: it never placed that
-//! event.
+//! event, and it holds the device back only as an event it cannot judge
+//! yet does, below.
+//!
+//! Any device may also hold an administrator's space event that it cannot
+//! judge yet, such as one after a checkpoint whose record object has not
+//! arrived, or one whose parents have not. It hands out no keys there, nor
+//! in a space whose keys reach that space's members, until the event is
+//! judged, for a bounded time: 60 seconds at most per administrator, and
+//! per space 180 for those that administer and 60 for those that no longer
+//! do, coming back a second for every ten that pass with none waiting, so
+//! that the administrators of a space, present and past, together hold it
+//! back for two seconds in eleven at most over a long time. A call that would
+//! hand out keys fails with [`Error::SyncBeforeWriting`], after a wait of a
+//! few seconds for what is missing when it comes through [`Space`]. Its
+//! upkeep tries what it refused again in its next round, a person's new
+//! device or list member is reached there by upkeep, and a welcome request
+//! waits in the mailbox (roster.md, 3.18 Handing out keys while an event
+//! waits).
 //!
 //! # Held objects
 //!
@@ -437,6 +454,7 @@ mod top_ups;
 mod unacknowledged_cut_tests;
 #[cfg(all(test, feature = "ext-unhosted-spaces", feature = "adapter-blobs"))]
 mod unhosted_tests;
+mod unjudged;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod welcomes;
 #[cfg(all(test, feature = "adapter-loro"))]

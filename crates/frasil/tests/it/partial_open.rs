@@ -1774,6 +1774,8 @@ struct Stopped {
     space: EventId,
     mine: Opening,
     unit: EventId,
+    /// Carol's clock since she opened again.
+    clock: std::sync::Arc<frasil::advanced::platform::ManualClock>,
 }
 
 async fn stopped_while_fetching(partial: bool, unfetched: Unfetched) -> Stopped {
@@ -1815,6 +1817,15 @@ async fn stopped_while_fetching(partial: bool, unfetched: Unfetched) -> Stopped 
         .unwrap();
     assert!(wanted.contains(&unit));
     drop(carol);
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = std::sync::Arc::new(frasil::advanced::platform::ManualClock::new(
+        1_000,
+        Some(wall),
+    ));
+    let platform = platform.with_clock(clock.clone());
     let carol = if partial {
         reopen(&platform, &sealed, 3).await
     } else {
@@ -1836,6 +1847,7 @@ async fn stopped_while_fetching(partial: bool, unfetched: Unfetched) -> Stopped 
         space,
         mine,
         unit,
+        clock,
     }
 }
 
@@ -1896,9 +1908,11 @@ async fn an_event_still_fetched_at_a_stop_waits_until_the_next_sync() {
 /// A device stops while it fetches the unit an administrator's removal
 /// cites, and opens again with no peer. The removal hands it the key of its
 /// own rotation, which it does not hold, so it can tell that it never
-/// placed the removal: partial or full, it administers at once, as it
-/// would had the removal not reached it. Once a sync places the removal,
-/// what it signs gives Bob no key.
+/// placed the removal: partial or full, it does not wait for it as for one
+/// it had placed. It cannot judge the removal yet, though, so it hands out
+/// no keys for a minute (roster.md, 3.18 Handing out keys while an event
+/// waits), then administers, as it would had the removal not reached it.
+/// Once a sync places the removal, what it signs gives Bob no key.
 #[tokio::test]
 async fn an_event_never_placed_here_does_not_hold_the_device_back() {
     for partial in [true, false] {
@@ -1908,10 +1922,13 @@ async fn an_event_never_placed_here_does_not_hold_the_device_back() {
             carol,
             space,
             mine,
+            clock,
             ..
         } = stopped_while_fetching(partial, Unfetched::Removal).await;
-        assert!(carol.may_sign(&space).await, "partial {partial}");
+        assert!(!carol.may_sign(&space).await, "partial {partial}");
         write(&carol, space, &mine, "b").await;
+        clock.advance(60);
+        assert!(carol.may_sign(&space).await, "partial {partial}");
         let dave = device(20).await;
         carol
             .grant_device(

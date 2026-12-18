@@ -307,13 +307,25 @@ async fn removal_pending_at(
 /// Carol stops while she fetches the unit Alice's removal of Bob cites and
 /// opens again with no peer: the removal hands her the key of its own
 /// rotation, which she does not hold, so she can tell that she never placed
-/// it, and administers at once. Once a sync places it, what she signs
-/// gives Bob no key.
+/// it, and does not wait for it as for one she had placed. She cannot
+/// judge it yet, so she hands out no keys for a minute (roster.md, 3.18
+/// Handing out keys while an event waits), then administers. Once a sync
+/// places it, what she signs gives Bob no key.
 #[tokio::test]
 async fn a_removal_never_placed_here_does_not_hold_the_device_back() {
     let (alice, bob, carol, _store, platform, sealed, space, _, _) = removal_pending_at(3).await;
     drop(carol);
-    let carol = reopened(platform, &sealed, 3).await;
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = std::sync::Arc::new(crate::advanced::platform::ManualClock::new(
+        1_000,
+        Some(wall),
+    ));
+    let carol = reopened(platform.with_clock(clock.clone()), &sealed, 3).await;
+    assert!(!carol.may_sign(&space).await);
+    clock.advance(60);
     assert!(carol.may_sign(&space).await);
     carry(&alice, &carol, space).await;
     let rotation = carol.heal(space).await.unwrap();
