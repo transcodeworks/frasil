@@ -12,7 +12,7 @@ use frasil_peers::body::StorageBody;
 use frasil_space::{HistoryMode, Via};
 use frasil_store::BoxFuture;
 use frasil_transport::codes::Service;
-use frasil_transport::messages::{Awaiting, Granted};
+use frasil_transport::messages::{Awaiting, EventRefused, Granted, Scope, Sync};
 use frasil_transport::peer::{Limits, PeerHello};
 use frasil_transport::roster::Serving;
 use frasil_units::messages::{Message, SyncMessage};
@@ -371,6 +371,187 @@ async fn an_erasure_takes_a_cut_without_its_record_along() {
     .expect("the connection ends");
     assert!(peer.carried(&cut), "the cut goes with the erasure");
     assert!(peer.carried(&erasure), "the erasure goes");
+}
+
+/// A device that founded a space and granted two other devices
+/// `administer`, one after the other: the skeleton events of the grants
+/// wait for a peer, in the order signed.
+async fn granted_others() -> (Engine, EventId, Vec<EventId>) {
+    let (device, _) = Engine::create(
+        Platform::memory(),
+        &[88; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let space = device.create_space().await.unwrap();
+    for key in [89, 90] {
+        let (other, _) = Engine::create(
+            Platform::memory(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        device
+            .grant_administrator(
+                space,
+                other.public_keys().clone(),
+                255,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+    }
+    let waiting = crate::peer::pending_ids(&device, &space).await;
+    assert!(waiting.len() >= 2, "the twins wait: {waiting:?}");
+    (device, space, waiting)
+}
+
+/// The peer's refusal of `event` with `code`.
+fn refused(space: EventId, event: EventId, code: &str) -> Vec<u8> {
+    EventRefused {
+        space: space.0,
+        event: event.0,
+        code: code.to_owned(),
+    }
+    .encode()
+}
+
+/// Runs one administration connection against `peer` on paused time, and
+/// returns what it answered and how long it ran.
+async fn timed(
+    device: &Engine,
+    space: EventId,
+    peer: Arc<Scripted>,
+) -> (crate::Result<bool>, Duration) {
+    let started = tokio::time::Instant::now();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(60),
+        administer_socket(device, ORIGIN, peer, space),
+    )
+    .await
+    .expect("the connection ends");
+    (answer, started.elapsed())
+}
+
+/// A peer answers an event once on a connection: once it refused every
+/// event the connection sent with a code that judges it, nothing more
+/// comes for them there, and the connection ends at once rather than at
+/// its deadline, which would hold back the device's next administration
+/// connection meanwhile. The events still wait, for the next one. Time is
+/// paused, so the deadline would pass at once when nothing else is left
+/// to run.
+#[tokio::test(start_paused = true)]
+async fn a_connection_whose_events_the_peer_refused_ends_at_once() {
+    let (device, space, waiting) = granted_others().await;
+    let mut script = vec![granted()];
+    script.extend(
+        waiting
+            .iter()
+            .map(|event| refused(space, *event, "not_authorized")),
+    );
+    let peer = Scripted::open(script, true);
+    let (stored, ran) = timed(&device, space, peer.clone()).await;
+    assert!(stored.unwrap(), "the connection sent what waited");
+    assert!(
+        ran < crate::peer::ADMINISTRATION_DEADLINE / 4,
+        "ended at once, not at its deadline: {ran:?}"
+    );
+    assert_eq!(
+        crate::peer::pending_ids(&device, &space).await,
+        waiting,
+        "the refused events still wait"
+    );
+}
+
+/// An event that names a refused event as a parent is held pending at the
+/// peer, which answers nothing for it (peers.md, 3.2 Storing an event): a
+/// refusal of the first event is enough to end the connection.
+#[tokio::test(start_paused = true)]
+async fn the_events_after_one_the_peer_refused_end_the_connection_with_it() {
+    let (device, space, waiting) = granted_others().await;
+    let (_, _, signed) = device.administration(&space, |_| Vec::new()).await.unwrap();
+    let mut before = BTreeSet::from([waiting[0]]);
+    for event in signed.iter().skip(1) {
+        let event = frasil_events::decode(event).unwrap();
+        assert!(
+            event.parents().iter().any(|parent| before.contains(parent)),
+            "each later event descends from the first"
+        );
+        before.insert(event.id());
+    }
+    let peer = Scripted::open(
+        vec![granted(), refused(space, waiting[0], "not_authorized")],
+        true,
+    );
+    let (_, ran) = timed(&device, space, peer).await;
+    assert!(
+        ran < crate::peer::ADMINISTRATION_DEADLINE / 4,
+        "ended at once: {ran:?}"
+    );
+}
+
+/// A second event at one author and `seq` is refused `conflict` and stored
+/// all the same, as fork evidence (peers.md, 3.2 Storing an event): the
+/// events that name it are stored and acknowledged, and their
+/// acknowledgement covers it. The connection waits for that
+/// acknowledgement, which follows the refusal, and does not end at the
+/// refusal with every event still waiting.
+#[tokio::test(start_paused = true)]
+async fn the_events_after_one_the_peer_keeps_as_a_fork_are_still_awaited() {
+    let (device, space, waiting) = granted_others().await;
+    let acknowledged = Sync {
+        scope: Scope::Space(space.0),
+        message: SyncMessage {
+            space,
+            message: Message::Ack {
+                heads: vec![*waiting.last().unwrap()],
+            },
+        }
+        .encode(),
+    }
+    .encode();
+    let peer = Scripted::open(
+        vec![
+            granted(),
+            refused(space, waiting[0], "conflict"),
+            acknowledged,
+            awaiting_nothing(space),
+        ],
+        true,
+    );
+    let (stored, ran) = timed(&device, space, peer).await;
+    assert!(stored.unwrap());
+    assert_eq!(
+        crate::peer::pending_ids(&device, &space).await,
+        Vec::new(),
+        "the acknowledgement after the refusal was read"
+    );
+    assert!(
+        ran < crate::peer::ADMINISTRATION_DEADLINE / 4,
+        "ended at the awaiting report: {ran:?}"
+    );
+}
+
+/// `busy` and `rate_limited` judge nothing (peers.md, "An event refused
+/// for now"): a connection whose events were refused so still runs to its
+/// deadline, as one the peer answered nothing on.
+#[tokio::test(start_paused = true)]
+async fn a_connection_whose_events_were_refused_for_now_runs_to_its_deadline() {
+    let (device, space, waiting) = granted_others().await;
+    for code in ["busy", "rate_limited"] {
+        let mut script = vec![granted()];
+        script.extend(waiting.iter().map(|event| refused(space, *event, code)));
+        let peer = Scripted::open(script, true);
+        let (stored, ran) = timed(&device, space, peer).await;
+        assert!(stored.unwrap());
+        assert!(
+            ran >= crate::peer::ADMINISTRATION_DEADLINE,
+            "{code}: ran {ran:?}"
+        );
+    }
 }
 
 /// A device stores no skeleton event of its own on a space's connection

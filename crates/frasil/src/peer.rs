@@ -1507,14 +1507,16 @@ fn sort(message: Message) -> Option<Incoming> {
 
 /// How long an administration connection runs at most.
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-const ADMINISTRATION_DEADLINE: Duration = Duration::from_secs(20);
+pub(crate) const ADMINISTRATION_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Stores this device's own skeleton events of a space at a peer over a
 /// fresh administration connection on the server binding (transport.md,
 /// section 3.10; peers.md, "Administration connections"): one present, of
 /// the device's newest administrator pseudonym for the space, then only
 /// that pseudonym's skeleton events and acknowledgements, and closed once
-/// the peer has acknowledged them and its awaiting report is answered. A
+/// the peer has acknowledged them and its awaiting report is answered, or
+/// once it can acknowledge none of those that still wait, having refused
+/// them, or what they descend from, with a code that is not for now. A
 /// skeleton cut goes only once the device has seen this peer take the
 /// cut's record object, on a connection that presents the space
 /// ([`PeerHandle::upload`]); until then it waits, with the events after it,
@@ -1624,7 +1626,7 @@ const ADMINISTRATION_RECHECK: Duration = Duration::from_millis(100);
 /// The device's own skeleton events of a space not yet acknowledged by a
 /// peer.
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-async fn pending_ids(device: &Engine, space: &EventId) -> Vec<EventId> {
+pub(crate) async fn pending_ids(device: &Engine, space: &EventId) -> Vec<EventId> {
     device
         .administration(space, |_| Vec::new())
         .await
@@ -1741,6 +1743,17 @@ async fn administer(
         pending.truncate(at);
     }
     let sent = ids(&pending);
+    // Each event sent, with its parents, in the order sent.
+    let lineage: Vec<(EventId, Vec<EventId>)> = pending
+        .iter()
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .map(|event| (event.id(), event.parents().to_vec()))
+        .collect();
+    // The events sent that the peer refused here with a code that is not
+    // for now, and did not store; and those it refused and stores all the
+    // same.
+    let mut refused: BTreeSet<EventId> = BTreeSet::new();
+    let mut kept: BTreeSet<EventId> = BTreeSet::new();
     let mut granted = false;
     let mut answered = false;
     let mut stored = false;
@@ -1762,7 +1775,13 @@ async fn administer(
         };
         let Some(next) = next else {
             let left = pending_ids(device, &space).await;
-            if administered(granted, answered, &left, &sent) {
+            if administered(
+                granted,
+                answered,
+                &left,
+                &sent,
+                &settled(&lineage, &refused, &kept),
+            ) {
                 return Ok(stored);
             }
             continue;
@@ -1781,6 +1800,22 @@ async fn administer(
                         "erasure store refused: {}",
                         refused.code
                     )));
+                }
+                // Refused for now: the peer judged nothing, and the event
+                // waits as if unanswered. Refused with any other code: the
+                // peer answers it no more here.
+                MessageType::EventRefused => {
+                    if let Ok(answer) = EventRefused::read(&message)
+                        && answer.space == space.0
+                        && !for_now(&answer.code)
+                        && sent.contains(&EventId(answer.event))
+                    {
+                        if stored_all_the_same(&answer.code) {
+                            kept.insert(EventId(answer.event));
+                        } else {
+                            refused.insert(EventId(answer.event));
+                        }
+                    }
                 }
                 MessageType::ErasureLate => {
                     let answer = frasil_transport::messages::ErasureLate::read(&message)
@@ -1839,23 +1874,92 @@ async fn administer(
             _ => {}
         }
         let left = pending_ids(device, &space).await;
-        if administered(granted, answered, &left, &sent) {
+        if administered(
+            granted,
+            answered,
+            &left,
+            &sent,
+            &settled(&lineage, &refused, &kept),
+        ) {
             return Ok(stored);
         }
     }
 }
 
-/// Whether an administration connection is done, from the device's own
-/// skeleton events still unacknowledged (`left`) and those it sent. Once
-/// the pseudonym is granted, it ends once the peer acknowledged what it
-/// sent and its awaiting report is answered; and as soon as a skeleton
-/// event waits that it did not send, whether or not the peer sends
-/// anything more on it: one signed since it opened, such as a
-/// checkpoint's cut, or a cut it held back, goes on the next connection,
-/// after what it needs (the cut's record object) reached the peer.
+/// Whether a refusal code says only that the peer did not store an event
+/// now, judging nothing of it (peers.md, "An event refused for now").
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-fn administered(granted: bool, answered: bool, left: &[EventId], sent: &BTreeSet<EventId>) -> bool {
-    granted && ((answered && left.is_empty()) || left.iter().any(|id| !sent.contains(id)))
+fn for_now(code: &str) -> bool {
+    code == frasil_peers::Code::Busy.name() || code == frasil_peers::Code::RateLimited.name()
+}
+
+/// Whether a refusal code says that the peer stores the event all the
+/// same: a second event at one author and `seq`, kept as fork evidence
+/// (peers.md, 3.2 Storing an event). The events that name it as a parent
+/// are stored and acknowledged like any other, and their acknowledgement
+/// covers it.
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+fn stored_all_the_same(code: &str) -> bool {
+    code == frasil_peers::Code::Conflict.name()
+}
+
+/// Of the events an administration connection sent (`lineage`, each with
+/// its parents), those the peer will not acknowledge on it: those it
+/// refused with a code that is not for now, whether it did not store them
+/// (`refused`) or stores them all the same (`kept`), and those that name
+/// one it did not store as a parent, directly or through another, which
+/// the peer holds pending and answers nothing for (peers.md, 3.2 Storing
+/// an event, "Pending"). The peer answers an event once on a connection,
+/// and this connection sends none again. The events go in the order of
+/// the device's outbox, by author, so one of a later pseudonym may come
+/// before a parent an earlier one signed: the descent is followed to its
+/// end.
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+fn settled(
+    lineage: &[(EventId, Vec<EventId>)],
+    refused: &BTreeSet<EventId>,
+    kept: &BTreeSet<EventId>,
+) -> BTreeSet<EventId> {
+    let mut settled = refused.clone();
+    loop {
+        let before = settled.len();
+        for (id, parents) in lineage {
+            if parents.iter().any(|parent| settled.contains(parent)) {
+                settled.insert(*id);
+            }
+        }
+        if settled.len() == before {
+            break;
+        }
+    }
+    settled.extend(kept);
+    settled
+}
+
+/// Whether an administration connection is done, from the device's own
+/// skeleton events still unacknowledged (`left`), those it sent, and those
+/// of them the peer will not acknowledge on it (`settled`). Once the
+/// pseudonym is granted, it ends once the peer acknowledged what it sent
+/// and its awaiting report is answered; as soon as a skeleton event waits
+/// that it did not send, whether or not the peer sends anything more on
+/// it: one signed since it opened, such as a checkpoint's cut, or a cut it
+/// held back, goes on the next connection, after what it needs (the cut's
+/// record object) reached the peer; and as soon as every event that still
+/// waits is settled, since nothing more comes for them here: they go on
+/// the next connection, as once the space's own connection stored what
+/// the peer lacked (peers.md, "Administration connections").
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+fn administered(
+    granted: bool,
+    answered: bool,
+    left: &[EventId],
+    sent: &BTreeSet<EventId>,
+    settled: &BTreeSet<EventId>,
+) -> bool {
+    granted
+        && ((answered && left.is_empty())
+            || left.iter().any(|id| !sent.contains(id))
+            || (!left.is_empty() && left.iter().all(|id| settled.contains(id))))
 }
 
 /// A connection of the device's own to a peer that presents nothing: a
@@ -7581,6 +7685,58 @@ pub mod socket {
 #[cfg(all(test, any(feature = "server", feature = "server-socket")))]
 mod tests {
     use super::read;
+
+    /// An administration connection is done once every event that still
+    /// waits was refused for good there or descends from one that was,
+    /// and not while any waits that the peer may still answer.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    #[test]
+    fn a_connection_is_done_once_nothing_it_waits_for_can_be_answered() {
+        use super::{EventId, administered, settled};
+        use std::collections::BTreeSet;
+        let (a, b, c) = (EventId([1; 32]), EventId([2; 32]), EventId([3; 32]));
+        // `a` and `b` stand apart; `c` names `a` as a parent.
+        let lineage = vec![(a, vec![]), (b, vec![]), (c, vec![a])];
+        let sent = BTreeSet::from([a, b, c]);
+        let none = BTreeSet::new();
+        let done = |left: &[EventId], refused: &[EventId], answered: bool| {
+            let refused = refused.iter().copied().collect();
+            let settled = settled(&lineage, &refused, &none);
+            administered(true, answered, left, &sent, &settled)
+        };
+        assert!(!done(&[a, b, c], &[], false), "nothing answered yet");
+        assert!(!done(&[a, b, c], &[a], false), "b may still be answered");
+        assert!(done(&[a, b, c], &[a, b], false), "c is held on a");
+        assert!(done(&[b], &[b], false), "the rest acknowledged");
+        assert!(!done(&[b, c], &[c], false), "b may still be answered");
+        assert!(!done(&[], &[a], false), "the awaiting report comes");
+        assert!(done(&[], &[], true));
+        let refused = BTreeSet::from([a, b]);
+        assert!(
+            !administered(
+                false,
+                false,
+                &[a, b, c],
+                &sent,
+                &settled(&lineage, &refused, &none)
+            ),
+            "never before the grant"
+        );
+        // An event the peer refused and stores all the same holds nothing
+        // pending: what names it may still be acknowledged.
+        let kept = BTreeSet::from([a]);
+        let refused = BTreeSet::from([b]);
+        let after = settled(&lineage, &refused, &kept);
+        assert!(
+            !administered(true, false, &[a, b, c], &sent, &after),
+            "c may still be acknowledged, and a with it"
+        );
+        assert!(administered(true, false, &[a, b], &sent, &after));
+        // The descent is followed whatever the order sent.
+        let lineage = vec![(c, vec![b]), (b, vec![a]), (a, vec![])];
+        let refused = BTreeSet::from([a]);
+        assert_eq!(settled(&lineage, &refused, &none), sent);
+    }
 
     /// An event the peer refuses as a `conflict` each time it is offered
     /// is one fork; a second event is another.

@@ -318,7 +318,9 @@ impl Space {
     /// [`Error::Connection`] when the changes are not durable within 30
     /// seconds, as when no peer is connected: they stay on this device,
     /// which sends them once it reaches a peer. While waiting, it retries
-    /// the administration connection once per second.
+    /// the administration connection once per second, less often at a
+    /// peer whose connections stored nothing, after a wait that doubles
+    /// from one second to 20.
     pub async fn flush(&self) -> Result<()> {
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         {
