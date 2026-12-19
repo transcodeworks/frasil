@@ -1286,6 +1286,7 @@ export type Event =
   | MixedCutEvent
   | CheckpointRivalEvent
   | NeedsLaterVersionEvent
+  | UpdateStateChangedEvent
   | RequestSignedAgainEvent
   | ErasedWhileLateEvent
   | ErasureUnansweredEvent
@@ -1397,6 +1398,19 @@ export interface CheckpointRivalEvent {
  */
 export interface NeedsLaterVersionEvent {
   readonly kind: "needsLaterVersion";
+  /** The space. */
+  readonly space: SpaceId;
+}
+
+/**
+ * What the space needs of a later version of Frasil than this build changed:
+ * {@link Space.updateState} gives it. Reported each time it changes: to `"soon"` (an
+ * administrator announced a feature this build lacks; reading and writing go on), to `"now"` (after
+ * {@link NeedsLaterVersionEvent}), back to `"none"`, or in the features missing or who asked. A
+ * stream of events made while a space needs anything, as after the device opens, reports it first.
+ */
+export interface UpdateStateChangedEvent {
+  readonly kind: "updateStateChanged";
   /** The space. */
   readonly space: SpaceId;
 }

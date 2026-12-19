@@ -442,6 +442,22 @@ fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
+    typealias FfiType = UInt16
+    typealias SwiftType = UInt16
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt16 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -5341,6 +5357,13 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func snapshotMissing() async  -> Bool
 
     /**
+     * What the space needs of a later version of Frasil than this build,
+     * now or soon. Show `soon` as a notice and `now` as a document that
+     * can only be read, and keep text whose write was refused.
+     */
+    func updateState() async throws  -> UpdateState
+
+    /**
      * Waits at most `within_ms` milliseconds until every change this
      * device made in the space is durable.
      */
@@ -5964,6 +5987,28 @@ open func snapshotMissing()async  -> Bool  {
             liftFunc: FfiConverterBool.lift,
             errorHandler: nil
 
+        )
+}
+
+    /**
+     * What the space needs of a later version of Frasil than this build,
+     * now or soon. Show `soon` as a notice and `now` as a document that
+     * can only be read, and keep text whose write was refused.
+     */
+open func updateState()async throws  -> UpdateState  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_update_state(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeUpdateState_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
         )
 }
 
@@ -8497,6 +8542,92 @@ public func FfiConverterTypeReadOptions_lower(_ value: ReadOptions) -> RustBuffe
 
 
 /**
+ * What a space needs of a later version of Frasil than this build, now or
+ * soon (units.md, 3.11 "Feature statements").
+ */
+public struct UpdateState: Equatable, Hashable {
+    /**
+     * `none`; `soon`: an administrator announced features this build
+     * lacks, and reading and writing go on; or `now`: each write fails
+     * with `NeedsLaterVersion`.
+     */
+    public var need: String
+    /**
+     * The feature numbers announced that this build lacks, ascending; may
+     * be empty with `now`.
+     */
+    public var missing: [UInt16]
+    /**
+     * The administrators' devices that asked for a missing feature.
+     */
+    public var askedBy: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `none`; `soon`: an administrator announced features this build
+         * lacks, and reading and writing go on; or `now`: each write fails
+         * with `NeedsLaterVersion`.
+         */need: String,
+        /**
+         * The feature numbers announced that this build lacks, ascending; may
+         * be empty with `now`.
+         */missing: [UInt16],
+        /**
+         * The administrators' devices that asked for a missing feature.
+         */askedBy: [String]) {
+        self.need = need
+        self.missing = missing
+        self.askedBy = askedBy
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension UpdateState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUpdateState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UpdateState {
+        return
+            try UpdateState(
+                need: FfiConverterString.read(from: &buf),
+                missing: FfiConverterSequenceUInt16.read(from: &buf),
+                askedBy: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UpdateState, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.need, into: &buf)
+        FfiConverterSequenceUInt16.write(value.missing, into: &buf)
+        FfiConverterSequenceString.write(value.askedBy, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUpdateState_lift(_ buf: RustBuffer) throws -> UpdateState {
+    return try FfiConverterTypeUpdateState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUpdateState_lower(_ value: UpdateState) -> RustBuffer {
+    return FfiConverterTypeUpdateState.lower(value)
+}
+
+
+/**
  * A decline of a held space the device keeps (`Device::declines`).
  */
 public struct WelcomeDecline: Equatable, Hashable {
@@ -9075,6 +9206,18 @@ public enum CheckpointReport: Equatable, Hashable {
          */space: String
     )
     /**
+     * What the space needs of a later version changed: `Space.updateState`
+     * gives it. Reported each time it changes, to `soon`, to `now` (after
+     * `NeedsLaterVersion`), back to `none`, or in the features missing or
+     * who asked; a subscription made while a space needs anything reports
+     * it first.
+     */
+    case updateStateChanged(
+        /**
+         * The space's ID.
+         */space: String
+    )
+    /**
      * A request of this device's that a checkpoint made late (an erasure,
      * or a release or restore of a document) was signed again after the
      * checkpoint: the late one counts for nothing. Reported once per
@@ -9291,43 +9434,46 @@ public struct FfiConverterTypeCheckpointReport: FfiConverterRustBuffer {
         case 10: return .needsLaterVersion(space: try FfiConverterString.read(from: &buf)
         )
 
-        case 11: return .requestSignedAgain(space: try FfiConverterString.read(from: &buf), request: try FfiConverterString.read(from: &buf)
+        case 11: return .updateStateChanged(space: try FfiConverterString.read(from: &buf)
         )
 
-        case 12: return .erasedWhileLate(space: try FfiConverterString.read(from: &buf), by: try FfiConverterOptionString.read(from: &buf)
+        case 12: return .requestSignedAgain(space: try FfiConverterString.read(from: &buf), request: try FfiConverterString.read(from: &buf)
         )
 
-        case 13: return .erasureUnanswered(space: try FfiConverterString.read(from: &buf), peers: try FfiConverterSequenceString.read(from: &buf)
+        case 13: return .erasedWhileLate(space: try FfiConverterString.read(from: &buf), by: try FfiConverterOptionString.read(from: &buf)
         )
 
-        case 14: return .erasureLateAtPeer(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
+        case 14: return .erasureUnanswered(space: try FfiConverterString.read(from: &buf), peers: try FfiConverterSequenceString.read(from: &buf)
         )
 
-        case 15: return .peerNeedsVersion(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
+        case 15: return .erasureLateAtPeer(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
         )
 
-        case 16: return .peerError(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf), answer: try FfiConverterData.read(from: &buf)
+        case 16: return .peerNeedsVersion(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
         )
 
-        case 17: return .erasureCheckpoint(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf), checkpoint: try FfiConverterString.read(from: &buf), standing: try FfiConverterUInt8.read(from: &buf)
+        case 17: return .peerError(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf), answer: try FfiConverterData.read(from: &buf)
         )
 
-        case 18: return .erasureAwaitingWelcome(space: try FfiConverterString.read(from: &buf)
+        case 18: return .erasureCheckpoint(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf), checkpoint: try FfiConverterString.read(from: &buf), standing: try FfiConverterUInt8.read(from: &buf)
         )
 
-        case 19: return .erasureCannotErase(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
+        case 19: return .erasureAwaitingWelcome(space: try FfiConverterString.read(from: &buf)
         )
 
-        case 20: return .slotHeld(space: try FfiConverterString.read(from: &buf), holding: try FfiConverterString.read(from: &buf), holder: try FfiConverterString.read(from: &buf), erasureWaiting: try FfiConverterBool.read(from: &buf), peer: try FfiConverterOptionString.read(from: &buf)
+        case 20: return .erasureCannotErase(space: try FfiConverterString.read(from: &buf), peer: try FfiConverterString.read(from: &buf)
         )
 
-        case 21: return .erasureVoid(space: try FfiConverterString.read(from: &buf)
+        case 21: return .slotHeld(space: try FfiConverterString.read(from: &buf), holding: try FfiConverterString.read(from: &buf), holder: try FfiConverterString.read(from: &buf), erasureWaiting: try FfiConverterBool.read(from: &buf), peer: try FfiConverterOptionString.read(from: &buf)
         )
 
-        case 22: return .listPending(checkpoint: try FfiConverterString.read(from: &buf), waitingFor: try FfiConverterSequenceString.read(from: &buf)
+        case 22: return .erasureVoid(space: try FfiConverterString.read(from: &buf)
         )
 
-        case 23: return .listRival(checkpoint: try FfiConverterString.read(from: &buf)
+        case 23: return .listPending(checkpoint: try FfiConverterString.read(from: &buf), waitingFor: try FfiConverterSequenceString.read(from: &buf)
+        )
+
+        case 24: return .listRival(checkpoint: try FfiConverterString.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -9403,45 +9549,50 @@ public struct FfiConverterTypeCheckpointReport: FfiConverterRustBuffer {
             FfiConverterString.write(space, into: &buf)
 
 
-        case let .requestSignedAgain(space,request):
+        case let .updateStateChanged(space):
             writeInt(&buf, Int32(11))
+            FfiConverterString.write(space, into: &buf)
+
+
+        case let .requestSignedAgain(space,request):
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(request, into: &buf)
 
 
         case let .erasedWhileLate(space,by):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(space, into: &buf)
             FfiConverterOptionString.write(by, into: &buf)
 
 
         case let .erasureUnanswered(space,peers):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(space, into: &buf)
             FfiConverterSequenceString.write(peers, into: &buf)
 
 
         case let .erasureLateAtPeer(space,peer):
-            writeInt(&buf, Int32(14))
-            FfiConverterString.write(space, into: &buf)
-            FfiConverterString.write(peer, into: &buf)
-
-
-        case let .peerNeedsVersion(space,peer):
             writeInt(&buf, Int32(15))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(peer, into: &buf)
 
 
-        case let .peerError(space,peer,answer):
+        case let .peerNeedsVersion(space,peer):
             writeInt(&buf, Int32(16))
+            FfiConverterString.write(space, into: &buf)
+            FfiConverterString.write(peer, into: &buf)
+
+
+        case let .peerError(space,peer,answer):
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(peer, into: &buf)
             FfiConverterData.write(answer, into: &buf)
 
 
         case let .erasureCheckpoint(space,peer,checkpoint,standing):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(18))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(peer, into: &buf)
             FfiConverterString.write(checkpoint, into: &buf)
@@ -9449,18 +9600,18 @@ public struct FfiConverterTypeCheckpointReport: FfiConverterRustBuffer {
 
 
         case let .erasureAwaitingWelcome(space):
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(19))
             FfiConverterString.write(space, into: &buf)
 
 
         case let .erasureCannotErase(space,peer):
-            writeInt(&buf, Int32(19))
+            writeInt(&buf, Int32(20))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(peer, into: &buf)
 
 
         case let .slotHeld(space,holding,holder,erasureWaiting,peer):
-            writeInt(&buf, Int32(20))
+            writeInt(&buf, Int32(21))
             FfiConverterString.write(space, into: &buf)
             FfiConverterString.write(holding, into: &buf)
             FfiConverterString.write(holder, into: &buf)
@@ -9469,18 +9620,18 @@ public struct FfiConverterTypeCheckpointReport: FfiConverterRustBuffer {
 
 
         case let .erasureVoid(space):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(space, into: &buf)
 
 
         case let .listPending(checkpoint,waitingFor):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(checkpoint, into: &buf)
             FfiConverterSequenceString.write(waitingFor, into: &buf)
 
 
         case let .listRival(checkpoint):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
             FfiConverterString.write(checkpoint, into: &buf)
 
         }
@@ -10438,6 +10589,31 @@ fileprivate struct FfiConverterOptionTypeWelcomePolicy: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt16]
+
+    public static func write(_ value: [UInt16], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt16.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt16] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt16]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt16.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -10988,6 +11164,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_snapshot_missing() != 15949) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_update_state() != 1997) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {

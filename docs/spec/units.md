@@ -216,6 +216,7 @@ peer never learns which application a space belongs to.
 | `frasil:recovery-entry` | a recovery entry | system | section 2.12; [identity.md](identity.md) |
 | `frasil:welcome-declined` | a decline notice | system | section 2.12; [admission.md](admission.md) |
 | `frasil:key-set` | a device's key-set statement | system | section 2.12; [crypto.md](crypto.md) |
+| `frasil:features` | a device's feature statement | system | section 2.12; [overview.md](overview.md), 5.6 |
 | `frasil:system` | the system stream's snapshot units | system | section 2.12 |
 | `frasil:move` | a move record | a document stream | [ext-restricted-spaces.md](ext-restricted-spaces.md) |
 | `frasil:loro`, `frasil:records`, `frasil:blobs` | the built-in adapters' content | a document stream | the adapter documents |
@@ -223,7 +224,7 @@ peer never learns which application a space belongs to.
 - Types that begin `frasil:` are Frasil's. A third-party adapter chooses a
   type that does not, such as a reversed domain name
   (`com.example.timesheet`).
-- A unit of one of the six system types outside the system stream, or of
+- A unit of one of the seven system types outside the system stream, or of
   any other type inside it, is refused as content (`WrongStream`).
 - A replica that does not implement a system type reads it as any other
   type: its unit in the system stream stays valid, as every unit whose
@@ -408,6 +409,7 @@ Each is a unit of the system stream whose content is deterministic CBOR:
 | `frasil:recovery-entry` | one recovery entry, the map of [identity.md](identity.md)'s "Fetch keys and recovery entries" |
 | `frasil:welcome-declined` | one signed decline notice, the map of [admission.md](admission.md)'s 2.13 |
 | `frasil:key-set` | one signed key-set statement, `signed` of [crypto.md](crypto.md)'s "Key sets", at most 4,083 bytes |
+| `frasil:features` | one feature statement, below, at most 4,096 bytes |
 
 A `frasil:system` unit is a snapshot unit of the system stream. Its
 snapshot state is a deterministic CBOR map: key 1, every device-list event
@@ -433,7 +435,27 @@ Welcomes, "The person's other devices"), so a device that takes the
 stream from a snapshot that covers a notice does not take that notice. Nor
 does a state carry a key-set statement: a member that takes the stream
 from a snapshot that covers a statement unit reads no statement from it
-([crypto.md](crypto.md), "Who is not pinned yet").
+([crypto.md](crypto.md), "Who is not pinned yet"). Nor does it carry a
+feature statement: a member that takes the stream from such a snapshot
+reads none from the units it covers (section 3.11).
+
+**Feature statements.** A `frasil:features` unit's content states the
+features ([overview.md](overview.md), 5.6) its device implements, and those
+the space is going to need:
+
+```text
+features = deterministic CBOR map {
+             1: has,    optional: array of 0 to 256 feature numbers, strictly ascending
+             2: needs,  optional: array of 0 to 256 feature numbers, strictly ascending }
+```
+
+A feature number is an unsigned integer from 1 to 65,535. A reader ignores
+every other key, whatever its value, so that a later document can add to a
+statement; a change that an older reader would misread takes a new type.
+Content of more than 4,096 bytes, or that is not such a map, with either
+array not as stated, is ignored whole, and the unit's verdict does not
+change. A missing key 2, or an empty one, needs nothing; a missing key 1
+states nothing of the device's features.
 
 ### 2.13 Head statements
 
@@ -1109,6 +1131,23 @@ content of more than 4,083 bytes among them, is ignored, and the unit's
 verdict does not change. A replica that does not open the unit reads no
 statement from it.
 
+**Feature statements.** Of each device, a replica reads the latest
+feature statement (section 2.12), by the `seq` of its unit, among the
+`frasil:features` units of the device that it keeps and opens, whatever
+the unit's verdict; a unit whose content is ignored holds no statement, and the
+device's statement before it stands. It reads none of a device it holds
+evidence of a fork against ([events.md](events.md), "Chains and evidence of
+a fork"). The space **is going to need** each feature that key 2 of such a
+statement names while the statement's device holds `administer` in the
+replica's view: several administrators' needs add up, and a later statement
+of the same device that leaves a feature out withdraws that device's need
+of it. A replica that lacks a feature the space is going to need tells its
+application that an update will be needed, with the features it lacks and
+the administrators whose statements name them. It MUST NOT refuse, hold,
+delay or reorder anything because of a statement, nor change what it
+signs, sends or keeps: only what a replica holds as `ExtensionRequired`
+stops it ([roster.md](roster.md), 3.16).
+
 **The system stream** is compacted like any stream, by `frasil:system`
 snapshot units (section 2.12).
 
@@ -1118,8 +1157,9 @@ response, and those refused as `NotAWriter` that events void, never one
 that none voids): for each, in canonical order, a new
 unit after its current heads, with the same type and content, whose
 `resubmits` names the refused unit; a late unit counts as refused here. A
-statement unit is never re-submitted: its statement is read whatever the
-unit's verdict, and written once per space ([crypto.md](crypto.md), "Key
+statement unit, `frasil:key-set` or `frasil:features`, is never
+re-submitted: its statement is read whatever the unit's verdict, and a
+key-set statement is written once per space ([crypto.md](crypto.md), "Key
 sets", "How often").
 It is judged as any unit, but an adapter's check that refuses content an
 earlier unit already holds does not count the units it re-submits
@@ -1955,6 +1995,14 @@ stands.
   detected by every device that remembers the acknowledgement. What no
   client knows of yet, a peer can withhold until a head statement reaches a
   client by another path.
+- **Feature statements** are claims. A writer can misstate only its own
+  device. An administrator can announce a need that never comes, which
+  shows a notice and stops nothing; a demoted or removed administrator's
+  need stops counting. Members learn the features each device that states
+  them implements; a peer learns only that a unit of the system stream was
+  written, and a peer that withholds a statement leaves a device with the
+  signal it has without one: being stopped by what it holds as
+  `ExtensionRequired`.
 - **Adapters.** Replicas whose adapters disagree show different documents,
   never different verdicts. A member that runs an adapter's own sync can
   show false previews until the units arrive.
@@ -2040,3 +2088,16 @@ gives every intermediate value:
   before, after and concurrent with its writer's removal, each with what
   the partial replica has proven: the removal in the unit's past, or the
   unit before the removal.
+- `feature_statements`: section 2.12's statement read: `has` alone, `has`
+  and `needs`, an empty map, empty arrays, the bounds 1, 65,535 and 256
+  entries, unknown keys with values of every kind the encoding allows, and
+  content of exactly 4,096 bytes, each accepted; and ignored whole, the
+  unit's verdict unchanged: an array out of order or with a number twice,
+  the numbers 0 and 65,536, 257 entries, content of 4,097 bytes, a feature
+  number of another kind, key 2 not an array, an array or a text string
+  where the map belongs, and bytes that are not deterministic CBOR: a head
+  that is not the shortest, a byte after the map, and `true` under an
+  unknown key. `feature_needs`: section 3.11's reading over several devices'
+  statement units, with each unit's device, `seq`, content and verdict,
+  whether the device administers and whether it forked, and what the space
+  is going to need, by whom, and what a build of features 1 to 3 lacks.

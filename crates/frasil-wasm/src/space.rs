@@ -232,6 +232,22 @@ impl Space {
         })
     }
 
+    /// What the space needs of a later version of Frasil than this build,
+    /// now or soon (units.md, 3.11 "Feature statements"): `{ need, missing,
+    /// askedBy }`. `need` is `"none"`, `"soon"` (an administrator announced
+    /// features this build lacks, `missing`, asked by `askedBy`; reading and
+    /// writing go on) or `"now"` (each write fails with
+    /// `needs_later_version`).
+    #[wasm_bindgen(js_name = updateState)]
+    pub fn update_state(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move {
+            Ok(crate::checkpoints::update_state_out(
+                &space.update_state().await.js()?,
+            ))
+        })
+    }
+
     /// The space's streams this device holds a change of: `{ id, kind }`,
     /// `kind` `"document"`, `"records"`, `"blobs"`, or another adapter's
     /// type.

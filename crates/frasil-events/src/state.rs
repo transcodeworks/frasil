@@ -293,6 +293,7 @@ impl Log {
             placed: Vec::new(),
             frame: BTreeSet::new(),
             revision: 0,
+            taken_back: 0,
             verdicts: crate::log::HybridVerdicts::default(),
             kept: BTreeMap::new(),
             dropped: BTreeSet::new(),

@@ -1,7 +1,7 @@
 /**
  * Checkpoints through the browser package: the device's policy, a checkpoint proposed by hand in
- * a space this device administers alone, and the device list's checkpoints of a device of no
- * person.
+ * a space this device administers alone, what the space needs of a later version, and the device
+ * list's checkpoints of a device of no person.
  */
 import { expect, test } from "@playwright/test";
 import { devicePage, uniqueName } from "./harness.js";
@@ -20,6 +20,7 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
     const checkpoint = await space.proposeCheckpoint();
     const after = await space.checkpoints();
     const late = await space.lateChanges();
+    const update = await space.updateState();
     const list = await device.listCheckpoints();
     let listRefused: string | undefined;
     try {
@@ -36,6 +37,7 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
       checkpoint,
       after,
       late,
+      update,
       list,
       listRefused,
     };
@@ -58,6 +60,8 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
   expect(seen.after.withheld).toEqual([]);
   expect(seen.after.rivals).toEqual([]);
   expect(seen.late).toEqual([]);
+  // Nothing announced, nothing used that this build lacks.
+  expect(seen.update).toEqual({ need: "none", missing: [], askedBy: [] });
   expect(seen.list).toEqual({ inEffect: null, pending: [], forgot: false, rivals: [] });
   expect(seen.listRefused).toBe("not_allowed");
   await alice.page.evaluate(() => window.agent.close());

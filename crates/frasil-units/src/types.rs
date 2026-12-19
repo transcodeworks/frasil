@@ -19,6 +19,9 @@ pub const WELCOME_DECLINED: &str = "frasil:welcome-declined";
 /// A device's key-set statement, in the system stream (section 2.12;
 /// crypto.md, "Key sets").
 pub const KEY_SET: &str = "frasil:key-set";
+/// A device's feature statement, in the system stream (section 2.12;
+/// overview.md, 5.6).
+pub const FEATURES: &str = "frasil:features";
 /// The system stream's snapshot units (section 2.12).
 pub const SYSTEM: &str = "frasil:system";
 /// A move record, in a document stream (ext-restricted-spaces.md).
@@ -31,12 +34,13 @@ pub const RECORDS: &str = "frasil:records";
 pub const BLOBS: &str = "frasil:blobs";
 
 /// Frasil's types, in section 2.7's table's order.
-pub const FRASIL_TYPES: [&str; 10] = [
+pub const FRASIL_TYPES: [&str; 11] = [
     LIST,
     BODY_KEYS,
     RECOVERY_ENTRY,
     WELCOME_DECLINED,
     KEY_SET,
+    FEATURES,
     SYSTEM,
     MOVE,
     LORO,
@@ -44,13 +48,14 @@ pub const FRASIL_TYPES: [&str; 10] = [
     BLOBS,
 ];
 
-/// The six types of the system stream.
-pub const SYSTEM_TYPES: [&str; 6] = [
+/// The seven types of the system stream.
+pub const SYSTEM_TYPES: [&str; 7] = [
     LIST,
     BODY_KEYS,
     RECOVERY_ENTRY,
     WELCOME_DECLINED,
     KEY_SET,
+    FEATURES,
     SYSTEM,
 ];
 
@@ -62,7 +67,7 @@ pub fn is_valid(type_: &str) -> bool {
             .all(|byte| (MIN_TYPE_OCTET..=MAX_TYPE_OCTET).contains(&byte))
 }
 
-/// Whether a type is one of the system stream's six.
+/// Whether a type is one of the system stream's seven.
 pub fn is_system(type_: &str) -> bool {
     SYSTEM_TYPES.contains(&type_)
 }

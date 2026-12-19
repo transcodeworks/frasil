@@ -11,6 +11,7 @@ use frasil_base::ErrorClass;
 use frasil_base::errors::Class;
 use frasil_crypto::primitives::sha256;
 use frasil_units::body::Body;
+use frasil_units::features::{FeatureStatement, MAX_FEATURES_CONTENT};
 use frasil_units::inner::Inner;
 use frasil_units::objects::check_stored_chunked;
 use frasil_units::own::{ListEventsBody, SystemState, read_body_keys, read_list_copy};
@@ -65,6 +66,13 @@ fuzz_target!(|data: &[u8]| {
 
     let _ = read_list_copy(data);
     let _ = read_body_keys(data);
+    if let Ok(statement) = FeatureStatement::read(data) {
+        assert!(data.len() <= MAX_FEATURES_CONTENT);
+        // The keys it knows read back as they were; any others it left out.
+        let again = FeatureStatement::read(&statement.encode()).expect("its own encoding");
+        assert_eq!(again.needs, statement.needs);
+        assert_eq!(again.has, statement.has);
+    }
     if let Ok(state) = SystemState::read(data) {
         assert_eq!(state.encode().as_deref(), Ok(data), "a second system state");
     }

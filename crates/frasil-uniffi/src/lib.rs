@@ -460,6 +460,31 @@ pub struct BackdatedCheckpoint {
     pub removal: String,
 }
 
+/// What a space needs of a later version of Frasil than this build, now or
+/// soon (units.md, 3.11 "Feature statements").
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UpdateState {
+    /// `none`; `soon`: an administrator announced features this build
+    /// lacks, and reading and writing go on; or `now`: each write fails
+    /// with `NeedsLaterVersion`.
+    pub need: String,
+    /// The feature numbers announced that this build lacks, ascending; may
+    /// be empty with `now`.
+    pub missing: Vec<u16>,
+    /// The administrators' devices that asked for a missing feature.
+    pub asked_by: Vec<String>,
+}
+
+impl From<frasil::UpdateState> for UpdateState {
+    fn from(state: frasil::UpdateState) -> Self {
+        Self {
+            need: state.need.name().to_owned(),
+            missing: state.missing,
+            asked_by: ids(&state.asked_by),
+        }
+    }
+}
+
 /// A space's checkpoints, as this device holds them (roster.md, 3.15
 /// Checkpoints).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -763,6 +788,15 @@ pub enum CheckpointReport {
         /// The space's ID.
         space: String,
     },
+    /// What the space needs of a later version changed: `Space.updateState`
+    /// gives it. Reported each time it changes, to `soon`, to `now` (after
+    /// `NeedsLaterVersion`), back to `none`, or in the features missing or
+    /// who asked; a subscription made while a space needs anything reports
+    /// it first.
+    UpdateStateChanged {
+        /// The space's ID.
+        space: String,
+    },
     /// A request of this device's that a checkpoint made late (an erasure,
     /// or a release or restore of a document) was signed again after the
     /// checkpoint: the late one counts for nothing. Reported once per
@@ -951,6 +985,9 @@ impl CheckpointReport {
                 author: author.to_string(),
             },
             frasil::Event::NeedsLaterVersion { space } => Self::NeedsLaterVersion {
+                space: space.to_string(),
+            },
+            frasil::Event::UpdateStateChanged { space } => Self::UpdateStateChanged {
                 space: space.to_string(),
             },
             frasil::Event::RequestSignedAgain { space, request } => Self::RequestSignedAgain {
@@ -1915,6 +1952,14 @@ impl Space {
     pub async fn checkpoints(&self) -> Result<CheckpointStatus> {
         let space = self.inner.clone();
         Ok(run(async move { space.checkpoints().await }).await?.into())
+    }
+
+    /// What the space needs of a later version of Frasil than this build,
+    /// now or soon. Show `soon` as a notice and `now` as a document that
+    /// can only be read, and keep text whose write was refused.
+    pub async fn update_state(&self) -> Result<UpdateState> {
+        let space = self.inner.clone();
+        Ok(run(async move { space.update_state().await }).await?.into())
     }
 
     /// Proposes a checkpoint of the space now, whatever the device's

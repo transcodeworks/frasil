@@ -47,6 +47,7 @@ use crate::at_rest::Batch;
 use crate::checkpoints::CheckpointPolicy;
 use crate::device::{Engine, State};
 use crate::error::{Error, Result};
+use crate::later_version::UpdateState;
 use crate::replica::RotationSecrets;
 use crate::writer::{self, Sealing, SpaceEventPlan, SpacePrincipal};
 use frasil_crypto::device::DeviceId;
@@ -530,9 +531,14 @@ impl Engine {
         again.retain(|late| {
             !crate::documents::expressed_again(&state, space, late.stream, &late.inner)
         });
-        // A statement unit is read whatever its verdict, and is written once
-        // per space (crypto.md, 2.7, "How often"): it is not re-submitted.
-        again.retain(|late| late.inner.type_ != frasil_units::types::KEY_SET);
+        // A statement unit, of a key set or of features, is read whatever
+        // its verdict, and a key set is written once per space (crypto.md,
+        // 2.7, "How often"): it is not re-submitted (units.md, 3.11
+        // "Re-submission").
+        again.retain(|late| {
+            late.inner.type_ != frasil_units::types::KEY_SET
+                && late.inner.type_ != frasil_units::types::FEATURES
+        });
         let mut out = Vec::new();
         for late in again {
             let (key_reference, key) = self.sealing(&state, &space)?;
@@ -1572,6 +1578,18 @@ impl Engine {
             .await
     }
 
+    /// What the space needs of a later version of Frasil than this build,
+    /// now or soon ([`Space::update_state`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    pub async fn update_state(&self, space: &EventId) -> Result<UpdateState> {
+        let state = self.lock().await;
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        Ok(crate::later_version::update_of(replica, state.later.implemented()).public())
+    }
+
     /// Takes a peer's `Missing` for events of a space this device starts
     /// from a checkpoint in: the peer truncated them, so each counts as a
     /// dropped parent (roster.md, 3.15.6, "Starting from a checkpoint").
@@ -1656,6 +1674,28 @@ impl Space {
     pub async fn needs_later_version(&self) -> Result<bool> {
         self.read(crate::replica::Replica::needs_later_version)
             .await
+    }
+
+    /// What the space needs of a later version of Frasil than this build,
+    /// now or soon. `Soon`: an administrator announced that the space is
+    /// going to need a feature this build lacks (units.md, 3.11 "Feature
+    /// statements"), listed in `missing` with the administrators that asked
+    /// in `asked_by`; reading and writing go on, and nothing is held or
+    /// refused because of it. `Now`: exactly when
+    /// [`needs_later_version`](Self::needs_later_version) is true; each
+    /// write fails with [`Error::NeedsLaterVersion`]. Show `Soon` as a
+    /// notice and `Now` as a document that can only be read, and keep text
+    /// whose write was refused. An application that is already the newest
+    /// version available should say that the space asks for a version not
+    /// yet available, not ask for an update.
+    /// [`Event::UpdateStateChanged`](crate::Event::UpdateStateChanged)
+    /// reports each change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    pub async fn update_state(&self) -> Result<UpdateState> {
+        self.device.engine().update_state(&self.id().event()).await
     }
 }
 

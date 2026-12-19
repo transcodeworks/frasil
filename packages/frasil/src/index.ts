@@ -83,6 +83,7 @@ export {
   SpaceFileInvitation,
   type SpaceWelcomedEvent,
   type UndeliveredEvent,
+  type UpdateStateChangedEvent,
   type WelcomeDecline,
   type WelcomeDeclineConfirmedEvent,
   type WelcomeDeclinedElsewhereEvent,
@@ -154,6 +155,7 @@ export {
   type SpaceId,
   type StreamInfo,
   type StreamKind,
+  type UpdateState,
 } from "./space.js";
 export { type Commit, IndexedDbStore, MemoryStore, Storage, type Store } from "./stores.js";
 export {

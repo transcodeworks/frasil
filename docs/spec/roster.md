@@ -519,7 +519,8 @@ derives the rest of the record (section 3.15.3). A replica that lacks the
 extension, a newcomer starting from such a checkpoint included, then holds
 the checkpoint instead of judging what follows it by the core's rules,
 which it could otherwise do: the events that used the extension are in the
-checkpoint's past, which it never sees.
+checkpoint's past, which it never sees. See also feature numbers
+([overview.md](overview.md), 5.6).
 
 A record names each member's keys, so it grows by about 3.2 KB per device
 member or invite key and a few dozen bytes per person, or per space and
@@ -2270,6 +2271,7 @@ A later rule that changes how concurrent events are judged therefore stops
 an older replica at a point every replica agrees on, instead of letting it
 judge what lies beside that point by older rules. Peers need nothing: the
 event is an ordinary sealed space event to them.
+See also feature numbers ([overview.md](overview.md), 5.6).
 
 ### 3.17 Error classes
 
