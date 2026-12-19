@@ -2430,19 +2430,24 @@ async fn upkeep_passes(
 /// first one's heal, and answer once above. Devices that act before they
 /// exchange each sign, and change keys again for the changes that crossed
 /// (keys.md, 3.12 Collapsing, "Collapses that cross"): in the first seed's
-/// order, five key changes in the team and one or three above; in the
-/// second's, one in the team and two above.
+/// order, five key changes in the team and one or two above; in the
+/// second's, none cross where Alice proposes, and where Carol proposes,
+/// five in the team and four above; in the third's, five in the team and
+/// three above where Alice proposes, and one in the team and two above
+/// where Carol proposes.
 #[tokio::test]
 async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
     for (seed, proposer_removes_after, in_turn, team_changes, above_changes) in [
-        (1, true, true, 2, 1),
-        (1, false, true, 1, 1),
-        (1, true, false, 5, 1),
-        (1, false, false, 5, 3),
-        (2, true, true, 1, 1),
-        (2, false, true, 1, 1),
-        (2, true, false, 1, 2),
-        (2, false, false, 1, 2),
+        (6, true, true, 2, 1),
+        (6, false, true, 1, 1),
+        (6, true, false, 5, 1),
+        (6, false, false, 5, 2),
+        (7, true, true, 1, 1),
+        (7, false, true, 1, 1),
+        (7, true, false, 1, 1),
+        (7, false, false, 5, 4),
+        (11, true, false, 5, 3),
+        (11, false, false, 1, 2),
     ] {
         let case = format!(
             "seed {seed}, proposer removes after: {proposer_removes_after}, in turn: {in_turn}"
@@ -2639,15 +2644,16 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
 /// write, and neither removed member reads anything. Once the checkpoint
 /// takes effect and Alice, Carol and Pam run upkeep, Carol and Pam read
 /// everything Alice wrote. The scenes are seeded, so each has one rank
-/// order: the answers cross in the first two and not in the third, and
-/// Carol and Pam read again at the second, first and second pass.
+/// order: the answers cross in the first two and not in the last two, and
+/// Carol and Pam read again at the first, second, first and second pass.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpoint_takes_effect() {
     for (seed, in_turn, crossed, pass_back) in [
-        (1, true, true, 1),
-        (1, false, true, 0),
-        (9, false, false, 1),
+        (1, true, true, 0),
+        (1, false, true, 1),
+        (6, true, false, 0),
+        (25, false, false, 1),
     ] {
         let case = format!("seed {seed}, in turn {in_turn}");
         let scene = scene_with(Some(seed)).await;

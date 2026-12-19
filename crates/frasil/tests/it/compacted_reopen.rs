@@ -123,7 +123,7 @@ pub(crate) async fn carry(from: &Engine, to: &Engine, space: EventId) {
     objects(from, to, space).await;
 }
 
-async fn objects(from: &Engine, to: &Engine, space: EventId) {
+pub(crate) async fn objects(from: &Engine, to: &Engine, space: EventId) {
     for locator in to.missing_objects(&space).await {
         if let Some(stored) = from.stored_object(&space, &locator).await {
             let _ = to.receive_object(space, &locator, &stored).await;

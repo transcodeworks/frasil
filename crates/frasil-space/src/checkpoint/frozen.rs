@@ -182,14 +182,21 @@ impl Checkpointed<'_> {
         };
         let chain = &judged.chain[..=position];
         let log = self.log();
-        // Each checkpoint's past found in one walk, not one per unit.
-        let pasts: Vec<_> = chain.iter().map(|&k| log.ancestry(k)).collect();
+        // Each checkpoint's past found in one walk, not one per unit, with
+        // what its record places there where units of it were collected.
+        let pasts: Vec<_> = chain
+            .iter()
+            .map(|&k| (log.ancestry(k), self.past_by_record(k)))
+            .collect();
         let mut by_view: BTreeMap<usize, Vec<EventId>> = BTreeMap::new();
         for &u in held {
             if log.event(u).is_none_or(|event| event.kind() != kind::UNIT) {
                 continue;
             }
-            if let Some(i) = pasts.iter().position(|past| past.includes(u)) {
+            if let Some(i) = pasts
+                .iter()
+                .position(|(past, by_record)| past.includes(u) || by_record.contains(&u))
+            {
                 by_view.entry(i).or_default().push(u);
             }
         }
@@ -228,7 +235,7 @@ impl Checkpointed<'_> {
     /// The units among `units` frozen in the past of the first checkpoint
     /// of the chain, `first`, resolved with no checkpoint in effect.
     fn freeze_in_past(&self, first: EventId, units: &[EventId]) -> BTreeMap<EventId, FrozenUnit> {
-        let view = self.log().past(first);
+        let view = self.held_past(first);
         // The past as the judgement resolved it, when it froze its units.
         if let Some(frozen) = self.frozen_plain(&view) {
             return units

@@ -247,6 +247,11 @@ pub(crate) struct Facts {
     /// Every checkpoint the replica opened, whatever its verdict, with its
     /// roster part.
     pub parts: BTreeMap<EventId, CheckpointPart>,
+    /// The checkpoints held apart from the view, which rest on the own stubs
+    /// of a snapshot unit not yet judged (units.md, 3.9 "Where stubs come
+    /// from"), with their roster parts: the replica reads their records to
+    /// judge that unit.
+    pub apart: BTreeMap<EventId, CheckpointPart>,
     /// The checkpoints whose record the replica reads.
     pub records: BTreeSet<EventId>,
     /// The chain in effect, oldest first.
@@ -311,6 +316,16 @@ pub(crate) struct Facts {
     /// The events the device fetches to judge a rival: the parents in its
     /// past the replica does not hold.
     pub rival_wanted: Vec<EventId>,
+    /// The events the device fetches to judge a checkpoint whose past holds
+    /// events it collected (units.md, 3.7 Collecting, "A checkpoint's
+    /// past"; `Checkpointed::set_collected`).
+    pub past_wanted: Vec<EventId>,
+    /// The events the records of the chain place in its checkpoints' pasts
+    /// where the replica collected units of them, so that their parents no
+    /// longer lead there (units.md, 3.7 Collecting, "A checkpoint's past";
+    /// `Checkpointed::past_by_record`): forgetting reads them as of the
+    /// past it forgets.
+    pub past_by_record: BTreeSet<EventId>,
     /// Checkpoints with a held removal of their author concurrent with them
     /// (roster.md, section 4, "A backdated checkpoint"), with the removal.
     pub backdated: Vec<(EventId, EventId)>,
@@ -498,10 +513,15 @@ impl Facts {
         self.parts.keys().copied().collect()
     }
 
+    /// Every checkpoint whose record the replica reads: those of the view,
+    /// and those held apart from it ([`Facts::apart`]).
+    pub fn every_part(&self) -> impl Iterator<Item = (&EventId, &CheckpointPart)> {
+        self.parts.iter().chain(&self.apart)
+    }
+
     /// The locators of record objects the replica cannot read yet.
     pub fn records_wanted(&self) -> Vec<Locator> {
-        self.parts
-            .iter()
+        self.every_part()
             .filter(|(id, _)| !self.records.contains(id))
             .map(|(_, part)| part.locator)
             .collect()
@@ -566,6 +586,16 @@ pub(crate) struct Held {
     /// The verdicts the event records kept, read at load: those of events
     /// that do not follow the kept checkpoint are held as `frozen` are.
     pub recorded: BTreeMap<EventId, Status>,
+    /// The events whose record kept a valid verdict at load, reached by
+    /// this device under keys it derived (no `0x02` flag, at-rest.md): a
+    /// checkpoint among them stays valid while units of its past that the
+    /// replica collected are gone (units.md, 3.7 Collecting, "A
+    /// checkpoint's past"; [`Checkpointed::set_judged_whole`]).
+    pub judged_whole: BTreeSet<EventId>,
+    /// The events the replica holds as stubs that its base does not give:
+    /// those it, or the member whose stubs it placed on, collected
+    /// ([`Checkpointed::set_collected`]). Set before each judgement.
+    pub collected: BTreeSet<EventId>,
     /// Checkpoint envelopes a snapshot handed over before the genesis is
     /// placed.
     pub envelopes: Vec<Event>,
@@ -1367,6 +1397,8 @@ pub(crate) fn judge(
     // with the same kept checkpoint under the same inputs, are not read and
     // judged again.
     checkpointed.seed_records(held.records.clone());
+    checkpointed.set_judged_whole(&held.judged_whole);
+    checkpointed.set_collected(&held.collected);
     let kept_now = kept.as_ref().map(|kept| kept.checkpoint);
     let known = &held.facts.validity_seed;
     if known.kept == kept_now && known.inputs == held.inputs {
@@ -1428,7 +1460,7 @@ pub(crate) fn judge(
     };
     let before = match (judged.chain.first(), &kept) {
         (Some(&first), None) => {
-            let past = log.past(first);
+            let past = checkpointed.held_past(first);
             checkpointed
                 .judged_over(&past)
                 .map(|judged| (held.inputs.clone(), past, judged))
@@ -1726,6 +1758,11 @@ pub(crate) fn judge(
         }
     }
     let world = checkpointed.key_world(&view);
+    let past_by_record: BTreeSet<EventId> = judged
+        .chain
+        .iter()
+        .flat_map(|&c| checkpointed.past_by_record(c))
+        .collect();
     let past_units = PastUnits::read(
         held.past_units.as_ref(),
         log,
@@ -1778,6 +1815,7 @@ pub(crate) fn judge(
             });
     let facts = Facts {
         active: true,
+        apart: BTreeMap::new(),
         frozen_units,
         records: read.keys().copied().collect(),
         parts,
@@ -1816,6 +1854,8 @@ pub(crate) fn judge(
         },
         rivals,
         rival_wanted: rival_wanted.into_iter().collect(),
+        past_wanted: checkpointed.past_wanted().into_iter().collect(),
+        past_by_record,
         backdated,
         contested,
         unacknowledged,

@@ -152,6 +152,10 @@ pub struct SyncSession {
     served_parents: BTreeSet<EventId>,
     /// IDs asked for and not yet received.
     asked: BTreeSet<EventId>,
+    /// What the replica fetches again because it collected it that the
+    /// other side answered `Missing` for: never asked of it again
+    /// ([`SyncSession::skip_unserved`]).
+    unserved: BTreeSet<EventId>,
     /// `Path`s asked for, with the replica's heads when they were: asked
     /// again only once the heads move.
     paths: BTreeMap<(EventId, EventId), Vec<EventId>>,
@@ -259,6 +263,7 @@ impl SyncSession {
             known: BTreeSet::new(),
             served_parents: BTreeSet::new(),
             asked: BTreeSet::new(),
+            unserved: BTreeSet::new(),
             paths: BTreeMap::new(),
             serving: Serving::Everything,
             asks: Asks::default(),
@@ -1142,10 +1147,19 @@ impl SyncSession {
         self.want(wanted)
     }
 
+    /// The events the replica fetches again because it collected them
+    /// that the other side answered `Missing` for, on this session or an
+    /// earlier one since the device loaded ([`Replica::unserved_by`]): this
+    /// session does not ask for them again (units.md, 3.7 Collecting, "A
+    /// snapshot that turns void").
+    pub(crate) fn skip_unserved(&mut self, ids: BTreeSet<EventId>) {
+        self.unserved = ids;
+    }
+
     fn want(&mut self, ids: Vec<EventId>) -> Vec<Action> {
         let ids: Vec<EventId> = ids
             .into_iter()
-            .filter(|id| self.asked.insert(*id))
+            .filter(|id| !self.unserved.contains(id) && self.asked.insert(*id))
             .collect();
         ids.chunks(MAX_MESSAGE_ITEMS)
             .map(|chunk| {

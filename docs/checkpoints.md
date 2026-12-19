@@ -28,7 +28,13 @@ An application does not need to call anything. By default:
   in memory and at rest, unless a space it holds grants this one, or did,
   or is restricted under it: that space judges what members wrote there
   through this one by the roster they had then, so the device keeps this
-  space's past;
+  space's past. It also waits while it asks for document units it
+  collected under a snapshot that turned void, or while a snapshot made
+  after the checkpoint stands for units of that past it collected and a
+  checkpoint waiting for votes, or one that another device administering
+  the space then or since may have proposed before receiving the snapshot,
+  could still make that snapshot late. That wait ends once a checkpoint
+  that includes the snapshot takes effect;
 - a device of a person does the same for the person's device list;
 - a membership change that removes or lowers someone changes the space's
   keys, and when a checkpoint leaves such a change out (it is late) or the

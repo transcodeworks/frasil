@@ -958,6 +958,12 @@ async fn units_a_compaction_left_out_but_the_replica_applies_are_not_collected()
         assert!(collected.contains(unit), "{unit:?} kept");
     }
     assert_eq!(text(&alice, space, &doc).await, "0 dave z a b");
+    // Opened again, with the checkpoint in effect: the text reads whole
+    // from the later snapshot (units.md, 3.7 Collecting, "A checkpoint's
+    // past").
+    drop(alice);
+    let alice = at.open().await;
+    assert_eq!(text(&alice, space, &doc).await, "0 dave z a b");
 }
 
 /// One stored log read with the past of the checkpoint in effect in the
@@ -1495,4 +1501,62 @@ async fn text_read_under_a_checkpoint_that_loses_to_a_rival_stays() {
     for at in all {
         assert_eq!(text(at, space, &doc).await, format!("{before} late"));
     }
+}
+
+/// A unit late by the checkpoint a replica forgot under, written beside
+/// that checkpoint's proposal, is no unit of its past: the record does not
+/// place it, so it is late, not forgotten, while a kept unit the record
+/// places is forgotten (roster.md, 3.15.6). A valid snapshot whose state
+/// includes the late unit stands for nothing at that replica, after the
+/// forget and after it opens again (units.md, 3.6 "Using"). Bob compacts
+/// while Alice's checkpoint waits for his vote, with his edit made beside
+/// her proposal in his state; his vote makes that edit late.
+#[tokio::test]
+async fn a_late_unit_the_kept_checkpoint_does_not_place_still_counts_inside_a_snapshot() {
+    let (alice, at) = stored(1, Platform::memory()).await;
+    let bob = device(2).await;
+    let keeper = device(4).await;
+    let space = alice.create_space().await.unwrap();
+    grant(&alice, space, &bob, Level::Administer).await;
+    grant(&alice, space, &keeper, Level::Write).await;
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "0").await;
+    let placed = units_in(&alice, space, &alice, &doc).await[0];
+    both(&alice, &bob, space).await;
+    both(&alice, &keeper, space).await;
+    bob.enrol(&space).await.unwrap();
+    both(&bob, &alice, space).await;
+    write(&bob, space, &doc, " late").await;
+    let late = units_in(&bob, space, &bob, &doc).await[0];
+    alice.propose_checkpoint(space).await.unwrap();
+    write(&alice, space, &doc, " a").await;
+    carry(&alice, &bob, space).await;
+    let snapshot = bob.compact(space, doc.stream()).await.unwrap();
+    bob.acknowledge_checkpoint(space).await.unwrap();
+    both(&bob, &alice, space).await;
+    both(&bob, &keeper, space).await;
+    assert!(in_effect(&alice, space).await.is_some());
+    assert_eq!(text(&alice, space, &doc).await, "0 a");
+    durable(&alice, space).await;
+    assert!(alice.forget_before_checkpoint(space).await.unwrap() > 0);
+    let counted = |device: Engine| async move {
+        let judged = device
+            .read(&space, move |r| {
+                let log = r.log().expect("a log");
+                (
+                    log.contains(placed) && r.in_forgotten_past(log, &placed),
+                    r.in_forgotten_past(log, &late),
+                    r.snapshots_with_a_refused_unit().contains(&snapshot),
+                )
+            })
+            .await
+            .unwrap();
+        (device, judged)
+    };
+    let (alice, judged) = counted(alice).await;
+    assert_eq!(judged, (true, false, true), "after the forget");
+    drop(alice);
+    let (alice, judged) = counted(at.open().await).await;
+    assert_eq!(judged, (true, false, true), "opened again");
+    assert_eq!(text(&alice, space, &doc).await, "0 a");
 }

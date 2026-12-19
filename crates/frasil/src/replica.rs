@@ -895,6 +895,15 @@ pub struct Replica {
     superseding: BTreeMap<EventId, (StreamId, BTreeSet<frasil_adapter::Locator>)>,
     /// Snapshot units whose state a stream loaded in place of its cover.
     used_snapshots: BTreeSet<EventId>,
+    /// Valid snapshot units whose state includes a unit this replica holds
+    /// and refuses for good: in the cover and not `excluded`. The state
+    /// stands for nothing here, as that of a snapshot unit that turned
+    /// void (units.md, 3.6 "Using"; 3.7 Collecting, "A snapshot that
+    /// turns void"). Found again at each hand-over.
+    refused_inside: BTreeSet<EventId>,
+    /// This device, once a refresh named it: the snapshot units it signed
+    /// tell what it compacted without ([`Self::compacted_without`]).
+    me: Option<DeviceId>,
     /// The snapshot unit whose state each stream uses as its base, while
     /// it does.
     bases: BTreeMap<StreamId, EventId>,
@@ -960,6 +969,28 @@ pub struct Replica {
     /// What a partial replica's last resolution fetches by ID to learn the
     /// heights of contested roster events ("Heights").
     heights_wanted: Vec<EventId>,
+    /// Whether this device asks again for the events it collected after
+    /// the last checkpoint in effect, since it was to propose the next one
+    /// (roster.md, 3.15.7, "Proposing"; [`Replica::want_for_proposal`]).
+    proposal_wanted: bool,
+    /// Space events whose `event` record the device opened valid with
+    /// flag `0x02`: the first settle after opening writes again each whose
+    /// verdict no longer rests on a provisional key, as for an own
+    /// checkpoint kept before the settle that judged it (at-rest.md, the
+    /// `event` table).
+    provisional_at_rest: BTreeSet<EventId>,
+    /// Units this replica judged valid here, so that a snapshot unit among
+    /// them that it judges void since stood for what it collected or placed
+    /// on its stubs (units.md, 3.7 Collecting, "A snapshot that turns
+    /// void"): those a settle judged valid, those whose `event` record it
+    /// opened with state 1, and those whose record it opened void with
+    /// flag `0x02` (at-rest.md, the `event` table).
+    held_valid: BTreeSet<EventId>,
+    /// The events this replica fetches again because it collected them
+    /// (see [`Replica::fetched_again`]) that a member or peer answered
+    /// `Missing` for since the replica loaded, by that side's ID: that side
+    /// is not asked for them again until the device opens again.
+    unserved: BTreeMap<[u8; 32], BTreeSet<EventId>>,
     /// At a partial replica, the units of streams it holds that it
     /// witnessed before it opened their stream and has not placed yet:
     /// each is placed once its parents are, and stays a witness until then,
@@ -992,6 +1023,13 @@ pub struct Replica {
     /// them: the events of the others hold the replica back on an
     /// allowance of their own (`crate::unjudged`).
     administering: BTreeSet<DeviceId>,
+    /// The events of the whole view, whatever their verdict, whose opened
+    /// body grants a device member `administer` or changes one to it, with
+    /// those devices; and the space events of the view this replica could
+    /// not open. Worked out at each resolution, for the wait on forgetting
+    /// ([`Replica::collected_past_under_a_valid_snapshot`]).
+    administer_named: BTreeMap<EventId, BTreeSet<DeviceId>>,
+    unopened: BTreeSet<EventId>,
     /// Whether the roster of the last resolution waited for heights: no
     /// event holds the replica back for judgement meanwhile, as it signs
     /// only as the founder (units.md, 3.15 Partial replicas, "Keeping what
@@ -1477,6 +1515,8 @@ impl Replica {
             #[cfg(feature = "ext-file-versions")]
             superseding: BTreeMap::new(),
             used_snapshots: BTreeSet::new(),
+            refused_inside: BTreeSet::new(),
+            me: None,
             bases: BTreeMap::new(),
             checked_snapshots: BTreeMap::new(),
             unchecked_snapshots: BTreeSet::new(),
@@ -1502,11 +1542,17 @@ impl Replica {
             partial: None,
             undecided: Vec::new(),
             heights_wanted: Vec::new(),
+            proposal_wanted: false,
+            held_valid: BTreeSet::new(),
+            provisional_at_rest: BTreeSet::new(),
+            unserved: BTreeMap::new(),
             witnessed_held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             administered: None,
             administrators: BTreeSet::new(),
             administering: BTreeSet::new(),
+            administer_named: BTreeMap::new(),
+            unopened: BTreeSet::new(),
             for_heights: false,
             unjudged_placed: BTreeMap::new(),
             allowances: crate::unjudged::Allowances::default(),
@@ -1695,6 +1741,631 @@ impl Replica {
     #[cfg(feature = "ext-recovery-agent")]
     pub(crate) fn vouched(&self) -> &BTreeMap<[u8; 32], BTreeSet<DeviceId>> {
         &self.vouched
+    }
+
+    /// Whether a snapshot unit this replica judges valid, outside the past
+    /// `before` gives of checkpoint `c` in effect, stands for a unit of that
+    /// past that it collected and holds only as a stub (one of its stubs or
+    /// a unit its cover ends at), while a checkpoint without that snapshot
+    /// unit in its past may still take effect after `c` and make it late
+    /// (roster.md, 3.15.6). Forgetting that past would drop the unit, which
+    /// the stream reads again once the snapshot unit is late.
+    ///
+    /// Such a checkpoint is one this replica holds, not void as
+    /// `BadCheckpoint` and neither before nor after the snapshot unit; or
+    /// one it has not received, which only a device that administers in
+    /// `c`'s world can sign: one at `administer` in `c`'s record, or one an
+    /// event after `c` without the snapshot unit in its past grants
+    /// `administer` or changes to it, whatever that event's verdict here,
+    /// so that a removal, a lowering or a list revocation since does not
+    /// count. No event of such a device rules it out: a device restored
+    /// from a backup signs on a second branch of its chain, which nothing
+    /// this replica holds shows. This device is ruled out by itself. A
+    /// space event after `c` without the snapshot unit in its past that the
+    /// replica could not open rules nothing out: it may be such a grant, or
+    /// such a checkpoint. The wait ends once a checkpoint with the snapshot
+    /// unit in its past takes effect.
+    fn collected_past_under_a_valid_snapshot(
+        &self,
+        log: &Log,
+        before: &impl Fn(EventId) -> bool,
+        c: EventId,
+        record: &frasil_space::Record,
+    ) -> bool {
+        let collected: BTreeSet<EventId> = self
+            .collected_stubs()
+            .into_iter()
+            .filter(|id| before(*id))
+            .collect();
+        if collected.is_empty() {
+            return false;
+        }
+        let me = self.me.as_ref();
+        let after_c = |id: EventId| id != c && log.precedes(c, id);
+        let in_record: BTreeSet<DeviceId> = record
+            .members
+            .iter()
+            .filter(|entry| {
+                entry.member.kind == MemberType::Device && entry.level == Level::Administer
+            })
+            .map(|entry| DeviceId(entry.member.id))
+            .collect();
+        let has = |snapshot: EventId, id: EventId| id == snapshot || log.precedes(snapshot, id);
+        // Whether a checkpoint without `snapshot` in its past may still take
+        // effect after `c`.
+        let may_make_late = |snapshot: EventId| {
+            let concurrent = |id: EventId| !has(snapshot, id) && !log.precedes(id, snapshot);
+            let held = self
+                .checkpoints
+                .facts
+                .parts
+                .keys()
+                .any(|&p| !self.checkpoints.facts.bad.contains(&p) && concurrent(p));
+            let unopened = self
+                .unopened
+                .iter()
+                .any(|&id| after_c(id) && !has(snapshot, id));
+            let named = self
+                .administer_named
+                .iter()
+                .filter(|(id, _)| after_c(**id) && !has(snapshot, **id))
+                .flat_map(|(_, devices)| devices);
+            let other = in_record
+                .iter()
+                .chain(named)
+                .any(|device| me != Some(device));
+            held || unopened || other
+        };
+        log.events().any(|event| {
+            let id = event.id();
+            event.kind() == kind::UNIT
+                && !before(id)
+                && self.statuses.get(&id).is_some_and(Status::is_valid)
+                && self.unit_reads.unit(event).is_ok_and(|unit| {
+                    unit.body.compacts.as_ref().is_some_and(|compacts| {
+                        compacts
+                            .stubs
+                            .iter()
+                            .map(|stub| stub.id)
+                            .chain(compacts.covers.iter().map(|cover| cover.unit))
+                            .any(|stood| collected.contains(&stood))
+                    })
+                })
+                && may_make_late(id)
+        })
+    }
+
+    /// The events the log holds as stubs that the base does not give: those
+    /// this replica, or the member whose stubs it placed on, collected.
+    fn collected_stubs(&self) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        log.stubs()
+            .map(|stub| stub.id)
+            .filter(|id| {
+                !log.contains(*id)
+                    && !self
+                        .base
+                        .as_ref()
+                        .is_some_and(|base| base.stubs.contains_key(id))
+            })
+            .collect()
+    }
+
+    /// The parents of events after the last checkpoint in effect, or of
+    /// any event with none in effect, that this replica collected: neither
+    /// held, nor dropped, nor a stub of its base. The heights there, and so
+    /// the seniorities and tips of the next record, would count from what
+    /// it lacks (roster.md, 3.15.7, "Proposing").
+    fn collected_after_checkpoint(&self) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        let last = self.checkpoints.facts.last();
+        let based = |id: &EventId| {
+            self.base
+                .as_ref()
+                .is_some_and(|base| base.stubs.contains_key(id))
+        };
+        let mut lacked = BTreeSet::new();
+        for event in log.events() {
+            let parents: Vec<EventId> = event
+                .parents()
+                .iter()
+                .copied()
+                .filter(|parent| {
+                    !log.contains(*parent) && !log.is_dropped(*parent) && !based(parent)
+                })
+                .collect();
+            if !parents.is_empty()
+                && last.is_none_or(|last| log.follows(event.id(), last) == Ok(true))
+            {
+                lacked.extend(parents);
+            }
+        }
+        lacked
+    }
+
+    /// The events a snapshot unit this replica holds void, and judged valid
+    /// here before ([`Replica::held_valid`]), stands for that it does not
+    /// hold: its parents and stubs held only as stubs, and the units its
+    /// cover ends at, as long as they are not dropped, not stubs of its
+    /// base, and not covered by the valid snapshot whose state the unit's
+    /// stream uses. What those rest on that it lacks is then asked for as a
+    /// missing parent. While that unit was valid here the replica collected
+    /// them, or placed on the stubs of a member that did; once it is void,
+    /// as when a checkpoint that took effect since makes it late, its state
+    /// no longer stands for them, and the stream reads them from the units
+    /// again (units.md, 3.7 Collecting, "A snapshot that turns void"). A
+    /// snapshot unit it never judged valid stood for nothing here, whoever
+    /// signed it.
+    fn stood_for_by_void_snapshots(&self) -> BTreeSet<EventId> {
+        self.stood_for_by_void_snapshots_of(None)
+    }
+
+    /// Whether the replica fetches an event a void snapshot unit of the
+    /// stream stood for ([`Self::stood_for_by_void_snapshots`]) that some
+    /// other device that reaches the space may still serve: one that has
+    /// not answered `Missing` for it since the replica loaded. Until it
+    /// holds them, the stream reads without them, and a compaction would
+    /// sign a state whose cover holds them, which it lacks (units.md, 3.5
+    /// Compacting). Once every other such device lacks them too, no member
+    /// can serve them, and it compacts.
+    pub(crate) fn lacks_stood_for(&self, stream: &StreamId, me: &DeviceId) -> bool {
+        let lacked = self.lacked_of_cover(stream);
+        !lacked.is_empty() && self.some_other_may_serve(&lacked, me)
+    }
+
+    /// The units of a stream that its void snapshot units stood for
+    /// ([`Self::stood_for_by_void_snapshots`]) and the replica lacks: the
+    /// units their covers end at and those their stubs stand for. A
+    /// snapshot unit this device signs over them has them in its cover and
+    /// not in its state, and lists them in `excluded` (units.md, 3.5
+    /// Compacting, item 2). A parent of such a unit that is a unit of its
+    /// cover is among its stubs (item 3); any other is no unit of the
+    /// cover.
+    pub(crate) fn lacked_of_cover(&self, stream: &StreamId) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        self.stood_for_by_void_units(Some(stream), false)
+            .into_iter()
+            .filter(|stood| !log.contains(*stood) && !log.is_pending(*stood))
+            .collect()
+    }
+
+    fn stood_for_by_void_snapshots_of(&self, only: Option<&StreamId>) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        self.stood_for_by_void_units(only, true)
+            .into_iter()
+            .filter(|stood| !log.contains(*stood) && !log.is_pending(*stood))
+            .collect()
+    }
+
+    /// The units each stream's valid snapshot units signed by this device
+    /// list in `excluded`: it compacted the stream without them. Where it
+    /// lacked one that a void snapshot unit stood for, every other device
+    /// that reaches the space had answered `Missing` for it, and the
+    /// stream reads without it for good (units.md, 3.7 Collecting, "A
+    /// snapshot that turns void").
+    fn compacted_without(&self) -> BTreeSet<(StreamId, EventId)> {
+        let (Some(log), Some(me)) = (self.log.as_ref(), self.me.as_ref()) else {
+            return BTreeSet::new();
+        };
+        self.declared_snapshots
+            .iter()
+            .filter(|(id, _)| {
+                self.statuses.get(id).is_some_and(Status::is_valid)
+                    && !self.refused_inside.contains(id)
+                    && log.event(**id).is_some_and(|event| event.author() == me)
+            })
+            .flat_map(|(_, (stream, _, excluded, _))| {
+                excluded.iter().map(move |unit| (*stream, *unit))
+            })
+            .collect()
+    }
+
+    /// Whether a unit a void snapshot unit stood for
+    /// ([`Self::stood_for_by_void_snapshots`]) is held and judged late. A
+    /// unit fetched again is judged from what the replica holds: when the
+    /// path from the record's tips down to it runs through a unit it
+    /// collected above it, which it holds only as a stub, it is judged
+    /// late until that unit is held again (units.md, 3.7 Collecting, "A
+    /// snapshot that turns void"). No other verdict rests on that path.
+    fn stood_for_judged_late(&self) -> bool {
+        let Some(log) = self.log.as_ref() else {
+            return false;
+        };
+        let late = frasil_space::RosterClass::from(frasil_space::SpaceClass::Late);
+        self.stood_for_by_void_units(None, true)
+            .into_iter()
+            .any(|stood| {
+                log.contains(stood)
+                    && self
+                        .statuses
+                        .get(&stood)
+                        .is_some_and(|status| status.class() == Some(late))
+            })
+    }
+
+    /// Whether the replica holds an event it judges late by a checkpoint
+    /// whose record places it in that checkpoint's past by its author's tip
+    /// and fork point ([`frasil_space::checkpoint_record::Record::places`]).
+    /// The path from the record's tips down to it then runs through an
+    /// event the replica no longer holds, one it collected above it, as
+    /// where it fetched the event back as a missing parent: it is judged
+    /// late only until the replica holds that event again (units.md, 3.7
+    /// Collecting, "A checkpoint's past").
+    fn judged_late_in_a_records_past(&self) -> bool {
+        let Some(log) = self.log.as_ref() else {
+            return false;
+        };
+        self.statuses
+            .iter()
+            .any(|(id, status)| self.late_through_what_is_gone(log, id, status))
+    }
+
+    /// Whether `status` judges the event `id` late by a checkpoint whose
+    /// record places it in that checkpoint's past
+    /// ([`Self::judged_late_in_a_records_past`]). An event on another
+    /// branch of its author's chain is late for good, and one of a past
+    /// the replica forgot keeps the verdict frozen with it, which the view
+    /// left does not show (roster.md, 3.15.6): neither counts.
+    fn late_through_what_is_gone(&self, log: &Log, id: &EventId, status: &Status) -> bool {
+        let late = frasil_space::RosterClass::from(frasil_space::SpaceClass::Late);
+        match status {
+            Status::Void {
+                class,
+                by: Some(by),
+            } if *class == late => {
+                !self.in_forgotten_past(log, id)
+                    && self.checkpoints.records.get(by).is_some_and(|record| {
+                        log.event(*id).is_some_and(|event| {
+                            record.places(event.author(), event.seq())
+                                && !self.on_another_branch(log, record, by, event)
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an event is of the past of the checkpoint this replica
+    /// keeps, having forgotten that past (roster.md, 3.15.6): one that
+    /// checkpoint's record places by its author and `seq`. An event that
+    /// neither follows that checkpoint nor is placed by its record is
+    /// late, not forgotten, whether or not the replica keeps its verdict.
+    fn in_forgotten_past(&self, log: &Log, id: &EventId) -> bool {
+        let Some(kept) = self
+            .checkpoints
+            .kept
+            .as_ref()
+            .map(|kept| kept.checkpoint)
+            .or(self.checkpoints.kept_id)
+        else {
+            return false;
+        };
+        log.follows(*id, kept) != Ok(true)
+            && self.checkpoints.records.get(&kept).is_some_and(|record| {
+                log.event(*id)
+                    .is_some_and(|event| record.places(event.author(), event.seq()))
+            })
+    }
+
+    /// Whether an event a checkpoint's record places by its author and
+    /// `seq` is seen to be on another branch of its author's chain than the
+    /// one in that checkpoint's past, so that no event collected above it
+    /// leads to it (events.md, "Chains and evidence of a fork"): the
+    /// record's tip for its author is another event at that `seq`; or the
+    /// replica holds another event of its author at that `seq` that does
+    /// not follow that checkpoint and that it does not judge late by it.
+    /// Below an author's fork point a checkpoint's past holds one event of
+    /// that author at each `seq`.
+    fn on_another_branch(
+        &self,
+        log: &Log,
+        record: &frasil_space::checkpoint_record::Record,
+        checkpoint: &EventId,
+        event: &Event,
+    ) -> bool {
+        let (author, seq, id) = (event.author(), event.seq(), event.id());
+        if record
+            .tips
+            .get(author)
+            .is_some_and(|&(tip, at)| tip == seq && at != id)
+        {
+            return true;
+        }
+        let late = frasil_space::RosterClass::from(frasil_space::SpaceClass::Late);
+        log.events().any(|other| {
+            other.author() == author
+                && other.seq() == seq
+                && other.id() != id
+                && log.follows(other.id(), *checkpoint) != Ok(true)
+                && !matches!(
+                    self.statuses.get(&other.id()),
+                    Some(Status::Void { class, by: Some(by) })
+                        if *class == late && by == checkpoint
+                )
+        })
+    }
+
+    /// What the void snapshot units this replica judged valid before stand
+    /// for, held or not, less what is dropped, a stub of the base, covered
+    /// by the snapshot in use, or left out of a snapshot this device
+    /// signed since ([`Self::compacted_without`]); with `parents`, their
+    /// parents too. A stub counts only where it is a unit of the cover
+    /// (units.md, 3.5 Compacting, item 3): its writer has a pair that
+    /// reaches its `seq`, and the replica holds no other event of that
+    /// writer at that `seq`, unless the writer forked.
+    fn stood_for_by_void_units(&self, only: Option<&StreamId>, parents: bool) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        let without = self.compacted_without();
+        let mut wanted = BTreeSet::new();
+        let mut covered: BTreeMap<StreamId, BTreeSet<[u8; 32]>> = BTreeMap::new();
+        for id in &self.held_valid {
+            // Void now, or valid with a refused unit in its state.
+            if self.statuses.get(id).is_none_or(Status::is_valid)
+                && !self.refused_inside.contains(id)
+            {
+                continue;
+            }
+            let Some(event) = log.event(*id).filter(|event| event.kind() == kind::UNIT) else {
+                continue;
+            };
+            let Ok(unit) = self.unit_reads.unit(event) else {
+                continue;
+            };
+            let Some(compacts) = unit.body.compacts.as_ref() else {
+                continue;
+            };
+            let stream = unit.body.stream;
+            if only.is_some_and(|only| *only != stream) {
+                continue;
+            }
+            let covered = covered.entry(stream).or_insert_with(|| {
+                match (self.bases.get(&stream), self.streams.get(&stream)) {
+                    (Some(base), Some(runtime))
+                        if self.statuses.get(base).is_some_and(Status::is_valid) =>
+                    {
+                        runtime.base_cover()
+                    }
+                    _ => BTreeSet::new(),
+                }
+            });
+            let of_cover = |stub: &&frasil_units::Stub| {
+                crate::compaction::reaches(log, compacts, &stub.author, stub.seq) != Some(false)
+                    && (self.forked(&stub.author)
+                        || !log.events().any(|held| {
+                            held.author() == &stub.author
+                                && held.seq() == stub.seq
+                                && held.id() != stub.id
+                        }))
+            };
+            wanted.extend(
+                event
+                    .parents()
+                    .iter()
+                    .copied()
+                    .filter(|_| parents)
+                    .chain(compacts.stubs.iter().filter(of_cover).map(|stub| stub.id))
+                    .chain(compacts.covers.iter().map(|cover| cover.unit))
+                    .filter(|stood| {
+                        !covered.contains(&stood.0)
+                            && !without.contains(&(stream, *stood))
+                            && !log.is_dropped(*stood)
+                            && !self
+                                .base
+                                .as_ref()
+                                .is_some_and(|base| base.stubs.contains_key(stood))
+                    }),
+            );
+        }
+        wanted
+    }
+
+    /// Whether this unit's `event` record is written with flag `0x02`: a
+    /// snapshot unit this replica judged valid here and judges void now,
+    /// so that it still counts as one once the device opens again
+    /// (units.md, 3.7 Collecting, "A snapshot that turns void";
+    /// at-rest.md, the `event` table).
+    pub(crate) fn void_after_valid(&self, id: &EventId) -> bool {
+        self.held_valid.contains(id)
+            && self
+                .statuses
+                .get(id)
+                .is_some_and(|status| !status.is_valid())
+            && self
+                .log
+                .as_ref()
+                .and_then(|log| log.event(*id))
+                .filter(|event| event.kind() == kind::UNIT)
+                .and_then(|event| self.unit_reads.unit(event).ok())
+                .is_some_and(|unit| unit.body.compacts.is_some())
+    }
+
+    /// Notes the snapshot units this replica holds valid once a settle
+    /// judged them ([`Self::held_valid`]): what a refresh found in a pass
+    /// that had not read every record it needed counts only once the
+    /// settle's last pass finds it too.
+    pub(crate) fn note_valid_snapshots(&mut self) {
+        let valid: Vec<EventId> = self
+            .declared_snapshots
+            .keys()
+            .filter(|id| self.statuses.get(id).is_some_and(Status::is_valid))
+            .copied()
+            .collect();
+        self.held_valid.extend(valid);
+    }
+
+    /// A unit whose `event` record the device opened valid, or void with
+    /// flag `0x02` ([`Self::void_after_valid`]): judged valid here before.
+    pub(crate) fn note_held_valid(&mut self, id: EventId) {
+        self.held_valid.insert(id);
+    }
+
+    /// A space event whose `event` record the device opened valid with
+    /// flag `0x02` ([`Self::provisional_at_rest`]).
+    pub(crate) fn note_provisional_at_rest(&mut self, id: EventId) {
+        self.provisional_at_rest.insert(id);
+    }
+
+    /// Takes the space events opened valid with flag `0x02` whose verdict
+    /// `judged` says this replica reached now, for the settle to write
+    /// again; the others wait for a later settle.
+    pub(crate) fn take_judged_at_rest(
+        &mut self,
+        judged: impl Fn(&Self, &EventId) -> bool,
+    ) -> Vec<EventId> {
+        let ready: Vec<EventId> = self
+            .provisional_at_rest
+            .iter()
+            .filter(|id| self.statuses.get(id).is_some_and(Status::is_valid) && judged(self, id))
+            .copied()
+            .collect();
+        for id in &ready {
+            self.provisional_at_rest.remove(id);
+        }
+        ready
+    }
+
+    /// The events this replica fetches again because it collected them:
+    /// those after the last checkpoint once it was to propose
+    /// ([`Self::want_for_proposal`]), those a void snapshot unit stood for
+    /// ([`Self::stood_for_by_void_snapshots`]), and while it lacks one of
+    /// those or holds one it judges late, or holds an event a checkpoint's
+    /// record places in its past that it judges late by that checkpoint
+    /// ([`Self::judged_late_in_a_records_past`]), every event it collected
+    /// and holds only as a stub. Nothing it holds, if only pending, is
+    /// among them. A side that answered `Missing` for one is not asked for
+    /// it again until the device opens again ([`Self::note_unserved`]).
+    fn fetched_again(&self) -> BTreeSet<EventId> {
+        let mut again = self.fetched_again_for_void();
+        // What it collected since the last checkpoint, once it was to
+        // propose the next, down to what those rest on as they arrive
+        // (roster.md, 3.15.7, "Proposing").
+        if self.proposal_wanted {
+            again.extend(self.collected_after_checkpoint());
+        }
+        // What it holds again, if only pending, it does not ask for again.
+        if let Some(log) = self.log.as_ref() {
+            again.retain(|id| !log.is_pending(*id));
+        }
+        again
+    }
+
+    /// Whether the replica fetches again events it collected
+    /// ([`Self::fetched_again`]). No `Heads` brings them: the other side's
+    /// heads may all be held already, so a session asks for them by ID as
+    /// the other side's `Heads` arrive (units.md, 3.7 Collecting, "A
+    /// snapshot that turns void").
+    pub(crate) fn fetches_again(&self) -> bool {
+        !self.fetched_again().is_empty()
+    }
+
+    /// What it collected under a snapshot unit that no longer stands for
+    /// it, and while it lacks any such event or holds one it judges late,
+    /// or holds an event judged late in a checkpoint record's past
+    /// ([`Self::judged_late_in_a_records_past`]), every event it collected:
+    /// a path from what it holds down to that event may run through them,
+    /// and that event is judged by its place there (units.md, 3.7
+    /// Collecting, "A checkpoint's past" and "A snapshot that turns
+    /// void").
+    fn fetched_again_for_void(&self) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        let mut again = BTreeSet::new();
+        let void = self.stood_for_by_void_snapshots();
+        if !void.is_empty() || self.stood_for_judged_late() || self.judged_late_in_a_records_past()
+        {
+            again.extend(void);
+            again.extend(
+                self.collected_stubs()
+                    .into_iter()
+                    .filter(|id| !log.is_dropped(*id) && !log.is_pending(*id)),
+            );
+        }
+        again
+    }
+
+    /// Whether the replica fetches again what it collected under a
+    /// snapshot unit that turned void ([`Self::fetched_again_for_void`])
+    /// that some other device that reaches the space has not answered
+    /// `Missing` for since it loaded: forgetting would freeze verdicts
+    /// judged without it (roster.md, 3.15.6; units.md, 3.7 Collecting, "A
+    /// snapshot that turns void").
+    pub(crate) fn fetches_again_for_void(&self, me: &DeviceId) -> bool {
+        let again = self.fetched_again_for_void();
+        !again.is_empty() && self.some_other_may_serve(&again, me)
+    }
+
+    /// Whether some other device that reaches the space has not answered
+    /// `Missing` for one of `ids` since the replica loaded.
+    fn some_other_may_serve(&self, ids: &BTreeSet<EventId>, me: &DeviceId) -> bool {
+        let others: Vec<[u8; 32]> = self
+            .devices()
+            .into_iter()
+            .map(|(device, _)| device.0)
+            .filter(|device| *device != me.0)
+            .collect();
+        ids.iter().any(|id| {
+            others.iter().any(|other| {
+                !self
+                    .unserved
+                    .get(other)
+                    .is_some_and(|unserved| unserved.contains(id))
+            })
+        })
+    }
+
+    /// A member or peer, by its ID, answered `Missing` for these events:
+    /// those of them this replica fetches again only because it collected
+    /// them ([`Self::fetched_again`]), and does not wait for as missing
+    /// parents, are not asked of that side again until the device opens
+    /// again (units.md, 3.7 Collecting, "A snapshot that turns void").
+    pub(crate) fn note_unserved(&mut self, side: [u8; 32], ids: &[EventId]) {
+        let again = self.fetched_again();
+        if again.is_empty() {
+            return;
+        }
+        let plain: BTreeSet<EventId> = self.wanted_plain().into_iter().collect();
+        let unserved = self.unserved.entry(side).or_default();
+        unserved.extend(
+            ids.iter()
+                .copied()
+                .filter(|id| again.contains(id) && !plain.contains(id)),
+        );
+    }
+
+    /// What a member or peer, by its ID, answered `Missing` for of what
+    /// this replica fetches again ([`Self::note_unserved`]): a session with
+    /// it does not ask for those.
+    pub(crate) fn unserved_by(&self, side: &[u8; 32]) -> BTreeSet<EventId> {
+        self.unserved.get(side).cloned().unwrap_or_default()
+    }
+
+    /// Whether an event after the last checkpoint in effect names a parent
+    /// this replica collected ([`Self::collected_after_checkpoint`]).
+    pub(crate) fn lacks_events_after_checkpoint(&self) -> bool {
+        !self.collected_after_checkpoint().is_empty()
+    }
+
+    /// Whether to ask again for the events this device collected after the
+    /// last checkpoint in effect, which the next one's record reads: a
+    /// device that is to propose fetches them from a member or peer that
+    /// holds them, as it fetches a missing parent ([`Self::wanted`];
+    /// roster.md, 3.15.7, "Proposing"), and stops once a proposal goes
+    /// ahead or is refused for anything else. While nobody serves them it
+    /// stays set, until the next proposal or opening: a sync asks for each
+    /// ID once.
+    pub(crate) fn want_for_proposal(&mut self, wanted: bool) {
+        self.proposal_wanted = wanted;
     }
 
     /// The space ID.
@@ -3153,8 +3824,7 @@ impl Replica {
         let wanted: Vec<_> = self
             .checkpoints
             .facts
-            .parts
-            .iter()
+            .every_part()
             .filter(|(id, part)| self.needs_record_read(**id, part))
             .map(|(id, part)| (*id, part.clone()))
             .collect();
@@ -3270,8 +3940,7 @@ impl Replica {
     pub(crate) fn stored_record_requests(&self, locator: &Locator) -> Vec<RecordRequest> {
         self.checkpoints
             .facts
-            .parts
-            .iter()
+            .every_part()
             .filter(|(id, part)| part.locator == *locator && self.needs_record_read(**id, part))
             .filter_map(|(id, part)| self.record_request(*id, part))
             .collect()
@@ -4008,6 +4677,7 @@ impl Replica {
         held: &Others<'_>,
     ) -> Refreshed {
         let knew_system = self.system_stream.is_some();
+        self.me = Some(me.device);
         let mut refreshed = self.refresh_once(me, registry, held);
         self.was_member |= self.level_of(&me.device).is_some();
         let mut placed = self.place_undecided();
@@ -4030,7 +4700,10 @@ impl Replica {
             refreshed.taken.extend(more.taken);
             refreshed.states.extend(more.states);
             refreshed.changed.extend(more.changed);
-            again = self.judge_own_stubs();
+            // The stubs of snapshot units found valid in this pass place
+            // what waited for them.
+            again = !self.add_carried_stubs().is_empty();
+            again |= self.judge_own_stubs();
             again |= self.records_arrived();
         }
         self.keys_unstored.extend(refreshed.taken.iter().copied());
@@ -4161,7 +4834,8 @@ impl Replica {
             key_checks: KeyEventChecks::Context,
             notices: Some(&notices),
         };
-        let resolved = resolve_held_apart(log, options, self.partial.is_some()).0;
+        let resolved =
+            resolve_held_apart(log, options, self.partial.is_some(), &self.checkpoints, me).0;
         match resolved {
             Err(class) if self.unresolved != Some(class) => {
                 return Err(format!(
@@ -4626,6 +5300,13 @@ impl Replica {
                 }
                 for id in &added {
                     let event = log.event(*id)?;
+                    // An event the world held till now only as a stub,
+                    // which events of it rest on: it raises the heights
+                    // above it, which seniority reads (roster.md, 3.15.5,
+                    // "Heights"), so the world is judged again.
+                    if world.log.log().stub(*id).is_some() {
+                        return None;
+                    }
                     if world
                         .tips
                         .get(event.author())
@@ -4954,18 +5635,26 @@ impl Replica {
             {
                 self.full_resolutions += 1;
             }
-            let (resolved, verdicts) = resolve_held_apart(log, options, self.partial.is_some());
-            self.provisional_verdicts = verdicts;
-            // The view judged with its checkpoints (roster.md, 3.15.5): with
-            // a chain in effect the replica reads the world of its last
-            // checkpoint, for its roster, its keys and its units.
             // What the judgement reads besides the log's events, so that
             // what it judged before under the same is taken as known: read
-            // at each pass, since a pass may have taken keys.
+            // at each pass, since a pass may have taken keys, and before the
+            // events held apart are judged, which reads it too.
+            self.checkpoints.collected = self.collected_stubs();
             let mut fingerprint = self.refresh_inputs(me, held);
             fingerprint.extend(self.checkpoint_inputs());
             self.checkpoints.inputs = fingerprint;
             self.checkpoints.earlier_inputs = self.earlier_inputs(me, held);
+            let (resolved, apart) = resolve_held_apart(
+                log,
+                options,
+                self.partial.is_some(),
+                &self.checkpoints,
+                &me.device,
+            );
+            self.provisional_verdicts = apart.verdicts;
+            // The view judged with its checkpoints (roster.md, 3.15.5): with
+            // a chain in effect the replica reads the world of its last
+            // checkpoint, for its roster, its keys and its units.
             let mut judgement = resolved.as_ref().ok().and_then(|plain| {
                 crate::checkpoints::judge(log, options, plain, &self.checkpoints, &me.device)
             });
@@ -5008,13 +5697,15 @@ impl Replica {
             };
             // Stubs that carriers a `Missing` named hold, from carriers
             // placed and valid.
+            // A carrier after a checkpoint has its verdict in the
+            // checkpoint's world (roster.md, 3.15.5, "Verdicts").
             let reads = &self.unit_reads;
             let valid = |id: EventId| {
-                resolved
-                    .as_ref()
-                    .ok()
-                    .and_then(|space| space.status(id))
-                    .is_some_and(Status::is_valid)
+                let status = match &judgement {
+                    Some(judgement) => judgement.statuses.get(&id),
+                    None => resolved.as_ref().ok().and_then(|space| space.status(id)),
+                };
+                status.is_some_and(Status::is_valid)
             };
             self.carried_stubs = carried_stubs(log, reads, &self.carried, valid);
             self.carried_stubs
@@ -5167,6 +5858,7 @@ impl Replica {
             };
             // The skeleton reads the whole view the replica holds.
             let skeleton_view = whole.as_ref().unwrap_or(&space);
+            (self.administer_named, self.unopened) = administer_named(skeleton_view, log);
             self.application
                 .clone_from(&space.screened().genesis().descriptor.application);
             let _ = self.mark.set(space.screened().genesis().unhosted);
@@ -5628,6 +6320,7 @@ impl Replica {
                 .map(|judgement| judgement.facts.clone())
                 .unwrap_or_default();
             self.checkpoints.facts.beside = beside;
+            self.checkpoints.facts.apart = apart.checkpoints;
             // Without a judgement the view holds no checkpoint: its growth
             // counts from the genesis, so that the first one is proposed.
             if judgement.is_none() {
@@ -6194,6 +6887,7 @@ impl Replica {
         for counted in [
             held.frozen.len(),
             held.recorded.len(),
+            held.judged_whole.len(),
             held.object_keys.len(),
             held.record_reads.len(),
             usize::from(held.later_descriptor),
@@ -6738,17 +7432,21 @@ impl Replica {
                 runtime.rebuild();
             }
         }
-        self.drop_refused_snapshots();
         if !appended {
             self.declared_snapshots.clear();
         }
-        for (id, stream, compacts, excluded, parents) in snapshots {
+        for (id, stream, compacts, excluded, parents) in &snapshots {
             self.declared_snapshots.insert(
-                id,
-                (stream, compacts.clone(), excluded.clone(), parents.clone()),
+                *id,
+                (*stream, compacts.clone(), excluded.clone(), parents.clone()),
             );
+        }
+        self.refused_inside = self.snapshots_with_a_refused_unit();
+        self.drop_refused_snapshots();
+        for (id, stream, compacts, excluded, parents) in snapshots {
             if !self.used_snapshots.contains(&id)
                 && !self.bad_compactions.contains(&id)
+                && !self.refused_inside.contains(&id)
                 && self.snapshot_accepted(&id)
             {
                 self.snapshot_candidates
@@ -7137,29 +7835,109 @@ impl Replica {
         self.snapshot_accepted(id) && !seed_over_base
     }
 
+    /// The valid snapshot units handed over whose state includes a unit
+    /// this replica holds and refuses for good by the write rule: a unit
+    /// of the stream by a writer of the cover, up to that writer's
+    /// frontier there, that `excluded` does not list. The compactor applied
+    /// it, as where a removal or a checkpoint it had not judged refuses the
+    /// unit since (units.md, 3.6 "Using"; 3.8 Rebuilds). A unit of a past
+    /// the replica forgot is not judged again, and counts for nothing here.
+    fn snapshots_with_a_refused_unit(&self) -> BTreeSet<EventId> {
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        // A unit of a forgotten past keeps the verdict frozen with it,
+        // whatever the view left shows (roster.md, 3.15.6); one judged
+        // late only through what the replica collected above it is in its
+        // checkpoint's past, where the compactor judged it (units.md, 3.7
+        // Collecting, "A checkpoint's past").
+        let refused: Vec<(StreamId, &Event)> = self
+            .handed
+            .iter()
+            .filter(|(id, handed)| {
+                !handed.valid
+                    && self.statuses.get(id).is_some_and(|status| {
+                        status.class().map(Class::sort) == Some(Sort::Final)
+                            && !self.late_through_what_is_gone(log, id, status)
+                    })
+                    && !self.in_forgotten_past(log, id)
+            })
+            .filter_map(|(id, handed)| log.event(*id).map(|event| (handed.stream, event)))
+            .collect();
+        if refused.is_empty() {
+            return BTreeSet::new();
+        }
+        self.declared_snapshots
+            .iter()
+            .filter(|(id, (stream, compacts, excluded, _))| {
+                refused.iter().any(|(of, unit)| {
+                    of == stream
+                        && unit.id() != **id
+                        && !excluded.contains(&unit.id())
+                        && crate::compaction::reaches(log, compacts, unit.author(), unit.seq())
+                            == Some(true)
+                        && !self.off_the_cover(log, **id, compacts, unit)
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Whether a unit that a cover reaches by its writer and `seq` is seen
+    /// to be on another branch of that writer's chain, so not in the cover
+    /// (events.md, "Chains and evidence of a fork"): the cover's pair for
+    /// the writer names another unit at that `seq`; or the replica holds
+    /// another event of the writer at that `seq`, or a stub of one; or the
+    /// writer forked and the snapshot unit's past, as held, lacks the unit.
+    fn off_the_cover(
+        &self,
+        log: &Log,
+        snapshot: EventId,
+        compacts: &frasil_units::body::Compacts,
+        unit: &Event,
+    ) -> bool {
+        let (author, seq, id) = (unit.author(), unit.seq(), unit.id());
+        if compacts.covers.iter().any(|pair| {
+            pair.writer == *author
+                && pair.unit != id
+                && crate::compaction::seq_of(log, pair.unit, &compacts.stubs) == Some(seq)
+        }) {
+            return true;
+        }
+        if self.forked(author) && !log.precedes(id, snapshot) {
+            return true;
+        }
+        log.other_at(author, seq, id)
+    }
+
     /// Stops using each snapshot whose unit is now refused, by the write
-    /// rule or as content (units.md, "Checking, using and settling a
+    /// rule or as content, or whose state includes a unit refused since
+    /// ([`Self::snapshots_with_a_refused_unit`]) (units.md, "Checking, using and settling a
     /// snapshot", "Using"; "Rebuilds"): it is no longer used or checked,
     /// and a stream whose base it is drops that state and rebuilds from the
-    /// units it holds. A snapshot whose unit is not handed over, as one the
-    /// stream's base includes, is left as it is.
+    /// units it holds, and from the earlier snapshots it used that are
+    /// still valid, taken again as at opening. A snapshot whose unit is not
+    /// handed over, as one the stream's base includes, is left as it is.
     fn drop_refused_snapshots(&mut self) {
         let refused: Vec<EventId> = self
             .used_snapshots
             .iter()
             .chain(self.checked_snapshots.keys())
             .filter(|id| {
-                self.handed.get(id).is_some_and(|handed| {
-                    !handed.valid
-                        || self.unreached.contains_key(id)
-                        || matches!(
-                            self.content_outcome(id),
-                            Some(ContentOutcome::Refused(_) | ContentOutcome::Counted)
-                        )
-                })
+                self.refused_inside.contains(id)
+                    || self.handed.get(id).is_some_and(|handed| {
+                        !handed.valid
+                            || self.unreached.contains_key(id)
+                            || matches!(
+                                self.content_outcome(id),
+                                Some(ContentOutcome::Refused(_) | ContentOutcome::Counted)
+                            )
+                    })
             })
             .copied()
             .collect();
+        self.snapshot_candidates
+            .retain(|id, _| !self.refused_inside.contains(id));
         for id in refused {
             self.used_snapshots.remove(&id);
             self.checked_snapshots.remove(&id);
@@ -7175,6 +7953,29 @@ impl Replica {
                 self.bases.remove(&stream);
                 if let Some(runtime) = self.streams.get_mut(&stream) {
                     runtime.drop_snapshot();
+                }
+                // The earlier snapshots the stream used that are still
+                // valid are taken again: the units they stand for may be
+                // collected here (units.md, 3.7 Collecting, "A snapshot
+                // that turns void").
+                let earlier: Vec<EventId> = self
+                    .used_snapshots
+                    .iter()
+                    .copied()
+                    .filter(|used| {
+                        self.statuses.get(used).is_some_and(Status::is_valid)
+                            && self
+                                .declared_snapshots
+                                .get(used)
+                                .is_some_and(|(of, ..)| *of == stream)
+                    })
+                    .collect();
+                for used in earlier {
+                    self.used_snapshots.remove(&used);
+                    self.unchecked_snapshots.remove(&used);
+                    if let Some(declared) = self.declared_snapshots.get(&used) {
+                        self.snapshot_candidates.insert(used, declared.clone());
+                    }
                 }
             }
         }
@@ -8128,6 +8929,21 @@ impl Replica {
                 .is_some_and(frasil_space::checkpoint::is_skeleton_cut)
         });
         let reached = log.cuts_reach(c).ok()?;
+        // The checkpoint's past: what its parents reach, and what the
+        // records of the chain place there where this replica collected
+        // units of it, as the judgement placed it (units.md, 3.7
+        // Collecting, "A checkpoint's past").
+        let by_record = &self.checkpoints.facts.past_by_record;
+        let before = |id: EventId| by_record.contains(&id) || log.precedes(id, c);
+        // Not while a valid snapshot unit after the checkpoint stands for a
+        // unit of its past that this replica holds only as a stub, and a
+        // checkpoint that takes effect later may still make that snapshot
+        // unit late: the stream then reads the unit again, which it could
+        // not fetch once dropped (roster.md, 3.15.6; units.md, 3.7
+        // Collecting, "A snapshot that turns void").
+        if self.collected_past_under_a_valid_snapshot(log, &before, c, &record) {
+            return None;
+        }
         let mut kept: BTreeSet<EventId> = BTreeSet::from([genesis, c]);
         kept.extend(twin);
         // Of the releases and restores of the checkpoint's past that name a
@@ -8140,7 +8956,7 @@ impl Replica {
             use frasil_peers::body::{Restored, StorageBody};
             let mut by_stream: BTreeMap<[u8; 16], Vec<EventId>> = BTreeMap::new();
             for event in log.events() {
-                if event.kind() != kind::STORAGE || !log.precedes(event.id(), c) {
+                if event.kind() != kind::STORAGE || !before(event.id()) {
                     continue;
                 }
                 if let Ok(
@@ -8176,7 +8992,7 @@ impl Replica {
                 continue;
             }
             let event = log.event(id)?;
-            if !log.precedes(id, c) {
+            if !before(id) {
                 // After the checkpoint, or late: kept whole.
                 kept.insert(id);
                 continue;
@@ -8208,18 +9024,38 @@ impl Replica {
             .map(|&id| (log.height(id).unwrap_or(0), id))
             .collect();
         order.sort_unstable();
-        // The stubs the log held already: a snapshot's base.
+        // The stubs the log held already. Those of a space snapshot's base
+        // are kept at rest with it, and stay stubs. Any other stub of the
+        // checkpoint's past came from a snapshot unit: one now void, which
+        // is void from the first as the log opens again with the kept
+        // checkpoint in effect, or one after the checkpoint, which places
+        // only once the checkpoint does. Neither gives the stub back before
+        // the kept events that cite it place, and those would wait for it:
+        // it is a dropped parent instead (below), as a dropped event of that
+        // past is, and follows nothing, as it did as a stub (roster.md,
+        // 3.15.6, "Dropped parents").
         let stubs: BTreeMap<EventId, frasil_events::Stub> =
             log.stubs().map(|stub| (stub.id, *stub)).collect_map();
+        let based = |id: &EventId| {
+            self.base
+                .as_ref()
+                .is_some_and(|base| base.stubs.contains_key(id))
+        };
+        let orphan = |id: &EventId| stubs.contains_key(id) && !based(id) && before(*id);
         for stub in stubs.values() {
-            new.add_stub(*stub);
+            if !orphan(&stub.id) {
+                new.add_stub(*stub);
+            }
         }
         // A dropped parent of a kept event keeps its height, and nothing
         // else (events.md, "Placement and order").
         let mut heights: BTreeMap<EventId, u64> = BTreeMap::new();
         let dropped_height = |parent: &EventId| {
-            if kept.contains(parent) || stubs.contains_key(parent) {
+            if kept.contains(parent) || (stubs.contains_key(parent) && !orphan(parent)) {
                 return None;
+            }
+            if orphan(parent) {
+                return log.height(*parent).map(|height| height.max(1));
             }
             log.event(*parent)
                 .and(log.height(*parent))
@@ -8281,7 +9117,19 @@ impl Replica {
             }
         }
         // What each dropped event's `dropped` record keeps: its kind, and
-        // for a parent of a kept event its height.
+        // for a parent of a kept event its height; a stub dropped as such a
+        // parent, the same from the stub.
+        for (id, height) in &heights {
+            if let Some(stub) = stubs.get(id) {
+                self.checkpoints.dropped_origins.insert(
+                    *id,
+                    frasil_store::tables::DroppedOrigin::Held {
+                        kind: stub.kind,
+                        height: Some(*height),
+                    },
+                );
+            }
+        }
         for id in &dropped {
             let Some(kind) = log.event(*id).map(Event::kind) else {
                 continue;
@@ -9112,8 +9960,21 @@ impl Replica {
     }
 
     /// The parents the replica waits for, and at a partial replica the
-    /// events it fetches to learn heights.
+    /// events it fetches to learn heights, and the events it fetches again
+    /// because it collected them ([`Self::fetched_again`]).
     pub fn wanted(&self) -> Vec<EventId> {
+        let mut wanted = self.wanted_plain();
+        if self.log.is_some() {
+            wanted.extend(self.fetched_again());
+            wanted.sort_unstable();
+            wanted.dedup();
+        }
+        wanted
+    }
+
+    /// What [`Self::wanted`] lists but what the replica fetches again
+    /// because it collected it.
+    fn wanted_plain(&self) -> Vec<EventId> {
         match &self.log {
             Some(log) => {
                 let mut wanted = log.wanted();
@@ -9147,12 +10008,15 @@ impl Replica {
                 // roots and enrolments it names.
                 wanted.extend(crate::checkpoints::start_fetches(log, &self.checkpoints));
                 // The past of a rival of the kept checkpoint, fetched from a
-                // member or peer that kept it (roster.md, 3.15.6).
+                // member or peer that kept it (roster.md, 3.15.6), and the
+                // events of a checkpoint's past it collected (units.md,
+                // 3.7 Collecting, "A checkpoint's past").
                 wanted.extend(
                     self.checkpoints
                         .facts
                         .rival_wanted
                         .iter()
+                        .chain(&self.checkpoints.facts.past_wanted)
                         .filter(|id| !log.contains(**id)),
                 );
                 wanted.sort_unstable();
@@ -9494,6 +10358,46 @@ impl Taken {
     }
 }
 
+/// The events of a view, whatever their verdict, whose opened body grants a
+/// device member `administer` or changes one to it, with those devices; and
+/// the space events of the view that stayed unopened, whose changes nobody
+/// here can read (roster.md, 3.15.6 Forgetting).
+fn administer_named(
+    space: &Space<'_>,
+    log: &Log,
+) -> (BTreeMap<EventId, BTreeSet<DeviceId>>, BTreeSet<EventId>) {
+    let mut named = BTreeMap::new();
+    let mut unopened = BTreeSet::new();
+    for &id in space.view() {
+        let Some(opened) = space.opened(id) else {
+            if log
+                .event(id)
+                .is_some_and(|event| event.kind() == kind::SPACE)
+            {
+                unopened.insert(id);
+            }
+            continue;
+        };
+        let devices: BTreeSet<DeviceId> = opened
+            .changes()
+            .iter()
+            .filter(|change| {
+                matches!(
+                    change.op,
+                    frasil_space::Op::Grant | frasil_space::Op::Change
+                ) && change.level == Some(Level::Administer)
+            })
+            .filter_map(|change| change.member)
+            .filter(|member| member.kind == MemberType::Device)
+            .map(|member| DeviceId(member.id))
+            .collect();
+        if !devices.is_empty() {
+            named.insert(id, devices);
+        }
+    }
+    (named, unopened)
+}
+
 /// The devices that administered in a view: its founder, or with a
 /// checkpoint's world the administrators its record names, and each device
 /// that a valid roster event names at `administer`, removed since or not
@@ -9533,12 +10437,17 @@ fn paths_wanted(space: &Space<'_>, log: &Log) -> BTreeSet<(EventId, EventId)> {
 /// are held apart from the view until the replica judges that unit
 /// (units.md, "Where stubs come from"). For each such unit the log placed,
 /// whole, also returns whether the write rule finds it valid or refuses
-/// it; one it does neither for is not listed.
+/// it; one it does neither for is not listed. The whole is judged with its
+/// checkpoints (roster.md, 3.15.5, "Verdicts"), in whose world such a unit
+/// has its verdict when it follows one, as a checkpoint may itself rest on
+/// its stubs.
 fn resolve_held_apart<'a>(
     log: &'a Log,
     options: Options<'a>,
     partial: bool,
-) -> (Result<Space<'a>, RosterClass>, BTreeMap<EventId, bool>) {
+    held: &crate::checkpoints::Held,
+    me: &DeviceId,
+) -> (Result<Space<'a>, RosterClass>, Apart) {
     let resolve = |view: Option<&BTreeSet<EventId>>| {
         #[cfg(feature = "partial-replicas")]
         {
@@ -9561,12 +10470,18 @@ fn resolve_held_apart<'a>(
     };
     let apart = log.resting_on_provisional();
     if apart.is_empty() {
-        return (resolve(None), BTreeMap::new());
+        return (resolve(None), Apart::default());
     }
     let mut verdicts = BTreeMap::new();
+    let mut checkpoints = BTreeMap::new();
     if let Ok(whole) = resolve(None) {
+        let judged = crate::checkpoints::judge(log, options, &whole, held, me);
         for source in log.provisional_sources() {
-            match whole.status(source) {
+            let status = match &judged {
+                Some(judged) => judged.statuses.get(&source),
+                None => whole.status(source),
+            };
+            match status {
                 Some(status) if status.is_valid() => {
                     verdicts.insert(source, true);
                 }
@@ -9576,13 +10491,34 @@ fn resolve_held_apart<'a>(
                 _ => {}
             }
         }
+        if let Some(judged) = judged {
+            checkpoints = judged.facts.parts;
+            checkpoints.retain(|id, _| apart.contains(id));
+        }
     }
     let view: BTreeSet<EventId> = log
         .canonical()
         .into_iter()
         .filter(|id| !apart.contains(id))
         .collect();
-    (resolve(Some(&view)), verdicts)
+    (
+        resolve(Some(&view)),
+        Apart {
+            verdicts,
+            checkpoints,
+        },
+    )
+}
+
+/// What [`resolve_held_apart`] finds of the events it holds apart.
+#[derive(Default)]
+struct Apart {
+    /// Whether the write rule finds each snapshot unit whose own stubs
+    /// placed events valid (`true`) or refuses it (`false`).
+    verdicts: BTreeMap<EventId, bool>,
+    /// The checkpoints that rest on such stubs, with their roster parts:
+    /// the replica reads their records to judge those units.
+    checkpoints: BTreeMap<EventId, frasil_space::CheckpointPart>,
 }
 
 /// A provisional space snapshot read again under the device's keys

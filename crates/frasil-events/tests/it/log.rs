@@ -482,6 +482,49 @@ fn a_pending_unit_places_on_its_own_stubs_only_provisionally() {
     assert!(log.retract_provisional(source.id()).is_empty());
 }
 
+/// A unit held as a stub of its own arrives, places on stubs it carries,
+/// and is refused: what rested on its own stub before still has every
+/// parent it needs, so it stays placed rather than waiting for nothing.
+#[test]
+fn an_event_taken_back_with_every_parent_still_counting_is_placed_again() {
+    let founder = signer(1);
+    let writer = signer(2);
+    let stranger = signer(3);
+    let g = genesis(&founder);
+    let mut log = Log::new(g.clone()).unwrap();
+    let withheld = EventId([0x79; 32]);
+    let source = unit(&stranger, log.id(), 1, None, &[withheld]);
+    log.add_stub(Stub {
+        id: source.id(),
+        author: *stranger.device_id(),
+        seq: 1,
+        height: 2,
+        kind: kind::UNIT,
+        cuts: frasil_events::Cuts::NONE,
+    });
+    let child = unit(&writer, log.id(), 1, None, &[source.id()]);
+    assert!(matches!(log.place(child.clone()), Ok(Placement::Placed(_))));
+    assert!(matches!(
+        log.place(source.clone()),
+        Ok(Placement::Pending(_))
+    ));
+    let carried = Stub {
+        id: withheld,
+        author: *writer.device_id(),
+        seq: 9,
+        height: 1,
+        kind: kind::UNIT,
+        cuts: frasil_events::Cuts::NONE,
+    };
+    let placed = log.add_provisional_stubs(source.id(), &[carried]).unwrap();
+    assert!(placed.contains(&source.id()));
+    let gone = log.retract_provisional(source.id());
+    assert_eq!(gone, vec![source.id()]);
+    assert!(log.is_pending(source.id()) && !log.contains(source.id()));
+    assert!(log.contains(child.id()) && !log.is_pending(child.id()));
+    assert_eq!(log.wanted(), vec![withheld]);
+}
+
 #[test]
 fn evidence_counts_only_verified_events_of_the_view() {
     let founder = signer(1);

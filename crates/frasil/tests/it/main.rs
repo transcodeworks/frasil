@@ -21,6 +21,7 @@ mod checkpoints;
 #[cfg(feature = "server-socket")]
 mod collecting;
 mod compacted_reopen;
+mod compacted_with_checkpoints;
 mod compaction;
 mod connections;
 mod core;
