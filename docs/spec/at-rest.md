@@ -166,7 +166,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x1e` | `peers` | log | empty | `{1: [peer hints], 2: home peer}`, at least one key: the always-on peers of the space this device knows, 1 to 8 texts of 1 to 512 bytes each, as a welcome's peer hints are ([admission.md](admission.md), "The welcome"), and the home peer of the library the space is attached to, a text of 1 to 512 bytes ([ext-libraries.md](ext-libraries.md), "The home peer"); optional |
 | `0x1f` | `announced` | log | a member's device ID (32) | 32 bytes: the next member endpoint key that member announced in the space ([ext-next-endpoints.md](ext-next-endpoints.md)); kept only beside an `endpoint` record of the same member |
 | `0x20` | `host` | log | 1 to 256 bytes | what a device that hosts the space as an always-on peer keeps ([peers.md](peers.md)) |
-| `0x21` | `dropped` | log | event ID (32) | `{1: origin, 2: kind, 3: height}`, key 2 present exactly with origin 1, key 3 only with origin 1: an event of the log that is in the past of its kept checkpoint and that this device does not hold (section 3.4, "Forgetting before a checkpoint"): origin 1, the device held it and dropped it, with its envelope's kind and, in a space's log, when it is a parent of an event the log keeps of that past, its height, from 1 ([events.md](events.md), "Placement and order"); origin 2, a peer answered `Missing` for it when the device fetched it as a parent, at a device that started from a checkpoint ([roster.md](roster.md), section 3.15.6) |
+| `0x21` | `dropped` | log | event ID (32) | `{1: origin, 2: kind, 3: height}`, key 2 present exactly with origin 1, key 3 only with origin 1: an event of the log that is in the past of its kept checkpoint and that this device does not hold (section 3.4, "Forgetting before a checkpoint"): origin 1, the device held it, whole or as a stub, and dropped it, with its envelope's kind and, in a space's log, when it is a parent of an event the log keeps of that past, its height, from 1 ([events.md](events.md), "Placement and order"); origin 2, a peer answered `Missing` for it when the device fetched it as a parent, at a device that started from a checkpoint ([roster.md](roster.md), section 3.15.6) |
 | `0x22` | `retention` | log | object ID (32) | `{1: state, 2: read, 3: keep}`, key 1 present, key 2 present exactly with state 2, key 3 only with state 3 and then the unsigned integer 1: how long this device keeps an object it stores as sealed chunks (section 2.9): state 1, kept until the application drops it; state 2, cached within the device's budget, with the timeline's `T` ([overview.md](overview.md), section 6.3) at which the device last read the object, rounded down to a multiple of 3,600; state 3, put by this device, and kept until an always-on peer holds it, with key 3 when the application asked to keep it after that too |
 | `0x23` | `welcome` | log | the newcomer's device ID (32) | `{1: event, 2: welcome, 3: since, 4: deposited}`, keys 1 to 3 present: a welcome this device signed that waits to be handed over a member connection or deposited at a peer ([admission.md](admission.md), "Welcomes", "A welcome that waits"): the ID (32) of the event the entry waits on, the event the welcome names or the unit that publishes the snapshot of a welcome that answers a welcome request; the sealed welcome, 1 to 262,144 bytes, as a device mailbox item carries it ([admission.md](admission.md), "The welcome"); the timeline's `T` at which the device kept it; the peers it was deposited at in the newcomer's device mailbox, 1 to 64 entries `[origin, deposited, count]`, each an array of the peer's origin, 1 to 512 bytes of text as a `deposit` record names its peer, the timeline's `T` of the latest deposit there, and the number of deposits made there, 1 to 4, a deposit the peer refused for good included, strictly ascending by the origins' bytes, absent when there are none |
 | `0x24` | `hold` | log | empty | `{1: since, 2: 1, 3: space}`, key 1 present, keys 2 and 3 never together: what this device keeps of a log of kind 4 ([admission.md](admission.md), "A welcome held for the application"): the timeline's `T` at which it held the space; `1` when the space was on the forgotten list as it was held; for a log along the grant path that a held space's snapshot carried, held with that space, the space's ID (32), not this log's |
@@ -443,7 +443,7 @@ device reads them from the tips and nowhere else.
 |---|---|
 | 1 | the signed event |
 | 2 | its state: 1 valid; 2 void or refused; 3 pending; 4 held `Sealed`; 5 pending on `NoHybridKey`; 6 kept alone, never judged |
-| 3 | flags: `0x01`, every signature half it carries has verified; `0x02`, its verdict is provisional |
+| 3 | flags: `0x01`, every signature half it carries has verified; `0x02`, its verdict is provisional, or, with state 2 on a snapshot unit, that the device judged it valid before |
 | 4 | with state 2 only: the class of its verdict, 1 to 64 bytes of UTF-8 |
 | 5 | its first sight, a reading; absent until the device has accepted it |
 | 6 | for a unit of the past of the log's kept checkpoint that the log keeps: the capabilities its author held at its place, as the adapter reads them: the meet of the capabilities of its paths at its highest level there ([roster.md](roster.md), section 3.3), 0 to 64 pairs `[name, mode]`, strictly ascending by name then mode, a name appearing with both modes when the meet keeps both; frozen when the device forgot that past, with state 1 or 2 ([units.md](units.md), "The past of a kept checkpoint") |
@@ -457,8 +457,21 @@ device reads them from the tips and nowhere else.
   6 are frozen when the device forgets that past: it hands such a unit to
   its adapter with key 6's capabilities, never recomputing them from what
   it still holds, and shows its author from key 7 alone, never from the
-  roster it holds now. Flag `0x02` marks a verdict that rests on a key received whole
-  or handed over ([keys.md](keys.md), [units.md](units.md)).
+  roster it holds now. A state 1 without flag `0x02` is read back too
+  where the replica no longer holds every event of a checkpoint's past
+  ([units.md](units.md), "A checkpoint's past"): the device writes the
+  record again whenever the verdict it holds for the event changes, other
+  than while it opens the log. Flag `0x02` marks a verdict that rests on a
+  key received whole or handed over ([keys.md](keys.md),
+  [units.md](units.md)), and the device's own checkpoint, which it writes
+  with state 1 and flag `0x02` and writes again once it has judged it: at
+  the settle after the commit, or, when the device stopped before that
+  settle, at the first settle after it opens again, where it writes again
+  each space event it opened valid with flag `0x02` whose verdict rests on
+  no such key. With state 2, flag `0x02` on a snapshot unit says nothing of
+  the verdict: it marks one the device judged valid and then void, whose
+  collected units it asks for again ([units.md](units.md), section 3.7, "A
+  snapshot that turns void"); a reader that does not know it ignores it.
 - **Pins** ([identity.md](identity.md)) are the `event` records of a device
   list's log. The device never deletes a verified list event but those a
   list checkpoint in effect lets it forget (section 3.4), so a pin only
@@ -803,7 +816,12 @@ record as missing.
   `event` record of every event it forgets; puts a `dropped` record of
   origin 1 for each, with its kind, and, in a space, with its height
   (key 3) exactly when it is a parent of an event the log keeps of the
-  kept checkpoint's past; and marks state 6 on each event it keeps alone. The stubs of
+  kept checkpoint's past; and marks state 6 on each event it keeps alone.
+  A stub the log holds of the kept checkpoint's past that a kept event
+  cites, other than one of a stream's base (keys 1 and 2), is dropped the
+  same way, with the stub's kind and height: the snapshot unit that
+  carried it is void, or places only after the kept checkpoint, so it
+  would not give the stub back before what cites it places. The stubs of
   dropped space events are these `dropped` records, never `state` keys 1
   and 2, which hold only a stream's base of units ([units.md](units.md)): a
   space event has no stub there. A later forgetting under a newer kept
