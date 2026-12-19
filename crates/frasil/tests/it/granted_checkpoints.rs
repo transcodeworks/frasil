@@ -16,14 +16,18 @@ use std::sync::Arc;
 
 /// A device on the scene's clock, with its platform and sealed keys, so
 /// that it can be opened again from its store.
-struct Device {
-    engine: Engine,
+pub(crate) struct Device {
+    pub(crate) engine: Engine,
     platform: Platform,
     sealed: Vec<u8>,
     key: u8,
 }
 
-async fn device_on(key: u8, clock: &Arc<ManualClock>, policy: CheckpointPolicy) -> Device {
+pub(crate) async fn device_on(
+    key: u8,
+    clock: &Arc<ManualClock>,
+    policy: CheckpointPolicy,
+) -> Device {
     let platform = Platform::memory().with_clock(clock.clone());
     let (engine, sealed) = Engine::create(
         platform.clone(),
@@ -41,7 +45,7 @@ async fn device_on(key: u8, clock: &Arc<ManualClock>, policy: CheckpointPolicy) 
     }
 }
 
-async fn write(device: &Engine, space: EventId, doc: &Opening, line: &str) -> EventId {
+pub(crate) async fn write(device: &Engine, space: EventId, doc: &Opening, line: &str) -> EventId {
     device
         .edit_document(space, doc, |doc| {
             doc.get_text("body").insert(0, line).unwrap();
@@ -50,14 +54,14 @@ async fn write(device: &Engine, space: EventId, doc: &Opening, line: &str) -> Ev
         .unwrap()
 }
 
-async fn text(device: &Engine, space: EventId, doc: &Opening) -> String {
+pub(crate) async fn text(device: &Engine, space: EventId, doc: &Opening) -> String {
     match device.document(&space, &doc.stream()).await {
         Ok(doc) => doc.get_text("body").to_string(),
         Err(_) => String::new(),
     }
 }
 
-async fn grant(by: &Engine, to: &Engine, space: EventId, level: Level) {
+pub(crate) async fn grant(by: &Engine, to: &Engine, space: EventId, level: Level) {
     let keys = to.public_keys().clone();
     let history = HistoryMode::WithHistory;
     match level {
@@ -72,7 +76,7 @@ async fn grant(by: &Engine, to: &Engine, space: EventId, level: Level) {
     };
 }
 
-async fn carry(from: &Engine, to: &Engine, space: EventId) {
+pub(crate) async fn carry(from: &Engine, to: &Engine, space: EventId) {
     to.follow(space).await;
     to.ingest(space, from.events(&space).await).await.unwrap();
     for locator in to.missing_objects(&space).await {
@@ -82,13 +86,13 @@ async fn carry(from: &Engine, to: &Engine, space: EventId) {
     }
 }
 
-async fn in_effect(device: &Engine, space: EventId) -> Option<frasil::CheckpointId> {
+pub(crate) async fn in_effect(device: &Engine, space: EventId) -> Option<frasil::CheckpointId> {
     device.checkpoint_status(&space).await.unwrap().in_effect
 }
 
 /// The verdict of each event a device holds of a space, by class name:
 /// `Valid`, or the class of a void or held one, or `none`.
-async fn verdicts(device: &Engine, space: EventId) -> Vec<String> {
+pub(crate) async fn verdicts(device: &Engine, space: EventId) -> Vec<String> {
     let mut out = Vec::new();
     for signed in device.events(&space).await {
         let id = frasil_events::decode(&signed).unwrap().id();
@@ -118,16 +122,16 @@ async fn all_valid(device: &Engine, space: EventId) {
 /// A team that Alice administers with `admins` more administrators and
 /// `writers` writers, and a space above it that grants it at `write`, with
 /// one document. Every device is on one clock, which only the test moves.
-struct Scene {
-    devs: Vec<Device>,
-    admins: usize,
-    team: EventId,
-    above: EventId,
-    doc: Opening,
-    clock: Arc<ManualClock>,
+pub(crate) struct Scene {
+    pub(crate) devs: Vec<Device>,
+    pub(crate) admins: usize,
+    pub(crate) team: EventId,
+    pub(crate) above: EventId,
+    pub(crate) doc: Opening,
+    pub(crate) clock: Arc<ManualClock>,
 }
 
-async fn scene(admins: usize, writers: usize, policy: CheckpointPolicy) -> Scene {
+pub(crate) async fn scene(admins: usize, writers: usize, policy: CheckpointPolicy) -> Scene {
     let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
     let mut devs = Vec::new();
     for k in 0..(1 + admins + writers) {
@@ -161,22 +165,37 @@ async fn scene(admins: usize, writers: usize, policy: CheckpointPolicy) -> Scene
 }
 
 impl Scene {
-    fn at(&self, i: usize) -> &Engine {
+    pub(crate) fn at(&self, i: usize) -> &Engine {
         &self.devs[i].engine
     }
 
-    fn all(&self) -> Vec<usize> {
+    /// The signer of device `i`, from its sealed device keys: what a
+    /// changed client of that device could sign with.
+    pub(crate) fn signer_of(&self, i: usize) -> frasil_crypto::schemes::Signer {
+        let dev = &self.devs[i];
+        frasil_store::open_device_keys(
+            &dev.sealed,
+            frasil_store::KeyKind::UnlockKey,
+            &[dev.key; 32],
+            &[0; 32],
+            None,
+        )
+        .unwrap()
+        .signer()
+    }
+
+    pub(crate) fn all(&self) -> Vec<usize> {
         (0..self.devs.len()).collect()
     }
 
-    fn spaces(&self) -> Vec<EventId> {
+    pub(crate) fn spaces(&self) -> Vec<EventId> {
         vec![self.team, self.above]
     }
 
     /// Every device among `among` carries every space of `spaces` from
     /// every other, twice, so that what a device signs on arrival travels
     /// too.
-    async fn exchange_spaces(&self, among: &[usize], spaces: &[EventId]) {
+    pub(crate) async fn exchange_spaces(&self, among: &[usize], spaces: &[EventId]) {
         for _ in 0..2 {
             for &from in among {
                 for &to in among {
@@ -190,13 +209,13 @@ impl Scene {
         }
     }
 
-    async fn exchange(&self, among: &[usize]) {
+    pub(crate) async fn exchange(&self, among: &[usize]) {
         self.exchange_spaces(among, &self.spaces()).await;
     }
 
     /// A checkpoint of the team, proposed by Alice and voted into effect
     /// by every administrator, then carried to every device.
-    async fn checkpoint(&self) {
+    pub(crate) async fn checkpoint(&self) {
         let team = self.team;
         let before = in_effect(self.at(0), team).await;
         self.at(0).propose_checkpoint(team).await.unwrap();
@@ -225,7 +244,7 @@ impl Scene {
     /// `rounds` passes of upkeep in `spaces` at each of `by`, every device
     /// of `among` exchanging after each pass, ten seconds apart: the key
     /// events signed in `space` at each pass.
-    async fn upkeep_in(
+    pub(crate) async fn upkeep_in(
         &self,
         by: &[usize],
         among: &[usize],
@@ -252,12 +271,12 @@ impl Scene {
         out
     }
 
-    async fn upkeep(&self, by: &[usize], rounds: usize) -> Vec<usize> {
+    pub(crate) async fn upkeep(&self, by: &[usize], rounds: usize) -> Vec<usize> {
         self.upkeep_in(by, &self.all(), &self.spaces(), self.above, rounds)
             .await
     }
 
-    async fn remove(&self, by: usize, who: usize) {
+    pub(crate) async fn remove(&self, by: usize, who: usize) {
         self.at(by)
             .remove(self.team, MemberRef::device(self.at(who).device_id()))
             .await
@@ -266,7 +285,7 @@ impl Scene {
 
     /// Whether `who` reads a line that `by` writes in the space above now,
     /// given everything `by` holds.
-    async fn reads_new(&self, by: usize, who: usize, line: &str) -> bool {
+    pub(crate) async fn reads_new(&self, by: usize, who: usize, line: &str) -> bool {
         write(self.at(by), self.above, &self.doc, line).await;
         for _ in 0..2 {
             for space in self.spaces() {
@@ -279,7 +298,7 @@ impl Scene {
     }
 
     /// Opens device `i` again from its store.
-    async fn restart(&mut self, i: usize) {
+    pub(crate) async fn restart(&mut self, i: usize) {
         let dev = &self.devs[i];
         let engine = Engine::open(
             dev.platform.clone(),
@@ -293,7 +312,7 @@ impl Scene {
     }
 }
 
-const NO_FORGETTING: CheckpointPolicy = CheckpointPolicy::MANUAL.forgetting(false);
+pub(crate) const NO_FORGETTING: CheckpointPolicy = CheckpointPolicy::MANUAL.forgetting(false);
 
 /// The team's checkpoint takes effect: the space above answers it once, by
 /// a key change that notices it, and then rests, whoever runs the upkeep,
@@ -677,7 +696,7 @@ async fn the_team_past_stays_while_a_space_held_grants_it_or_did() {
 
 /// The class name of one event's verdict at a device: `Valid`, the class
 /// of a void or held one, or `none`.
-async fn class_of(device: &Engine, space: EventId, id: EventId) -> String {
+pub(crate) async fn class_of(device: &Engine, space: EventId, id: EventId) -> String {
     device
         .read(&space, |r| match r.status(&id) {
             None => "none".to_owned(),
@@ -690,7 +709,7 @@ async fn class_of(device: &Engine, space: EventId, id: EventId) -> String {
 }
 
 /// Every event's verdict a device holds of a space, by event.
-async fn verdict_map(
+pub(crate) async fn verdict_map(
     device: &Engine,
     space: EventId,
 ) -> std::collections::BTreeMap<EventId, String> {
@@ -705,7 +724,7 @@ async fn verdict_map(
 impl Scene {
     /// A checkpoint of the team proposed by Alice and voted into effect by
     /// the administrators among `among`, carried among them only.
-    async fn checkpoint_among(&self, among: &[usize]) {
+    pub(crate) async fn checkpoint_among(&self, among: &[usize]) {
         let team = self.team;
         self.at(0).propose_checkpoint(team).await.unwrap();
         for _ in 0..6 {
@@ -726,7 +745,7 @@ impl Scene {
 
     /// A device that joins the team at `write`, takes the team from Alice
     /// and forgets its past, then follows `spaces` from Alice.
-    async fn newcomer_that_forgot(&mut self, spaces: &[EventId]) -> usize {
+    pub(crate) async fn newcomer_that_forgot(&mut self, spaces: &[EventId]) -> usize {
         let gwen = device_on(77, &self.clock, CheckpointPolicy::MANUAL).await;
         grant(self.at(0), &gwen.engine, self.team, Level::Write).await;
         self.devs.push(gwen);
@@ -787,12 +806,13 @@ async fn a_member_removed_before_the_team_checkpoint_who_writes_on_is_refused_on
 }
 
 /// Bob leaves the team, the space above answers, the team's checkpoint
-/// takes effect, and Bob is added to the team again. His path through the
-/// team ended and was answered, and a later grant opens no new one: what
-/// he writes above is refused at every member, his own device included
-/// (roster.md, 3.11, "Responses"), as it is with no checkpoint.
+/// takes effect, and Bob is added to the team again. His units above name
+/// the team's roster heads, which have his return in their past: what he
+/// writes above stands at every member, his own device included, whatever
+/// the responses to his removal (roster.md, 3.11, "Re-entries"), as it
+/// does with no checkpoint, and he reads what is written there.
 #[tokio::test]
-async fn a_member_added_to_the_team_again_stays_refused_above() {
+async fn a_member_added_to_the_team_again_writes_above_again() {
     for checkpoint in [false, true] {
         let s = scene(1, 2, NO_FORGETTING).await;
         let bob = 2;
@@ -814,11 +834,12 @@ async fn a_member_added_to_the_team_again_stays_refused_above() {
         for i in all.iter().copied() {
             assert_eq!(
                 class_of(s.at(i), s.above, two).await,
-                "RefusedAfterResponse",
+                "Valid",
                 "device {i}, checkpoint: {checkpoint}"
             );
-            assert_eq!(text(s.at(i), s.above, &s.doc).await, "ONE start ");
+            assert_eq!(text(s.at(i), s.above, &s.doc).await, "TWO ONE start ");
         }
+        assert!(s.reads_new(0, bob, "FRESH ").await);
     }
 }
 

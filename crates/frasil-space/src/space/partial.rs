@@ -197,6 +197,9 @@ impl Space<'_> {
             let mut ended = None;
             let mut uncertain = None;
             for end in self.path_ends(member, author) {
+                if self.reentered(&end, u) {
+                    continue;
+                }
                 for k in self.responses(&end, author) {
                     match order(self.log, k, u) {
                         Order::After => {}

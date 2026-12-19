@@ -92,11 +92,17 @@ the granting space, cannot tell whether someone who left before that
 checkpoint wrote in the granting space through it, nor in a space that
 grants the granting space. It keeps such units pending: it shows none of
 them, nor the later edits of a document that build on them, and never
-deletes them, while devices that hold that past show them. Such a device
-also cannot tell that someone who left before that checkpoint and was
-added again after it had their earlier access answered: it shows what
-they write in the granting space afterwards, which devices that hold the
-past refuse.
+deletes them, while devices that hold that past show them. Someone who
+left the granted space and was added to it again writes in the granting
+space again: their device names the granted space's latest membership
+changes in what it writes, so devices with and without that past show
+it alike. A device that holds a change by an administrator of the
+granted space that it cannot open yet does not show that text until it
+can, and keeps the granting space's past until then. Their earlier
+access stays answered for key rotations and other membership changes,
+which they cannot sign there through that space. Devices of an earlier
+version keep refusing what they write, and with it every later edit, by
+anyone, of a document that builds on it, until they are updated.
 
 A space that grants another space changes its own keys each time a
 checkpoint of that space takes effect, by itself, at the first of its

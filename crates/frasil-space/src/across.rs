@@ -389,6 +389,32 @@ pub trait GrantedSpace {
     /// of the paths it had through the persons and spaces it names, each
     /// with its log.
     fn ends(&self, device: &[u8; 32]) -> Vec<Ref>;
+
+    /// The re-entries of a device into it (roster.md, 3.11, "Re-entries"):
+    /// valid events of its log after which the device reaches it at `write`
+    /// and propagates again, each with an end of the device's path in this
+    /// log in its past. For each end, the earliest such; with a chain in
+    /// effect, also the earliest of each stretch after the one that holds
+    /// the end, a checkpoint that roots that stretch's world among them. An
+    /// event that has one of them in its past, and an end in that one's
+    /// past, has a re-entry after that end in its past too, so these are
+    /// all that a unit's refs are checked against.
+    fn reentries(&self, device: &[u8; 32]) -> Vec<Ref> {
+        let _ = device;
+        Vec::new()
+    }
+
+    /// Whether this replica holds a space event of its log that it cannot
+    /// judge for want of a key, by an author that administered there: one
+    /// it cannot open, `Sealed` or `ExtensionRequired` (roster.md, 3.9), or
+    /// one with such an event in its past. A re-entry into it then counts
+    /// for no unit, since that event may end the path again (roster.md,
+    /// 3.11, "Re-entries"). An event held as `BadSeal`, which no replica
+    /// that holds the state opens, and one whose author never administered,
+    /// which ends no path, do not count.
+    fn holds_unopened(&self) -> bool {
+        false
+    }
 }
 
 /// The other logs a space reads, each resolved as this replica holds it:
@@ -472,6 +498,16 @@ impl<'a> OtherLogs<'a> {
     /// A granted space, if held.
     pub fn space(&self, space: &EventId) -> Option<&'a dyn GrantedSpace> {
         self.spaces.get(space).copied()
+    }
+
+    /// A granted space among these logs and theirs in turn, at any depth,
+    /// if held: a space that a granted space grants is read as that space
+    /// reads it.
+    pub fn space_within(&self, space: &EventId) -> Option<&dyn GrantedSpace> {
+        match self.find(*space)? {
+            Found::Space(found) => Some(found),
+            Found::List(_) => None,
+        }
     }
 
     /// The log `id` among these logs and theirs in turn, as this replica

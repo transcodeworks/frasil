@@ -944,7 +944,7 @@ pub(crate) fn granted_facts(
         )));
     }
     if let Some(stretches) = earlier.as_deref() {
-        facts.join_earlier(stretches);
+        facts.join_earlier(stretches, world);
     }
     facts.hold_rest(plain.view());
     facts

@@ -422,7 +422,8 @@ def world_space(ctx: Ctx, c: bytes, view) -> R.Space:
             presets[i] = checkpoint_validity(ctx, i)
     _hold_unreadable(ctx, view - {c}, presets, dlog.anc)
     base = {"id": c, "record": ctx.record(c), "descriptor": ctx.descriptor,
-            "system_stream": ctx.system_stream}
+            "system_stream": ctx.system_stream,
+            "founder": ctx.log.events[ctx.log.genesis].author}
     return _space(ctx, dlog, view, presets, base)
 
 
@@ -2937,6 +2938,106 @@ def _granted_checkpoint_scenario(prefix: str):
                      "vote": vote, "unit": unit}
 
 
+class Stretched:
+    """A granted space with a chain in effect, as a space that grants it
+    reads it (roster.md, 3.15.8, "Each stretch as it was judged"): its last
+    world, with the ends of every stretch and the events of every stretch
+    after which a device writes, over the space's whole log."""
+
+    def __init__(self, log, stretches):
+        self.log, self.view = log, set(log.events)
+        self._stretches = stretches
+
+    def __getattr__(self, name):
+        return getattr(self._stretches[-1], name)
+
+    def ends(self, device: bytes) -> list:
+        out = []
+        for st in self._stretches:
+            out += [e for e in st.ends(device) if e not in out]
+        return out
+
+    def writes_after(self, device: bytes) -> list:
+        out = []
+        for st in self._stretches:
+            out += [x for x in st.writes_after(device) if x not in out]
+        return out
+
+    def holds_unopened(self) -> bool:
+        return any(st.holds_unopened() for st in self._stretches)
+
+
+def _granted_reentry(prefix: str, after: bool) -> dict:
+    """roster.md, 3.11 "Re-entries", 3.15.8: team T removes t1 and T0
+    answers in P's space; T0 grants t1 again, and checkpoints the team,
+    which takes effect. With `after`, the return comes after the
+    checkpoint, whose record does not list t1, and t1's unit names the
+    return; else before it, and the unit names the checkpoint only. A unit
+    of t1 that names nothing is refused either way."""
+    team = R.Roster("T0", f"{prefix}/team", grant_keys=True)
+    attach(team)
+    team.grant("T0", "t1", R.WRITE)
+    team.sync("T0", "t1")
+    r = R.Roster("P", prefix, keys={n: team.hist.seed(n) for n in ("T0", "t1")})
+    r.spaces[team.id] = "team T"
+    r.grant("P", "team T", R.WRITE, label="P grants team T write")
+    r.grant("P", "T0", R.WRITE, label="P grants T0 write")
+    r.sync("P", "T0", "t1")
+    x = team.remove("T0", "t1", "T0 removes t1 from the team")
+    team.sync("T0", "t1")
+    r.sync("P", "T0")
+    r.heal("T0", "T0 responds to t1's removal", refs=[(team.id, x)],
+           notices=[team.notice(x)])
+    r.sync("P", "T0", "t1")
+    g = None
+    if not after:
+        g = team.grant("T0", "t1", R.WRITE, label="T0 grants t1 again")
+        team.sync("T0", "t1")
+    ct = make_checkpoint(team, "T0", "T0 checkpoints the team (cT)")
+    team.sync("T0", "t1")
+    team.anchor("T0", "T0 acknowledges cT")
+    team.sync("T0", "t1")
+    if after:
+        g = team.grant("T0", "t1", R.WRITE, label="T0 grants t1 again")
+        team.sync("T0", "t1")
+    named = g if after else ct
+    r.unit("t1", "t1 writes, naming " + ("its return" if after else "the team's checkpoint"),
+           refs=[(team.id, named)])
+    r.unit("t1", "t1 writes, naming nothing")
+    r.sync("P", "T0", "t1")
+    tctx = Ctx(team.log, team.keyring(), objects=team.objects)
+    tfull = judge(tctx, set(team.log.events))
+    assert tfull.chain == [ct], [team.name(c) for c in tfull.chain]
+    first = judge(tctx, team.log.anc[ct]).space
+    stretched = Stretched(team.log, [first, tfull.space])
+    t1 = team.hist.device("t1")
+    assert x in [e for _, e in stretched.ends(t1)]
+    # The checkpoint is a re-entry of t1 exactly when its record gives t1
+    # write: before the return it does not, after it it does.
+    assert (ct in tfull.space.writes_after(t1)) == (not after)
+    sp = R.Space(r.log, None, None, {team.id: stretched}, r.keyring())
+    verdicts = {r.name(i): "valid" if sp.status[i][0] else sp.status[i][1]
+                for i in r.log.canonical()}
+    return {"history_prefix": prefix, "events": r.hist.describe(),
+            "team_prefix": team.prefix, "team": team.hist.describe(),
+            "team_checkpoint": team.name(ct), "verdicts": verdicts}
+
+
+def _granted_reentry_vectors(prefix: str) -> dict:
+    """Both orders of the return and the team's checkpoint: the unit that
+    names the return, or the checkpoint after it, stands; the one that
+    names nothing is refused."""
+    out = {}
+    for name, after in (("the return after the team's checkpoint", True),
+                        ("the team's checkpoint after the return", False)):
+        v = _granted_reentry(f"{prefix}/{'after' if after else 'before'}", after)
+        named = "t1 writes, naming " + ("its return" if after else "the team's checkpoint")
+        assert v["verdicts"][named] == "valid", v["verdicts"]
+        assert v["verdicts"]["t1 writes, naming nothing"] == "RefusedAfterResponse", v["verdicts"]
+        out[name] = v
+    return out
+
+
 def _granted_checkpoint_checks(prefix: str) -> dict:
     """The team's checkpoint seen by a replica of P's space that holds the
     team whole and by one that holds only the team's world after cT, each
@@ -3707,6 +3808,7 @@ def checkpoint_vectors() -> dict:
                    "verdicts": verdicts(forgot, held)},
         **_scenario_vectors("checkpoints/vector"),
         "adversarial": _adversarial_vectors("checkpoints/vector"),
+        "granted_reentry": _granted_reentry_vectors("checkpoints/granted-reentry"),
     }
 
 

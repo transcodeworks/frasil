@@ -67,6 +67,7 @@ mod records_metadata;
 mod records_values;
 mod recovery;
 mod recovery_agent;
+mod reentries;
 #[cfg(feature = "server-socket")]
 mod refused_for_now;
 mod reserved_capabilities;

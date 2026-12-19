@@ -41,12 +41,19 @@
 //!    with u ends. At least one left.                              else RefusedByRemoval
 //! 5. Drop each path through a person or a space that another log
 //!    has ended for d, where some response does not have u in its
-//!    past. For a key event, only responses decided valid before
-//!    it count. At least one left.                                 else RefusedAfterResponse
+//!    past, unless u is a unit whose refs name a re-entry after
+//!    that end. For a key event, only responses decided valid
+//!    before it count. At least one left.                          else RefusedAfterResponse
 //! 6. A key event: keys.md's checks against the event and its
 //!    place.                                                       else that class
 //! 7. u is valid.
 //! ```
+//!
+//! A re-entry ([`GrantedSpace::reentries`]) is a valid event of the granted
+//! space with the end in its past after which `d` writes through it and
+//! propagates again: a grant back, or a checkpoint whose record gives `d`
+//! write. It counts for units only, so a device added back to a granted
+//! space writes text again but signs no key event through it.
 //!
 //! Key events are decided first, once each, in canonical order: a key event
 //! counts as responses only roster events and the key events decided valid
@@ -514,10 +521,13 @@ pub struct Space<'a> {
     writers: OnceCell<BTreeSet<[u8; 32]>>,
     /// [`GrantedSpace::unwaiting_writers`], found once.
     unwaiting: OnceCell<BTreeSet<[u8; 32]>>,
-    /// For each valid roster event, in canonical order, the devices that
-    /// write and propagate at its place and no longer after it: what
-    /// [`GrantedSpace::ends`] reads of this space's own roster, found once.
-    ended: OnceCell<Vec<(EventId, BTreeSet<[u8; 32]>)>>,
+    /// What the valid roster events changed for the devices that write and
+    /// propagate here: what [`GrantedSpace::ends`] and
+    /// [`GrantedSpace::reentries`] read of this space's own roster, found
+    /// once.
+    ended: OnceCell<WriterChanges>,
+    /// [`GrantedSpace::holds_unopened`], found once.
+    unjudged_end: OnceCell<bool>,
     /// The duels' shields among the contested events (roster.md, 3.5.2
     /// What attacks what), found once.
     shields: OnceCell<crate::attacks::Shields>,
@@ -896,6 +906,7 @@ impl<'a> Space<'a> {
             writers: OnceCell::new(),
             unwaiting: OnceCell::new(),
             ended: OnceCell::new(),
+            unjudged_end: OnceCell::new(),
             shields: OnceCell::new(),
             space_past: OnceCell::new(),
             lowerings: OnceCell::new(),
@@ -1073,6 +1084,7 @@ impl<'a> Space<'a> {
             writers: OnceCell::new(),
             unwaiting: OnceCell::new(),
             ended: OnceCell::new(),
+            unjudged_end: OnceCell::new(),
             shields: OnceCell::new(),
             space_past: OnceCell::from(Some(space_past)),
             lowerings: OnceCell::new(),
@@ -1661,6 +1673,9 @@ impl<'a> Space<'a> {
         for member in &remaining {
             let ends = self.path_ends(member, author);
             let hit = ends.iter().find_map(|end| {
+                if self.reentered(end, u) {
+                    return None;
+                }
                 self.responses(end, author)
                     .into_iter()
                     .find(|&k| !self.le(u, k))
@@ -2114,6 +2129,131 @@ impl<'a> Space<'a> {
             }
         }
         combine(&found)
+    }
+
+    /// What the valid roster events changed for the space's propagating
+    /// writers, found in one pass in canonical order, which keeps causal
+    /// order: an event's place holds every valid roster event before it.
+    fn changes_of_writers(&self) -> &WriterChanges {
+        self.ended.get_or_init(|| {
+            let mut out = WriterChanges::default();
+            // Each device's ends so far, each with the earliest events after
+            // it where the device writes again.
+            let mut after_ends: BTreeMap<[u8; 32], Vec<(EventId, Vec<EventId>)>> = BTreeMap::new();
+            for x in self.log.canonical_in(&self.valid_roster) {
+                let before = self.place_of(x);
+                let mut after = before.clone();
+                after.insert(x);
+                let after = self.propagating_at(&after);
+                let lost: BTreeSet<[u8; 32]> = self
+                    .propagating_at(&before)
+                    .into_iter()
+                    .filter(|d| !after.contains(d))
+                    .collect();
+                for device in &after {
+                    let first = out.first.entry(*device).or_default();
+                    if !first.iter().any(|y| before.contains(y)) {
+                        first.push(x);
+                    }
+                    for (end, found) in after_ends.get_mut(device).into_iter().flatten() {
+                        if before.contains(end) && !found.iter().any(|y| before.contains(y)) {
+                            found.push(x);
+                        }
+                    }
+                }
+                for device in &lost {
+                    after_ends.entry(*device).or_default().push((x, Vec::new()));
+                }
+                if !lost.is_empty() {
+                    out.lost.push((x, lost));
+                }
+            }
+            for (device, ends) in after_ends {
+                let mut found: Vec<EventId> = ends.into_iter().flat_map(|(_, f)| f).collect();
+                found.sort_unstable();
+                found.dedup();
+                if !found.is_empty() {
+                    out.reentries.insert(device, found);
+                }
+            }
+            out
+        })
+    }
+
+    /// For each device that writes here and propagates at the place of
+    /// some valid roster event, that event included, the earliest such
+    /// events: those with no other such event in their past. With a chain
+    /// in effect, those of a later stretch are the device's re-entries
+    /// after an end in an earlier one (roster.md, 3.11, "Re-entries").
+    pub fn first_places(&self) -> &BTreeMap<[u8; 32], Vec<EventId>> {
+        &self.changes_of_writers().first
+    }
+
+    /// The devices that administered in this view: the founder, or with a
+    /// checkpoint's world also the administrators its record names, and
+    /// each device that a valid roster event names at `administer`,
+    /// removed or lowered since or not (units.md, 3.15 Partial replicas,
+    /// "Keeping what it placed"; roster.md, 3.18 Handing out keys while an
+    /// event waits, "The events that count").
+    pub fn administered(&self) -> BTreeSet<[u8; 32]> {
+        let named = |change: &Change| {
+            change
+                .member
+                .filter(|member| {
+                    member.kind == MemberType::Device
+                        && matches!(change.op, Op::Grant | Op::Change)
+                        && change.level == Some(Level::Administer)
+                })
+                .map(|member| member.id)
+        };
+        let mut out = BTreeSet::new();
+        out.insert(self.log.genesis().author().0);
+        if let Some(world) = &self.world {
+            out.extend(world.changes.iter().filter_map(named));
+        }
+        for &id in &self.view {
+            if self.status(id).is_some_and(Status::is_valid)
+                && let Some(opened) = self.opened(id)
+            {
+                out.extend(opened.changes().iter().filter_map(named));
+            }
+        }
+        out
+    }
+
+    /// Whether unit `u` names, in its refs, a re-entry of its author after
+    /// `end`, or an event of that log that has one in its past: responses
+    /// to `end` then leave it standing (roster.md, 3.11, "Re-entries").
+    /// Only a unit: a key event, a writer request and every other kind
+    /// stay refused once `end` is answered. None counts while this replica
+    /// holds a space event of that log that it cannot judge for want of a
+    /// key and whose author administered there
+    /// ([`GrantedSpace::holds_unopened`]).
+    fn reentered(&self, end: &Ref, u: EventId) -> bool {
+        let event = self.log.event(u).expect("placed");
+        if event.kind() != kind::UNIT {
+            return false;
+        }
+        let Some(refs) = self.refs.get(&u) else {
+            return false;
+        };
+        if !refs.iter().any(|r| r.log == end.log) {
+            return false;
+        }
+        let Some(space) = self.options.others.space_within(&end.log) else {
+            return false;
+        };
+        if space.holds_unopened() {
+            return false;
+        }
+        space
+            .reentries(&event.author().0)
+            .iter()
+            .filter(|entry| entry.log == end.log && space.precedes(end.id, entry.id))
+            .any(|entry| {
+                refs.iter()
+                    .any(|r| self.options.others.covers(r, entry.log, entry.id))
+            })
     }
 
     /// Whether a key event `device` signed now would be refused: every path
@@ -3174,6 +3314,20 @@ impl<'a> Space<'a> {
     }
 }
 
+/// What the valid roster events changed for the devices that write in the
+/// space and propagate there.
+#[derive(Default)]
+struct WriterChanges {
+    /// Each valid roster event that took that from some devices, in
+    /// canonical order, with those devices.
+    lost: Vec<(EventId, BTreeSet<[u8; 32]>)>,
+    /// [`Space::first_places`].
+    first: BTreeMap<[u8; 32], Vec<EventId>>,
+    /// Each device's re-entries after the ends among `lost`, ascending
+    /// ([`GrantedSpace::reentries`]).
+    reentries: BTreeMap<[u8; 32], Vec<EventId>>,
+}
+
 impl GrantedSpace for Space<'_> {
     fn space_id(&self) -> EventId {
         self.log.id()
@@ -3330,26 +3484,39 @@ impl GrantedSpace for Space<'_> {
             .clone()
     }
 
-    fn ends(&self, device: &[u8; 32]) -> Vec<Ref> {
-        let ended = self.ended.get_or_init(|| {
-            self.log
-                .canonical_in(&self.valid_roster)
-                .into_iter()
-                .map(|x| {
-                    let before = self.place_of(x);
-                    let mut after = before.clone();
-                    after.insert(x);
-                    let after = self.propagating_at(&after);
-                    let lost = self
-                        .propagating_at(&before)
-                        .into_iter()
-                        .filter(|d| !after.contains(d))
-                        .collect();
-                    (x, lost)
+    fn holds_unopened(&self) -> bool {
+        *self.unjudged_end.get_or_init(|| {
+            let held: BTreeSet<EventId> = self.screened.held_unopened().into_iter().collect();
+            if held.is_empty() {
+                return false;
+            }
+            let administered = self.administered();
+            let order = self.log.canonical_in(&self.view);
+            after_any(self.log, &order, &held).into_iter().any(|id| {
+                self.log.event(id).is_some_and(|event| {
+                    event.kind() == kind::SPACE && administered.contains(&event.author().0)
                 })
-                .collect()
-        });
-        let mut out: Vec<Ref> = ended
+            })
+        })
+    }
+
+    fn reentries(&self, device: &[u8; 32]) -> Vec<Ref> {
+        self.changes_of_writers()
+            .reentries
+            .get(device)
+            .into_iter()
+            .flatten()
+            .map(|&id| Ref {
+                log: self.log.id(),
+                id,
+            })
+            .collect()
+    }
+
+    fn ends(&self, device: &[u8; 32]) -> Vec<Ref> {
+        let mut out: Vec<Ref> = self
+            .changes_of_writers()
+            .lost
             .iter()
             .filter(|(_, lost)| lost.contains(device))
             .map(|&(x, _)| Ref {

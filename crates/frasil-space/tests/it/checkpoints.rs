@@ -19,8 +19,8 @@ use frasil_keys::checkpoint::{Rooted, Side};
 use frasil_space::checkpoint_record::digest;
 use frasil_space::keygraph::{History, Kind as KeyKind, SpaceHistory};
 use frasil_space::{
-    CheckpointInputs, Checkpointed, Kept, KeyEventChecks, Limits, Options, OtherLogs, Record,
-    ScreenedLog, Space, Status, Twins, Valid,
+    CheckpointInputs, Checkpointed, GrantedSpace, Kept, KeyEventChecks, Limits, Options, OtherLogs,
+    Record, ScreenedLog, Space, Status, Twins, Valid,
 };
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2207,6 +2207,175 @@ fn a_granted_spaces_own_checkpoint() {
         .collect();
     if got != want {
         failures.push(format!("principals {got:?}, not {want:?}"));
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The granted team as a replica that holds it whole reads it once its
+/// checkpoint is in effect (roster.md, 3.15.8 "Each stretch"): the world
+/// after the checkpoint answers everything, but ends and re-entries are
+/// those of each stretch, and the first places a device writes again in
+/// the world count as re-entries for an end in the stretch before it.
+struct Stretched<'t> {
+    world: &'t Space<'t>,
+    before: &'t Space<'t>,
+    whole: &'t Log,
+}
+
+impl GrantedSpace for Stretched<'_> {
+    fn space_id(&self) -> EventId {
+        self.world.space_id()
+    }
+    fn holds(&self, event: EventId) -> bool {
+        self.whole.event(event).is_some()
+    }
+    fn precedes(&self, earlier: EventId, later: EventId) -> bool {
+        self.whole.precedes(earlier, later)
+    }
+    fn is_restricted(&self) -> bool {
+        self.world.is_restricted()
+    }
+    fn descriptor_kind(&self) -> frasil_space::DescriptorKind {
+        self.world.descriptor_kind()
+    }
+    fn other_logs(&self) -> &OtherLogs<'_> {
+        self.world.other_logs()
+    }
+    fn keys(&self) -> &frasil_crypto::device::KeyRing {
+        self.world.keys()
+    }
+    fn world_keys(&self) -> Option<&frasil_crypto::device::KeyRing> {
+        self.world.world_keys()
+    }
+    fn history_held(&self) -> bool {
+        self.world.history_held()
+    }
+    fn names(&self, device: &frasil_crypto::device::DeviceId) -> bool {
+        self.world.names(device)
+    }
+    fn effective(
+        &self,
+        depth: usize,
+        seen: &[EventId],
+    ) -> BTreeMap<[u8; 32], (frasil_space::Level, Option<frasil_space::Level>)> {
+        self.world.effective(depth, seen)
+    }
+    fn effective_counted(
+        &self,
+        depth: usize,
+        seen: &[EventId],
+        verdicts: &frasil_space::graph::Verdicts,
+    ) -> BTreeMap<[u8; 32], (frasil_space::Level, Option<frasil_space::Level>)> {
+        self.world.effective_counted(depth, seen, verdicts)
+    }
+    fn reach(
+        &self,
+        device: &[u8; 32],
+        paths: frasil_space::PathsFor,
+    ) -> Option<frasil_space::graph::Reach> {
+        self.world.reach(device, paths)
+    }
+    fn space_grants(&self) -> Vec<(EventId, EventId)> {
+        self.world.space_grants()
+    }
+    fn rotation(&self, id: EventId) -> Option<frasil_space::GranteeRotation> {
+        self.world.rotation(id)
+    }
+    fn propagates_at(&self, device: &[u8; 32], rotation: EventId) -> Option<bool> {
+        self.world.propagates_at(device, rotation)
+    }
+    fn grant_holders(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
+        self.world.grant_holders(rotation)
+    }
+    fn propagating(&self) -> BTreeSet<[u8; 32]> {
+        self.world.propagating()
+    }
+    fn propagating_writers(&self) -> BTreeSet<[u8; 32]> {
+        self.world.propagating_writers()
+    }
+    fn unwaiting_writers(&self) -> BTreeSet<[u8; 32]> {
+        self.world.unwaiting_writers()
+    }
+    fn ends(&self, device: &[u8; 32]) -> Vec<frasil_events::Ref> {
+        let mut out = self.before.ends(device);
+        out.extend(self.world.ends(device));
+        out.sort();
+        out.dedup();
+        out
+    }
+    fn reentries(&self, device: &[u8; 32]) -> Vec<frasil_events::Ref> {
+        let log = self.whole.id();
+        let mut out = self.before.reentries(device);
+        out.extend(self.world.reentries(device));
+        if self.before.ends(device).iter().any(|end| end.log == log) {
+            out.extend(
+                self.world
+                    .first_places()
+                    .get(device)
+                    .into_iter()
+                    .flatten()
+                    .map(|&id| frasil_events::Ref { log, id }),
+            );
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+    fn holds_unopened(&self) -> bool {
+        self.before.holds_unopened() || self.world.holds_unopened()
+    }
+}
+
+/// `granted_reentry` (roster.md, 3.11 "Re-entries", 3.15.8 "Each
+/// stretch"): the team removes t1, the granting space responds, and the
+/// team adds t1 again and checkpoints, in either order. Read from the
+/// team's world and the stretch before its checkpoint, the unit of t1
+/// that names its return, or the checkpoint after it, stands; the one
+/// that names nothing is refused.
+#[test]
+fn a_return_across_the_granted_teams_checkpoint() {
+    let cases = &family("checkpoints")["granted_reentry"];
+    let mut failures = Vec::new();
+    for (name, case) in cases.as_object().unwrap() {
+        let team = Fixture::new(text(case, "team_prefix"), &case["team"]);
+        let none = OtherLogs::none();
+        let team_options = options(&team, &none);
+        let team_objects = derived_objects(&team, team_options);
+        let team_envelopes = BTreeMap::<EventId, frasil_events::Event>::new();
+        let team_judge = Checkpointed::new(
+            CheckpointInputs {
+                log: &team.log,
+                options: team_options,
+                objects: &team_objects,
+                envelopes: &team_envelopes,
+                slots: None,
+            },
+            None,
+        );
+        let team_all: BTreeSet<EventId> = team.log.canonical().into_iter().collect();
+        let team_world = team_judge
+            .key_world(&team_all)
+            .expect("the team's checkpoint in effect");
+        let world = team_world.resolve(team_options).unwrap();
+        let checkpoint = team.id(text(case, "team_checkpoint"));
+        let past = team.log.past(checkpoint);
+        let before = Space::resolve(&team.log, Some(&past), team_options).unwrap();
+        let stretched = Stretched {
+            world: &world,
+            before: &before,
+            whole: &team.log,
+        };
+        let others = OtherLogs::none().with_space(&stretched);
+        let fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
+        let space = fixture.resolve(None, &fixture.keys, &others).unwrap();
+        for (event, want) in case["verdicts"].as_object().unwrap() {
+            let got = space
+                .status(fixture.id(event))
+                .map_or_else(|| "unjudged".to_owned(), show);
+            if got != want.as_str().unwrap() {
+                failures.push(format!("{name}: {event}: {got}, not {want}"));
+            }
+        }
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
