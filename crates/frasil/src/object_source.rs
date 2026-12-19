@@ -234,7 +234,11 @@ impl Engine {
         progress: &mut (impl FnMut(u64, u64) + MaybeSend),
     ) -> Result<Sourced> {
         let (reference, key) = {
-            let state = self.lock().await;
+            let mut state = self.lock_to_write().await;
+            // Its own removals beside a waiting checkpoint go before anything it
+            // seals in the space, which a member they remove must not open
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             self.sealing(&state, &space)?
         };
         let keys = ObjectKeys::of(&key);
@@ -596,6 +600,10 @@ impl Engine {
             let Some(provider) = self.provider_of(&state, &space) else {
                 return Ok(None);
             };
+            // Its own removals beside a waiting checkpoint go before anything it
+            // seals in the space, which a member they remove must not open
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             let (_, key) = self.sealing(&state, &space)?;
             (provider, key)
         };

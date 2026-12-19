@@ -152,9 +152,10 @@ pub(crate) enum Sealing {
         /// Whom it delivers the current states to: newcomers admitted with
         /// history.
         recipients: Vec<Recipient>,
-        /// Other content states it delivers, each to its recipients, in
-        /// deliveries that name no grant state (keys.md, "Deliveries").
-        others: Vec<(HeldState, Vec<Recipient>)>,
+        /// Other content states it delivers, each to its recipients and to
+        /// its space principals by space wrap, in deliveries that name no
+        /// grant state (keys.md, "Deliveries").
+        others: Vec<(HeldState, Vec<Recipient>, Vec<SpacePrincipal>)>,
     },
 }
 
@@ -818,29 +819,47 @@ pub(crate) fn space_event(
         let mut count =
             frasil_keys::limits::MAX_DELIVERIES_PER_EVENT.saturating_sub(visible.deliveries.len());
         let mut more = Vec::new();
-        for (other, recipients) in others {
-            if recipients.is_empty() {
+        for (other, recipients, principals) in others {
+            if recipients.is_empty() && principals.is_empty() {
                 continue;
             }
             let name = KeyName::Set(other.state.clone());
-            let cost = delivery_len(&name, recipients.len());
+            let sealed = recipients.len() + principals.len();
+            // A delivery's space wraps are a second array beside its bundle
+            // wraps: its key and head.
+            let cost = delivery_len(&name, sealed) + usize::from(!principals.is_empty()) * 4;
             // In order: once one does not fit, the rest follow it.
-            if !left.is_empty() || count == 0 || recipients.len() > wraps || cost > bytes {
+            if !left.is_empty() || count == 0 || sealed > wraps || cost > bytes {
                 left.push(other.state);
                 continue;
             }
-            let (delivered, of) = deliveries_for(
+            let (mut delivered, of) = if recipients.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                deliveries_for(
+                    platform,
+                    &log,
+                    &name,
+                    None,
+                    &recipients,
+                    &other.content,
+                    other.upload.as_deref(),
+                    None,
+                )?
+            };
+            add_space_wraps(
                 platform,
+                &mut delivered,
                 &log,
                 &name,
                 None,
-                &recipients,
+                &principals,
                 &other.content,
                 other.upload.as_deref(),
                 None,
             )?;
             count = count.saturating_sub(delivered.len());
-            wraps -= recipients.len();
+            wraps -= sealed;
             bytes -= cost;
             more.extend(delivered);
             // A recipient's wrap of the current state stays the one

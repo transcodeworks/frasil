@@ -72,6 +72,7 @@ mod client_unhosted;
 mod client_unhosted_any_build;
 mod client_unjudged_removals;
 mod client_upload_resume;
+mod client_waiting_checkpoints;
 mod client_welcome_policy;
 mod client_welcome_requests;
 mod client_write_ready;

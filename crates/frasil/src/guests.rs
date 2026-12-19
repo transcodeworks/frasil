@@ -259,11 +259,15 @@ impl Engine {
     /// decision", "Heartbeats"): an anchor (crypto.md, "Anchors and
     /// coverage") that keeps the space's other members able to follow this
     /// device, signed when `heartbeat` says so. An anchor seals nothing, so
-    /// a device that may not write still signs it. Returns the anchor.
+    /// a device that may not write still signs it, an administrator whose
+    /// removals beside a waiting checkpoint wait for an elapsed window
+    /// included (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+    /// Returns the anchor.
     ///
     /// # Errors
     ///
-    /// The store's.
+    /// The store's; as [`Engine::resign_beside_waiting`], but for an
+    /// elapsed window.
     pub async fn heartbeat(&self, space: EventId) -> Result<Option<EventId>> {
         let me = self.device_id();
         let mut state = self.lock().await;
@@ -314,6 +318,18 @@ impl Engine {
         );
         if decision != Heartbeat::Heartbeat {
             return Ok(None);
+        }
+        // Its own removals beside a waiting checkpoint before this anchor,
+        // which may be its vote (roster.md, 3.15.7). An elapsed window
+        // holds them back and opens again only once another member follows
+        // an anchor of this device: this one goes out all the same, and
+        // they go first once the window is open.
+        match Box::pin(self.resign_beside_locked(&mut state, space)).await {
+            Ok(_) | Err(Error::Class("WindowElapsed")) => {}
+            // They wait for a space event this device cannot judge yet,
+            // and so does this anchor.
+            Err(Error::SyncBeforeWriting) => return Ok(None),
+            Err(error) => return Err(error),
         }
         let (seq, prev) = Self::next(&state, &space, &me);
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;

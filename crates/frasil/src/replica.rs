@@ -361,13 +361,16 @@ impl UnitReads {
 }
 
 /// What the checkpoint half of a refresh's check from scratch gives: every
-/// event's verdict, and who wrote each unit it reads outside the whole
-/// view (a unit of a forgotten past, of the past of the checkpoint in
-/// effect, or after it), `None` for one attributed to nobody.
+/// event's verdict, who wrote each unit it reads outside the whole view (a
+/// unit of a forgotten past, of the past of the checkpoint in effect, or
+/// after it), `None` for one attributed to nobody, and the view a device
+/// that holds a checkpoint, with none in effect, derives what it reads
+/// from.
 #[cfg(debug_assertions)]
-type CheckedFromScratch = (
+type CheckedFromScratch<'a> = (
     BTreeMap<EventId, Status>,
     BTreeMap<EventId, Option<Authorship>>,
+    Option<Space<'a>>,
 );
 
 /// Whether each refresh is checked against a resolution from scratch
@@ -685,6 +688,10 @@ pub struct Replica {
     policy: Policy,
     current: Option<RotationSet>,
     grant_current: Option<RotationSet>,
+    /// While the device follows a checkpoint that waits for votes and its
+    /// view's grant state holds several rotations, the current grant state
+    /// of that checkpoint's world: what its own key changes follow.
+    world_grant: Option<RotationSet>,
     valid: BTreeSet<EventId>,
     system_stream: Option<StreamId>,
     streams: BTreeMap<StreamId, Box<dyn StreamRuntime>>,
@@ -1142,6 +1149,24 @@ pub(crate) struct Others<'a> {
     pub replicas: &'a BTreeMap<EventId, Replica>,
 }
 
+/// The choice of [`Replica::sealing_state`]: `in_world`, the current state
+/// of the followed checkpoint's world, whether or not `held` gives its key,
+/// so that a device that lacks it refuses to write rather than seal under a
+/// state from before the removals of that world; only with no world, the
+/// first held of `view`, the view's current state if it is a state of that
+/// world, and `own`, the checkpoint's own rotation.
+fn following_state(
+    in_world: Option<RotationSet>,
+    view: Option<RotationSet>,
+    own: Option<RotationSet>,
+    held: impl Fn(&RotationSet) -> bool,
+) -> Option<RotationSet> {
+    if in_world.is_some() {
+        return in_world;
+    }
+    [view, own].into_iter().flatten().find(|state| held(state))
+}
+
 /// How many refreshes resolved from a kept resolution, for tests.
 #[cfg(test)]
 pub(crate) static APPENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1381,6 +1406,7 @@ impl Replica {
             policy: Policy::default(),
             current: None,
             grant_current: None,
+            world_grant: None,
             valid: BTreeSet::new(),
             system_stream: None,
             streams: BTreeMap::new(),
@@ -4154,10 +4180,12 @@ impl Replica {
                     true => Some(self.check_checkpointed(log, options, &space, me)?),
                     false => None,
                 };
-                let (judged, frozen_authorship) = match judged {
-                    Some((statuses, frozen)) => (Some(statuses), frozen),
-                    None => (None, BTreeMap::new()),
+                let (judged, frozen_authorship, waiting) = match judged {
+                    Some((statuses, frozen, waiting)) => (Some(statuses), frozen, waiting),
+                    None => (None, BTreeMap::new(), None),
                 };
+                let waited = waiting.is_some();
+                let space = waiting.unwrap_or(space);
                 for id in space.view() {
                     let fresh = match &judged {
                         Some(statuses) => statuses.get(id),
@@ -4268,13 +4296,35 @@ impl Replica {
                     }
                 }
                 if let Some(kept) = &self.facts
-                    && judged.is_none()
+                    && (judged.is_none() || waited)
                 {
                     let mut fresh = crate::granted::GrantedFacts::of(&space, log);
                     fresh.set_reads_forgotten(kept.reads_forgotten());
+                    fresh.set_kept(self.checkpoints.kept_id);
+                    if let Some(fence) =
+                        Self::fence_of(&self.checkpoints.facts, &self.statuses).filter(|_| waited)
+                    {
+                        let reads = &self.unit_reads;
+                        let history = SpaceHistory::with_units(&space, |event| {
+                            match &reads.unit(event).ok()?.body.reference {
+                                KeyReference::Set(state)
+                                | KeyReference::Restricted { own: state, .. } => {
+                                    Some(state.clone())
+                                }
+                            }
+                        });
+                        let graph = history.key_graph();
+                        fresh.reached_only(&crate::healing::grant_reached(
+                            &space, log, &graph, &fence,
+                        ));
+                    }
                     if !fresh.reads_as(kept) || !fresh.holds_same(kept) {
                         return Err("the facts other spaces read differ from scratch".into());
                     }
+                }
+                // The levels, read from the view the roster comes from.
+                if waited && space.effective_at(space.valid_roster(), 0, &[]) != self.effective {
+                    return Err("the levels differ from scratch".into());
                 }
             }
         }
@@ -4312,13 +4362,13 @@ impl Replica {
     /// waits for, the roster and the key world's current states with what
     /// the replica keeps, and gives every event's verdict from scratch.
     #[cfg(debug_assertions)]
-    fn check_checkpointed(
+    fn check_checkpointed<'a>(
         &self,
-        log: &Log,
-        options: Options<'_>,
-        plain: &Space<'_>,
+        log: &'a Log,
+        options: Options<'a>,
+        plain: &Space<'a>,
         me: &DeviceId,
-    ) -> Result<CheckedFromScratch, String> {
+    ) -> Result<CheckedFromScratch<'a>, String> {
         let mut fresh = self.checkpoints.clone();
         fresh.before = None;
         fresh.past_units = None;
@@ -4326,9 +4376,17 @@ impl Replica {
         fresh.facts.validity_seed = crate::checkpoints::ValiditySeed::default();
         fresh.records.clear();
         fresh.earlier_key.clear();
-        let Some(judgement) = crate::checkpoints::judge(log, options, plain, &fresh, me) else {
+        let Some(mut judgement) = crate::checkpoints::judge(log, options, plain, &fresh, me) else {
             return Err("from scratch the view is not judged with checkpoints".into());
         };
+        let view = judgement
+            .waiting
+            .take()
+            .and_then(|waiting| crate::checkpoints::resolve_waiting(waiting, plain, log, options));
+        let following = judgement
+            .following_world
+            .take()
+            .map(crate::checkpoints::FollowingWorld::into_parts);
         let kept = &self.checkpoints.facts;
         if judgement.facts.chain != kept.chain {
             return Err(format!(
@@ -4354,6 +4412,54 @@ impl Replica {
         let world = crate::checkpoints::resolve_world(&judgement, log, options);
         let mut statuses = BTreeMap::new();
         let mut frozen_authorship = BTreeMap::new();
+        // The state the device seals under, from the key graph of the view
+        // it derives its keys from: the last world in effect, or the view
+        // with each checkpoint's own verdict while none is in effect.
+        let mut following = following;
+        if let Some(view) = &view {
+            let reads = &self.unit_reads;
+            let history = SpaceHistory::with_units(view, |event| {
+                match &reads.unit(event).ok()?.body.reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                        Some(state.clone())
+                    }
+                }
+            });
+            let graph = history.key_graph();
+            let view_grant = graph.current(Kind::Grant);
+            let (plain_grant, world_grant) = match &view_grant {
+                Some(state) if state.ids().len() > 1 => self.other_grants(
+                    &judgement.facts,
+                    following.as_ref(),
+                    Some(plain),
+                    log,
+                    options,
+                ),
+                _ => (None, None),
+            };
+            if world_grant != self.world_grant {
+                return Err("the followed world's grant state differs from scratch".into());
+            }
+            let others: Vec<RotationSet> = plain_grant.into_iter().chain(world_grant).collect();
+            let fence = Self::fence_of(&judgement.facts, &judgement.statuses);
+            let granting =
+                crate::healing::granting(view, log, &graph, fence.as_ref(), view_grant, others);
+            if granting != self.grant_current {
+                return Err("the current grant state differs from scratch".into());
+            }
+            let current = self.sealing_current(
+                graph.current(Kind::Content),
+                &judgement.facts,
+                following.take(),
+                Some(plain),
+                log,
+                options,
+                None,
+            );
+            if current != self.current {
+                return Err("the current content state differs from scratch".into());
+            }
+        }
         if let Some(world) = &world {
             let frozen: Vec<EventId> = plain
                 .view()
@@ -4407,19 +4513,15 @@ impl Replica {
             if graph.current(Kind::Grant) != self.grant_current {
                 return Err("the key world's current grant state differs from scratch".into());
             }
-            let mut current = graph.current(Kind::Content);
-            if let Some(c) = judgement.facts.following
-                && judgement.facts.last() != Some(c)
-                && let Some(state) = &current
-                && !state
-                    .ids()
-                    .iter()
-                    .all(|&id| id == c || log.follows(id, c) == Ok(true))
-                && let Ok(own) = RotationSet::new([c])
-                && self.state_key(&own).is_some()
-            {
-                current = Some(own);
-            }
+            let current = self.sealing_current(
+                graph.current(Kind::Content),
+                &judgement.facts,
+                following.take(),
+                None,
+                log,
+                options,
+                None,
+            );
             if current != self.current {
                 return Err("the key world's current content state differs from scratch".into());
             }
@@ -4443,7 +4545,7 @@ impl Replica {
             }
         }
         statuses.extend(judgement.statuses);
-        Ok((statuses, frozen_authorship))
+        Ok((statuses, frozen_authorship, view))
     }
 
     fn refresh_once(
@@ -4864,12 +4966,46 @@ impl Replica {
             fingerprint.extend(self.checkpoint_inputs());
             self.checkpoints.inputs = fingerprint;
             self.checkpoints.earlier_inputs = self.earlier_inputs(me, held);
-            let judgement = resolved.as_ref().ok().and_then(|plain| {
+            let mut judgement = resolved.as_ref().ok().and_then(|plain| {
                 crate::checkpoints::judge(log, options, plain, &self.checkpoints, &me.device)
             });
+            let waiting = judgement
+                .as_mut()
+                .and_then(|judgement| judgement.waiting.take());
+            let mut following = judgement
+                .as_mut()
+                .and_then(|judgement| judgement.following_world.take())
+                .map(crate::checkpoints::FollowingWorld::into_parts);
+            // The device's own removals and demotions beside the checkpoint
+            // it follows, less those that checkpoint's world refuses, once
+            // the world is resolved below.
+            let mut beside = judgement
+                .as_mut()
+                .map(|judgement| std::mem::take(&mut judgement.facts.beside))
+                .unwrap_or_default();
             let world = judgement
                 .as_ref()
                 .and_then(|judgement| crate::checkpoints::resolve_world(judgement, log, options));
+            // With no checkpoint in effect and one in the view, everything
+            // the replica derives reads the view with each checkpoint's own
+            // verdict (roster.md, 3.15.5, "Verdicts"), as its roster does: a
+            // member removed after the checkpoint is out of the levels, the
+            // key graph and what other logs read. The view that holds the
+            // checkpoints back stays, for a device that cites nothing after
+            // one it avoids.
+            let mut held_back: Option<Space<'_>> = None;
+            let resolved = match (resolved, waiting) {
+                (Ok(plain), Some(waiting)) => {
+                    match crate::checkpoints::resolve_waiting(waiting, &plain, log, options) {
+                        Some(view) => {
+                            held_back = Some(plain);
+                            Ok(view)
+                        }
+                        None => Ok(plain),
+                    }
+                }
+                (resolved, _) => resolved,
+            };
             // Stubs that carriers a `Missing` named hold, from carriers
             // placed and valid.
             let reads = &self.unit_reads;
@@ -5279,10 +5415,6 @@ impl Replica {
             facts.set_reads_forgotten(held.spaces.iter().any(|(id, view)| {
                 self.reads_facts_of(id) && !frasil_space::GrantedSpace::history_held(*view)
             }));
-            if !self.facts.as_ref().is_some_and(|old| old.reads_as(&facts)) {
-                self.changed_for_others = true;
-            }
-            self.facts = Some(facts);
             self.slots = crate::skeleton::derive_slots(&space, log, &self.slots);
             // Whether the skeleton and the roster differ in this view: an
             // administrator signs no acknowledgement or vote while they do
@@ -5351,10 +5483,81 @@ impl Replica {
                 }
             });
             let graph = history.key_graph();
-            self.current = graph.current(Kind::Content);
+            let view_current = graph.current(Kind::Content);
+            // An event that follows a checkpoint is judged in its world and
+            // sealed under a state of it (roster.md, 3.15.5, else
+            // `StaleSeal`). While the device follows a checkpoint not yet in
+            // effect, it seals under the current state of that checkpoint's
+            // world (3.15.7, "Following"): the view's may come from before
+            // the checkpoint or from beside it. One that follows none cites
+            // nothing after the checkpoints it avoids.
+            let fence = judgement
+                .as_ref()
+                .and_then(|judgement| Self::fence_of(&judgement.facts, &judgement.statuses));
+            // While no checkpoint is in effect, a rotation signed behind the
+            // fence reached only the devices its wraps count for, whoever
+            // the roster at its place holds: what a space that grants this
+            // one reads of it (keys.md, 3.9).
+            if let Some(fence) = fence.as_ref().filter(|_| held_back.is_some()) {
+                facts.reached_only(&crate::healing::grant_reached(&space, log, &graph, fence));
+            }
+            if !self.facts.as_ref().is_some_and(|old| old.reads_as(&facts)) {
+                self.changed_for_others = true;
+            }
+            self.facts = Some(facts);
+            let view_grant = graph.current(Kind::Grant);
+            let (plain_grant, world_grant) = match (&judgement, &view_grant, &held_back) {
+                (Some(judgement), Some(state), Some(_)) if state.ids().len() > 1 => self
+                    .other_grants(
+                        &judgement.facts,
+                        following.as_ref(),
+                        held_back.as_ref(),
+                        log,
+                        options,
+                    ),
+                _ => (None, None),
+            };
+            self.world_grant.clone_from(&world_grant);
+            let others: Vec<RotationSet> = plain_grant.into_iter().chain(world_grant).collect();
+            // The device's own removals and demotions beside the checkpoint
+            // it follows go again in events valid in that checkpoint's
+            // world: a change the world refuses is left out (roster.md,
+            // 3.15.7, "Work concurrent with a checkpoint").
+            self.current = match &judgement {
+                Some(judgement) => self.sealing_current(
+                    view_current.clone(),
+                    &judgement.facts,
+                    following.take(),
+                    held_back.as_ref(),
+                    log,
+                    options,
+                    Some((&mut beside, &me.device)),
+                ),
+                None => view_current.clone(),
+            };
             self.principals = principals_in_force(&space, log, &graph);
-            self.grant_current = graph.current(Kind::Grant);
-            let called = crate::healing::heals(&space, log, &graph);
+            self.grant_current = crate::healing::granting(
+                &space,
+                log,
+                &graph,
+                fence.as_ref(),
+                view_grant.clone(),
+                others,
+            );
+            // While a checkpoint waits, the device's events cite nothing
+            // beyond its fence, nor do those of devices like it: what the
+            // heal test counts for them (`crate::healing::Fence`).
+            let sealing = self
+                .current
+                .as_ref()
+                .filter(|_| fence.is_some() && self.current != view_current);
+            let called = {
+                let granting = self
+                    .grant_current
+                    .as_ref()
+                    .filter(|_| self.grant_current != view_grant);
+                crate::healing::heals(&space, log, &graph, fence.as_ref(), sealing, granting)
+            };
             self.heals = called.heals;
             self.lacking = called.lacking;
             self.entitled = called.entitled;
@@ -5424,27 +5627,11 @@ impl Replica {
                 .as_ref()
                 .map(|judgement| judgement.facts.clone())
                 .unwrap_or_default();
+            self.checkpoints.facts.beside = beside;
             // Without a judgement the view holds no checkpoint: its growth
             // counts from the genesis, so that the first one is proposed.
             if judgement.is_none() {
                 self.checkpoints.facts.growth = crate::checkpoints::plain_growth(log, &space);
-            }
-            // An event that follows a checkpoint is judged in its world and
-            // sealed under a state of it (roster.md, 3.15.5, else
-            // `StaleSeal`). While the device follows a checkpoint not yet in
-            // effect, the view's current state may come from before it: the
-            // device seals under the checkpoint's own rotation instead.
-            if let Some(c) = self.checkpoints.facts.following
-                && self.checkpoints.facts.last() != Some(c)
-                && let Some(current) = &self.current
-                && !current
-                    .ids()
-                    .iter()
-                    .all(|&id| id == c || log.follows(id, c) == Ok(true))
-                && let Ok(own) = RotationSet::new([c])
-                && self.state_key(&own).is_some()
-            {
-                self.current = Some(own);
             }
             self.checkpoints.records = judgement
                 .as_ref()
@@ -5676,6 +5863,198 @@ impl Replica {
     /// administrator signs no acknowledgement or vote (peers.md, 3.15).
     pub(crate) fn skeleton_differs(&self) -> bool {
         self.skeleton_differs
+    }
+
+    /// The state the device seals under, for `view` the current content
+    /// state of the view it derives its keys from, with `facts` and
+    /// `following` as its judgement gave them and `plain` the view that
+    /// holds the waiting checkpoints back, when the device read another:
+    /// [`Self::sealing_state_from`] while it follows a checkpoint not yet
+    /// in effect, [`Self::avoiding_state`] while it follows none, else
+    /// `view`.
+    #[allow(clippy::too_many_arguments)]
+    fn sealing_current(
+        &self,
+        view: Option<RotationSet>,
+        facts: &crate::checkpoints::Facts,
+        following: Option<(frasil_space::KeyWorld, Option<frasil_space::Resolved>)>,
+        plain: Option<&Space<'_>>,
+        log: &Log,
+        options: Options<'_>,
+        beside: Option<(&mut Vec<frasil_space::Change>, &DeviceId)>,
+    ) -> Option<RotationSet> {
+        match facts.following {
+            Some(c) if facts.last() != Some(c) => self
+                .sealing_state_from(view.clone(), following, log, options, c, beside)
+                .or(view),
+            Some(_) => view,
+            None => self.avoiding_state(view, plain, log, &facts.avoided()),
+        }
+    }
+
+    /// The state a device that follows checkpoint `c`, which still waits
+    /// for votes, seals under (roster.md, 3.15.7, "Following"): the
+    /// current state of `c`'s world, `world` resolved, whether or not the
+    /// device holds its key yet, as in a space without a checkpoint, where
+    /// an edit waits for the key. Only when the world does not resolve:
+    /// the view's current state when that is a state of `c`'s world, or
+    /// `c`'s own rotation, if the device holds it. `None` otherwise, where
+    /// the view's current state stays.
+    fn sealing_state(
+        &self,
+        world: Option<&Space<'_>>,
+        view: Option<RotationSet>,
+        log: &Log,
+        c: EventId,
+    ) -> Option<RotationSet> {
+        let held = |state: &RotationSet| self.state_key(state).is_some();
+        let reads = &self.unit_reads;
+        let in_world = world.and_then(|world| {
+            SpaceHistory::with_units(world, |event| {
+                match &reads.unit(event).ok()?.body.reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                        Some(state.clone())
+                    }
+                }
+            })
+            .key_graph()
+            .current(Kind::Content)
+        });
+        let after = |state: &RotationSet| {
+            state
+                .ids()
+                .iter()
+                .all(|&id| id == c || log.follows(id, c) == Ok(true))
+        };
+        following_state(
+            in_world,
+            view.filter(after),
+            RotationSet::new([c]).ok(),
+            held,
+        )
+    }
+
+    /// The state a device that follows no waiting checkpoint seals under:
+    /// `current`, unless a rotation of it is or follows a checkpoint of
+    /// `avoided`, which the device cites nothing after (roster.md, 3.15.7,
+    /// "Following"); then the current state of `plain`, the view that holds
+    /// the waiting checkpoints and what follows them back.
+    fn avoiding_state(
+        &self,
+        current: Option<RotationSet>,
+        plain: Option<&Space<'_>>,
+        log: &Log,
+        avoided: &BTreeSet<EventId>,
+    ) -> Option<RotationSet> {
+        let after = current.as_ref().is_some_and(|state| {
+            state.ids().iter().any(|&id| {
+                avoided
+                    .iter()
+                    .any(|&c| id == c || log.follows(id, c) == Ok(true))
+            })
+        });
+        let Some(plain) = plain.filter(|_| after) else {
+            return current;
+        };
+        let reads = &self.unit_reads;
+        SpaceHistory::with_units(plain, |event| {
+            match &reads.unit(event).ok()?.body.reference {
+                KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                    Some(state.clone())
+                }
+            }
+        })
+        .key_graph()
+        .current(Kind::Content)
+    }
+
+    /// The current grant states of the view that holds the waiting
+    /// checkpoints back, then of the followed checkpoint's world
+    /// ([`crate::healing::granting`]).
+    fn other_grants(
+        &self,
+        facts: &crate::checkpoints::Facts,
+        following: Option<&(frasil_space::KeyWorld, Option<frasil_space::Resolved>)>,
+        plain: Option<&Space<'_>>,
+        log: &Log,
+        options: Options<'_>,
+    ) -> (Option<RotationSet>, Option<RotationSet>) {
+        let reads = &self.unit_reads;
+        let grant = |space: &Space<'_>| {
+            SpaceHistory::with_units(space, |event| {
+                match &reads.unit(event).ok()?.body.reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                        Some(state.clone())
+                    }
+                }
+            })
+            .key_graph()
+            .current(Kind::Grant)
+        };
+        let world = following
+            .filter(|_| facts.following.is_some() && facts.following != facts.last())
+            .and_then(|(world, _)| {
+                crate::checkpoints::resolve_following(world, None, log, options)
+            });
+        (plain.and_then(&grant), world.as_ref().and_then(&grant))
+    }
+
+    /// The fence of this device's events while a checkpoint waits for
+    /// votes: the checkpoint it follows, not yet in effect; otherwise those
+    /// it avoids, whether or not one is in effect.
+    fn fence_of(
+        facts: &crate::checkpoints::Facts,
+        statuses: &BTreeMap<EventId, Status>,
+    ) -> Option<crate::healing::Fence> {
+        match facts.following {
+            Some(c) if facts.last() != Some(c) => Some(crate::healing::Fence::Following(c)),
+            _ => {
+                let mut avoided = facts.avoided();
+                // With none in effect, a checkpoint the device holds and
+                // does not accept in full, as one whose order waits for
+                // events a partial replica lacks, is one it cites nothing
+                // at or after either (events.md, "Accepted in full, and
+                // what is cited"): it is fenced as by one it avoids.
+                if facts.chain.is_empty() {
+                    avoided.extend(
+                        facts
+                            .parts
+                            .keys()
+                            .copied()
+                            .filter(|c| !accepts(statuses, c)),
+                    );
+                }
+                Some(avoided)
+                    .filter(|avoided| !avoided.is_empty())
+                    .map(crate::healing::Fence::Avoiding)
+            }
+        }
+    }
+
+    /// [`Self::sealing_state`], with `c`'s world as a judgement gave it
+    /// ([`crate::checkpoints::FollowingWorld::into_parts`]) and `view` the
+    /// view's current state. With `beside`, the device's own removals and
+    /// demotions beside `c` and its ID, it leaves out of them each change
+    /// `c`'s world refuses ([`crate::checkpoints::accepted_in_world`]).
+    fn sealing_state_from(
+        &self,
+        view: Option<RotationSet>,
+        following: Option<(frasil_space::KeyWorld, Option<frasil_space::Resolved>)>,
+        log: &Log,
+        options: Options<'_>,
+        c: EventId,
+        beside: Option<(&mut Vec<frasil_space::Change>, &DeviceId)>,
+    ) -> Option<RotationSet> {
+        match following {
+            Some((world, resolved)) => {
+                let world = crate::checkpoints::resolve_following(&world, resolved, log, options);
+                if let (Some(world), Some((beside, me))) = (&world, beside) {
+                    crate::checkpoints::accepted_in_world(beside, world, me);
+                }
+                self.sealing_state(world.as_ref(), view, log, c)
+            }
+            None => self.sealing_state(None, view, log, c),
+        }
     }
 
     /// The rotations whose `key` records of kind 1 a forgetting that
@@ -6924,6 +7303,47 @@ impl Replica {
     /// The current grant state.
     pub fn grant_current(&self) -> Option<&RotationSet> {
         self.grant_current.as_ref()
+    }
+
+    /// The grant state a collapse by this device replaces, if one is called
+    /// for (keys.md, 3.12 Collapsing, "A grant state under a grant"): one
+    /// no notice can name. While the device follows a checkpoint that waits
+    /// for votes, that is the current grant state of the checkpoint's
+    /// world, which its key changes follow, when it holds several
+    /// rotations or one the view other spaces read holds as void;
+    /// otherwise the grant state it uses, when it holds several rotations.
+    /// The flag says whether the state is the waiting checkpoint's world's.
+    pub(crate) fn grant_to_collapse(&self) -> Option<(&RotationSet, bool)> {
+        match (&self.world_grant, &self.facts) {
+            (Some(world), Some(facts)) => {
+                let void = world.ids().iter().any(|id| facts.void_rotation(*id));
+                (world.ids().len() > 1 || void).then_some((world, true))
+            }
+            _ => self
+                .grant_current
+                .as_ref()
+                .filter(|g| g.ids().len() > 1)
+                .map(|g| (g, false)),
+        }
+    }
+
+    /// Whether the grant state this device uses is one rotation that the
+    /// facts other spaces read of this one hold as void: while the first
+    /// checkpoint waits for votes, a rotation valid in the world of the
+    /// checkpoint the device follows and void in the view that counts each
+    /// checkpoint with its own verdict, as a removal signed again after
+    /// the checkpoint is (roster.md, 3.15.7, "Work concurrent with a
+    /// checkpoint"). No notice can name it, so no space that grants this
+    /// one can answer it, until a key change that counts in both follows
+    /// it (keys.md, 3.12 Collapsing, "A grant state under a grant").
+    pub(crate) fn grant_unnoticed(&self) -> bool {
+        match (
+            self.grant_current.as_ref().map(RotationSet::ids),
+            &self.facts,
+        ) {
+            (Some([rotation]), Some(facts)) => facts.void_rotation(*rotation),
+            _ => false,
+        }
     }
 
     /// The kind of space the application made it, as its descriptor names
@@ -10116,3 +10536,6 @@ fn stable_snapshot_units(space: &Space<'_>, units: &[OpenedUnit], stable: &mut B
         }
     }
 }
+
+#[cfg(test)]
+mod following_state_tests;

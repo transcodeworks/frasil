@@ -85,5 +85,6 @@ mod uncounted_body_keys;
 mod unhosted;
 mod unjudged_removals;
 mod vectors;
+mod waiting_checkpoints;
 mod welcome_checks;
 mod welcome_policy;

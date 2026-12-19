@@ -1160,10 +1160,13 @@ async fn a_newcomer_that_forgot_the_team_past_rests_above_and_reads_older_member
 
 /// Alice removes Bob from the team, and the space above answers at once,
 /// beside a checkpoint that the other administrator proposes; Alice votes
-/// for it after her removal, which is then late (roster.md, 3.15.5). The
-/// space's response names that late event of the team, held and void:
-/// upkeep answers the checkpoint and then rests, every event above is
-/// valid, and Bob, whose removal is void, reads what is written there.
+/// for it after her removal, which is then late (roster.md, 3.15.5). Her
+/// device signs the removal again after the checkpoint before it votes
+/// (3.15.7, "Work concurrent with a checkpoint"), so Bob stays out. The
+/// space's first response names that late event of the team, held and
+/// void: upkeep answers the checkpoint and the removal signed again, then
+/// rests, every event above is valid, and Bob reads nothing written there
+/// afterwards.
 #[tokio::test]
 async fn a_response_above_to_a_late_removal_in_the_team_rests() {
     let s = scene(1, 2, NO_FORGETTING).await;
@@ -1186,11 +1189,20 @@ async fn a_response_above_to_a_late_removal_in_the_team_rests() {
         }
     }
     s.exchange(&all).await;
-    for i in all.iter().copied() {
+    for i in all.iter().copied().filter(|&i| i != bob) {
         assert!(in_effect(s.at(i), s.team).await.is_some(), "device {i}");
         assert_eq!(
             class_of(s.at(i), s.team, removal).await,
             "Late",
+            "device {i}"
+        );
+        assert!(
+            !s.at(i)
+                .read(&s.team, |r| r
+                    .roster()
+                    .is_in(&MemberRef::device(s.at(bob).device_id())))
+                .await
+                .unwrap(),
             "device {i}"
         );
     }
@@ -1203,7 +1215,79 @@ async fn a_response_above_to_a_late_removal_in_the_team_rests() {
         signed[2..].iter().sum::<usize>() == 0,
         "answered, then at rest: {signed:?}"
     );
-    for i in all {
+    for i in all.into_iter().filter(|&i| i != bob) {
+        all_valid(s.at(i), s.above).await;
+    }
+    assert!(!s.reads_new(0, bob, "AFTER ").await);
+}
+
+/// As above, but the removal is by Dora, the team's recovery member,
+/// `administer` and marked `frasil.dormant`, whom the checkpoint does not
+/// wait for (roster.md, 3.15.4, "Votes and effect"). She removes Bob and
+/// the space above answers at once, beside a checkpoint the other
+/// administrator proposes; Alice and that administrator vote it into
+/// effect without her. Nothing signs her removal again before the effect,
+/// so it is late and Bob a member of the team again: upkeep answers the
+/// checkpoint and then rests, every event above is valid, and Bob reads
+/// what is written there.
+#[tokio::test]
+async fn a_response_above_to_a_late_removal_not_signed_again_rests_and_lets_the_member_back() {
+    let mut s = scene(1, 2, NO_FORGETTING).await;
+    let bob = 2;
+    let dora = device_on(70, &s.clock, NO_FORGETTING).await;
+    s.at(0)
+        .grant_recovery_member(
+            s.team,
+            dora.engine.public_keys().clone(),
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    s.devs.push(dora);
+    let dora = s.devs.len() - 1;
+    let all = s.all();
+    s.exchange(&all).await;
+    let removal = s
+        .at(dora)
+        .remove(s.team, MemberRef::device(s.at(bob).device_id()))
+        .await
+        .unwrap();
+    let answered = s.upkeep_in(&[dora], &[dora], &s.spaces(), s.above, 2).await;
+    assert!(answered.iter().sum::<usize>() >= 1, "{answered:?}");
+    s.at(1).propose_checkpoint(s.team).await.unwrap();
+    for _ in 0..3 {
+        for (from, to) in [(1, 0), (0, 1)] {
+            carry(s.at(from), s.at(to), s.team).await;
+            s.at(to).acknowledge_checkpoint(s.team).await.unwrap();
+        }
+    }
+    s.exchange(&all).await;
+    for i in all.iter().copied().filter(|&i| i != dora) {
+        assert!(in_effect(s.at(i), s.team).await.is_some(), "device {i}");
+        assert_eq!(
+            class_of(s.at(i), s.team, removal).await,
+            "Late",
+            "device {i}"
+        );
+        assert!(
+            s.at(i)
+                .read(&s.team, |r| r
+                    .roster()
+                    .is_in(&MemberRef::device(s.at(bob).device_id())))
+                .await
+                .unwrap(),
+            "device {i}"
+        );
+    }
+    let signed = s
+        .upkeep_in(&[0, 1, 3], &all, &s.spaces(), s.above, 10)
+        .await;
+    assert!(
+        signed[2..].iter().sum::<usize>() == 0,
+        "answered, then at rest: {signed:?}"
+    );
+    for i in all.iter().copied().filter(|&i| i != dora) {
         all_valid(s.at(i), s.above).await;
     }
     assert!(s.reads_new(0, bob, "AFTER ").await);

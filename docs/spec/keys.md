@@ -844,8 +844,67 @@ costs a second delivery, never a missed one.
   and forked devices, and the devices of a principal that are no longer
   inside, count as outside; for the grant graph, so does a member whose
   grant does not propagate. [ext-invite-links.md](ext-invite-links.md)
-  says when an invite key does; or
+  says when an invite key does. A grant the view voids, as one beside a
+  removal of the same member that wins, still wrapped its deliveries for
+  the member it names, whom the roster at its place lacks: its wraps count
+  for that member's devices too; or
 - **unreachable:** no inside device derives the current state.
+
+While a checkpoint waits for votes, a device cites nothing beyond its
+fence ([roster.md](roster.md), section 3.15.7, "Following"): nothing
+beside the checkpoint it follows, or, following none, nothing at or after
+a checkpoint it avoids. While none is in effect, a checkpoint it holds and
+does not accept in full ([events.md](events.md), 3.4), such as one whose
+order waits at a partial replica for events it does not hold, is one it
+avoids. It may then seal under a state other than the content graph's
+current one: that of the followed checkpoint's world, or one from before
+the checkpoints it avoids. No key change it signs can replace a current
+state that holds a rotation beyond its fence, so neither test is made of
+such a state, in either graph. In either graph, the test also fires when:
+
+- **used outside:** the holders outside the inside together derive the
+  state the device uses where that is not the graph's current state: in
+  the content graph the state it seals under, in the grant graph the one
+  below. The healed state is that state. A device that avoids a checkpoint
+  and has no other state to use goes on under the current state that holds
+  a rotation beyond its fence: that state is the one it uses, and this
+  test is made of it, counted as below for a device that avoids a
+  checkpoint.
+
+No notice can name a merged grant state. While a checkpoint waits and the
+grant graph's current state is merged, a device uses in its place, for its
+events and for what other spaces notice of this one, the current grant
+state of the view that holds the waiting checkpoints back, else that of
+the followed checkpoint's world: the first that is one rotation and that
+the holders outside do not derive. With neither, it uses the merged state.
+Nor can a notice name a rotation that is void in the view a space that
+grants this one reads, each checkpoint with its own verdict
+([roster.md](roster.md), section 3.15.5, "Verdicts"; section 3.4, check
+2), such as a removal signed again after the checkpoint
+([roster.md](roster.md), section 3.15.7, "Work concurrent with a
+checkpoint"), which is void there and valid in the checkpoint's world. A
+space that grants this one answers no change here while the grant state a
+device uses is merged or is such a rotation, until a collapse replaces it
+(section 3.12, "A grant state under a grant").
+
+Another device behind such a fence may hold a removal it cannot cite, so
+the roster at the place of an event it signs may still hold a member it
+has put out. For the used-outside test, and for both tests at a device
+that avoids a checkpoint, a delivery at an event where an author so fenced
+may have signed it (after the checkpoint followed; neither at nor after an
+avoided one) counts for every device of its place only when it carries
+more bundle wraps than that place holds inside devices, together with the
+devices of members the view admitted where such an author cannot cite the
+admission (beside the checkpoint followed; at or after one avoided).
+Otherwise it counts for the inside devices alone. A heal by a device that
+holds every removal this replica holds wraps for no more than those
+devices, so it ends the test for the state it heals. A heal by a device
+that lacked one of those removals wraps for more, counts for every device,
+and is healed once more. A device that learns of removals one after
+another heals once for each. While no checkpoint is in effect, a space
+that grants this one takes as the holders of such a grant rotation only
+the devices its wraps count for here (section 3.4): the roster at its
+place may still hold a member the rotation left out.
 
 Each replica computes the test from what it holds, and replicas that hold
 different artifacts may disagree; the cost is an extra heal, which merges
@@ -910,6 +969,18 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   for C's new grant rotation and a space wrap of X's current state to it.
 - Every response to a change in a space X grants carries a notice for C's
   resulting grant rotation (section 3.3, step 8).
+- A device makes no response whose notice would admit nothing. It names
+  no grant state of C that no notice can name (section 3.9): C collapses
+  it first (section 3.12). And while a valid rotation of C that a valid
+  event of X names is neither the rotation it would notice nor in that
+  rotation's past, the notice would be stale (section 3.4, check 4) and
+  would take the principal in force out of force: the response waits for
+  a rotation of C that follows both, as when two devices fenced apart by
+  a checkpoint that waits for votes each answered a rotation of C the
+  other cannot cite. While a principal of C in force still stands for a
+  device X no longer reaches, the response is made all the same: it
+  rotates, and leaves no principal of C in force, which keeps that device
+  out.
 - A response that only delivers where X lost a device leaves an outside
   holder of X's current key, so the heal test of any member that holds both
   logs fires. One candidate cannot suppress a cascade.
@@ -1018,12 +1089,17 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   as one that builds on no event of a checkpoint between them, leaves the
   collapse to the other candidates. A device whose event would follow a
   checkpoint of T that waits for votes ([roster.md](roster.md), 3.15.4
-  Votes and effect) does not collapse either, since a replica does not
-  count what follows such a checkpoint before it takes effect, and the
-  collapse would leave `G` as it is; the collapse comes once the
-  checkpoint is in effect or void. One collapse serves every space that
-  grants T, and each of them then responds to it as to a heal of T's
-  grant key (section 3.10). A device that holds no log of a space granting
+  Votes and effect) does not collapse the view's `G` either, since the
+  collapse would leave that state as it is; the collapse comes once the
+  checkpoint is in effect or void. But while no checkpoint of T is in
+  effect, a device that follows such a checkpoint, and whose view's `G`
+  holds several rotations, collapses the grant state of the checkpoint's
+  world (section 3.9) when that state holds several rotations or one that
+  no notice can name: the view each checkpoint with its own verdict counts
+  what follows the checkpoint ([roster.md](roster.md), section 3.15.5,
+  "Verdicts"), so that collapse counts at once. One collapse serves
+  every space that grants T, and each of them then responds to it as to
+  a heal of T's grant key (section 3.10). A device that holds no log of a space granting
   T does not know that a notice is needed and does not collapse for it,
   though it counts among the candidates; a candidate after it waits
   longer.
@@ -1037,8 +1113,13 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   is away. Once `G` and its past hold 6 collapses, the most that `k`
   counts below, no device holds back for `G`: each writes to X as before
   the change, so that collapses that keep crossing do not hold writing
-  back without end. Once `G` is a single rotation, section 3.10 holds for
-  every device again.
+  back without end. While the grant state a device uses for T is one
+  rotation that no notice can name (section 3.9), every device that knows
+  of such a change MUST NOT write to X until X has rotated, as section
+  3.10 says, whether or not it can collapse: the space it would write to
+  has not answered that change, and still reaches the devices it cost.
+  Once `G` is a single rotation that a notice can name, section 3.10
+  holds for every device again.
 - **A space's own collapse.** A space's own collapse never waits for a
   response it owes, and carries every response its author owes there: a
   device that can make it makes no response there that only delivers
@@ -1129,6 +1210,22 @@ only a state it found lacking in that view; for item 1, only while that
 state is still the current one. A member removed, or lowered to `read`,
 before the key event is signed receives nothing of the state the removal
 or the lowering made, nor the upload seed it no longer holds.
+
+A space principal in force (section 3.4) receives items 1 and 2 as a
+space wrap to the grant public key of its rotation (section 2.6), which
+every device that holds that rotation's grant seed opens; it lacks a state
+when an inside device of its own lacks it, and is owed only states it is
+entitled to (section 3.7, "Space principals' entitlement"). A writer MAY
+leave to the bundle wraps of item 2 a state that does not follow every
+valid break of the space: there the principal's entitlement turns on how
+each of its devices was admitted, and bundle wraps reach exactly the
+devices entitled to it. A rotation signed while no principal of a granted
+space is in force, as beside a response that puts the old one out of
+force, wraps nothing for that space's devices; these items are how the
+principal the response admits receives it, and the merged state of the
+two. The vectors' histories give the plan. When a device runs these
+completions, and how it groups them with deliveries to devices, is device
+behaviour, which the frasil crate's integration tests cover.
 
 Items 1 and 2 cost, for each state delivered, one wrap of 1,236 bytes
 (section 2.9) per inside device entitled to it. In a space of 50 members

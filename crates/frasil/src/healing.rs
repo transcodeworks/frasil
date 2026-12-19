@@ -59,8 +59,8 @@ use frasil_keys::body::Delivery;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::change::Op;
 use frasil_space::keygraph::{
-    Artifact, Heal, Holdings, KeyGraph, Kind, Member, SpaceHistory, Unreached, entitled_lacking,
-    heal_candidates, heal_due,
+    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, SpaceHistory, Unreached,
+    entitled_lacking, heal_candidates, heal_due, outside_derives,
 };
 use frasil_space::{Level, MemberRef, MemberType, Space};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,12 +91,17 @@ pub(crate) struct HealDue {
 pub(crate) struct Lacking {
     /// The state: its `encode_set` is the trigger.
     pub state: RotationSet,
-    /// The devices that lack it, ascending.
+    /// The devices that lack it, ascending: those of the roster's members
+    /// and those of the space principals below.
     pub devices: Vec<[u8; 32]>,
     /// The devices a delivery of it wraps for, ascending: every inside
     /// device of every member of the merged roster entitled to it, those
     /// that lack it among them.
     pub recipients: Vec<[u8; 32]>,
+    /// The space principals in force, entitled to it, with an inside
+    /// device that lacks it, ascending: a delivery seals each one space
+    /// wrap of it (keys.md, 3.13 Deliveries, items 1 and 2).
+    pub principals: Vec<Principal>,
     /// The devices that may deliver it: the writer devices, less those
     /// that lack it.
     pub candidates: Vec<[u8; 32]>,
@@ -118,14 +123,110 @@ pub(crate) struct Called {
     pub unreached: Unreached,
 }
 
+/// What the events of a device cite nothing beyond while a checkpoint
+/// waits for votes (roster.md, 3.15.7, "Following"): the device follows
+/// one, and cites nothing beside it, or it follows none and cites nothing
+/// at or after the ones it avoids. Another device so fenced may hold a
+/// change it cannot cite, a member's removal among them, so the roster at
+/// the place of an event it signs may still hold a member it already holds
+/// out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fence {
+    /// The checkpoint the device follows, not yet in effect.
+    Following(EventId),
+    /// The checkpoints the device avoids, following none.
+    Avoiding(BTreeSet<EventId>),
+}
+
+impl Fence {
+    /// Whether an author fenced as this device is would sign `id` there:
+    /// after the checkpoint followed, or neither at nor after one avoided.
+    fn fences(&self, log: &Log, id: EventId) -> bool {
+        let after = |c: EventId| id == c || log.follows(id, c) == Ok(true);
+        match self {
+            Self::Following(c) => id != *c && after(*c),
+            Self::Avoiding(avoided) => !avoided.iter().any(|&c| after(c)),
+        }
+    }
+
+    /// Whether the events of a device so fenced may cite `id`.
+    fn cites(&self, log: &Log, id: EventId) -> bool {
+        match self {
+            Self::Following(c) => id == *c || self.fences(log, id),
+            Self::Avoiding(_) => self.fences(log, id),
+        }
+    }
+
+    /// The devices of members the view admitted where such an author cannot
+    /// cite the admission: beside the checkpoint followed, or at or after one
+    /// avoided. Its author may wrap for that member, whom the event's place
+    /// lacks.
+    fn admitted_uncited(
+        &self,
+        space: &Space<'_>,
+        log: &Log,
+        graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    ) -> usize {
+        let roster = space.valid_roster();
+        let (cited, all): (BTreeSet<EventId>, BTreeSet<EventId>) = match self {
+            Self::Following(c) => (
+                graph.place(graph.valid(), &RotationSet::single(*c)),
+                roster
+                    .iter()
+                    .copied()
+                    .filter(|&id| log.follows(id, *c) != Ok(true))
+                    .collect(),
+            ),
+            Self::Avoiding(_) => (
+                roster
+                    .iter()
+                    .copied()
+                    .filter(|&id| self.fences(log, id))
+                    .collect(),
+                roster.clone(),
+            ),
+        };
+        let cited = graph.roster_at(&cited);
+        graph
+            .roster_at(&all)
+            .keys()
+            .filter(|member| !cited.contains_key(*member))
+            .map(|member| graph.wrap_devices(member).len())
+            .sum()
+    }
+}
+
 /// The heals a resolved view calls for, content first; and, when no content
 /// heal is due, the content states inside devices lack.
+///
+/// `fence` is the device's while a checkpoint waits for votes ([`Fence`]).
+/// `sealing` is the state it seals under and `granting` the grant state it
+/// uses, each when that is not its graph's current state: the current
+/// state of the checkpoint's world while it follows one, or one from
+/// before the checkpoints it avoids; for the grant graph,
+/// [`granting`]'s. No key change of the device replaces a current state
+/// that holds a rotation beyond its fence, so neither test is made of one.
+/// A heal of the state the device uses is due when the holders outside the
+/// inside together derive it (keys.md, "Healing"). There, and in the heal
+/// test of a device that avoids a checkpoint, a delivery at an event signed
+/// where its author was fenced counts for every device of its place only
+/// when it carries more bundle wraps than the inside devices of that place,
+/// with the devices of members the view admitted where that author could
+/// not cite it; otherwise for the inside devices alone. A heal by a device
+/// that holds every removal this replica holds wraps for no more, which
+/// ends the test for the state it heals; one by a device that lacked a
+/// removal wraps for more, and is healed once more.
 pub(crate) fn heals(
     space: &Space<'_>,
     log: &Log,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    fence: Option<&Fence>,
+    sealing: Option<&RotationSet>,
+    granting: Option<&RotationSet>,
 ) -> Called {
-    let heal = artifacts(space, log, graph, Count::Heal);
+    let heal = artifacts(space, log, graph, Count::Heal, None);
+    let fenced = fence.map(|fence| artifacts(space, log, graph, Count::Heal, Some(fence)));
+    let avoiding = matches!(fence, Some(Fence::Avoiding(_)));
     let mut out = Vec::new();
     let mut lacking = None;
     let mut entitled = Vec::new();
@@ -135,12 +236,54 @@ pub(crate) fn heals(
         if kind == Kind::Content {
             unreached = Unreached::new(graph, &holdings, kind);
         }
-        let Some(reason) = heal_due(graph, &holdings, kind) else {
+        let counted = fenced
+            .as_ref()
+            .map(|fenced| Holdings::new(graph, fenced, kind));
+        // A state that holds a rotation the device's events cite nothing
+        // of is replaced by no key change of its own, before the checkpoint
+        // takes effect: only the state it uses in its place is healed.
+        let uncitable = fence.is_some_and(|fence| {
+            graph
+                .current(kind)
+                .is_some_and(|state| state.ids().iter().any(|&id| !fence.cites(log, id)))
+        });
+        let due = match &counted {
+            _ if uncitable => None,
+            Some(counted) if avoiding => heal_due(graph, counted, kind),
+            _ => heal_due(graph, &holdings, kind),
+        };
+        let used = match kind {
+            Kind::Content => sealing,
+            Kind::Grant => granting,
+        };
+        // A device that avoids a checkpoint and has no other state to use
+        // goes on under the current state, although that state holds a
+        // rotation it cannot cite: that state is tested in its place, as
+        // counted behind the fence, so that its first heal comes when the
+        // holders outside derive it, and a heal that reached no device
+        // outside ends the test.
+        let current = graph.current(kind);
+        let used = used.or(current.as_ref().filter(|_| uncitable && avoiding));
+        let sealed = due.is_none().then_some(used).flatten().filter(|state| {
+            counted
+                .as_ref()
+                .is_some_and(|counted| outside_derives(graph, counted, kind, state))
+        });
+        if let Some(state) = sealed {
+            out.push(HealDue {
+                kind,
+                state: state.clone(),
+                reason: Heal::Outside,
+                candidates: heal_candidates(graph, kind),
+            });
+            continue;
+        }
+        let Some(reason) = due else {
             if kind == Kind::Content {
-                let reached = artifacts(space, log, graph, Count::Lack);
+                let reached = artifacts(space, log, graph, Count::Lack, None);
                 let reached = Holdings::new(graph, &reached, Kind::Content);
                 lacking = lacking_current(graph, &reached);
-                entitled = lacking_entitled(graph, &reached);
+                entitled = lacking_entitled(space, graph, &reached);
             }
             continue;
         };
@@ -173,13 +316,16 @@ pub(crate) fn heals(
 /// left out ([`cover`]): a device that lacks a long history is owed one
 /// state per merge input and per break, not one per rotation.
 fn lacking_entitled(
+    space: &Space<'_>,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
     holdings: &Holdings<[u8; 32]>,
 ) -> Vec<Lacking> {
     let inside = graph.inside(Kind::Content);
     let mut recipients: BTreeMap<RotationSet, BTreeSet<[u8; 32]>> = BTreeMap::new();
     let mut owed: BTreeMap<[u8; 32], BTreeSet<RotationSet>> = BTreeMap::new();
-    for (state, device, pending) in entitled_lacking(graph, holdings, Kind::Content, false, false) {
+    let lacks = entitled_lacking(graph, holdings, Kind::Content, false, false);
+    let principals = principals_lacking(space, graph, holdings, &inside, &lacks);
+    for (state, device, pending) in lacks {
         if pending || !inside.contains(&device) {
             continue;
         }
@@ -205,15 +351,40 @@ fn lacking_entitled(
             by_state.entry(state.clone()).or_default().push(device);
         }
     }
+    let mut to_principals: BTreeMap<RotationSet, (BTreeSet<Principal>, BTreeSet<[u8; 32]>)> =
+        BTreeMap::new();
+    for (principal, (owed, lacking)) in principals {
+        let held = lacking
+            .iter()
+            .map(|device| holdings.reach(std::iter::once(device)))
+            .reduce(|a, b| a.intersection(&b).cloned().collect())
+            .unwrap_or_default();
+        for state in cover(holdings, &owed, &held) {
+            let (principals, devices) = to_principals.entry(state).or_default();
+            principals.insert(principal);
+            devices.extend(lacking.iter().copied());
+        }
+    }
+    let mut states: BTreeSet<RotationSet> = by_state.keys().cloned().collect();
+    states.extend(to_principals.keys().cloned());
     let writers = heal_candidates(graph, Kind::Content);
-    by_state
+    states
         .into_iter()
-        .map(|(state, devices)| {
-            let recipients = recipients
+        .map(|state| {
+            let (principals, through) = to_principals.remove(&state).unwrap_or_default();
+            let mut devices: BTreeSet<[u8; 32]> = by_state
                 .remove(&state)
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            devices.extend(through);
+            let devices: Vec<[u8; 32]> = devices.into_iter().collect();
+            let recipients = match recipients.remove(&state) {
+                Some(to) => to.into_iter().collect(),
+                None => entitled_devices(graph, &state, &inside)
+                    .into_iter()
+                    .collect(),
+            };
             Lacking {
                 candidates: writers
                     .iter()
@@ -223,9 +394,73 @@ fn lacking_entitled(
                 state,
                 devices,
                 recipients,
+                principals: principals.into_iter().collect(),
             }
         })
         .collect()
+}
+
+/// "Deliveries", item 2, for the space principals in force: each principal
+/// that may be wrapped for, with the states other than the current one it
+/// is entitled to and an inside device of it lacks, and those devices. A
+/// space wrap to the principal reaches every device that holds its
+/// rotation's grant seed at once, so one delivery serves all of them
+/// (keys.md, 3.7, "Space principals' entitlement"; 3.13 Deliveries).
+fn principals_lacking(
+    space: &Space<'_>,
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    holdings: &Holdings<[u8; 32]>,
+    inside: &BTreeSet<[u8; 32]>,
+    lacks: &[(RotationSet, [u8; 32], bool)],
+) -> BTreeMap<Principal, (BTreeSet<RotationSet>, BTreeSet<[u8; 32]>)> {
+    let mut out: BTreeMap<Principal, (BTreeSet<RotationSet>, BTreeSet<[u8; 32]>)> = BTreeMap::new();
+    // A device its space admitted "from now on" is entitled here only from
+    // this space's response to that break (keys.md, 3.7, "Space principals'
+    // entitlement"), and a principal stands for it whenever its rotation
+    // follows the admission, whether or not a notice named the break
+    // itself. So a state goes to a principal only when every rotation of
+    // it is or follows every valid break of this space: never one before
+    // or beside a response that broke.
+    let breaks: Vec<EventId> = graph
+        .valid()
+        .iter()
+        .copied()
+        .filter(|&id| {
+            graph.is_rotation(id, Kind::Content)
+                && space.opened(id).is_none_or(|opened| opened.inner.is_break)
+        })
+        .collect();
+    let after_breaks = |state: &RotationSet| {
+        state
+            .ids()
+            .iter()
+            .all(|&r| breaks.iter().all(|&b| graph.le(b, r)))
+    };
+    for member in graph.receiving(Kind::Content).keys() {
+        let Member::Principal(principal) = member else {
+            continue;
+        };
+        let devices: BTreeSet<[u8; 32]> = graph
+            .wrap_devices(member)
+            .into_iter()
+            .filter(|d| inside.contains(d))
+            .collect();
+        for (state, device, pending) in lacks {
+            if *pending
+                || !after_breaks(state)
+                || !devices.contains(device)
+                || holdings.reaches(std::iter::once(device), state)
+                || !graph.may_wrap(member, state)
+                || !graph.entitled(member, state, Kind::Content)
+            {
+                continue;
+            }
+            let (states, lacking) = out.entry(*principal).or_default();
+            states.insert(state.clone());
+            lacking.insert(*device);
+        }
+    }
+    out
 }
 
 /// The states of `owed` to deliver to a device that holds `held`: each
@@ -287,11 +522,33 @@ fn lacking_current(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let devices: Vec<[u8; 32]> = recipients
+    let mut devices: BTreeSet<[u8; 32]> = recipients
         .iter()
         .filter(|d| !holdings.reaches(std::iter::once(*d), &state))
         .copied()
         .collect();
+    // The space principals in force with an inside device that lacks it:
+    // each receives a space wrap of it, which reaches every device that
+    // holds its rotation's grant seed (keys.md, 3.13 Deliveries, item 1).
+    let mut principals = Vec::new();
+    for member in graph.receiving(Kind::Content).keys() {
+        let Member::Principal(principal) = member else {
+            continue;
+        };
+        if !graph.may_wrap(member, &state) {
+            continue;
+        }
+        let lacking: Vec<[u8; 32]> = graph
+            .wrap_devices(member)
+            .into_iter()
+            .filter(|d| inside.contains(d) && !holdings.reaches(std::iter::once(d), &state))
+            .collect();
+        if !lacking.is_empty() {
+            principals.push(*principal);
+            devices.extend(lacking);
+        }
+    }
+    let devices: Vec<[u8; 32]> = devices.into_iter().collect();
     if devices.is_empty() {
         return None;
     }
@@ -303,6 +560,7 @@ fn lacking_current(
         state,
         devices,
         recipients,
+        principals,
         candidates,
     })
 }
@@ -319,15 +577,19 @@ enum Count {
 }
 
 /// The key artifacts of a view, with the devices each was made for, as
-/// `count` reads them.
+/// `count` reads them; with a `fence`, a delivery at an event signed
+/// where its author was fenced counts as [`heals`] says.
 fn artifacts(
     space: &Space<'_>,
     log: &Log,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
     count: Count,
+    fence: Option<&Fence>,
 ) -> Vec<Artifact<[u8; 32]>> {
     let mut out = Vec::new();
     let close = (count == Count::Lack).then(|| Close::new(graph));
+    let inside = fence.map(|_| graph.inside(Kind::Content));
+    let admitted = fence.map_or(0, |fence| fence.admitted_uncited(space, log, graph));
     for &id in space.view() {
         let Some(event) = log.event(id) else {
             continue;
@@ -342,6 +604,25 @@ fn artifacts(
         if !visible.deliveries.is_empty() {
             let place = graph.place(graph.valid(), &RotationSet::single(id));
             let roster = graph.roster_at(&place);
+            // An author fenced at the event cited what it may hold beyond
+            // the fence nowhere, so the roster at its place may hold members
+            // its author already held out. One that held every removal this
+            // replica holds wrapped for the inside devices alone; one that
+            // carries more wraps reached a device outside.
+            let follows = fence.is_some_and(|fence| fence.fences(log, id));
+            let informed = match (&inside, follows) {
+                (Some(inside), true) => {
+                    admitted
+                        + roster
+                            .keys()
+                            .filter(|member| matches!(member, Member::Roster(_)))
+                            .flat_map(|member| wrapped_devices(graph, member, id))
+                            .filter(|device| inside.contains(device))
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                }
+                _ => 0,
+            };
             for delivery in &visible.deliveries {
                 for (kind, state) in [
                     (Kind::Content, delivery.key_name.as_ref()),
@@ -365,7 +646,47 @@ fn artifacts(
                         if !wrapped {
                             continue;
                         }
+                        let counted = !follows || delivery.wraps.len() > informed;
                         for device in wrapped_devices(graph, member, id) {
+                            if !counted
+                                && !inside
+                                    .as_ref()
+                                    .is_some_and(|inside| inside.contains(&device))
+                            {
+                                continue;
+                            }
+                            out.push(Artifact::Wrap {
+                                kind,
+                                state: state.clone(),
+                                device,
+                            });
+                        }
+                    }
+                }
+            }
+            // A grant void in the view, for a removal concurrent with it
+            // that won, still delivered to the member it names, whom the
+            // roster at its place lacks.
+            if count == Count::Heal
+                && space.status(id).is_some_and(|status| !status.is_valid())
+                && let Some(opened) = space.opened(id)
+            {
+                let named: Vec<[u8; 32]> = opened
+                    .changes()
+                    .iter()
+                    .filter(|change| change.op == Op::Grant)
+                    .filter_map(|change| change.member)
+                    .flat_map(|member| wrapped_devices(graph, &Member::Roster(member), id))
+                    .collect();
+                for delivery in visible.deliveries.iter().filter(|d| !d.wraps.is_empty()) {
+                    for (kind, state) in [
+                        (Kind::Content, delivery.key_name.as_ref()),
+                        (Kind::Grant, delivery.grant_name.as_ref()),
+                    ] {
+                        let Some(state) = state.map(name) else {
+                            continue;
+                        };
+                        for &device in &named {
                             out.push(Artifact::Wrap {
                                 kind,
                                 state: state.clone(),
@@ -607,7 +928,65 @@ impl<'g, 'h, 's, 'a> Close<'g, 'h, 's, 'a> {
     }
 }
 
+/// The devices the grant key of each rotation signed behind `fence`
+/// reached, counted as [`heals`] counts them for this space's own test: what
+/// a space that grants this one reads as the rotation's holders, where the
+/// roster at its place still holds a member its author could not cite the
+/// removal of (keys.md, 3.9).
+pub(crate) fn grant_reached(
+    space: &Space<'_>,
+    log: &Log,
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    fence: &Fence,
+) -> BTreeMap<EventId, BTreeSet<[u8; 32]>> {
+    let mut out: BTreeMap<EventId, BTreeSet<[u8; 32]>> = space
+        .view()
+        .iter()
+        .filter(|&&id| fence.fences(log, id))
+        .map(|&id| (id, BTreeSet::new()))
+        .collect();
+    for artifact in artifacts(space, log, graph, Count::Heal, Some(fence)) {
+        if let Artifact::Wrap {
+            kind: Kind::Grant,
+            state,
+            device,
+        } = artifact
+            && let [rotation] = state.ids()
+            && let Some(reached) = out.get_mut(rotation)
+        {
+            reached.insert(device);
+        }
+    }
+    out
+}
+
 /// The trigger a heal of `state` ranks by: its `encode_set`.
 pub(crate) fn trigger(state: &RotationSet) -> Vec<u8> {
     state.encode()
+}
+
+/// The grant state a device uses while a checkpoint waits for votes, for
+/// its own events and for what other spaces notice of this one: the view's
+/// current one, `view`; but when that merges the checkpoint's rotation with
+/// one beside it, which no notice can name, the first of `others` that is
+/// one rotation and that the holders outside do not derive, so that a space
+/// that grants this one answers the removal.
+pub(crate) fn granting(
+    space: &Space<'_>,
+    log: &Log,
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    fence: Option<&Fence>,
+    view: Option<RotationSet>,
+    others: Vec<RotationSet>,
+) -> Option<RotationSet> {
+    let state = view?;
+    if state.ids().len() < 2 || others.is_empty() {
+        return Some(state);
+    }
+    let made = artifacts(space, log, graph, Count::Heal, fence);
+    let holdings = Holdings::new(graph, &made, Kind::Grant);
+    let other = others
+        .into_iter()
+        .find(|o| o.ids().len() == 1 && !outside_derives(graph, &holdings, Kind::Grant, o));
+    Some(other.unwrap_or(state))
 }

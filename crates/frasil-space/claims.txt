@@ -47,6 +47,9 @@ keys.json gap_keys
 keys.json histories
 # keys.md, section 3.17 (Keys after a checkpoint): tests/it/keygraph_checkpoint.rs
 keys.json checkpoint_worlds
+# keys.md, section 3.9 (Healing), behind a waiting checkpoint's fence:
+# tests/it/keygraph_fenced.rs
+keys.json fenced_heals
 # ext-invite-links.md: tests/it/ext_invite_links.rs.
 # "The invite grant and the successor" and "Keys" (who receives what, and
 # the key graph's histories)

@@ -298,6 +298,52 @@ impl Engine {
         )
     }
 
+    /// The content states that the bundle wraps of `events`, signed space
+    /// events of `space` as any device holds them, carry for this device:
+    /// whom a delivery wrapped for, read from the wraps alone, whatever this
+    /// device's own replica makes of them. A rotation's own delivery names
+    /// the single state of its event. For tests.
+    #[doc(hidden)]
+    pub fn states_wrapped_for_me(
+        &self,
+        space: &EventId,
+        events: &[Vec<u8>],
+    ) -> std::collections::BTreeSet<RotationSet> {
+        let me = self.device_id();
+        let mut out = std::collections::BTreeSet::new();
+        for bytes in events {
+            let Ok(event) = frasil_events::decode(bytes) else {
+                continue;
+            };
+            let Some(visible) = crate::replica::visible(&event) else {
+                continue;
+            };
+            for delivery in &visible.deliveries {
+                let Some(name) = &delivery.key_name else {
+                    continue;
+                };
+                let opens = delivery.wraps.iter().any(|wrap| {
+                    frasil_keys::wraps::open_bundle_wrap(
+                        wrap,
+                        &space.0,
+                        Some(name),
+                        delivery.grant_name.as_ref(),
+                        &me,
+                        self.xwing_seed(),
+                    )
+                    .is_ok()
+                });
+                if opens {
+                    out.insert(match name {
+                        KeyName::Set(set) => set.clone(),
+                        KeyName::SelfRef(_) => RotationSet::single(event.id()),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Opens a welcome's wrap: the rotation set it names and the content
     /// key it holds.
     ///

@@ -39,7 +39,38 @@ An application does not need to call anything. By default:
   the member list everyone else sees.
 
 A device keeps working while a checkpoint waits for votes: members read and
-write as before.
+write as before. A member removed meanwhile is out at once of the member
+list and the levels, and a member lowered meanwhile is lowered at once. On
+a device that follows the checkpoint, a removal signed after it leaves the
+member out of the keys at once too: the member reads nothing that device
+writes after the removal.
+
+A space that grants a team answers a removal from the team while the
+team's first checkpoint waits as it answers any other: its upkeep changes the
+space's keys, and the member who reached the space only through the team
+reads nothing written there after that. From that key change on, the
+space refuses what that member writes there. When the team's removals fall
+on both sides of its waiting checkpoint, the team changes its own keys once
+more first, and until the space has answered that, every device that knows
+of the removals writes nothing there. Upkeep then rests: a few key changes
+in each space, up to five in the team when its administrators run upkeep
+before they have exchanged what they signed.
+
+A partial device in the team may be unable to order the waiting checkpoint
+until it takes effect. If that device and another member answered the
+team's key changes in the space above at the same time, members who reach
+that space only through the team read nothing written there from then on
+while the checkpoint waits. They keep `write`, and others read what they
+write. Once the checkpoint takes effect, they read everything again within
+a few upkeep passes, also when only full devices run upkeep: a member's
+device that holds the space's keys delivers them to the team, which every
+current member of the team then reads with, and a member removed from the
+team before then does not.
+
+A member admitted "from now on" after a checkpoint that still waits cannot
+open that checkpoint's record, which their snapshot does not carry, so they
+read and write nothing in the space. Admit newcomers with history while a
+checkpoint waits.
 
 ### What a device keeps of the past
 
@@ -156,14 +187,30 @@ the device stops asking and forgets what it kept of it.
 
 A membership change made at the same time as a checkpoint, on a device that
 had not seen it yet, comes too late: it is void once the checkpoint is in
-effect. The device signs its own late removals and demotions again by
-itself, and sends its late edits again. It does not repeat a late grant or
-a raised level, because the person may no longer want it.
-`Event::Late` (`"late"`) lists those changes, and `Space::late_changes`
-(`space.lateChanges()`) gives the current list: each with the member it
-named, what it did (`grant`, `change`, `remove` or `other`) and the level it
-set. Show them to the administrator who made them, and let them make each
-again with the usual calls, such as `Space::set_level` or an invitation.
+effect. An administrator's device that follows the checkpoint while it waits
+signs its own such removals and demotions of members who do not administer
+again after it, before it votes, so that they still count when it takes
+effect. Anything it writes after the checkpoint votes for it, an edit as
+much as its upkeep, so it signs them again before the first such event, at
+most 256 to an event. It leaves out a change the checkpoint's world
+refuses, such as the removal of a member another administrator removed
+already, and a change whose event would be too large even alone: these
+become late. While it cannot sign them for a reason that clears by itself,
+such as a sync or a key it waits for, it writes nothing there, except the
+anchor that keeps a space's bounded window open
+([ext-guests.md](spec/ext-guests.md), 3.4): once that window has elapsed,
+that anchor is its vote, and the removals go first once the window is open
+again. The device signs its own late removals and demotions again by itself,
+unless someone has let the member in again or raised their level since the
+checkpoint, and sends its late edits again. A lowering or a new label since
+does not stop it. It does not repeat a late grant or a raised level, because
+the person may no longer want it. `Event::Late` (`"late"`) lists those
+changes, and the removals and demotions it does not or cannot sign again, and
+`Space::late_changes` (`space.lateChanges()`) gives the current list: each
+with the member it named, what it did (`grant`, `change`, `remove` or
+`other`) and the level it set. Show them to the administrator who made them,
+and let them make each again with the usual calls, such as
+`Space::set_level` or an invitation.
 
 ### A device the device list left out
 

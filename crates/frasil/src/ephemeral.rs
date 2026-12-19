@@ -474,6 +474,10 @@ impl Engine {
         if name != frasil_ephemeral::names::LEAVE_REQUEST {
             self.seal_check(&mut state, &space).await?;
         }
+        // Its own removals beside a waiting checkpoint go before anything it
+        // seals in the space, which a member they remove must not open
+        // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
+        Box::pin(self.resign_beside_locked(&mut state, space)).await?;
         // In a restricted space, k_F and the restricted key reference
         // (ext-ephemeral.md, "The ephemeral key").
         let (reference, key) = self.sealing(&state, &space)?;

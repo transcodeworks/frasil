@@ -6214,10 +6214,94 @@ impl Engine {
         // "Enrolment"). When that fails, signing the twin says why.
         let _ = self.enrol(&space).await;
         let mut state = self.lock().await;
+        // This event may be the device's vote for a waiting checkpoint: its
+        // own removals beside it go first (roster.md, 3.15.7, "Work
+        // concurrent with a checkpoint").
+        self.resign_beside_locked(&mut state, space).await?;
+        let (id, wraps, owed) = self
+            .sign_roster_locked(&mut state, space, changes, cited, guard, keep)
+            .await?;
+        drop(state);
+        if let Some(newcomers) = owed {
+            // The grant stands whether or not these are made: what they
+            // leave out stays owed, and any writer that holds it delivers
+            // it in its upkeep (keys.md, "Deliveries", items 2 and 5). They
+            // are wrapped for every device entitled to each state, as
+            // upkeep's are, so that no replica reads them as a delivery to
+            // another device only and delivers them again.
+            let _ = Box::pin(self.deliver_owed(space, &newcomers)).await;
+        }
+        Ok((id, wraps))
+    }
+
+    /// [`sign_roster_full`](Self::sign_roster_full) under the device's
+    /// lock, with nothing signed before it but the device's missing list
+    /// copies. Returns also the newcomers admitted "with history" that are
+    /// owed states this event left out, for the caller to deliver once it
+    /// lets the lock go.
+    pub(crate) async fn sign_roster_locked(
+        &self,
+        state: &mut State,
+        space: EventId,
+        changes: Vec<Change>,
+        cited: Vec<frasil_events::Ref>,
+        guard: impl FnOnce(&Replica) -> Result<()>,
+        keep: impl FnOnce(
+            EventId,
+            &BTreeMap<DeviceId, writer::WrapOf>,
+        ) -> Result<Vec<(Table, Vec<u8>, TableValue)>>,
+    ) -> Result<(
+        EventId,
+        BTreeMap<DeviceId, writer::WrapOf>,
+        Option<BTreeSet<DeviceId>>,
+    )> {
+        Box::pin(self.sign_roster_in(state, space, changes, cited, guard, keep, true)).await
+    }
+
+    /// [`sign_roster_locked`](Self::sign_roster_locked), with the device's
+    /// missing list copies before it only with `lists`. A roster event
+    /// needs none: only a device member administers (roster.md, 3.4.1), so
+    /// the event that signs a removal beside a waiting checkpoint again goes
+    /// before them, as before any other event there (3.15.7, "Work
+    /// concurrent with a checkpoint").
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn sign_roster_in(
+        &self,
+        state: &mut State,
+        space: EventId,
+        changes: Vec<Change>,
+        cited: Vec<frasil_events::Ref>,
+        guard: impl FnOnce(&Replica) -> Result<()>,
+        keep: impl FnOnce(
+            EventId,
+            &BTreeMap<DeviceId, writer::WrapOf>,
+        ) -> Result<Vec<(Table, Vec<u8>, TableValue)>>,
+        lists: bool,
+    ) -> Result<(
+        EventId,
+        BTreeMap<DeviceId, writer::WrapOf>,
+        Option<BTreeSet<DeviceId>>,
+    )> {
         guard(state.replicas.get(&space).ok_or(Error::UnknownSpace)?)?;
-        self.publish_own_lists(&mut state, space).await?;
-        Self::check_may_write_units(&state, &space)?;
-        self.seal_check(&mut state, &space).await?;
+        #[cfg(test)]
+        if crate::checkpoints::TOO_LARGE
+            .lock()
+            .ok()
+            .and_then(|large| large.get(&self.device_id()).cloned())
+            .is_some_and(|members| {
+                changes.len() > 1
+                    || changes
+                        .iter()
+                        .any(|change| change.member.is_some_and(|m| members.contains(&m)))
+            })
+        {
+            return Err(Error::Class("TooLarge"));
+        }
+        if lists {
+            self.publish_own_lists(state, space).await?;
+        }
+        Self::check_may_write_units(state, &space)?;
+        self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         if replica.level_of(&self.device_id()) != Some(Level::Administer) && !signs_unchecked() {
             return Err(Error::NotAllowed("roster events need administer"));
@@ -6251,11 +6335,11 @@ impl Engine {
         let removal_only = !rotates
             && !changes.is_empty()
             && changes.iter().all(|change| change.op == Op::Remove)
-            && Self::next(&state, &space, &self.device_id())
+            && Self::next(state, &space, &self.device_id())
                 .1
                 .is_none_or(|prev| replica.log().is_some_and(|log| log.contains(prev)));
         if !removal_only {
-            Self::check_view_current(&state, &space)?;
+            Self::check_view_current(state, &space)?;
         }
         let is_break = changes.iter().any(|change| {
             change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
@@ -6268,7 +6352,11 @@ impl Engine {
         let removes_propagating = changes.iter().any(|change| {
             change.op == Op::Remove
                 && change.member.is_some_and(|m| {
-                    m != me && replica.roster().state(&m).is_some_and(|s| s.propagates())
+                    m != me
+                        && (replica.roster().state(&m).is_some_and(|s| s.propagates())
+                            // A removal signed again after the checkpoint
+                            // it was beside: a member there by its record.
+                            || replica.checkpoint_facts().beside_propagates.contains(&m))
                 })
         });
         let admits_propagating = changes.iter().any(|change| {
@@ -6360,6 +6448,7 @@ impl Engine {
                                 content,
                             },
                             with_history.clone(),
+                            Vec::new(),
                         ))
                     })
                     .collect();
@@ -6385,7 +6474,7 @@ impl Engine {
                 continue;
             };
             let granted = EventId(member.id);
-            let (notice, heads) = self.notice_of(&state, &granted)?;
+            let (notice, heads) = self.notice_of(state, &granted)?;
             principals.push(writer::SpacePrincipal {
                 space: granted,
                 rotation: notice.rotation,
@@ -6421,7 +6510,7 @@ impl Engine {
                     }),
             );
         }
-        let (seq, prev) = Self::next(&state, &space, &self.device_id());
+        let (seq, prev) = Self::next(state, &space, &self.device_id());
         // The checkpoints the roster event follows: its twin cites them and
         // declares the same cuts (roster.md, 3.15.8, twins and the skeleton).
         let cuts = replica.cuts_for(&replica.parents(prev))?;
@@ -6444,9 +6533,7 @@ impl Engine {
             // The twin first, signed by this device's enrolled pseudonym,
             // its commitment from the roster event's body key (roster.md,
             // "The twin").
-            let twin = self
-                .sign_twin(&mut state, &space, &plan, &administers)
-                .await?;
+            let twin = self.sign_twin(state, &space, &plan, &administers).await?;
             plan.twin = Some(twin);
         }
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -6467,7 +6554,7 @@ impl Engine {
             .collect();
         state.meanwhile = removal_only.then_some(Meanwhile::Removal);
         let id = self
-            .commit_own_keeping(&mut state, space, &signed.signed, rotation, records)
+            .commit_own_keeping(state, space, &signed.signed, rotation, records)
             .await?;
         // An event that rotates delivers only its own state: what the
         // newcomers would not derive from it, now that it is current,
@@ -6479,19 +6566,9 @@ impl Engine {
                 .map(Replica::with_history_owed)
                 .unwrap_or_default();
         }
-        drop(state);
-        if !later.is_empty() {
-            // The grant stands whether or not these are made: what they
-            // leave out stays owed, and any writer that holds it delivers
-            // it in its upkeep (keys.md, "Deliveries", items 2 and 5). They
-            // are wrapped for every device entitled to each state, as
-            // upkeep's are, so that no replica reads them as a delivery to
-            // another device only and delivers them again.
-            let newcomers: BTreeSet<DeviceId> =
-                with_history.iter().map(|r| r.keys.device_id()).collect();
-            let _ = Box::pin(self.deliver_owed(space, &newcomers)).await;
-        }
-        Ok((id, signed.wraps))
+        let owed =
+            (!later.is_empty()).then(|| with_history.iter().map(|r| r.keys.device_id()).collect());
+        Ok((id, signed.wraps, owed))
     }
 
     /// A notice of a granted space's current grant rotation, and the heads
@@ -6520,6 +6597,11 @@ impl Engine {
                 "the granted space's grant state must collapse first",
             ));
         };
+        if replica.grant_unnoticed() {
+            return Err(Error::NotAllowed(
+                "the granted space's grant rotation does not count yet",
+            ));
+        }
         let seed = replica
             .secrets_of(rotation)
             .and_then(|s| s.grant.clone())
@@ -7222,6 +7304,10 @@ impl Engine {
         adapter_type: &str,
         parts: impl FnOnce(&Replica, u64, &[EventId]) -> Result<UnitParts>,
     ) -> Result<EventId> {
+        // A unit after a waiting checkpoint may be this device's vote: its
+        // own removals beside it go first (roster.md, 3.15.7, "Work
+        // concurrent with a checkpoint").
+        self.resign_beside_locked(state, space).await?;
         self.publish_own_lists(state, space).await?;
         // An agent's adds go first (ext-recovery-agent.md, "Relay and
         // veto").
@@ -7352,6 +7438,7 @@ impl Engine {
             &dyn Fn(&[u8]) -> Result<usize>,
         ) -> Result<Vec<UnitParts>>,
     ) -> Result<Vec<EventId>> {
+        self.resign_beside_locked(state, space).await?;
         self.publish_own_lists(state, space).await?;
         #[cfg(feature = "ext-recovery-agent")]
         self.relay_owed(state, space).await?;

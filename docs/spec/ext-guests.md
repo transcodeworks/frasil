@@ -205,6 +205,15 @@ heartbeat(last_signed, last_heartbeat, now, window, unanswered), in order:
 of its own events follows. Step 1 keeps heartbeats from answering each
 other without end.
 
+An administrator that owes the space its own removals and demotions
+beside a checkpoint waiting for votes signs them before any other event
+there ([roster.md](roster.md), 3.15.7 Clients, "Work concurrent with a
+checkpoint"), and while its window is elapsed it cannot, since they seal.
+It still signs its heartbeats then, and nothing else there: the first one
+after the checkpoint is its vote, and once another member follows it and
+the window is open again, it signs those removals and demotions before
+anything else.
+
 **A completed sync** is an exchange of heads with an always-on peer of the
 space, on a device-to-peer connection that proved a live entry
 ([transport.md](transport.md)), after which the device holds every event

@@ -217,8 +217,11 @@ impl Engine {
             .get(&space)
             .is_none_or(BTreeSet::is_empty);
         if pending {
-            // A write relays first.
+            // A write relays first, and this device's own removals beside a
+            // waiting checkpoint go before it, since it may be its vote
+            // (roster.md, 3.15.7, "Work concurrent with a checkpoint").
             let mut state = self.lock().await;
+            Box::pin(self.resign_beside_locked(&mut state, space)).await?;
             self.relay_owed(&mut state, space).await?;
         }
         self.deliver_vouched(space).await

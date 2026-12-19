@@ -23,6 +23,7 @@ mod held_spaces;
 mod histories;
 mod keygraph;
 mod keygraph_checkpoint;
+mod keygraph_fenced;
 mod partial;
 mod recipients;
 mod refused;
