@@ -9,11 +9,12 @@
 //!   a response's notice failed. X's writer devices that propagate in X and
 //!   in C are the candidates, ranked with the change's event ID as the
 //!   trigger. The response rotates, with a grant rotation, when X lost a
-//!   device or C healed its grant key, and breaks when C admitted a member
-//!   "from now on"; otherwise it only delivers. Every response names the
-//!   change in its sealed refs and carries a notice for C's grant rotation.
-//!   A candidate stands down only when a principal of that rotation is in
-//!   force, so a response whose notice fails does not stop it.
+//!   device, C healed its grant key or a checkpoint of C took effect, and
+//!   breaks when C admitted a member "from now on"; otherwise it only
+//!   delivers. Every response names the change in its sealed refs and
+//!   carries a notice for C's grant rotation. A candidate stands down only
+//!   when a principal of that rotation is in force, so a response whose
+//!   notice fails does not stop it.
 //! - **Collapses.** A granted space whose grant state holds several
 //!   rotations, after two changes beside each other, cannot be noticed, so
 //!   no space that grants it responds. A writer of the granted space that
@@ -39,8 +40,8 @@
 //! again where this device can, so a heal never seals to a principal a
 //! change has put out of date.
 //!
-//! Until X has rotated after a change that cost it a device, this device
-//! writes no unit to X.
+//! Until X has rotated after a change that cost it a device, or after a
+//! checkpoint of C in effect, this device writes no unit to X.
 //!
 //! - **Deliveries.** An inside device that derives no current state, such
 //!   as a member admitted "from now on" whose break merged with a rotation
@@ -94,8 +95,21 @@ pub(crate) struct Owed {
     pub rotates: bool,
     /// Whether it breaks: C admitted a member "from now on".
     pub breaks: bool,
+    /// Whether it answers a checkpoint of C in effect: the response
+    /// rotates, and until X has rotated a device that knows of the
+    /// checkpoint writes nothing to X.
+    pub checkpoint: bool,
     /// X's grant of C, at most `write`.
     pub level: Level,
+}
+
+impl Owed {
+    /// Whether a device that knows of the change writes nothing to X until
+    /// X has rotated (keys.md, 3.10 Cascades, "Before the cascade"): X lost
+    /// a device by it, or it is a checkpoint of C in effect.
+    fn holds_writing(&self) -> bool {
+        !self.lost.is_empty() || self.checkpoint
+    }
 }
 
 /// What [`Engine::maintain`] signed.
@@ -147,6 +161,63 @@ fn lost_through(
         }
     }
     (in_force, lost)
+}
+
+/// Whether a checkpoint of `other`'s chain in effect is `rotation` or in
+/// its past, and neither one of `in_force` nor in the past of one: the
+/// response to `rotation` is the first answer to that checkpoint. A
+/// principal in force that the replica forgot was before the checkpoint
+/// it keeps, so it answers none of the chain.
+fn answers_checkpoint(
+    other: &crate::replica::Replica,
+    rotation: &EventId,
+    in_force: &[EventId],
+) -> bool {
+    let Some(log) = other.log() else {
+        return false;
+    };
+    other.checkpoint_facts().chain.iter().any(|checkpoint| {
+        let at = |id: &EventId| id == checkpoint || log.precedes(*checkpoint, *id);
+        at(rotation) && !in_force.iter().any(at)
+    })
+}
+
+/// Whether `space` grants a space whose grant state holds several
+/// rotations, which no response can notice until it is collapsed, while
+/// its chain in effect holds a checkpoint that no principal in force in
+/// `space` is or follows: that checkpoint waits for its answer as one
+/// whose grant state is a single rotation does (keys.md, 3.10 Cascades,
+/// "Before the cascade").
+fn checkpoint_awaits_collapse(state: &State, space: &EventId) -> bool {
+    let Some(replica) = state.replicas.get(space) else {
+        return false;
+    };
+    replica
+        .roster()
+        .members_in()
+        .filter(|(member, _)| member.kind == MemberType::Space)
+        .any(|(member, _)| {
+            let granted = EventId(member.id);
+            state.replicas.get(&granted).is_some_and(|other| {
+                let Some(log) = other.log() else {
+                    return false;
+                };
+                if other.grant_current().is_none_or(|g| g.ids().len() <= 1) {
+                    return false;
+                }
+                let in_force: Vec<EventId> = replica
+                    .principals()
+                    .iter()
+                    .filter(|(t, ..)| *t == granted)
+                    .map(|(_, r, ..)| *r)
+                    .collect();
+                other.checkpoint_facts().chain.iter().any(|checkpoint| {
+                    !in_force
+                        .iter()
+                        .any(|id| id == checkpoint || log.precedes(*checkpoint, *id))
+                })
+            })
+        })
 }
 
 /// The spaces `space` grants whose grant state holds several rotations,
@@ -327,7 +398,14 @@ impl Engine {
                 });
             // A grant rotation of C that is no roster event heals, collapses
             // or cascades C's grant key: the spaces C reaches rotate.
-            let heals = !in_force.is_empty() && !other.is_roster(rotation);
+            // So does a checkpoint of C in effect (keys.md, 3.10 Cascades,
+            // and 3.17 Keys after a checkpoint): the events it left late
+            // count for nothing in C, and neither do the keys they handed
+            // out, so no holder count of C names a device one of them gave
+            // a grant key X sealed its state to. X's new state is sealed
+            // for the checkpoint's grant key, which no late event carries.
+            let checkpoint = answers_checkpoint(other, rotation, &in_force);
+            let heals = !in_force.is_empty() && !other.is_roster(rotation) || checkpoint;
             out.push(Owed {
                 granted,
                 rotation: *rotation,
@@ -338,6 +416,7 @@ impl Engine {
                 rotates: !lost.is_empty() || breaks || heals || !Self::draws_grant(replica),
                 lost: lost.into_iter().collect(),
                 breaks,
+                checkpoint,
                 level: membership.level.min(Level::Write),
             });
         }
@@ -374,6 +453,7 @@ impl Engine {
                     lost: vec![body.device.0],
                     rotates: true,
                     breaks: false,
+                    checkpoint: false,
                     level: membership.level.min(Level::Write),
                 });
             }
@@ -434,8 +514,11 @@ impl Engine {
         (follows && !after_waiting).then(|| merged.clone())
     }
 
-    /// Whether a change that cost `space` a device waits for its cascaded
-    /// rotation: until then this device writes nothing to the space.
+    /// Whether a change that cost `space` a device, or a checkpoint in
+    /// effect of a space it grants, waits for its cascaded rotation: until
+    /// then this device writes nothing to the space. A checkpoint waits
+    /// also while the granted space's grant state holds several rotations
+    /// and owes no response yet.
     ///
     /// A granted space whose grant state holds several rotations owes no
     /// response until it is collapsed, since no notice can name it. While
@@ -447,7 +530,8 @@ impl Engine {
     /// others' would otherwise keep every one of them from writing (keys.md,
     /// 3.12 Collapsing, "Writing meanwhile").
     pub(crate) fn cascade_waits(&self, state: &State, space: &EventId) -> bool {
-        self.owed(state, space).iter().any(|o| !o.lost.is_empty())
+        self.owed(state, space).iter().any(Owed::holds_writing)
+            || checkpoint_awaits_collapse(state, space)
             || collapses_awaited(state, space).iter().any(|granted| {
                 self.grant_collapse(state, granted).is_some_and(|merged| {
                     state.replicas.get(granted).is_some_and(|other| {
@@ -545,8 +629,8 @@ impl Engine {
         }
         // A collapse of the space's own grant state that this device can
         // make comes first, and answers these too: a response that only
-        // delivers may be owed again at every pass, as after a checkpoint
-        // of the granted space, and would keep the collapse from coming.
+        // delivers may be owed again at every pass, and would keep the
+        // collapse from coming.
         if !due.is_empty() && self.grant_collapse(&state, &space).is_none() {
             let id = Box::pin(self.deliver_responses(&mut state, space, &due)).await?;
             return Ok(Maintained {
@@ -565,8 +649,7 @@ impl Engine {
         // person's new device is still delivered to, by a device that may
         // write to the space meanwhile (keys.md, 3.12 Collapsing, "A grant
         // state under a grant").
-        let owing =
-            !owed.is_empty() || self.owed(&state, &space).iter().any(|o| !o.lost.is_empty());
+        let owing = !owed.is_empty() || self.owed(&state, &space).iter().any(Owed::holds_writing);
         let held = owing || !collapses_awaited(&state, &space).is_empty();
         // A person's new devices, which this device's copy of the list holds
         // and the space's list copies do not (identity.md, "Other spaces";

@@ -585,9 +585,9 @@ async fn collapses_that_cross_settle() {
 }
 
 /// The team grants a space of its own whose checkpoint is in effect, which
-/// has the team owe that space a delivery at every pass. A device that can
-/// collapse the team's state collapses it all the same, since the collapse
-/// answers the delivery too, and writes in the project again once the
+/// the team answers. A device that can collapse the team's state after two
+/// removals collapses it, since the collapse answers whatever the team
+/// still owes that space too, and writes in the project again once the
 /// project has answered.
 #[tokio::test]
 async fn a_collapse_comes_while_the_team_owes_a_delivery_at_every_pass() {

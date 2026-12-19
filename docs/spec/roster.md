@@ -2197,10 +2197,19 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   wrap as for any principal in force.
 - **A granted space checkpoints** (`Y`'s checkpoint `cY` takes effect while
   X keeps its chain): `cY` is a grant rotation of `Y`, so it is a change of
-  `Y` for X ([keys.md](keys.md), "Cascades"). X loses nothing by it, so an
-  informed writer of X responds by delivery: a key event whose refs name
-  `cY` and that notices `(Y, cY)`, which puts X's older principals of `Y`
-  out of force. Until then X keeps sealing space wraps to the rotation its
+  `Y` for X ([keys.md](keys.md), "Cascades"). An event of `Y` that `cY`
+  leaves late counts for nothing in `Y` from then on, and neither do the
+  keys it handed out, so no holder count of `Y` names a device that such an
+  event gave a grant key of a rotation of `Y` before `cY`; X may have
+  sealed its state to that key. An informed writer of X therefore responds
+  as to a heal of `Y`'s grant key, with a key event that rotates: a grant
+  rotation whose refs name `cY` and that notices `(Y, cY)`, which puts X's
+  older principals of `Y` out of force. Its space wrap to `Y` is sealed
+  for `cY`'s grant key alone, which no late event of `Y` carries, so a
+  device that only a late event of `Y` admitted opens nothing written in X
+  after the response. Until X has rotated, a device that knows that `cY`
+  is in effect writes nothing to X (keys.md, section 3.10, "Before the
+  cascade"). Until then X keeps sealing space wraps to the rotation its
   notice names, before `cY`: a replica that forgot `Y`'s events before
   `cY` keeps the visible part of each rotation of `Y` that a principal in
   force in a space it holds names, with its verdict and each notice
@@ -2440,6 +2449,15 @@ device nothing to wait for; this rule does not cover that.
   price of forgetting: an offline device's work concurrent with a checkpoint
   is void and must be done again after it (units are re-submitted
   automatically; roster changes are re-signed or listed).
+- **What a late admission hands out.** A grant that a checkpoint leaves
+  late may already have reached its device with the keys it carried,
+  among them a grant key of the space that a space granting it sealed its
+  state to. No holder count names that device, so every space that grants
+  the checkpointed space answers the checkpoint with a rotation for the
+  checkpoint's grant key (section 3.15.8). The device keeps what those
+  keys opened up to that rotation: the granting space's text sealed under
+  its earlier state, including what a device that had not yet learnt of
+  the checkpoint wrote there before the rotation reached it.
 - **One administrator cannot impose a checkpoint on others' past.** It
   takes effect only when every non-dormant administrator of its record has
   voted, each having

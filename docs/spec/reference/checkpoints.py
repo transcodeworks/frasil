@@ -2905,8 +2905,9 @@ def _granted_checkpoint_scenario(prefix: str):
     """roster.md, "Other logs and extensions", a granted space checkpoints:
     P's space grants team T; T0 checkpoints T (cT), t1 votes, so cT takes
     effect in T. cT is a grant rotation of T, a change for P's space, and
-    T0 responds there by delivery: a key event whose refs name cT and that
-    notices (T, cT). P then checkpoints its own space and A votes."""
+    T0 responds there with a rotation, as to a heal of T's grant key: a key
+    event whose refs name cT and that notices (T, cT). P then checkpoints
+    its own space and A votes."""
     team = R.Roster("T0", f"{prefix}/team", grant_keys=True)
     attach(team)
     team.grant("T0", "t1", R.WRITE)
@@ -3524,7 +3525,7 @@ def _adversarial_vectors(prefix: str) -> dict:
         "history_prefix": f"{prefix}/granted-checkpoint", "events": r.hist.describe(),
         "team_prefix": team.prefix, "team": team.hist.describe(),
         "note": "the team's checkpoint is a grant rotation of it; the granting space "
-                "responds by delivery, noticing it; the principal is in force whether the "
+                "responds with a rotation, noticing it; the principal is in force whether the "
                 "team is held whole or from its checkpoint on",
         "principals": [[h(s_), team.name(rot)] for s_, rot in
                        x["team whole"]["full"].space.principals()],

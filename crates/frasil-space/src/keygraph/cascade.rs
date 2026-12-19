@@ -33,6 +33,10 @@ pub enum ChangeKind {
     Break,
     /// A heal of C's grant key.
     GrantHeal,
+    /// A checkpoint of C takes effect: every space C reaches rotates, as
+    /// after a heal of C's grant key, though none loses a device (keys.md,
+    /// 3.10 Cascades, and 3.17 Keys after a checkpoint).
+    Checkpoint,
 }
 
 /// A space's verdict after a change.
@@ -45,7 +49,7 @@ pub enum Cascade {
     KeepsItsKey,
     /// It breaks: C admitted a member "from now on" and reaches it.
     Breaks,
-    /// C's break or grant heal does not reach it.
+    /// C's break, grant heal or checkpoint does not reach it.
     NotReached,
 }
 
@@ -130,11 +134,13 @@ pub fn cascade(
             continue;
         }
         let verdict = match change {
-            ChangeKind::Break | ChangeKind::GrantHeal if !reached.contains(&space) => {
+            ChangeKind::Break | ChangeKind::GrantHeal | ChangeKind::Checkpoint
+                if !reached.contains(&space) =>
+            {
                 Cascade::NotReached
             }
             ChangeKind::Break => Cascade::Breaks,
-            ChangeKind::GrantHeal => Cascade::Rotates(Vec::new()),
+            ChangeKind::GrantHeal | ChangeKind::Checkpoint => Cascade::Rotates(Vec::new()),
             ChangeKind::Removal => {
                 let old = members(before, persons_before, space)?;
                 let new = members(after, persons_after, space)?;

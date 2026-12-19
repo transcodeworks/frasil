@@ -416,6 +416,7 @@ fn cascades() {
             "removal" => ChangeKind::Removal,
             "break" => ChangeKind::Break,
             "grant-heal" => ChangeKind::GrantHeal,
+            "checkpoint" => ChangeKind::Checkpoint,
             other => panic!("{other}"),
         };
         let got = cascade(
