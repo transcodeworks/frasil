@@ -22,6 +22,9 @@ pub const KEY_SET: &str = "frasil:key-set";
 /// A device's feature statement, in the system stream (section 2.12;
 /// overview.md, 5.6).
 pub const FEATURES: &str = "frasil:features";
+/// A granted space's roster events, in the system stream (section 2.12,
+/// "Granted copies").
+pub const GRANTED: &str = "frasil:granted";
 /// The system stream's snapshot units (section 2.12).
 pub const SYSTEM: &str = "frasil:system";
 /// A move record, in a document stream (ext-restricted-spaces.md).
@@ -34,13 +37,14 @@ pub const RECORDS: &str = "frasil:records";
 pub const BLOBS: &str = "frasil:blobs";
 
 /// Frasil's types, in section 2.7's table's order.
-pub const FRASIL_TYPES: [&str; 11] = [
+pub const FRASIL_TYPES: [&str; 12] = [
     LIST,
     BODY_KEYS,
     RECOVERY_ENTRY,
     WELCOME_DECLINED,
     KEY_SET,
     FEATURES,
+    GRANTED,
     SYSTEM,
     MOVE,
     LORO,
@@ -48,14 +52,15 @@ pub const FRASIL_TYPES: [&str; 11] = [
     BLOBS,
 ];
 
-/// The seven types of the system stream.
-pub const SYSTEM_TYPES: [&str; 7] = [
+/// The eight types of the system stream.
+pub const SYSTEM_TYPES: [&str; 8] = [
     LIST,
     BODY_KEYS,
     RECOVERY_ENTRY,
     WELCOME_DECLINED,
     KEY_SET,
     FEATURES,
+    GRANTED,
     SYSTEM,
 ];
 
@@ -67,7 +72,7 @@ pub fn is_valid(type_: &str) -> bool {
             .all(|byte| (MIN_TYPE_OCTET..=MAX_TYPE_OCTET).contains(&byte))
 }
 
-/// Whether a type is one of the system stream's seven.
+/// Whether a type is one of the system stream's eight.
 pub fn is_system(type_: &str) -> bool {
     SYSTEM_TYPES.contains(&type_)
 }
@@ -85,7 +90,7 @@ mod tests {
         assert!(!is_valid("é"));
         assert!(is_valid(&"a".repeat(64)));
         assert!(!is_valid(&"a".repeat(65)));
-        assert!(is_system(LIST) && !is_system(MOVE));
+        assert!(is_system(LIST) && is_system(GRANTED) && !is_system(MOVE));
         assert!(!is_system("frasil:stubs"));
     }
 }

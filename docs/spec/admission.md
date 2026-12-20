@@ -1921,6 +1921,8 @@ response, an event of a granted space whose body key some member of this
 space lacks also publishes, by section 3.12's rules, the body keys of that
 event and of the granted space's events it has not yet covered. Without
 them, such a member holds every unit written through that grant pending.
+The granted space's events can travel in this space's own log, in
+`frasil:granted` units ([units.md](units.md), 2.12).
 
 ### 3.14 Access requests
 

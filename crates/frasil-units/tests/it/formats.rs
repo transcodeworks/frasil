@@ -1,7 +1,8 @@
 //! `units.json`: `fixtures`, `parameters`, `units`, `list_events`,
 //! `unit_refusals`, `handed_body_keys`, `stream_types`, `system_stream`,
-//! `objects`, `object_refusals`, `feature_statements` and `feature_needs`
-//! (units.md, sections 2.1 to 2.8, 2.12, 3.1 to 3.3 and 3.11).
+//! `objects`, `object_refusals`, `feature_statements`, `feature_needs`,
+//! `granted_copies` and `granted_copy_refusals` (units.md, sections 2.1 to
+//! 2.8, 2.12, 3.1 to 3.3 and 3.11).
 
 use crate::common;
 
@@ -124,6 +125,25 @@ fn parameters() {
     };
     assert_eq!(names("frasil_types"), FRASIL_TYPES);
     assert_eq!(names("system_types"), SYSTEM_TYPES);
+    // units.md, 2.12, "Granted copies".
+    let g = &p["granted_copy"];
+    let bound = |key: &str| (g[key][0].as_u64().unwrap(), g[key][1].as_u64().unwrap());
+    let n = |bound: usize| bound as u64;
+    assert_eq!(bound("parts"), (1, n(granted::MAX_PARTS)));
+    assert_eq!(bound("carries"), (1, n(granted::MAX_CARRIES)));
+    assert_eq!(g["part_bytes"].as_u64(), Some(granted::MAX_PART_BYTES));
+    assert_eq!(bound("events"), (1, n(granted::MAX_EVENTS)));
+    assert_eq!(bound("stubs"), (1, n(granted::MAX_STUBS)));
+    assert_eq!(bound("body_keys"), (1, n(granted::MAX_BODY_KEYS)));
+    assert_eq!(bound("proofs"), (1, n(granted::MAX_PROOFS)));
+    assert_eq!(bound("lists"), (1, n(granted::MAX_LISTS)));
+    assert_eq!(bound("placed"), (1, n(granted::MAX_PLACED)));
+    assert_eq!(bound("at"), (0, n(granted::MAX_AT)));
+    assert_eq!(bound("records"), (1, n(granted::MAX_RECORDS)));
+    assert_eq!(bound("unjoined"), (1, n(granted::MAX_UNJOINED)));
+    assert_eq!(bound("content_keys"), (1, granted::CONTENT_KEYS));
+    assert_eq!(bound("entry_keys"), (1, granted::ENTRY_KEYS));
+    assert_eq!(bound("part_keys"), (1, granted::PART_KEYS));
 }
 
 #[test]
@@ -776,5 +796,215 @@ fn feature_needs() {
             .map(array::<32>)
             .collect();
         assert_eq!(asked_by.into_iter().collect::<Vec<_>>(), expected, "{note}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// granted_copies, granted_copy_refusals (units.md, 2.12 and 3.11, "Granted
+// copies")
+
+/// A copy entry with every key, its events the vectors' genesis and its
+/// list event the vectors' person's first.
+fn every_key_entry() -> frasil_units::granted::CopyEntry {
+    use frasil_units::body::Stub;
+    use frasil_units::granted::{CopyEntry, CopyRecord, Placed};
+    let (genesis, gid) = genesis();
+    let fixtures = family("fixtures");
+    let person = bytes(&fixtures["person"]["first_event"]);
+    let person_id = id(&fixtures["person"]["id"]);
+    let stub = |n: u8, cuts: &[EventId]| Stub {
+        id: EventId([n; 32]),
+        author: *signer("B").device_id(),
+        seq: u64::from(n),
+        height: u64::from(n) + 1,
+        kind: frasil_events::kind::UNIT,
+        stream: Some(salt("X")),
+        cuts: frasil_events::Cuts::new(cuts).unwrap(),
+    };
+    let proof = frasil_base::cbor::Value::Array(vec![
+        frasil_base::cbor::Value::from(1u64),
+        frasil_base::cbor::Value::from(&b"first"[..]),
+        frasil_base::cbor::Value::from(&b"second"[..]),
+    ])
+    .encode();
+    CopyEntry {
+        events: vec![genesis],
+        stubs: vec![stub(2, &[]), stub(1, &[EventId([9; 32])])],
+        body_keys: vec![(gid, [7; 32])],
+        proofs: vec![proof],
+        lists: vec![person],
+        placed: vec![Placed {
+            list_event: person_id,
+            at: vec![gid],
+        }],
+        records: vec![CopyRecord {
+            checkpoint: EventId([4; 32]),
+            record_key: [5; 32],
+            locator: [6; 64],
+        }],
+        unjoined: vec![gid],
+        checkpoint: Some(EventId([8; 32])),
+    }
+}
+
+#[test]
+fn a_granted_copy_round_trips_inline_and_by_parts() {
+    use frasil_units::granted::{
+        CopyEntry, CopyPart, GrantedCopy, copy_entry_bytes, granted_copy_content,
+        read_granted_copy, read_part_entry,
+    };
+    let (_, gid) = genesis();
+    let every = every_key_entry();
+
+    // Inline, every entry key.
+    let inline = GrantedCopy {
+        space: gid,
+        entry: Some(every.clone()),
+        parts: Vec::new(),
+    };
+    let content = granted_copy_content(&inline).unwrap();
+    let read = read_granted_copy(&content).unwrap();
+    let entry = read.entry.as_ref().unwrap();
+    assert_eq!(entry.events, every.events);
+    assert_eq!(entry.lists, every.lists);
+    assert_eq!(entry.stubs.len(), 2);
+    assert!(entry.stubs[0].id < entry.stubs[1].id, "stubs ascending");
+    assert_eq!(granted_copy_content(&read).unwrap(), content);
+    let map = frasil_base::cbor::decode(&content).unwrap();
+    let inner = map.as_map().unwrap()[&2].as_bytes().unwrap().to_vec();
+    let keys: Vec<u64> = frasil_base::cbor::decode(&inner)
+        .unwrap()
+        .as_map()
+        .unwrap()
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(keys, (1..=9).collect::<Vec<u64>>());
+
+    // Three parts of keys 1 to 5, and an inline remainder of keys 6 to 9.
+    let parts = [
+        CopyEntry {
+            events: every.events.clone(),
+            body_keys: every.body_keys.clone(),
+            ..CopyEntry::default()
+        },
+        CopyEntry {
+            stubs: every.stubs.clone(),
+            proofs: every.proofs.clone(),
+            ..CopyEntry::default()
+        },
+        CopyEntry {
+            lists: every.lists.clone(),
+            ..CopyEntry::default()
+        },
+    ];
+    let mut objects = Vec::new();
+    for (n, part) in parts.iter().enumerate() {
+        let plaintext = copy_entry_bytes(part).unwrap();
+        let again = read_part_entry(&plaintext).unwrap();
+        assert_eq!(copy_entry_bytes(&again).unwrap(), plaintext);
+        objects.push(CopyPart {
+            locator: [3 - n as u8; 64],
+            carries: vec![EventId([n as u8 + 1; 32])],
+        });
+    }
+    let remainder = CopyEntry {
+        placed: every.placed.clone(),
+        records: every.records.clone(),
+        unjoined: every.unjoined.clone(),
+        checkpoint: every.checkpoint,
+        ..CopyEntry::default()
+    };
+    let by_parts = GrantedCopy {
+        space: gid,
+        entry: Some(remainder.clone()),
+        parts: objects,
+    };
+    let content = granted_copy_content(&by_parts).unwrap();
+    let read = read_granted_copy(&content).unwrap();
+    assert_eq!(read.entry, Some(remainder));
+    assert_eq!(
+        read.parts.iter().map(|p| p.locator[0]).collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "parts ascending by locator"
+    );
+    assert_eq!(granted_copy_content(&read).unwrap(), content);
+}
+
+#[test]
+fn the_units_vectors_hold_granted_copies() {
+    use frasil_units::granted::{
+        copy_entry_bytes, granted_copy_content, read_granted_copy, read_part_entry,
+    };
+    let cases = family("granted_copies");
+    let cases = cases.as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let name = text(&case["name"]);
+        let content = bytes(&case["content"]);
+        let copy = read_granted_copy(&content).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(copy.space, id(&case["space"]), "{name}");
+        assert_eq!(granted_copy_content(&copy).unwrap(), content, "{name}");
+        match (&copy.entry, case["entry"].as_str()) {
+            (Some(entry), Some(_)) => {
+                let inline = bytes(&case["entry"]);
+                assert_eq!(copy_entry_bytes(entry).unwrap(), inline, "{name}");
+                let keys: Vec<u64> = frasil_base::cbor::decode(&inline)
+                    .unwrap()
+                    .as_map()
+                    .unwrap()
+                    .keys()
+                    .copied()
+                    .collect();
+                let expected: Vec<u64> = case["entry_keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|k| k.as_u64().unwrap())
+                    .collect();
+                assert_eq!(keys, expected, "{name}");
+            }
+            (None, None) => {}
+            _ => panic!("{name}: an inline entry on one side only"),
+        }
+        let parts = case["parts"].as_array().unwrap();
+        assert_eq!(copy.parts.len(), parts.len(), "{name}");
+        for (part, expected) in copy.parts.iter().zip(parts) {
+            assert_eq!(part.locator, array::<64>(&expected["locator"]), "{name}");
+            let carries: Vec<EventId> = expected["carries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(id)
+                .collect();
+            assert_eq!(part.carries, carries, "{name}");
+            let plaintext = bytes(&expected["entry"]);
+            let entry = read_part_entry(&plaintext).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(copy_entry_bytes(&entry).unwrap(), plaintext, "{name}");
+        }
+    }
+    let refusals = family("granted_copy_refusals");
+    let refusals = refusals.as_array().unwrap();
+    assert_eq!(refusals.len(), 34);
+    for case in refusals {
+        let name = text(&case["name"]);
+        let refused = read_granted_copy(&bytes(&case["content"]));
+        assert_eq!(
+            refused.map(|_| ()).map_err(|class| class.name()),
+            Err(text(&case["class"])),
+            "{name}"
+        );
+    }
+    let parts = family("granted_copy_part_refusals");
+    let parts = parts.as_array().unwrap();
+    assert_eq!(parts.len(), 7);
+    for case in parts {
+        let name = text(&case["name"]);
+        let refused = read_part_entry(&bytes(&case["entry"]));
+        assert_eq!(
+            refused.map(|_| ()).map_err(|class| class.name()),
+            Err(text(&case["class"])),
+            "{name}"
+        );
     }
 }

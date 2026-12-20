@@ -697,6 +697,12 @@ pub struct Replica {
     streams: BTreeMap<StreamId, Box<dyn StreamRuntime>>,
     handed: BTreeMap<EventId, Handed>,
     refused_content: BTreeMap<EventId, &'static str>,
+    /// The `frasil:granted` units whose content was read, each with the
+    /// class its checks refused it with, if any (units.md, 3.11, "Granted
+    /// copies"). A unit's content is bound to its ID by its seal's
+    /// commitment, so each is read once; an entry goes when its unit is no
+    /// longer in the view, so there are never more than its units.
+    copies_read: BTreeMap<EventId, Option<&'static str>>,
     /// Valid units whose author's capabilities the replica did not find at
     /// their place (units.md, 3.17 "Capability checks"): content that waits
     /// (`Pending`) or is refused (`CapabilityRefused`), judged again at
@@ -1412,6 +1418,7 @@ impl Replica {
             streams: BTreeMap::new(),
             handed: BTreeMap::new(),
             refused_content: BTreeMap::new(),
+            copies_read: BTreeMap::new(),
             unreached: BTreeMap::new(),
             contradicted_base: BTreeSet::new(),
             first_sight: BTreeMap::new(),
@@ -6584,6 +6591,16 @@ impl Replica {
     fn hand_units(&mut self, units: Vec<OpenedUnit>, registry: &AdapterRegistry, appended: bool) {
         let mut rebuild = BTreeSet::new();
         let mut snapshots = Vec::new();
+        // Every unit of the view: the copies read of units no longer in it
+        // are forgotten.
+        if !appended {
+            let copies: BTreeSet<EventId> = units
+                .iter()
+                .filter(|opened| opened.type_ == frasil_units::types::GRANTED)
+                .map(|opened| opened.id)
+                .collect();
+            self.copies_read.retain(|id, _| copies.contains(id));
+        }
         #[cfg(feature = "ext-restricted-spaces")]
         if !appended {
             self.restricted.clear_units();
@@ -6637,6 +6654,20 @@ impl Replica {
             }
             if let Err(class) = opened.check {
                 self.refused_content.insert(opened.id, class_name(class));
+                continue;
+            }
+            // A granted copy's content is read by its checks, and content
+            // that fails them is refused (units.md, 3.11, "Granted
+            // copies"); the unit stays valid either way. The outcome is
+            // kept, so a copy is read once however often the view is.
+            if opened.type_ == frasil_units::types::GRANTED
+                && let Some(class) = *self.copies_read.entry(opened.id).or_insert_with(|| {
+                    frasil_units::granted::read_granted_copy(&opened.inner.content)
+                        .err()
+                        .map(Class::name)
+                })
+            {
+                self.refused_content.insert(opened.id, class);
                 continue;
             }
             // A move unit's content is its move record, which no adapter

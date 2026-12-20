@@ -534,7 +534,7 @@ impl StreamEntry {
 /// Key 10, and a log entry's key 5: 1 to 256 equivocation proofs, each the
 /// byte string of events.md's array `[type, first, second]`, checked by
 /// `verify_proof` once their events are placed.
-fn read_proofs(value: &Value) -> Result<Vec<Vec<u8>>, Malformed> {
+pub(crate) fn read_proofs(value: &Value) -> Result<Vec<Vec<u8>>, Malformed> {
     let items = value.as_array()?;
     if items.is_empty() || items.len() > MAX_PROOFS {
         return Err(Malformed);

@@ -58,7 +58,9 @@ Notation, beside [overview.md](overview.md)'s:
 | Locators a unit names | 4,096 | `Malformed` |
 | Supersessions in a unit's `supersedes` | 4,096 | `Malformed` |
 | Pairs in a snapshot unit's `covers` | 4,096 | `Malformed` |
-| Stubs in a snapshot unit, a space snapshot's `stubs` or a log entry's stubs | 8,192 | `Malformed` |
+| Stubs in a snapshot unit, a space snapshot's `stubs`, a log entry's stubs or a copy entry's `stubs` | 8,192 | `Malformed` |
+| Items in an array of a granted copy or of a copy entry | the counts of section 2.12's tables | `Malformed` |
+| A part's plaintext, of a granted copy | 4,194,304 bytes | `TooLarge` |
 | IDs in `excluded` | 4,096 | `Malformed` |
 | An adapter type | 1 to 64 bytes, each `0x21` to `0x7e` | `Malformed` |
 | Device-list events in one list copy | 1 to 16 | `Malformed` |
@@ -230,6 +232,7 @@ peer never learns which application a space belongs to.
 | `frasil:welcome-declined` | a decline notice | system | section 2.12; [admission.md](admission.md) |
 | `frasil:key-set` | a device's key-set statement | system | section 2.12; [crypto.md](crypto.md) |
 | `frasil:features` | a device's feature statement | system | section 2.12; [overview.md](overview.md), 5.6 |
+| `frasil:granted` | a granted space's roster events | system | section 2.12 |
 | `frasil:system` | the system stream's snapshot units | system | section 2.12 |
 | `frasil:move` | a move record | a document stream | [ext-restricted-spaces.md](ext-restricted-spaces.md) |
 | `frasil:loro`, `frasil:records`, `frasil:blobs` | the built-in adapters' content | a document stream | the adapter documents |
@@ -237,7 +240,7 @@ peer never learns which application a space belongs to.
 - Types that begin `frasil:` are Frasil's. A third-party adapter chooses a
   type that does not, such as a reversed domain name
   (`com.example.timesheet`).
-- A unit of one of the seven system types outside the system stream, or of
+- A unit of one of the eight system types outside the system stream, or of
   any other type inside it, is refused as content (`WrongStream`).
 - A replica that does not implement a system type reads it as any other
   type: its unit in the system stream stays valid, as every unit whose
@@ -355,9 +358,9 @@ stub = CBOR array [event ID (bytes(32)), author (bytes(32)), seq (>= 1),
   ascending: the sixth element of a snapshot unit's stub, the seventh of a
   space snapshot's. A stub of an event that declares none has no such
   element. So a snapshot unit's stub has five or six elements, and a space
-  snapshot's or a log entry's six or seven; any other count, a last element
-  that is not such an array where one is optional, or one where a stream
-  belongs, is `Malformed`.
+  snapshot's, a log entry's or a copy entry's (section 2.12) six or seven;
+  any other count, a last element that is not such an array where one is
+  optional, or one where a stream belongs, is `Malformed`.
 
 ### 2.11 The space snapshot
 
@@ -423,6 +426,7 @@ Each is a unit of the system stream whose content is deterministic CBOR:
 | `frasil:welcome-declined` | one signed decline notice, the map of [admission.md](admission.md)'s 2.13 |
 | `frasil:key-set` | one signed key-set statement, `signed` of [crypto.md](crypto.md)'s "Key sets", at most 4,083 bytes |
 | `frasil:features` | one feature statement, below, at most 4,096 bytes |
+| `frasil:granted` | one granted copy, below |
 
 A `frasil:system` unit is a snapshot unit of the system stream. Its
 snapshot state is a deterministic CBOR map: key 1, every device-list event
@@ -469,6 +473,105 @@ Content of more than 4,096 bytes, or that is not such a map, with either
 array not as stated, is ignored whole, and the unit's verdict does not
 change. A missing key 2, or an empty one, needs nothing; a missing key 1
 states nothing of the device's features.
+
+**Granted copies.** A `frasil:granted` unit carries, in this space's own
+log, part of the log of a space that this space's roster grants: that
+space's events and what a reader needs to place and read them
+([admission.md](admission.md), 3.13). Its content is a deterministic CBOR
+map:
+
+| Key | Name | Value |
+|---|---|---|
+| 1 | `space` | bytes(32): the ID of the granted space whose events the copy carries |
+| 2 | `entry` | bytes: one copy entry, below, inline; optional |
+| 3 | `parts` | array of 1 to 64 pairs `[locator, carries]`, strictly ascending by locator; optional. `locator` is bytes(64): an object of this space (section 2.8) whose plaintext is a part's entry, below. `carries` is an array of 1 to 8,192 event IDs, strictly ascending: the events of that entry's keys 1 and 5 |
+
+At least one of keys 2 and 3 is present.
+
+A **copy entry** is a deterministic CBOR map. Every key is optional, and
+at least one is present:
+
+| Key | Name | Value |
+|---|---|---|
+| 1 | `events` | array of 1 to 4,096 byte strings: signed events of the granted space's log, each once, in canonical order: its space events, its storage events, the anchors among their parents, and events that vote for its checkpoints ([roster.md](roster.md), 3.15.4 Votes and effect) |
+| 2 | `stubs` | array of 1 to 8,192 stubs of six or seven elements (section 2.10), strictly ascending by event ID: one for each unit of the granted space that an event of key 1 names as a parent, and one for each unit of the granted space that a valid event of the space the copy is in, or of a space on the grant path between the two, names in its sealed refs |
+| 3 | `body_keys` | array of 1 to 4,096 pairs `[event ID, body key]`, bytes(32) each, strictly ascending by event ID: of the granted space's space events |
+| 4 | `proofs` | array of 1 to 256 equivocation proofs, as a log entry's key 5 (section 2.11) |
+| 5 | `lists` | array of 1 to 4,096 byte strings: signed device-list events of the persons the granted space's roster names, now or before, strictly ascending by event ID |
+| 6 | `placed` | array of 1 to 4,096 pairs `[list event ID, at]`, strictly ascending by list event ID. `at` is an array of 0 to 64 event IDs, strictly ascending: of the granted space's space events that are the checkpoint key 9 names or follow it (all its space events when key 9 is absent), the earliest that have in their past a `frasil:list` unit of that space carrying the list event. So `at` is that checkpoint alone when such a unit is in the checkpoint's past, and empty when such a unit is in the log and no such space event follows it yet |
+| 7 | `records` | array of 1 to 16 triples `[checkpoint ID, record key, locator]`, bytes(32), bytes(32) and bytes(64), strictly ascending by checkpoint ID: a checkpoint of the granted space, the object key of its record object ([roster.md](roster.md), "The record object"), and an object of this space whose plaintext is that record object's stored bytes |
+| 8 | `unjoined` | array of 1 to 4,096 event IDs, strictly ascending: space events of the granted space, carried by this copy or by an earlier one, that follow the checkpoint key 9 names (any of its space events when key 9 is absent), each of which has in its past another space event that follows that checkpoint and that no path of space events alone leads to from it |
+| 9 | `checkpoint` | bytes(32): the newest checkpoint of the granted space in effect at the copy's writer when it wrote the copy, which keys 6 and 8 are relative to; absent when none was in effect. Present only with key 6, 7 or 8 |
+
+**The carried events.** Reading the content does not decode the events of
+keys 1 and 5. The event ID of an event of key 5, which orders the key, is
+computed from its outer array alone, `[event, signature]` of two byte
+strings ([events.md](events.md), 2.5); an item that is not such an array
+is `Malformed`. Whoever takes the events decodes each as
+[events.md](events.md)'s "Decoding an event" says, its Ed25519 signature
+included (3.1), and drops alone, keeping the rest of the copy:
+
+- an event that fails any of those checks, whatever its class, among them
+  one a later version wrote that this reader cannot decode, and one whose
+  signature does not verify;
+- an event of key 1 that is not of the log of the copy's space;
+- an event of key 5 that is not a device-list event.
+
+This is what a reader does with a list copy's events (section 3.11, "List
+copies"). A reader checks neither the order of key 1 nor repeats in it.
+
+**Keys 6 and 8 are relative to key 9.** A reader reads them only while the
+newest checkpoint of the granted space in effect in its view is the one
+key 9 names, or while none is in effect in its view and key 9 is absent:
+
+- while that checkpoint is not yet in effect in its view, it keeps keys 6
+  and 8 and reads them once it is; keys 1 and 7 of this copy or of another
+  may bring it;
+- once a later checkpoint is in effect in its view, or one is in effect
+  while key 9 is absent, it disregards them. A copy written at that later
+  checkpoint states them again, relative to it.
+
+Keys 1 to 5 and 7 are not relative to a checkpoint, and a reader reads them
+whatever key 9 names.
+
+**Parts.** A part's entry is a copy entry of keys 1 to 5 only, which
+verify by themselves; keys 6 to 9, which are the writer's word, are
+inline, so that every reader of the copy reads them whether or not it
+fetches a part. A part's plaintext is at most 4,194,304 bytes: the frame
+size at which [roster.md](roster.md) has a checkpoint proposed (3.15.7),
+four times the largest space event or unit ([events.md](events.md), 2.7),
+and well under the 64 MiB of events [events.md](events.md) has a replica
+keep unplaced (3.2), so that the events of one part can all wait for their
+parents. A reader fetches no part whose object's header gives a larger
+`size` (section 2.8), and refuses a part's entry as `TooLarge` when it is
+larger, as `UnsupportedVersion` when it holds a key from 10, and as
+`Malformed` when it holds a key from 6 to 9 or breaks the entry's table. A
+part it refuses is not taken; the copy's inline entry and its other parts
+are. A part's `carries` names the events of its keys 1 and 5, so it holds
+at most 8,192 IDs. In practice the unit's own limit binds first: a signed
+unit is at most 1,048,576 bytes (section 2.1), and each carried ID takes
+34 bytes of the content, so one copy names some 30,000 carried events at
+most.
+
+**Reading the content**, in order:
+
+```text
+1. Deterministic CBOR, a map.                                            else Malformed
+2. No key from 4.                                                        else UnsupportedVersion
+3. Keys 1 to 3 only; key 1, bytes(32); key 2 or key 3 or both.           else Malformed
+4. Key 2, when present: a byte string whose bytes are deterministic
+   CBOR, a map.                                                          else Malformed
+   No key from 10 in that map.                                           else UnsupportedVersion
+   Keys 1 to 9 only, at least one, each as the entry's table says;
+   key 5's items outer arrays whose event IDs ascend strictly.           else Malformed
+5. Key 3, when present: as the content's table says.                     else Malformed
+```
+
+A content key from 4 and an entry key from 10 are reserved for later
+versions. A reader refuses them as `UnsupportedVersion`
+([overview.md](overview.md), 5.6), which tells content a later version
+wrote from broken content (`Malformed`), so that a device can say that it
+needs a later version.
 
 ### 2.13 Head statements
 
@@ -1160,6 +1263,18 @@ the administrators whose statements name them. It MUST NOT refuse, hold,
 delay or reorder anything because of a statement, nor change what it
 signs, sends or keeps: only what a replica holds as `ExtensionRequired`
 stops it ([roster.md](roster.md), 3.16).
+
+**Granted copies.** A `frasil:granted` unit carries a granted space's
+events in this space's own log ([admission.md](admission.md), 3.13). A
+replica that implements the type reads the content of each such unit that
+it keeps and opens by section 2.12's steps, which do not decode the
+events it carries. Content that fails them is refused, as
+`UnsupportedVersion` when it holds a key a later version defines and as
+`Malformed` otherwise, and the unit stays valid, as every unit whose
+content is refused does (section 3.2, step 17). The content is bound to
+the unit's ID by its seal's commitment, so a replica reads it once. A
+replica that does not implement the type treats it as section 2.7 says:
+its unit stays valid, and its content is refused (`WrongStream`).
 
 **The system stream** is compacted like any stream, by `frasil:system`
 snapshot units (section 2.12).
@@ -2114,3 +2229,30 @@ gives every intermediate value:
   statement units, with each unit's device, `seq`, content and verdict,
   whether the device administers and whether it forked, and what the space
   is going to need, by whom, and what a build of features 1 to 3 lacks.
+- `granted_copies`: section 2.12's granted copies byte for byte, each read
+  and written again: one with an inline entry of every key, its events a
+  space event, an anchor and a unit of the granted space; one of three
+  parts, objects of the space whose plaintexts are entries of keys 1 to 5,
+  with an inline entry of keys 6 to 9; the same parts alone; an inline
+  entry of key 6 alone whose `at` is empty; one whose events a taker drops
+  one by one (one that does not decode, one whose signature does not
+  verify, one of another log, and a list event whose signature does not
+  verify), which the content's reading accepts; and one whose events are
+  of another space than the copy's. `granted_copy_refusals`: contents
+  refused, each with its class: `UnsupportedVersion` for a content key
+  from 4 and an entry key from 10, also beside a broken key;
+  `Malformed` for neither key 2 nor 3, content and entry key 0, a space of
+  31 bytes, no key 1, an entry as a map rather than its bytes, 65 parts,
+  parts out of order, a locator of 63 bytes, an empty and an unordered
+  `carries`, an empty entry, key 9 with neither key 6, 7 nor 8, a key 9 of
+  31 bytes, a stub of kind 2, one of five elements, an empty `stubs`, body
+  keys, list events and places out of order, an event that is not a byte
+  string, a list event twice, a list event that is not an outer array of
+  two byte strings, an `at` of 65 and one out of order, a record's locator
+  of 63 bytes, 17 records, an empty `unjoined`, indefinite-length CBOR, and
+  an entry whose map head is not the shortest.
+  `granted_copy_part_refusals`: parts' entries refused: an empty one, one
+  with a place, a record, an `unjoined` ID or a checkpoint (`Malformed`),
+  and one with a key from 10, alone and beside a place
+  (`UnsupportedVersion`). `parameters` gives the copy's counts, a part's
+  plaintext limit and the keys each map defines.

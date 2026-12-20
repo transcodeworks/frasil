@@ -22,6 +22,8 @@
 //!   (sections 2.2, 3.1 and 3.2);
 //! - [`own`]: Frasil's own units and a read-only person's list events
 //!   (sections 2.12 and 3.11);
+//! - [`granted`]: granted copies, a granted space's events carried in
+//!   this space's own log, and their copy entries (sections 2.12 and 3.11);
 //! - [`objects`]: objects (sections 2.8 and 3.3);
 //! - [`record`]: a checkpoint's record object, sealed under the
 //!   checkpoint's own state and named by its self reference, its binding by
@@ -66,6 +68,7 @@ pub mod ext_guests;
 pub mod ext_restricted_spaces;
 pub mod features;
 pub mod frozen;
+pub mod granted;
 mod ids;
 pub mod inner;
 pub mod late;

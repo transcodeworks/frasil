@@ -169,6 +169,9 @@ const FAMILIES: [(&str, &[&str]); 27] = [
             "snapshot_checkpoint",
             "feature_statements",
             "feature_needs",
+            "granted_copies",
+            "granted_copy_refusals",
+            "granted_copy_part_refusals",
         ],
     ),
     (

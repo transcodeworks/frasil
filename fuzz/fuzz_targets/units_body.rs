@@ -2,9 +2,10 @@
 //! body", "The sealed part", "Frasil's own units", "Snapshot units and
 //! stream snapshots" and "Reading an object"): the bytes as a signed unit,
 //! a visible body, a sealed part of a log unit and of a snapshot unit, the
-//! content of Frasil's own units, a stream snapshot's plaintext and a stored
-//! object. They never panic; they refuse only with their documents'
-//! classes; and what they accept is the one encoding of what they return.
+//! content of Frasil's own units, a granted copy and a part's entry, a
+//! stream snapshot's plaintext and a stored object. They never panic; they
+//! refuse only with their documents' classes; and what they accept is the
+//! one encoding of what they return.
 #![no_main]
 
 use frasil_base::ErrorClass;
@@ -12,6 +13,9 @@ use frasil_base::errors::Class;
 use frasil_crypto::primitives::sha256;
 use frasil_units::body::Body;
 use frasil_units::features::{FeatureStatement, MAX_FEATURES_CONTENT};
+use frasil_units::granted::{
+    copy_entry_bytes, granted_copy_content, read_granted_copy, read_part_entry,
+};
 use frasil_units::inner::Inner;
 use frasil_units::objects::check_stored_chunked;
 use frasil_units::own::{ListEventsBody, SystemState, read_body_keys, read_list_copy};
@@ -78,6 +82,40 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(body) = ListEventsBody::read(data) {
         assert_eq!(body.encode(), data, "a second list-events body");
+    }
+    match read_granted_copy(data) {
+        Ok(copy) => {
+            assert_eq!(
+                granted_copy_content(&copy).as_deref(),
+                Ok(data),
+                "a second granted copy"
+            );
+            assert!(copy.entry.is_some() || !copy.parts.is_empty());
+        }
+        Err(class) => assert!(
+            matches!(
+                class,
+                ErrorClass::Malformed | ErrorClass::UnsupportedVersion
+            ),
+            "{class:?}"
+        ),
+    }
+    match read_part_entry(data) {
+        Ok(entry) => {
+            assert!(!entry.is_empty() && entry.checkpoint.is_none());
+            assert_eq!(
+                copy_entry_bytes(&entry).as_deref(),
+                Ok(data),
+                "a second part entry"
+            );
+        }
+        Err(class) => assert!(
+            matches!(
+                class,
+                ErrorClass::Malformed | ErrorClass::UnsupportedVersion | ErrorClass::TooLarge
+            ),
+            "{class:?}"
+        ),
     }
     match StreamSnapshot::read(data, &STREAM, types::RECORDS) {
         Ok(snapshot) => assert_eq!(snapshot.encode(), data, "a second stream snapshot"),

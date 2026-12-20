@@ -350,3 +350,31 @@ fn partial_replica() {
         assert!(verdict != "valid" || full == "valid", "{case}");
     }
 }
+
+/// units.md, 2.7 Adapter types: `frasil:granted` is a system type. Its unit
+/// passes the stream check in the system stream and is refused as content
+/// in a document stream (`WrongStream`), as every system type's is.
+#[test]
+fn a_granted_copy_belongs_to_the_system_stream() {
+    use frasil_units::stream::{Opening, content_check};
+    use frasil_units::types;
+    let system = system();
+    let frasil = |type_: &str| types::FRASIL_TYPES.contains(&type_);
+    assert!(types::is_system(types::GRANTED));
+    assert_eq!(
+        content_check(&system, &system, types::GRANTED, None, frasil),
+        Ok(())
+    );
+    let loro = Opening::with_salt(types::LORO, salt("L"));
+    assert_eq!(
+        content_check(&loro.stream(), &system, types::GRANTED, Some(&loro), frasil),
+        Err(UnitClass::WrongStream.into())
+    );
+    // A replica without the type reads it as any other type inside the
+    // system stream: refused as content, and the unit stays valid.
+    let without = |type_: &str| type_ != types::GRANTED;
+    assert_eq!(
+        content_check(&system, &system, "frasil:later", None, without),
+        Err(UnitClass::WrongStream.into())
+    );
+}

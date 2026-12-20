@@ -7,7 +7,8 @@ an event of kind 4 with events.py; stream IDs and their openings; objects
 unit's compaction declaration, with covers and boundary stubs computed from
 a log; placement against stubs; the stream snapshot and the space snapshot;
 Frasil's own units (list copies, body keys, recovery entries,
-the system stream's snapshot state); a read-only person's list events;
+the system stream's snapshot state, granted copies and their copy
+entries); a read-only person's list events;
 head statements; and the baseline sync messages. Each reader runs the
 checks of the specification in their order and raises the error class it
 names.
@@ -97,16 +98,17 @@ TYPE_RECOVERY_ENTRY = "frasil:recovery-entry"
 TYPE_WELCOME_DECLINED = "frasil:welcome-declined"
 TYPE_KEY_SET = "frasil:key-set"
 TYPE_FEATURES = "frasil:features"
+TYPE_GRANTED = "frasil:granted"
 TYPE_SYSTEM = "frasil:system"
 TYPE_MOVE = "frasil:move"
 TYPE_LORO = "frasil:loro"
 TYPE_RECORDS = "frasil:records"
 TYPE_BLOBS = "frasil:blobs"
 FRASIL_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_KEY_SET, TYPE_FEATURES, TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO, TYPE_RECORDS,
-                TYPE_BLOBS)
+                TYPE_KEY_SET, TYPE_FEATURES, TYPE_GRANTED, TYPE_SYSTEM, TYPE_MOVE, TYPE_LORO,
+                TYPE_RECORDS, TYPE_BLOBS)
 SYSTEM_TYPES = (TYPE_LIST, TYPE_BODY_KEYS, TYPE_RECOVERY_ENTRY, TYPE_WELCOME_DECLINED,
-                TYPE_KEY_SET, TYPE_FEATURES, TYPE_SYSTEM)
+                TYPE_KEY_SET, TYPE_FEATURES, TYPE_GRANTED, TYPE_SYSTEM)
 
 # Feature statements (units.md, 2.12 and 3.11; overview.md, 5.6).
 MAX_FEATURES_CONTENT = 4096
@@ -1129,6 +1131,184 @@ def read_stream_entry(entry) -> dict:
     return entry
 
 
+# ---------------------------------------------------------------------------
+# Granted copies (units.md, 2.12, "Granted copies").
+
+MAX_COPY_PARTS = 64
+MAX_COPY_EVENTS = 4096
+MAX_COPY_BODY_KEYS = 4096
+MAX_COPY_LISTS = 4096
+MAX_COPY_CARRIES = MAX_COPY_EVENTS + MAX_COPY_LISTS  # a part's keys 1 and 5
+MAX_COPY_PLACED = 4096
+MAX_COPY_AT = 64
+MAX_COPY_RECORDS = 16
+MAX_COPY_UNJOINED = 4096
+MAX_PART_BYTES = 4 * 1024 * 1024  # a part's plaintext
+COPY_CONTENT_KEYS = 3  # a content key from 4 is a later version's
+COPY_ENTRY_KEYS = 9  # an entry key from 10 is a later version's
+COPY_PART_KEYS = 5  # a part's entry: keys 1 to 5 only
+
+
+def _ids(value, lo: int, hi: int, size: int = ID_BYTES) -> list:
+    """`lo` to `hi` byte strings of `size` bytes, strictly ascending."""
+    if not (isinstance(value, list) and lo <= len(value) <= hi
+            and all(is_bytes(x, size) for x in value) and ascending(value)):
+        raise SpecError("Malformed")
+    return value
+
+
+def signed_event_id(signed: bytes) -> bytes:
+    """A signed event's ID from its outer array alone: [event, signature],
+    two byte strings (events.md, 2.5); nothing else of it is checked."""
+    outer = uncbor(signed)
+    if not (isinstance(outer, list) and len(outer) == 2 and is_bytes(outer[0])
+            and is_bytes(outer[1])):
+        raise SpecError("Malformed")
+    return events.event_id(outer[0])
+
+
+def _byte_strings(value, hi: int) -> list:
+    """1 to `hi` byte strings, not decoded."""
+    if not (isinstance(value, list) and 1 <= len(value) <= hi
+            and all(is_bytes(e) for e in value)):
+        raise SpecError("Malformed")
+    return value
+
+
+def _check_keys(value: dict, known: int, allowed: int) -> None:
+    """A key from known + 1 is a later version's, checked first; one outside
+    1 to `allowed` is broken."""
+    if any(k > known for k in value):
+        raise SpecError("UnsupportedVersion")
+    if any(k not in range(1, allowed + 1) for k in value):
+        raise SpecError("Malformed")
+
+
+def copy_entry(events_=(), stubs=(), body_keys=(), proofs=(), lists=(), placed=(),
+               records=(), unjoined=(), checkpoint=None) -> bytes:
+    """A copy entry: each key present when it has an item. Key 1 keeps its
+    order (canonical order, the writer's); key 5 is ordered by event ID,
+    the other arrays by their first element."""
+    value = {}
+    if events_:
+        value[1] = list(events_)
+    if stubs:
+        value[2] = [list(x) for x in sorted(stubs)]
+    if body_keys:
+        value[3] = [list(x) for x in sorted(body_keys)]
+    if proofs:
+        value[4] = list(proofs)
+    if lists:
+        value[5] = sorted(lists, key=signed_event_id)
+    if placed:
+        value[6] = [[i, sorted(at)] for i, at in sorted(placed)]
+    if records:
+        value[7] = [list(x) for x in sorted(records)]
+    if unjoined:
+        value[8] = sorted(unjoined)
+    if checkpoint is not None:
+        value[9] = checkpoint
+    return cbor(value)
+
+
+def _read_entry(data: bytes, allowed: int) -> dict:
+    """units.md, 2.12: a copy entry's bytes. Deterministic CBOR, a map
+    (Malformed); no key from 10 (UnsupportedVersion); keys 1 to `allowed`,
+    at least one, each with its type, order and count (Malformed). The
+    events of keys 1 and 5 are not decoded; key 5's are ordered by the event
+    ID of their outer arrays."""
+    entry = uncbor(data)
+    if not isinstance(entry, dict):
+        raise SpecError("Malformed")
+    _check_keys(entry, COPY_ENTRY_KEYS, allowed)
+    if not entry:
+        raise SpecError("Malformed")
+    if 1 in entry:
+        _byte_strings(entry[1], MAX_COPY_EVENTS)
+    if 2 in entry and not read_snapshot_stubs(entry[2]):
+        raise SpecError("Malformed")
+    if 3 in entry:
+        if not (isinstance(entry[3], list) and 1 <= len(entry[3]) <= MAX_COPY_BODY_KEYS):
+            raise SpecError("Malformed")
+        read_body_key_pairs(entry[3])
+    if 4 in entry:
+        read_proofs(entry[4])
+    if 5 in entry and not ascending(
+            [signed_event_id(e) for e in _byte_strings(entry[5], MAX_COPY_LISTS)]):
+        raise SpecError("Malformed")
+    if 6 in entry:
+        placed = entry[6]
+        if not (isinstance(placed, list) and 1 <= len(placed) <= MAX_COPY_PLACED
+                and all(isinstance(x, list) and len(x) == 2 and is_bytes(x[0], ID_BYTES)
+                        for x in placed)
+                and ascending([x[0] for x in placed])):
+            raise SpecError("Malformed")
+        for _, at in placed:
+            _ids(at, 0, MAX_COPY_AT)
+    if 7 in entry:
+        records = entry[7]
+        if not (isinstance(records, list) and 1 <= len(records) <= MAX_COPY_RECORDS
+                and all(isinstance(x, list) and len(x) == 3 and is_bytes(x[0], ID_BYTES)
+                        and is_bytes(x[1], 32) and is_bytes(x[2], LOCATOR_BYTES)
+                        for x in records)
+                and ascending([x[0] for x in records])):
+            raise SpecError("Malformed")
+    if 8 in entry:
+        _ids(entry[8], 1, MAX_COPY_UNJOINED)
+    if 9 in entry and not (any(k in entry for k in (6, 7, 8))
+                           and is_bytes(entry[9], ID_BYTES)):
+        raise SpecError("Malformed")
+    return entry
+
+
+def read_part_entry(plaintext: bytes) -> dict:
+    """units.md, 2.12, "Parts": a part's entry. At most 4,194,304 bytes
+    (TooLarge), then a copy entry of keys 1 to 5 only."""
+    if len(plaintext) > MAX_PART_BYTES:
+        raise SpecError("TooLarge")
+    return _read_entry(plaintext, COPY_PART_KEYS)
+
+
+def granted_copy_content(space: bytes, entry: bytes | None = None, parts=()) -> bytes:
+    """A frasil:granted unit's content: the space, the inline entry's bytes
+    when there is one, and `parts` as (locator, carries), ascending."""
+    value = {1: space}
+    if entry is not None:
+        value[2] = entry
+    if parts:
+        value[3] = [[loc, sorted(carries)] for loc, carries in sorted(parts)]
+    return cbor(value)
+
+
+def read_granted_copy(content: bytes) -> dict:
+    """units.md, 2.12 and 3.11: a frasil:granted unit's content, in order:
+    deterministic CBOR, a map (Malformed); no key from 4
+    (UnsupportedVersion); key 1 and key 2 or 3 (Malformed); key 2, an entry
+    of keys 1 to 9; key 3, the parts. Either class refuses the content and
+    leaves the unit valid."""
+    copy = uncbor(content)
+    if not isinstance(copy, dict):
+        raise SpecError("Malformed")
+    _check_keys(copy, COPY_CONTENT_KEYS, COPY_CONTENT_KEYS)
+    if not (is_bytes(copy.get(1), ID_BYTES) and (2 in copy or 3 in copy)):
+        raise SpecError("Malformed")
+    entry = None
+    if 2 in copy:
+        if not is_bytes(copy[2]):
+            raise SpecError("Malformed")
+        entry = _read_entry(copy[2], COPY_ENTRY_KEYS)
+    parts = copy.get(3, [])
+    if 3 in copy:
+        if not (isinstance(parts, list) and 1 <= len(parts) <= MAX_COPY_PARTS
+                and all(isinstance(x, list) and len(x) == 2 and is_bytes(x[0], LOCATOR_BYTES)
+                        for x in parts)
+                and ascending([x[0] for x in parts])):
+            raise SpecError("Malformed")
+        for _, carries in parts:
+            _ids(carries, 1, MAX_COPY_CARRIES)
+    return {"space": copy[1], "entry": entry, "parts": parts}
+
+
 MAX_PLACED = 4_096  # key 15's IDs
 
 
@@ -1635,8 +1815,8 @@ def unit_case(name: str, built: dict, inner: bytes, key_ref: bytes, k: bytes) ->
 
 def parameters() -> dict:
     """units.md, "Limits", the frasil: types and the system stream's types;
-    section 2.12's bounds of a feature statement and overview.md, 5.6's
-    feature numbers."""
+    section 2.12's bounds of a feature statement and of a granted copy, and
+    overview.md, 5.6's feature numbers."""
     return {"max_unit_bytes": MAX_UNIT_BYTES, "max_locators": MAX_OBJECTS,
             "max_covers": MAX_COVERS, "max_stubs": MAX_STUBS, "max_excluded": MAX_EXCLUDED,
             "adapter_type_bytes": [1, MAX_TYPE_BYTES], "adapter_type_octets": [0x21, 0x7E],
@@ -1651,7 +1831,17 @@ def parameters() -> dict:
             "max_features_content": MAX_FEATURES_CONTENT,
             "feature_numbers_per_array": [0, MAX_FEATURE_NUMBERS],
             "feature_numbers": [1, MAX_FEATURE], "features_numbered": list(FEATURES_NUMBERED),
-            "feature_for_tests": FEATURE_FOR_TESTS}
+            "feature_for_tests": FEATURE_FOR_TESTS,
+            "granted_copy": {"parts": [1, MAX_COPY_PARTS], "carries": [1, MAX_COPY_CARRIES],
+                             "part_bytes": MAX_PART_BYTES, "events": [1, MAX_COPY_EVENTS],
+                             "stubs": [1, MAX_STUBS], "body_keys": [1, MAX_COPY_BODY_KEYS],
+                             "proofs": [1, MAX_PROOFS], "lists": [1, MAX_COPY_LISTS],
+                             "placed": [1, MAX_COPY_PLACED], "at": [0, MAX_COPY_AT],
+                             "records": [1, MAX_COPY_RECORDS],
+                             "unjoined": [1, MAX_COPY_UNJOINED],
+                             "content_keys": [1, COPY_CONTENT_KEYS],
+                             "entry_keys": [1, COPY_ENTRY_KEYS],
+                             "part_keys": [1, COPY_PART_KEYS]}}
 
 
 def unit_vectors(gid: bytes, key_ref: bytes, k: bytes, person) -> tuple[list, dict]:
@@ -2625,6 +2815,191 @@ def feature_need_vectors() -> list:
     return out
 
 
+def granted_copy_vectors(k: bytes, key_ref: bytes, list_event: bytes) -> tuple[list, list, list]:
+    """units.json `granted_copies`, `granted_copy_refusals` and
+    `granted_copy_part_refusals`: units.md, 2.12, a frasil:granted unit's
+    content and its copy entries, read and written byte for byte; contents
+    refused, each with its class; and parts' entries refused."""
+    from identity import Person
+    a, b, c = signer("A"), signer("B"), signer("C")
+    root = sha256(b"units/granted/genesis")  # stands for the granted space's genesis
+    roster = _signed(KIND_SPACE, a, 1, b"a roster event of the granted space", [root])
+    anchor = _signed(events.KIND_ANCHOR, b, 1, b"", [root])
+    vote = make_unit(c, SPACE, 1, None, [root], STREAM_Y, key_ref, k,
+                     encode_inner(TYPE_RECORDS, b"a vote", opening=OPEN[STREAM_Y]),
+                     nonce("granted/vote"))["signed"]
+    ids = {n: events.decode_event(e).id for n, e in
+           (("roster", roster), ("anchor", anchor), ("vote", vote))}
+    frame = sorted([roster, anchor, vote], key=lambda e: events.decode_event(e).id)
+    stubs = [(sha256(b"units/granted/stub/0"), b.device_id, 2, 2, KIND_UNIT, STREAM_X),
+             (sha256(b"units/granted/stub/1"), c.device_id, 4, 3, KIND_UNIT, STREAM_Y,
+              [sha256(b"units/granted/cut")])]
+    body_keys = [(ids["roster"], sha256(b"units/granted/body-key"))]
+    fork = [make_unit(c, SPACE, 1, None, [root], STREAM_Y, key_ref, k,
+                      encode_inner(TYPE_RECORDS, label.encode(), opening=OPEN[STREAM_Y]),
+                      nonce("granted/fork/" + label))["signed"] for label in ("one", "two")]
+    proof = events.make_proof(events.PROOF_DUPLICATE, *sorted(fork))
+    other = Person("R", prefix="units/granted-person")
+    other_event = other.log.events[other.id].signed
+    list_ids = {events.decode_event(e).id: e for e in (list_event, other_event)}
+    lists = [list_event, other_event]
+    placed = [(events.decode_event(list_event).id, [ids["roster"]]), (other.id, [])]
+    record_object = seal_object(SPACE, k, key_ref, b"stands for a record object's stored bytes")
+    checkpoint = sha256(b"units/granted/checkpoint")
+    records = [(checkpoint, sha256(b"units/granted/record-key"), record_object["locator"])]
+    unjoined = [ids["roster"]]
+    every = copy_entry(frame, stubs, body_keys, [proof], lists, placed, records, unjoined,
+                       checkpoint)
+    signed_event, signature = uncbor(roster)
+    forged = cbor([signed_event, bytes([signature[0] ^ 1]) + signature[1:]])
+    assert expect_error(events.decode_event, forged) == "BadSignature"
+    signed_list, list_signature = uncbor(other_event)
+    forged_list = cbor([signed_list, bytes([list_signature[0] ^ 1]) + list_signature[1:]])
+    assert expect_error(events.decode_event, forged_list) == "BadSignature"
+    undecodable = cbor([b"stands for an event of a later version", bytes(64)])
+    assert expect_error(events.decode_event, undecodable) == "Malformed"
+
+    def case(name: str, content: bytes, part_entries=()) -> dict:
+        read = read_granted_copy(content)
+        assert granted_copy_content(read["space"], read["entry"] and cbor(read["entry"]),
+                                    [tuple(x) for x in read["parts"]]) == content
+        parts = []
+        for (loc, carries), plain in zip(read["parts"], part_entries):
+            read_part_entry(plain)
+            parts.append({"locator": h(loc), "carries": [h(i) for i in carries],
+                          "entry": h(plain)})
+        assert len(parts) == len(read["parts"])
+        entry = uncbor(content).get(2)
+        return {"name": name, "content": h(content), "space": h(read["space"]),
+                "entry": h(entry) if entry is not None else None,
+                "entry_keys": sorted(read["entry"]) if read["entry"] else [],
+                "parts": parts}
+
+    # Three parts of keys 1 to 5, each an object of this space, and an
+    # inline remainder of keys 6 to 9.
+    plains = [copy_entry([roster], body_keys=body_keys),
+              copy_entry(sorted([anchor, vote], key=lambda e: events.decode_event(e).id),
+                         stubs=stubs),
+              copy_entry(proofs=[proof], lists=lists)]
+    carried = [[ids["roster"]], [ids["anchor"], ids["vote"]], sorted(list_ids)]
+    sealed = [seal_object(SPACE, k, key_ref, plain)["locator"] for plain in plains]
+    by_locator = sorted(zip(sealed, carried, plains))
+    remainder = copy_entry(placed=placed, records=records, unjoined=unjoined,
+                           checkpoint=checkpoint)
+    cases = [
+        case("inline, every entry key", granted_copy_content(SPACE, every)),
+        case("three parts and an inline remainder of keys 6 to 9",
+             granted_copy_content(SPACE, remainder, [(x[0], x[1]) for x in by_locator]),
+             [x[2] for x in by_locator]),
+        case("parts alone", granted_copy_content(SPACE, None, [(x[0], x[1]) for x in by_locator]),
+             [x[2] for x in by_locator]),
+        case("inline, one key: an empty at, a list's copy that no space event follows yet",
+             granted_copy_content(SPACE, copy_entry(placed=[(other.id, [])]))),
+        case("events a taker drops one by one, read with the content: one that does not "
+             "decode, one whose signature does not verify, one of another log, and a list "
+             "event whose signature does not verify",
+             granted_copy_content(SPACE, copy_entry([roster, undecodable, forged, list_event],
+                                                    lists=[list_event, forged_list]))),
+        case("events of another space than the copy's", granted_copy_content(
+            root, copy_entry([roster]))),
+    ]
+
+    base = uncbor(granted_copy_content(SPACE, every))
+    entry = uncbor(every)
+    loc = record_object["locator"]
+    indefinite = bytes([0xBF]) + cbor(1) + cbor(SPACE) + cbor(2) + cbor(every) + bytes([0xFF])
+    refusals = []
+    for name, content, want in (
+            ("neither key 2 nor key 3", cbor({1: SPACE}), "Malformed"),
+            ("a content key a later version defines", cbor(base | {4: b""}),
+             "UnsupportedVersion"),
+            ("a content key a later version defines, beside a broken key 1",
+             cbor(base | {1: SPACE[:31], 4: b""}), "UnsupportedVersion"),
+            ("content key 0", cbor(base | {0: b""}), "Malformed"),
+            ("a 31-byte space", cbor(base | {1: SPACE[:31]}), "Malformed"),
+            ("key 1 missing", cbor({2: every}), "Malformed"),
+            ("an entry that is a map, not its bytes", cbor({1: SPACE, 2: entry}), "Malformed"),
+            ("65 parts", cbor({1: SPACE, 3: [[sha256(bytes([i])) * 2, [ids["roster"]]]
+                                             for i in sorted(range(65),
+                                                             key=lambda i: sha256(bytes([i])))]}),
+             "Malformed"),
+            ("parts out of order", cbor({1: SPACE, 3: [x for x in sorted(
+                [[sealed[0], [ids["roster"]]], [sealed[1], [ids["roster"]]]], reverse=True)]}),
+             "Malformed"),
+            ("a part's locator of 63 bytes", cbor({1: SPACE, 3: [[loc[:63], [ids["roster"]]]]}),
+             "Malformed"),
+            ("an empty carries", cbor({1: SPACE, 3: [[loc, []]]}), "Malformed"),
+            ("carries out of order", cbor({1: SPACE, 3: [[loc, sorted(ids.values())[::-1]]]}),
+             "Malformed"),
+            ("an empty entry", cbor({1: SPACE, 2: cbor({})}), "Malformed"),
+            ("an entry key a later version defines", cbor({1: SPACE, 2: cbor(entry | {10: b""})}),
+             "UnsupportedVersion"),
+            ("an entry key a later version defines, beside a broken key 8",
+             cbor({1: SPACE, 2: cbor(entry | {8: [], 10: b""})}), "UnsupportedVersion"),
+            ("entry key 0", cbor({1: SPACE, 2: cbor(entry | {0: b""})}), "Malformed"),
+            ("key 9 with neither key 6, 7 nor 8", cbor({1: SPACE, 2: cbor(
+                {1: entry[1], 9: checkpoint})}), "Malformed"),
+            ("a key 9 of 31 bytes", cbor({1: SPACE, 2: cbor(entry | {9: checkpoint[:31]})}),
+             "Malformed"),
+            ("a stub of kind 2", cbor({1: SPACE, 2: cbor({2: [
+                [sha256(b"units/granted/stub/0"), b.device_id, 2, 2, KIND_SPACE]]})}),
+             "Malformed"),
+            ("a stub of five elements", cbor({1: SPACE, 2: cbor({2: [
+                [sha256(b"units/granted/stub/0"), b.device_id, 2, 2, KIND_UNIT]]})}),
+             "Malformed"),
+            ("an empty stubs", cbor({1: SPACE, 2: cbor({2: []})}), "Malformed"),
+            ("body keys out of order", cbor({1: SPACE, 2: cbor({3: sorted(
+                [[sha256(b"1"), bytes(32)], [sha256(b"2"), bytes(32)]], reverse=True)})}),
+             "Malformed"),
+            ("an event that is not a byte string", cbor({1: SPACE, 2: cbor({1: [[roster]]})}),
+             "Malformed"),
+            ("lists out of order", cbor({1: SPACE, 2: cbor({5: entry[5][::-1]})}), "Malformed"),
+            ("a list event twice", cbor({1: SPACE, 2: cbor({5: [list_event, list_event]})}),
+             "Malformed"),
+            ("a list event that is not a signed event's two byte strings",
+             cbor({1: SPACE, 2: cbor({5: [b"no event"]})}), "Malformed"),
+            ("placed out of order", cbor({1: SPACE, 2: cbor({6: entry[6][::-1]})}), "Malformed"),
+            ("an at of 65", cbor({1: SPACE, 2: cbor({6: [[other.id, sorted(
+                sha256(bytes([i])) for i in range(65))]]})}), "Malformed"),
+            ("an at out of order", cbor({1: SPACE, 2: cbor({6: [[other.id, sorted(
+                ids.values())[::-1]]]})}), "Malformed"),
+            ("a record triple with a 63-byte locator", cbor({1: SPACE, 2: cbor({7: [
+                [records[0][0], records[0][1], loc[:63]]]})}), "Malformed"),
+            ("17 records", cbor({1: SPACE, 2: cbor({7: [
+                [sha256(bytes([i])), bytes(32), loc] for i in sorted(
+                    range(17), key=lambda i: sha256(bytes([i])))]})}), "Malformed"),
+            ("an empty unjoined", cbor({1: SPACE, 2: cbor({8: []})}), "Malformed"),
+            ("indefinite-length CBOR", indefinite, "Malformed"),
+            ("an entry that is not deterministic CBOR: a head that is not the shortest",
+             cbor({1: SPACE, 2: bytes([0xB8, 0x01]) + cbor(8) + cbor([ids["roster"]])}),
+             "Malformed")):
+        got = expect_error(read_granted_copy, content)
+        assert got == want, (name, got)
+        refusals.append({"name": name, "content": h(content), "class": got})
+
+    part_refusals = []
+    for name, plain, want in (
+            ("an empty entry", cbor({}), "Malformed"),
+            ("a place", cbor(uncbor(plains[0]) | {6: entry[6]}), "Malformed"),
+            ("a record", cbor(uncbor(plains[0]) | {7: entry[7]}), "Malformed"),
+            ("an unjoined ID", cbor(uncbor(plains[0]) | {8: entry[8]}), "Malformed"),
+            ("a checkpoint", cbor(uncbor(plains[0]) | {9: checkpoint}), "Malformed"),
+            ("a key a later version defines", cbor(uncbor(plains[0]) | {10: b""}),
+             "UnsupportedVersion"),
+            ("a key a later version defines, beside a place",
+             cbor(uncbor(plains[0]) | {6: entry[6], 10: b""}), "UnsupportedVersion")):
+        got = expect_error(read_part_entry, plain)
+        assert got == want, (name, got)
+        part_refusals.append({"name": name, "entry": h(plain), "class": got})
+    # A part's plaintext at its limit reads; one byte past it is TooLarge
+    # before it is decoded. Too large for the vector file; the limit is in
+    # `parameters`.
+    at_limit = cbor({1: [bytes(MAX_PART_BYTES - 8)]})
+    assert len(at_limit) == MAX_PART_BYTES and read_part_entry(at_limit)
+    assert expect_error(read_part_entry, at_limit + b"\x00") == "TooLarge"
+    return cases, refusals, part_refusals
+
+
 def units_vectors() -> dict:
     """units.json: every family units.md's "Test vectors" lists."""
     from identity import Person
@@ -2686,6 +3061,8 @@ def units_vectors() -> dict:
     out["held_acknowledgements"] = held_acknowledgement_vectors()
     out["feature_statements"] = feature_statement_vectors()
     out["feature_needs"] = feature_need_vectors()
+    (out["granted_copies"], out["granted_copy_refusals"],
+     out["granted_copy_part_refusals"]) = granted_copy_vectors(k, key_ref, list_event)
     return out
 
 
@@ -2727,6 +3104,9 @@ def self_test() -> None:
     # refused as content, as any other type there.
     assert content_check(SYSTEM, SYSTEM, {I_TYPE: "frasil:stubs", I_CONTENT: b""}) == \
         "WrongStream"
+    # A granted copy belongs to the system stream, and only there.
+    assert content_check(SYSTEM, SYSTEM, {I_TYPE: TYPE_GRANTED, I_CONTENT: b""}) == "accepted"
+    assert content_check(STREAM_L, SYSTEM, loro | {I_TYPE: TYPE_GRANTED}) == "WrongStream"
     assert expect_error(read_message, message(M_LIST_EVENTS, SPACE, k2=[b"e"] * 17)) == \
         "Malformed"
     assert expect_error(read_list_events_body, cbor({1: SPACE, 2: []})) == "Malformed"
