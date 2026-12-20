@@ -18,6 +18,7 @@ mod cascades;
 mod checkpoint_answers;
 mod checkpoint_past_measure;
 mod checkpoints;
+mod collected_unit_of_kept_past;
 #[cfg(feature = "server-socket")]
 mod collecting;
 mod compacted_reopen;

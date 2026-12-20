@@ -952,6 +952,29 @@ impl Log {
         self.release_dropped(id)
     }
 
+    /// Takes a placed event out of the log and keeps it as dropped, at
+    /// `height` when one is given ([`mark_dropped_at`](Log::mark_dropped_at)),
+    /// as a replica that forgot the past of its kept checkpoint keeps a unit
+    /// of that past it holds again (roster.md, 3.15.6, "What a replica
+    /// forgot"). What was placed on it is placed again on the dropped
+    /// parent, at the heights it had where `height` is the event's own.
+    /// Returns whether the event was placed.
+    pub fn drop_placed(&mut self, id: EventId, height: Option<u64>) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        let mut gone = self.resting_on([id]);
+        gone.insert(id);
+        self.unplace(&gone, Some(id));
+        match height {
+            Some(height) => self.mark_dropped_at(id, height),
+            None => self.mark_dropped(id),
+        };
+        let mut placed = Vec::new();
+        self.release(id, &mut placed);
+        true
+    }
+
     /// Places the pending events that waited only for a dropped event, and
     /// what those release in turn. Returns their IDs in the order placed;
     /// none when the event is not dropped.
@@ -1064,7 +1087,7 @@ impl Log {
             self.on_unplaced.remove(id);
         }
         self.revision += 1;
-        let again = self.unplace(&gone);
+        let again = self.unplace(&gone, None);
         gone.into_iter().filter(|id| !again.contains(id)).collect()
     }
 
@@ -1101,7 +1124,7 @@ impl Log {
             self.on_unplaced.remove(id);
         }
         self.revision += 1;
-        let again = self.unplace(&gone);
+        let again = self.unplace(&gone, None);
         for id in &ids {
             self.refresh(*id);
         }
@@ -1816,9 +1839,10 @@ impl Log {
     }
 
     /// Takes placed events out of the log and holds them pending on the
-    /// parents they now lack. `gone` holds every placed event resting on
-    /// any one of it. Returns those placed again because they lack none.
-    fn unplace(&mut self, gone: &BTreeSet<EventId>) -> BTreeSet<EventId> {
+    /// parents they now lack, but `out`, which is let go. `gone` holds every
+    /// placed event resting on any one of it. Returns those placed again
+    /// because they lack none.
+    fn unplace(&mut self, gone: &BTreeSet<EventId>, out: Option<EventId>) -> BTreeSet<EventId> {
         let mut events = Vec::new();
         for id in gone {
             let Some(node) = self.nodes.remove(id) else {
@@ -1866,6 +1890,9 @@ impl Log {
         let mut ready = Vec::new();
         for event in events {
             let id = event.id();
+            if Some(id) == out {
+                continue;
+            }
             let missing: BTreeSet<EventId> = event
                 .parents()
                 .iter()

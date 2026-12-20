@@ -34,7 +34,12 @@ An application does not need to call anything. By default:
   checkpoint waiting for votes, or one that another device administering
   the space then or since may have proposed before receiving the snapshot,
   could still make that snapshot late. That wait ends once a checkpoint
-  that includes the snapshot takes effect;
+  that includes the snapshot takes effect. Once it forgot, it collects
+  nothing under a snapshot made after the checkpoint that covers document
+  units of that past, until a later checkpoint holds that snapshot and it
+  forgets again. It ignores a copy of a unit of that past it no longer
+  holds, and drops one it took in before, as it opens or once the
+  checkpoint it keeps can place it;
 - a device of a person does the same for the person's device list;
 - a membership change that removes or lowers someone changes the space's
   keys, and when a checkpoint leaves such a change out (it is late) or the

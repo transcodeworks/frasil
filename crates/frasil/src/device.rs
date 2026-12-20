@@ -445,6 +445,10 @@ struct Shared {
     /// memory only, as a client that does not store them would: for tests
     /// of a store without them.
     witnesses_in_memory: std::sync::atomic::AtomicBool,
+    /// Whether this device takes in and collects units of a past it forgot
+    /// as a client without the rules of roster.md, 3.15.6, "What a replica
+    /// forgot", does: for tests of the stores such a client leaves.
+    takes_in_forgotten: std::sync::atomic::AtomicBool,
     /// The most witnesses of a partial replica its store keeps in one log
     /// ([`crate::replica::MAX_WITNESSES_AT_REST`] unless a test lowers it).
     witnesses_bound: std::sync::atomic::AtomicUsize,
@@ -728,6 +732,7 @@ impl Engine {
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
                 cuts_without_records: std::sync::atomic::AtomicBool::new(false),
                 witnesses_in_memory: std::sync::atomic::AtomicBool::new(false),
+                takes_in_forgotten: std::sync::atomic::AtomicBool::new(false),
                 witnesses_bound: std::sync::atomic::AtomicUsize::new(
                     crate::replica::MAX_WITNESSES_AT_REST,
                 ),
@@ -1195,6 +1200,26 @@ impl Engine {
         self.shared
             .witnesses_in_memory
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Makes this device take in a unit of a past it forgot that reaches it
+    /// again, and collect units of that past by a snapshot unit after the
+    /// checkpoint it keeps, as a client without the rules of roster.md,
+    /// 3.15.6, "What a replica forgot", does, so that a test can open a
+    /// store such a client leaves. Never for an application.
+    #[doc(hidden)]
+    pub fn take_in_forgotten_units(&self, on: bool) {
+        self.shared
+            .takes_in_forgotten
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`take_in_forgotten_units`](Self::take_in_forgotten_units)
+    /// is on.
+    pub(crate) fn takes_in_forgotten(&self) -> bool {
+        self.shared
+            .takes_in_forgotten
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Lowers the most witnesses of a partial replica this device's store
@@ -2065,6 +2090,83 @@ impl Engine {
 
     // -- Loading
 
+    /// Refreshes one space as the device opens, with what the other spaces
+    /// give it at this pass. Returns whether what it gives others changed.
+    fn refresh_loaded(&self, state: &mut State, space: &EventId, now: Reading) -> bool {
+        let mut replica = state.replicas.remove(space).expect("loaded");
+        replica.set_settle_reading(now);
+        let (earlier_for_others, earlier_log) = replica.take_changes();
+        let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
+            .replicas
+            .iter()
+            .filter_map(|(id, r)| {
+                r.facts()
+                    .map(|f| (*id, crate::granted::GrantedView::new(f, &state.lists)))
+            })
+            .collect();
+        let facts: BTreeMap<EventId, &crate::granted::GrantedView<'_>> =
+            views.iter().map(|(id, view)| (*id, view)).collect_map();
+        let grant_seeds: BTreeMap<EventId, BTreeMap<EventId, [u8; 32]>> = state
+            .replicas
+            .iter()
+            .map(|(id, r)| (*id, r.grant_seeds()))
+            .collect_map();
+        replica.refresh(
+            &self.me(state),
+            &self.shared.registry,
+            &crate::replica::Others {
+                lists: &state.lists,
+                spaces: &facts,
+                grant_seeds: &grant_seeds,
+                keys: &state.ring,
+                #[cfg(feature = "ext-recovery-agent")]
+                agents: Some(crate::recovery_agent::Agents {
+                    now,
+                    sights: &state.list_sights,
+                    vouched: state.agents.vouched.get(space),
+                }),
+                #[cfg(feature = "ext-restricted-spaces")]
+                replicas: &state.replicas,
+            },
+        );
+        let (for_others, log) = replica.take_changes();
+        replica.keep_changes(earlier_for_others || for_others, earlier_log || log);
+        replica.note_unjudged(&self.device_id(), state.clock.monotonic());
+        state.replicas.insert(*space, replica);
+        for_others
+    }
+
+    /// Drops each unit of the past `space` forgot that the replica holds as
+    /// late although the record of the checkpoint it keeps places it
+    /// (roster.md, 3.15.6, "What a replica forgot"), in one commit with the
+    /// deletion of its `event` record and the `dropped` record that keeps
+    /// it (at-rest.md, 3.4 "Forgetting before a checkpoint"). Returns
+    /// whether it dropped any; the caller refreshes the space again.
+    async fn drop_forgotten_copies(state: &mut State, space: &EventId) -> Result<bool> {
+        let Some(replica) = state.replicas.get_mut(space) else {
+            return Ok(false);
+        };
+        let dropped = replica.drop_copies_of_the_forgotten_past();
+        if dropped.is_empty() {
+            return Ok(false);
+        }
+        if !state.vault.is_memory_only(&space.0) && state.vault.has_log(&space.0) {
+            let mut batch = Batch::default();
+            for id in &dropped {
+                state
+                    .vault
+                    .delete(&mut batch, &space.0, Table::Event, &id.0);
+            }
+            if let Some(checkpoints) = state.replicas.get(space).map(Replica::checkpoint_state) {
+                let deleted = dropped.iter().map(|id| id.0).collect();
+                put_checkpoint_records(&state.vault, &mut batch, &space.0, &checkpoints, &deleted)
+                    .await?;
+            }
+            state.vault.commit(batch).await?;
+        }
+        Ok(true)
+    }
+
     async fn load(&self) -> Result<()> {
         let mut state = self.lock().await;
         let logs: Vec<([u8; 32], LogKind)> =
@@ -2628,49 +2730,9 @@ impl Engine {
             }
             changed.clear();
             for space in &todo {
-                let mut replica = state.replicas.remove(space).expect("loaded");
-                replica.set_settle_reading(now);
-                let (earlier_for_others, earlier_log) = replica.take_changes();
-                let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
-                    .replicas
-                    .iter()
-                    .filter_map(|(id, r)| {
-                        r.facts()
-                            .map(|f| (*id, crate::granted::GrantedView::new(f, &state.lists)))
-                    })
-                    .collect();
-                let facts: BTreeMap<EventId, &crate::granted::GrantedView<'_>> =
-                    views.iter().map(|(id, view)| (*id, view)).collect_map();
-                let grant_seeds: BTreeMap<EventId, BTreeMap<EventId, [u8; 32]>> = state
-                    .replicas
-                    .iter()
-                    .map(|(id, r)| (*id, r.grant_seeds()))
-                    .collect_map();
-                replica.refresh(
-                    &self.me(&state),
-                    &self.shared.registry,
-                    &crate::replica::Others {
-                        lists: &state.lists,
-                        spaces: &facts,
-                        grant_seeds: &grant_seeds,
-                        keys: &state.ring,
-                        #[cfg(feature = "ext-recovery-agent")]
-                        agents: Some(crate::recovery_agent::Agents {
-                            now,
-                            sights: &state.list_sights,
-                            vouched: state.agents.vouched.get(space),
-                        }),
-                        #[cfg(feature = "ext-restricted-spaces")]
-                        replicas: &state.replicas,
-                    },
-                );
-                let (for_others, log) = replica.take_changes();
-                if for_others {
+                if self.refresh_loaded(&mut state, space, now) {
                     changed.insert(*space);
                 }
-                replica.keep_changes(earlier_for_others || for_others, earlier_log || log);
-                replica.note_unjudged(&self.device_id(), state.clock.monotonic());
-                state.replicas.insert(*space, replica);
             }
             self.shared.refreshed.notify_waiters();
             if filled > 0 {
@@ -2678,6 +2740,21 @@ impl Engine {
                     break;
                 }
                 filled += 1;
+            }
+        }
+        // A unit of the past a log forgot that the store holds as late,
+        // which a client without the rule of roster.md, 3.15.6, "What a
+        // replica forgot", took in again: dropped as one that reached the
+        // device now would be, and the space refreshed again.
+        for space in &spaces {
+            if !Self::drop_forgotten_copies(&mut state, space).await? {
+                continue;
+            }
+            // The state of a snapshot unit it now loads in place of the
+            // units it no longer holds is read back as at any pass.
+            self.refresh_loaded(&mut state, space, now);
+            if Self::fill_wanted(&mut state, space).await? {
+                self.refresh_loaded(&mut state, space, now);
             }
         }
         for space in unfound {
@@ -4146,10 +4223,27 @@ impl Engine {
         if self.is_partial() {
             replica.make_partial();
         }
-        let (placed, wanted) = replica.place(events);
+        replica.set_takes_in_forgotten(self.takes_in_forgotten());
+        let (mut placed, wanted) = replica.place(events);
         ingested.placed = placed.clone();
         ingested.wanted = wanted;
+        // A unit of the past this device forgot that reached it again is
+        // kept as a dropped event (roster.md, 3.15.6, "What a replica
+        // forgot"; at-rest.md, the `dropped` table).
+        if replica.take_dropped_unstored() {
+            self.keep_checkpoint_state(&mut state, space).await?;
+        }
         self.settle(&mut state, space, new, reading).await?;
+        // A unit of the past this device forgot taken in while the record
+        // of the checkpoint it keeps could not place it, as while that
+        // checkpoint waits for an event: dropped once the record places it.
+        if Self::drop_forgotten_copies(&mut state, &space).await? {
+            if let Some(log) = state.replicas.get(&space).and_then(Replica::log) {
+                placed.retain(|id| log.contains(*id));
+                ingested.placed.retain(|id| log.contains(*id));
+            }
+            self.settle(&mut state, space, Vec::new(), reading).await?;
+        }
         // Acknowledgements that named heads not placed until now.
         let now_held = {
             let State {
