@@ -53,6 +53,49 @@ pub const MAX_CHUNKS_WANTED: u64 = 64;
 /// Equivocation proofs in a space snapshot or a log entry: at most this
 /// many, at least one.
 pub const MAX_PROOFS: usize = 256;
+/// The limits of a granted copy and its copy entry (section 2.12,
+/// "Granted copies"): each array holds at least one item, at most these;
+/// another count is `Malformed`.
+pub mod granted {
+    /// Parts in a copy's key 3.
+    pub const MAX_PARTS: usize = 64;
+    /// Event IDs in one part's `carries`: those of the part's keys 1 and
+    /// 5, so as many as both hold.
+    pub const MAX_CARRIES: usize = MAX_EVENTS + MAX_LISTS;
+    /// A part's plaintext, in bytes; a longer one is `TooLarge`. The 4 MiB
+    /// of frame events after which roster.md has a checkpoint proposed,
+    /// four times the largest space event or unit, and far below the
+    /// 64 MiB of events events.md has a replica keep unplaced.
+    pub const MAX_PART_BYTES: u64 = 4 * 1024 * 1024;
+    /// Signed events in an entry's key 1.
+    pub const MAX_EVENTS: usize = 4096;
+    /// Stubs in an entry's key 2, as in a space snapshot.
+    pub const MAX_STUBS: usize = super::MAX_STUBS;
+    /// Body keys in an entry's key 3.
+    pub const MAX_BODY_KEYS: usize = 4096;
+    /// Equivocation proofs in an entry's key 4, as in a log entry.
+    pub const MAX_PROOFS: usize = super::MAX_PROOFS;
+    /// Device-list events in an entry's key 5.
+    pub const MAX_LISTS: usize = 4096;
+    /// Pairs in an entry's key 6.
+    pub const MAX_PLACED: usize = 4096;
+    /// Event IDs in one pair's `at`, which may be empty.
+    pub const MAX_AT: usize = 64;
+    /// Triples in an entry's key 7.
+    pub const MAX_RECORDS: usize = 16;
+    /// Event IDs in an entry's key 8.
+    pub const MAX_UNJOINED: usize = 4096;
+    /// The greatest content key this version defines: a greater one is a
+    /// later version's (`UnsupportedVersion`).
+    pub const CONTENT_KEYS: u64 = 3;
+    /// The greatest entry key this version defines: a greater one is a
+    /// later version's (`UnsupportedVersion`).
+    pub const ENTRY_KEYS: u64 = 9;
+    /// The greatest key a part's entry holds: keys 1 to 5, what verifies by
+    /// itself.
+    pub const PART_KEYS: u64 = 5;
+}
+
 /// Refs a unit carries, as events.md's limits say; more is `TooLarge`.
 pub const MAX_REFS: usize = frasil_events::kind::MAX_REFS;
 

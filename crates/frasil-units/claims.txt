@@ -28,6 +28,10 @@ units.json partial_replica
 # units.md, 2.12 and 3.11, feature statements: tests/it/formats.rs
 units.json feature_statements
 units.json feature_needs
+# units.md, 2.12 and 3.11, granted copies: tests/it/formats.rs
+units.json granted_copies
+units.json granted_copy_refusals
+units.json granted_copy_part_refusals
 # ext-restricted-spaces.md, sections 2.4 and 3.7: the move record, late
 # writes and their re-application: tests/it/ext_restricted_spaces.rs
 [ext-restricted-spaces] ext-restricted-spaces.json move_records
