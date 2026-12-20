@@ -358,13 +358,14 @@ mod compacted_after_a_grant {
         words.iter().map(|w| Some(w.as_bytes().to_vec())).collect()
     }
 
-    /// Three saves, a grant to another device after the first, the
-    /// client's own cadence, and maintenance past T, each step stored at
-    /// the peer.
+    /// Three saves, a grant to another device after the first, with
+    /// `checkpoint` a checkpoint after the second, the client's own cadence,
+    /// and maintenance past T, each step stored at the peer.
     async fn save_grant_and_compact(
         alice: &Device,
         space: &Space,
         clock: &ManualClock,
+        checkpoint: bool,
     ) -> (StreamId, Vec<BlobId>) {
         let files = space.create_blobs().unwrap();
         let mut saved: Vec<BlobId> = Vec::new();
@@ -384,6 +385,15 @@ mod compacted_after_a_grant {
                     )
                     .await
                     .unwrap();
+            }
+            if i == 1 && checkpoint {
+                durable(alice, space).await;
+                within(async {
+                    while space.propose_checkpoint().await.is_err() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await;
             }
         }
         durable(alice, space).await;
@@ -408,7 +418,7 @@ mod compacted_after_a_grant {
         saved: Vec<BlobId>,
     }
 
-    async fn saved_through_a_peer(name: &str) -> Saved3 {
+    async fn saved_through_a_peer(name: &str, checkpoint: bool) -> Saved3 {
         // The peer's tickets run on the wall clock.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -438,7 +448,7 @@ mod compacted_after_a_grant {
         within(joining.joined()).await.unwrap();
         bob.close().await.unwrap();
 
-        let (files, saved) = save_grant_and_compact(&alice, &space, &clock).await;
+        let (files, saved) = save_grant_and_compact(&alice, &space, &clock, checkpoint).await;
         let id = space.id();
         drop(space);
         alice.close().await.unwrap();
@@ -457,7 +467,7 @@ mod compacted_after_a_grant {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn every_version_reads_after_opening_again_offline() {
-        let at = saved_through_a_peer("offline").await;
+        let at = saved_through_a_peer("offline", false).await;
         let alice = open(&at.at_alice, 1, &at.clock).await;
         let space = alice.space(at.space).await.unwrap();
         assert_eq!(versions(&space, at.files, &at.saved).await, every(&WORDS));
@@ -466,9 +476,40 @@ mod compacted_after_a_grant {
         at.peer.shutdown().await;
     }
 
+    /// With a checkpoint between the saves (units.md, 3.7 Collecting, "A
+    /// checkpoint's past"): opened again offline, every version reads and
+    /// the checkpoint stays in effect; online, what she saves next reads at
+    /// Bob, who held everything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_version_reads_after_opening_again_with_a_checkpoint() {
+        let at = saved_through_a_peer("checkpoint", true).await;
+        let alice = open(&at.at_alice, 1, &at.clock).await;
+        let space = alice.space(at.space).await.unwrap();
+        assert!(space.checkpoints().await.unwrap().in_effect.is_some());
+        assert_eq!(versions(&space, at.files, &at.saved).await, every(&WORDS));
+        let bob = open(&at.at_bob, 2, &at.clock).await;
+        alice.connect(&at.peer.origin).await.unwrap();
+        bob.connect(&at.peer.origin).await.unwrap();
+        space.wait_write_ready(DEADLINE).await.unwrap();
+        let files = space.blobs(at.files).await.unwrap();
+        let four = save(&files, b"four", &at.saved[2..]).await.id;
+        let bobs = bob.space(at.space).await.unwrap();
+        within(async {
+            while versions(&bobs, at.files, &[four]).await != every(&["four"]) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert_eq!(versions(&bobs, at.files, &at.saved).await, every(&WORDS));
+        drop((space, files, bobs));
+        alice.close().await.unwrap();
+        bob.close().await.unwrap();
+        at.peer.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn every_version_reads_at_a_member_that_syncs_after_the_peer_collected() {
-        let at = saved_through_a_peer("member").await;
+        let at = saved_through_a_peer("member", false).await;
         at.peer.advance(PAST_T).await;
         at.peer.advance(DAY).await;
         let bob = open(&at.at_bob, 2, &at.clock).await;

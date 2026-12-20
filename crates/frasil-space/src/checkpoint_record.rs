@@ -945,6 +945,16 @@ pub struct Record {
 }
 
 impl Record {
+    /// Whether an event by `author` at `seq` lies in the checkpoint's past
+    /// by this record alone: the author's chain there reaches its tip, so
+    /// an event up to that tip and below the author's fork point there is
+    /// in it (events.md, `prev`; units.md, 3.7 Collecting, "A checkpoint's
+    /// past"). An author the record does not name has none there.
+    pub fn places(&self, author: &DeviceId, seq: u64) -> bool {
+        self.tips.get(author).is_some_and(|&(tip, _)| seq <= tip)
+            && self.forks.get(author).is_none_or(|&fork| seq < fork)
+    }
+
     /// The record's one encoding: its members in ascending order of the
     /// bytes of their member references.
     pub fn encode(&self) -> Vec<u8> {
@@ -1609,5 +1619,35 @@ mod tests {
             Record::read(&Value::Map(map).encode()),
             Err(ErrorClass::UnsupportedVersion.into())
         );
+    }
+
+    /// The past a record places an event in, where the replica no longer
+    /// holds the parents that lead there: up to its author's tip, below
+    /// its author's fork point, and nothing of an author it does not name.
+    #[test]
+    fn a_record_places_an_event_up_to_its_authors_tip_and_below_its_fork_point() {
+        let (alice, bob, carol) = (
+            device(1).device_id(),
+            device(2).device_id(),
+            device(3).device_id(),
+        );
+        let record = Record {
+            epoch: 1,
+            previous: None,
+            members: Vec::new(),
+            policy: Policy::default(),
+            tips: BTreeMap::from([(alice, (5, EventId([5; 32]))), (bob, (9, EventId([9; 32])))]),
+            forks: BTreeMap::from([(bob, 7)]),
+            heard: Vec::new(),
+        };
+        // Up to the tip, and not after it.
+        assert!(record.places(&alice, 1));
+        assert!(record.places(&alice, 5));
+        assert!(!record.places(&alice, 6));
+        // Below the fork point only, however high the tip.
+        assert!(record.places(&bob, 6));
+        assert!(!record.places(&bob, 7));
+        assert!(!record.places(&bob, 9));
+        assert!(!record.places(&carol, 1));
     }
 }

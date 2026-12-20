@@ -1417,3 +1417,77 @@ async fn stopped_at_base(device: &Engine, space: EventId, units: &[EventId]) -> 
         .await
         .unwrap()
 }
+
+/// roster.md, 3.15.7, "Proposing": a newcomer that administers, started
+/// from Alice's snapshot after her checkpoint, holds the units before its
+/// base as stubs it never collected, and an event after the checkpoint, the
+/// grant that admits it, names one. It proposes the next checkpoint all the
+/// same.
+#[tokio::test]
+async fn a_newcomer_that_administers_proposes_over_its_base_stubs() {
+    let alice = device().await;
+    let bob = device().await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "before").unwrap();
+        })
+        .await
+        .unwrap();
+    alice.propose_checkpoint(space).await.unwrap();
+    alice
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(6, " the break").unwrap();
+        })
+        .await
+        .unwrap();
+    let admitting = alice
+        .grant_device_at(
+            space,
+            bob.public_keys().clone(),
+            Level::Administer,
+            Some(200),
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    bob.ingest(space, frame_events(&alice, &space).await)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        for locator in bob.missing_objects(&space).await {
+            if let Some(stored) = alice.stored_object(&space, &locator).await {
+                bob.receive_object(space, &locator, &stored).await.unwrap();
+            }
+        }
+        let wanted = bob.read(&space, |r| r.wanted()).await.unwrap();
+        let more: Vec<Vec<u8>> = alice
+            .events(&space)
+            .await
+            .into_iter()
+            .filter(|s| frasil_events::decode(s).is_ok_and(|e| wanted.contains(&e.id())))
+            .collect();
+        bob.ingest(space, more).await.unwrap();
+    }
+    let based = bob
+        .read(&space, |r| {
+            let log = r.log().expect("the device holds the log");
+            log.stubs().any(|stub| !log.contains(stub.id))
+        })
+        .await
+        .unwrap();
+    assert!(based, "Bob holds stubs of his base");
+    assert_eq!(
+        bob.read(&space, |r| r.level_of(&bob.device_id()))
+            .await
+            .unwrap(),
+        Some(Level::Administer)
+    );
+    bob.propose_checkpoint(space).await.unwrap();
+}

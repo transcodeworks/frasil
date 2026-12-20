@@ -1701,6 +1701,18 @@ section 3.15.5 resolves it.
   forgot under the predecessor cannot reach; peers.md's epoch check of a
   cut reads the same order for the same reason. Both hold for any events
   an administrator can sign, honest clients' fencing aside.
+- **A replica that no longer holds the whole past** ([units.md](units.md),
+  section 3.7, "A checkpoint's past"), because it collected units of it
+  or forgot part of it (section 3.15.6), no longer holds what steps 3 to 9
+  read. A checkpoint it stored as valid while it held that past keeps that
+  verdict; any other checkpoint whose past holds a unit it collected is
+  held (`Pending`) until it holds those units again. A replica that holds
+  every event of the past meets neither case. Where no replica holds such
+  a unit any more, as where every device collected it and one opened
+  again, the checkpoint stays held at that replica for good: it forgets
+  nothing past the checkpoint before, proposes nothing after it, and
+  what it writes from then on counts as late (`Late`) at the replicas
+  that keep the checkpoint.
 - `CheckpointPending` is final: it reads the checkpoint's own past and
   the verdicts of checkpoints in it, which never change. A client that
   made one too early proposes again once the checkpoint it waited for is
@@ -1952,6 +1964,46 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   once a member hands it that event's key the unit may stand, and a
   frozen verdict would keep it refused. A replica whose own device's path in that space ended, with no
   re-entry after that end, is owed no key there, and forgets as before.
+  Nor does it forget while it asks for units a snapshot unit that turned
+  void stood for, or units it collected while it holds an event judged
+  late that a checkpoint's record places in that checkpoint's past, and
+  some other device that reaches the space has not answered `Missing` for
+  them ([units.md](units.md), section 3.7, "A checkpoint's past" and "A
+  snapshot that turns void"): that past is not judged on its whole yet.
+  Nor does it forget while a snapshot unit `S` it judges valid, after
+  `c`, stands for a unit of `c`'s past that it collected and holds only as
+  a stub, and a checkpoint without `S` in its past may still take effect
+  after `c` and make `S` late. Forgetting would drop the unit, which the
+  stream reads again once `S` is late. Such a checkpoint is one of these:
+  1. one the replica holds that is not void as `BadCheckpoint` and neither
+     precedes nor follows `S`;
+  2. one it has not received, signed by a device other than its own that
+     administers in `c`'s world: one at `administer` in `c`'s record, or
+     one that an event after `c` without `S` in its past grants
+     `administer` or changes to it, whatever that event's verdict at the
+     replica. `administer` comes only from a device grant (section 3.3),
+     so no other device can sign one, and a removal, a lowering or a
+     revocation of that device since does not make its earlier proposal
+     harmless: the replica's own judgement contests it, but a replica that
+     never received that change may still vote for it. No event of such
+     a device rules it out, though the replica holds one with `S` in its
+     past: a device restored from a backup taken before it received `S`
+     signs on a second branch of its chain, and a checkpoint it proposes
+     there is valid on its own past, which holds no evidence of the fork
+     (section 3.15.2, step 4);
+  3. one the replica cannot rule out because it holds a space event after
+     `c`, without `S` in its past, that it cannot open: that event may be
+     such a checkpoint, or a grant of `administer`.
+
+  The wait on `S` ends once a checkpoint with `S` in its past takes
+  effect; or, where no device falls under the second case and no event
+  under the third, once every checkpoint of the first case is void or has
+  taken effect, which makes `S` late. A device that collected no unit of
+  `c`'s past under a valid snapshot unit after `c` forgets as before, and
+  the only device that administers in `c`'s world waits only for the
+  first and third cases. The wait keeps the frame events of `c`'s past
+  until the next checkpoint, and nothing else: forgetting keeps the same
+  units either way.
 - **What must be kept.** The genesis (the space ID is its hash); the kept
   checkpoint, its skeleton cut and its record; the roots and enrolments
   that cut's slots name ([peers.md](peers.md), "Skeleton cuts"); the
@@ -1959,7 +2011,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   any cut ([events.md](events.md), "Cuts"); the envelope of every late
   event, and every late space event whole, since an event after `c` may
   have one as its `prev`, which contributes its cuts, or itself if it is
-  a checkpoint; the ID of every event it dropped, so that it
+  a checkpoint; the ID of every event it dropped, and of every stub of
+  `c`'s past that it held, other than its base's, that an event it keeps
+  cites ([at-rest.md](at-rest.md), "Forgetting before a checkpoint"), so that it
   places an event that cites one, never fetches it, and tells an event in
   `c`'s past from one it has not received, and, for each dropped parent of
   an event it keeps of `c`'s past, that parent's height, so that the kept
@@ -2120,7 +2174,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   cut is otherwise `CutPending` and the checkpoint `BadTwin`; the most senior administrator proposes first, the others
   after their rank delay ([keys.md](keys.md), "The rank and the delay")
   with the epoch as trigger. An application MAY propose more often, and
-  MAY turn proposing off.
+  MAY turn proposing off. A device that collected an event after the last
+  checkpoint in effect, or any event while none is in effect
+  ([units.md](units.md), section 3.7), does not propose: the record reads heights and tips from every such event. Once
+  it was to propose, it asks for each such event, as for a missing parent,
+  and for what those rest on that it collected too, and proposes once it
+  holds them again. While no replica serves one, it does not propose.
 - **Voting.** An administrator's client that judges a checkpoint valid
   votes promptly, by any event after it (an anchor if it has nothing to
   write), unless it holds a concurrent checkpoint it has voted for, and

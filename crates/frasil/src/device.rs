@@ -169,7 +169,8 @@ pub(crate) struct State {
     last_kept: u64,
     /// The `event` records the own events of the last own commit were
     /// committed with, as their verdicts were foreseen: the settle after
-    /// it writes a record again only if the verdict differs.
+    /// it writes a record again only if the verdict differs, and drops each
+    /// one it looked at.
     pub(crate) foreseen: Vec<(EventId, EventRecord)>,
     /// Set for the event committed next when it is one of the space events
     /// a device signs while its view is not current
@@ -179,6 +180,12 @@ pub(crate) struct State {
     /// The device's clock, whose monotonic reading bounds how long space
     /// events it cannot judge hold it back.
     pub(crate) clock: Arc<dyn crate::platform::Clock>,
+    /// Set by a proposal for the checkpoint it commits next: the commit
+    /// foresees its record as provisional (flag `0x02`), so that a record
+    /// no settle wrote is not read back as a verdict this device reached
+    /// (units.md, 3.7 Collecting, "A checkpoint's past"). Taken by the
+    /// commit.
+    pub(crate) commits_checkpoint: bool,
     pub(crate) replicas: BTreeMap<EventId, Replica>,
     pub(crate) outboxes: BTreeMap<EventId, Outbox>,
     /// Administrator pseudonyms this device holds, by space: their signers.
@@ -749,6 +756,7 @@ impl Engine {
                     foreseen: Vec::new(),
                     meanwhile: None,
                     clock,
+                    commits_checkpoint: false,
                     replicas: BTreeMap::new(),
                     outboxes: BTreeMap::new(),
                     pseudonyms: BTreeMap::new(),
@@ -2139,7 +2147,16 @@ impl Engine {
                                     Some((_, status)) => Some(*status),
                                     None => recorded_status(&record),
                                 };
-                                Ok((record.first_sight, event, status, frozen.map(|f| f.0)))
+                                let judged_whole = judged_whole(&record);
+                                let held_valid = held_valid(&event, &record);
+                                let provisional = provisional_valid(&event, &record);
+                                Ok((
+                                    record.first_sight,
+                                    event,
+                                    status,
+                                    frozen.map(|f| f.0),
+                                    (judged_whole, held_valid, provisional),
+                                ))
                             })
                         }
                         _ => None,
@@ -2162,16 +2179,17 @@ impl Engine {
             let mut witnesses = Vec::new();
             let mut checkpoints = checkpoint_records(&state.vault, &log).await?;
             for decoded in decoded {
-                let (first_sight, event, status, frozen) = match decoded {
-                    Ok(decoded) => decoded,
-                    Err(signed) => {
-                        match frasil_events::decode(&signed) {
-                            Ok(event) if event.kind() == kind::UNIT => witnesses.push(event),
-                            _ => checkpoints.kept_envelopes.push(signed),
+                let (first_sight, event, status, frozen, (judged_whole, held_valid, provisional)) =
+                    match decoded {
+                        Ok(decoded) => decoded,
+                        Err(signed) => {
+                            match frasil_events::decode(&signed) {
+                                Ok(event) if event.kind() == kind::UNIT => witnesses.push(event),
+                                _ => checkpoints.kept_envelopes.push(signed),
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                };
+                    };
                 if event.kind() == kind::SPACE {
                     stored_space_events.push((event.id(), *event.author()));
                 }
@@ -2180,6 +2198,15 @@ impl Engine {
                 }
                 if let Some(status) = status {
                     recorded.insert(event.id(), status);
+                }
+                if judged_whole {
+                    replica.checkpoints.judged_whole.insert(event.id());
+                }
+                if held_valid {
+                    replica.note_held_valid(event.id());
+                }
+                if provisional {
+                    replica.note_provisional_at_rest(event.id());
                 }
                 if let Some(frozen) = frozen {
                     if let Some(by) = frozen.voided_by.first() {
@@ -2527,7 +2554,10 @@ impl Engine {
         // when the record of the checkpoint a space keeps reads only from
         // its objects: each later pass refreshes the spaces that read one
         // that changed in the pass before, until none did, for at most as
-        // many passes as there are spaces.
+        // many passes as there are spaces. Objects are read back at most
+        // OPENING_FILLS times: a checkpoint's record first, then the state
+        // of a snapshot unit judged with it.
+        let mut fills = 0;
         let mut unfound: Vec<EventId> = spaces
             .iter()
             .filter(|space| state.replicas.get(space).is_some_and(Replica::has_base))
@@ -2553,7 +2583,20 @@ impl Engine {
             let todo: Vec<EventId> = if pass == 0 {
                 spaces.clone()
             } else if filled > 0 {
-                readers.into_iter().collect()
+                // Objects read back again while one finds it needs more.
+                let fill = fills < OPENING_FILLS;
+                if fill {
+                    fills += 1;
+                }
+                let mut todo = Vec::new();
+                for space in &spaces {
+                    if (fill && Self::fill_wanted(&mut state, space).await?)
+                        || readers.contains(space)
+                    {
+                        todo.push(*space);
+                    }
+                }
+                todo
             } else {
                 let held: usize = state.replicas.values().map(Replica::keys_held).sum();
                 if !unfound.is_empty() && looked_at != Some(held) {
@@ -2570,6 +2613,7 @@ impl Engine {
                     spaces.clone()
                 } else {
                     filled = 1;
+                    fills += 1;
                     let mut todo = Vec::new();
                     for space in &spaces {
                         if Self::fill_wanted(&mut state, space).await? || readers.contains(space) {
@@ -2630,7 +2674,7 @@ impl Engine {
             }
             self.shared.refreshed.notify_waiters();
             if filled > 0 {
-                if filled > spaces.len() {
+                if filled > spaces.len() + OPENING_FILLS {
                     break;
                 }
                 filled += 1;
@@ -3673,6 +3717,7 @@ impl Engine {
         }
         replica.release_chunks();
         replica.note_unjudged(&me.device, state.clock.monotonic());
+        replica.note_valid_snapshots();
         earlier.absorb(refreshed);
         let refreshed = earlier;
         state.replicas.insert(space, replica);
@@ -3785,9 +3830,22 @@ impl Engine {
         }
         let mut touched: BTreeSet<EventId> = refreshed.changed.into_iter().collect();
         touched.extend(new);
+        // A space event opened valid with flag `0x02` whose verdict this
+        // settle reached under keys it derived, as an own checkpoint kept
+        // before the settle that judged it: written again, without the
+        // flag (at-rest.md, the `event` table).
+        touched.extend(replica.take_judged_at_rest(|replica, id| !is_provisional(replica, id)));
         replica.count_pending_at_rest();
         let mut accepted = Vec::new();
         for id in touched {
+            // The record the last own commit foresaw for the event stands
+            // for this settle alone: once it is looked at, a later verdict
+            // is written whenever it differs from what is at rest, even
+            // when it equals the foreseen one.
+            let foreseen_record = foreseen
+                .iter()
+                .position(|(seen, _)| *seen == id)
+                .map(|at| foreseen.swap_remove(at).1);
             if replica.accepted(&id) {
                 replica.set_first_sight(id, reading);
                 accepted.push(id);
@@ -3824,10 +3882,7 @@ impl Engine {
                 continue;
             };
             let record = event_record(replica, event, id);
-            if foreseen
-                .iter()
-                .any(|(seen, written)| *seen == id && *written == record)
-            {
+            if foreseen_record.as_ref() == Some(&record) {
                 continue;
             }
             vault.put(
@@ -4448,6 +4503,13 @@ impl Engine {
         } else {
             self.take_back(&mut state, space, by, &lost).await?
         };
+        // What it fetches again because it collected it, that side does
+        // not hold: it is not asked for it again until the device opens
+        // again (units.md, 3.7 Collecting, "A snapshot that turns void").
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.note_unserved(by.id(), ids);
+            session.skip_unserved(replica.unserved_by(&by.id()));
+        }
         let mut bad = Vec::new();
         match by {
             Acknowledger::Member(remote) => {
@@ -4829,7 +4891,14 @@ impl Engine {
                 frasil_units::messages::Message::Heads { .. }
             );
             Self::withhold_own(&state, session);
-            let actions = session.receive(replica, message);
+            session.skip_unserved(replica.unserved_by(&by.id()));
+            let mut actions = session.receive(replica, message);
+            // What the replica fetches again because it collected it, no
+            // event that arrives asks for: it asks as the session starts
+            // (units.md, 3.7 Collecting, "A snapshot that turns void").
+            if heads && replica.fetches_again() {
+                actions.extend(session.ask_wanted(replica));
+            }
             // The state these `Heads` show is judged against what the
             // other side had acknowledged as they arrived (units.md, 3.13
             // "Detected loss").
@@ -5813,6 +5882,7 @@ impl Engine {
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
         let meanwhile = state.meanwhile.take();
+        let checkpoint = std::mem::take(&mut state.commits_checkpoint);
         let events = signed
             .iter()
             .map(|signed| frasil_events::decode(signed))
@@ -5907,13 +5977,22 @@ impl Engine {
         }
         // An own event signed by this device's key verifies, and a member's
         // event is valid in the common case: its record is written so, and
-        // written again by the settle only if the verdict differs.
+        // written again by the settle only if the verdict differs. A
+        // checkpoint's is written provisional: a valid record without flag
+        // `0x02` keeps a verdict the device reached, which it reads back
+        // where it collected units of that checkpoint's past (units.md, 3.7
+        // Collecting, "A checkpoint's past"), and a device stopped before
+        // the settle has reached none. The settle writes it again.
         let mut foreseen = Vec::with_capacity(events.len());
         for event in &events {
             let record = EventRecord {
                 signed: event.signed(),
                 state: frasil_store::tables::EventState::Valid,
-                flags: FLAG_VERIFIED,
+                flags: if checkpoint {
+                    FLAG_VERIFIED | FLAG_PROVISIONAL
+                } else {
+                    FLAG_VERIFIED
+                },
                 class: None,
                 first_sight: Some(reading),
                 frozen: None,
@@ -8313,7 +8392,9 @@ pub(crate) fn event_record(replica: &Replica, event: &Event, id: EventId) -> Eve
     if replica.verified(&id) {
         flags |= FLAG_VERIFIED;
     }
-    if replica.status(&id).is_some() && is_provisional(replica, &id) {
+    if replica.status(&id).is_some() && is_provisional(replica, &id)
+        || replica.void_after_valid(&id)
+    {
         flags |= FLAG_PROVISIONAL;
     }
     let (state, class, frozen) = match replica.frozen_content.get(&id) {
@@ -8502,6 +8583,88 @@ fn witness_record(event: &Event) -> EventRecord {
         class: None,
         first_sight: None,
         frozen: None,
+    }
+}
+
+/// How many passes opening runs at most to refresh the spaces whose refresh
+/// needed objects the store holds, once those are read back.
+const OPENING_FILLS: usize = 3;
+
+/// Whether an `event` record shows a unit this device judged valid
+/// before: state 1, or state 2 with flag `0x02`, which the device writes on
+/// a snapshot unit it judged valid and then void (units.md, 3.7 Collecting,
+/// "A snapshot that turns void"; at-rest.md, the `event` table).
+fn held_valid(event: &Event, record: &EventRecord) -> bool {
+    event.kind() == kind::UNIT
+        && record.frozen.is_none()
+        && (record.state == frasil_store::tables::EventState::Valid
+            || record.state == frasil_store::tables::EventState::Refused
+                && record.flags & FLAG_PROVISIONAL != 0)
+}
+
+/// Whether an `event` record keeps a space event's valid verdict with flag
+/// `0x02`: one that rests on a key received whole or handed over, or the
+/// device's own checkpoint kept before the settle that judged it
+/// (at-rest.md, the `event` table).
+fn provisional_valid(event: &Event, record: &EventRecord) -> bool {
+    event.kind() == kind::SPACE
+        && record.frozen.is_none()
+        && record.state == frasil_store::tables::EventState::Valid
+        && record.flags & FLAG_PROVISIONAL != 0
+}
+
+/// Whether an `event` record keeps a valid verdict this device reached
+/// itself under keys it derived: state 1, no flag `0x02`, and not what
+/// forgetting froze (units.md, 3.7 Collecting, "A checkpoint's past";
+/// at-rest.md, the `event` table).
+fn judged_whole(record: &EventRecord) -> bool {
+    record.frozen.is_none()
+        && record.state == frasil_store::tables::EventState::Valid
+        && record.flags & FLAG_PROVISIONAL == 0
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_derived_valid_verdict_counts_as_judged_whole() {
+    use frasil_store::tables::{EventState, Frozen};
+    let record = |state, flags, frozen| EventRecord {
+        signed: Vec::new(),
+        state,
+        flags,
+        class: None,
+        first_sight: None,
+        frozen,
+    };
+    assert!(judged_whole(&record(EventState::Valid, 0, None)));
+    assert!(judged_whole(&record(
+        EventState::Valid,
+        FLAG_VERIFIED,
+        None
+    )));
+    assert!(!judged_whole(&record(
+        EventState::Valid,
+        FLAG_PROVISIONAL,
+        None
+    )));
+    assert!(!judged_whole(&record(
+        EventState::Valid,
+        FLAG_VERIFIED | FLAG_PROVISIONAL,
+        None
+    )));
+    let frozen = Frozen {
+        capabilities: Vec::new(),
+        attribution: Vec::new(),
+        voided_by: Vec::new(),
+    };
+    assert!(!judged_whole(&record(EventState::Valid, 0, Some(frozen))));
+    for state in [
+        EventState::Refused,
+        EventState::Pending,
+        EventState::HeldSealed,
+        EventState::PendingNoHybridKey,
+        EventState::KeptAlone,
+    ] {
+        assert!(!judged_whole(&record(state, 0, None)), "{state:?}");
     }
 }
 

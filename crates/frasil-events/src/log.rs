@@ -998,6 +998,18 @@ impl Log {
             .map(|(id, _)| *id)
     }
 
+    /// Whether the log holds, placed or as a stub, another event than `id`
+    /// by `author` at `seq`: two events of one author at one `seq` are two
+    /// branches of its chain (events.md, "Chains and evidence of a fork").
+    /// A stub proves no fork; it tells which branch a snapshot covered.
+    pub fn other_at(&self, author: &DeviceId, seq: u64, id: EventId) -> bool {
+        self.events()
+            .any(|event| event.author() == author && event.seq() == seq && event.id() != id)
+            || self
+                .stubs()
+                .any(|stub| stub.author == *author && stub.seq == seq && stub.id != id)
+    }
+
     /// The pending snapshot units whose own stubs placed events
     /// provisionally, and which the replica has yet to judge.
     pub fn provisional_sources(&self) -> BTreeSet<EventId> {
@@ -1033,8 +1045,9 @@ impl Log {
 
     /// Takes back the stubs a snapshot unit placed provisionally, the
     /// replica having judged it not valid (units.md, "Where stubs come
-    /// from"): every event placed on them is pending again. Returns those
-    /// events.
+    /// from"): every event placed on them is pending again, but one whose
+    /// parents all still count, which is placed again at once. Returns
+    /// those pending again.
     pub fn retract_provisional(&mut self, source: EventId) -> Vec<EventId> {
         let ids: Vec<EventId> = self
             .stubs
@@ -1051,8 +1064,8 @@ impl Log {
             self.on_unplaced.remove(id);
         }
         self.revision += 1;
-        self.unplace(&gone);
-        gone.into_iter().collect()
+        let again = self.unplace(&gone);
+        gone.into_iter().filter(|id| !again.contains(id)).collect()
     }
 
     /// Takes back stubs that no longer count, such as those of a base the
@@ -1060,7 +1073,9 @@ impl Log {
     /// whose event the log does not place, witness or drop is pending
     /// again, with every event placed on it in turn, and the heights that
     /// rested on them are computed again. Nothing else changes: what is
-    /// placed on other parents stays placed. Returns the events taken back.
+    /// placed on other parents stays placed, and one whose parents all
+    /// still count is placed again at once. Returns the events pending
+    /// again.
     pub fn retract_stubs(&mut self, ids: impl IntoIterator<Item = EventId>) -> Vec<EventId> {
         let ids: Vec<EventId> = ids
             .into_iter()
@@ -1086,11 +1101,11 @@ impl Log {
             self.on_unplaced.remove(id);
         }
         self.revision += 1;
-        self.unplace(&gone);
+        let again = self.unplace(&gone);
         for id in &ids {
             self.refresh(*id);
         }
-        gone.into_iter().collect()
+        gone.into_iter().filter(|id| !again.contains(id)).collect()
     }
 
     /// The stub held for an ID, if any and not disputed.
@@ -1802,8 +1817,8 @@ impl Log {
 
     /// Takes placed events out of the log and holds them pending on the
     /// parents they now lack. `gone` holds every placed event resting on
-    /// any one of it.
-    fn unplace(&mut self, gone: &BTreeSet<EventId>) {
+    /// any one of it. Returns those placed again because they lack none.
+    fn unplace(&mut self, gone: &BTreeSet<EventId>) -> BTreeSet<EventId> {
         let mut events = Vec::new();
         for id in gone {
             let Some(node) = self.nodes.remove(id) else {
@@ -1845,6 +1860,10 @@ impl Log {
                 }
             }
         }
+        // One whose parents all still count, as when a parent taken back
+        // is held as a stub of its own, is placed again at once: nothing
+        // would release it.
+        let mut ready = Vec::new();
         for event in events {
             let id = event.id();
             let missing: BTreeSet<EventId> = event
@@ -1853,15 +1872,27 @@ impl Log {
                 .copied()
                 .filter(|&parent| !self.counts_for(parent, event.kind()))
                 .collect();
+            if missing.is_empty() {
+                ready.push(event);
+                continue;
+            }
             for &parent in &missing {
                 self.waiters.entry(parent).or_default().insert(id);
             }
             self.pending.insert(id, Waiting { event, missing });
         }
+        let mut placed = Vec::new();
+        for event in ready {
+            let id = event.id();
+            self.insert(event);
+            placed.push(id);
+            self.release(id, &mut placed);
+        }
         for id in gone {
             self.refresh(*id);
         }
         self.revision += 1;
+        placed.into_iter().collect()
     }
 }
 

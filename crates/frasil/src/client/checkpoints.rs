@@ -122,8 +122,11 @@ impl Engine {
     ///
     /// [`Error::NotAllowed`] unless this device administers the space and
     /// holds an enrolled pseudonym in its slot, while a checkpoint waits for
-    /// votes, or while the record of the past is not known (a key or another
-    /// log it reads is missing); [`Error::SyncBeforeWriting`]; the store's.
+    /// votes, while this device lacks an event after the last checkpoint in
+    /// effect that it collected (it asks for each at the next sync), or
+    /// while the record of the past is not known (a key or another log it
+    /// reads is missing);
+    /// [`Error::SyncBeforeWriting`]; the store's.
     pub async fn propose_checkpoint(&self, space: EventId) -> Result<EventId> {
         // A device granted `administer` signs the cut in its own slot, so
         // it enrols first if it has not yet (peers.md, "Enrolment").
@@ -133,15 +136,29 @@ impl Engine {
     }
 
     async fn propose_locked(&self, state: &mut State, space: EventId) -> Result<EventId> {
+        // A refusal before the check below asks for nothing: only a device
+        // refused for the events it collected fetches them.
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.want_for_proposal(false);
+        }
         Self::check_may_sign(state, &space)?;
         let me = self.device_id();
         {
-            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
             if replica.level_of(&me) != Some(Level::Administer) {
                 return Err(Error::NotAllowed("a checkpoint needs administer"));
             }
             if !replica.checkpoint_facts().pending.is_empty() {
                 return Err(Error::NotAllowed("a checkpoint waits for votes"));
+            }
+            // Asked for at the next sync, from a member or peer that holds
+            // them, until a proposal goes ahead.
+            let lacks = replica.lacks_events_after_checkpoint();
+            replica.want_for_proposal(lacks);
+            if lacks {
+                return Err(Error::NotAllowed(
+                    "this device collected events the next checkpoint's record reads: it fetches them first",
+                ));
             }
         }
         // Its own removals beside a checkpoint it follows go before any
@@ -272,6 +289,7 @@ impl Engine {
             upload: Some(fresh.upload.clone()),
             grant: signed.grant_rotation.then(|| fresh.grant.clone()),
         });
+        state.commits_checkpoint = true;
         self.commit_own_with(
             state,
             space,
@@ -855,8 +873,18 @@ impl Engine {
     /// grants, or did, or is restricted under or carved out of (roster.md,
     /// 3.15.8), nor a past with a unit refused while a re-entry into a
     /// space this one reads does not count yet (roster.md, 3.11,
-    /// "Re-entries"): nothing is dropped then. Returns how many events it
-    /// dropped.
+    /// "Re-entries"): nothing is dropped then, nor while the device
+    /// fetches what a snapshot unit that turned void stood for and some
+    /// other device has not answered that it lacks it (units.md, 3.7
+    /// Collecting, "A snapshot that turns void"), nor while a valid
+    /// snapshot unit after the checkpoint stands for a unit of its past
+    /// that the device collected and a checkpoint without that snapshot
+    /// unit in its past may still take effect: one held that waits for
+    /// votes, or one signed by a device that administers in the
+    /// checkpoint's world, or was granted `administer` since, even if
+    /// removed or lowered after, until a checkpoint with the snapshot unit
+    /// in its past takes effect (roster.md, 3.15.6). Returns how many
+    /// events it dropped.
     ///
     /// # Errors
     ///
@@ -888,6 +916,18 @@ impl Engine {
             .get(&space)
             .map(|outbox| outbox.pending().map(|(_, id)| *id).collect())
             .unwrap_or_default();
+        // Not while it fetches what a snapshot unit that turned void stood
+        // for, which some other device may still serve: that past is not
+        // yet judged on its whole (units.md, 3.7 Collecting, "A snapshot
+        // that turns void").
+        if state
+            .replicas
+            .get(&space)
+            .ok_or(Error::UnknownSpace)?
+            .fetches_again_for_void(&self.device_id())
+        {
+            return Ok(0);
+        }
         // The judgement first freezes each unit of the past it forgets, in
         // the view that judged it.
         let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;

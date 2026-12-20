@@ -44,6 +44,10 @@ thread_local! {
     /// `excluded` while its cover holds them.
     pub(crate) static COMPACTED_WITHOUT: std::cell::RefCell<BTreeSet<EventId>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
+    /// Stubs a test's compaction lists beside its boundary stubs, as a
+    /// compactor that names units nobody holds would.
+    pub(crate) static COMPACTED_WITH_STUBS: std::cell::RefCell<Vec<frasil_units::Stub>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Engine {
@@ -58,8 +62,11 @@ impl Engine {
     /// from is not yet attributed to a sender that reaches the space, whose
     /// state a compaction would sign under this device's name (units.md,
     /// "The space snapshot", "Using it"), or once the device no longer
-    /// finds that snapshot ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing));
-    /// as [`Engine::write_unit`].
+    /// finds that snapshot ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)),
+    /// or while it lacks units of the stream that a snapshot unit it judged
+    /// valid before and holds void now stood for, and some other device of
+    /// the space has not yet answered that it lacks them too (units.md, 3.7
+    /// Collecting, "A snapshot that turns void"); as [`Engine::write_unit`].
     pub async fn compact(&self, space: EventId, stream: StreamId) -> Result<EventId> {
         let mut state = self.lock_to_write().await;
         // Its own removals beside a waiting checkpoint go before anything it
@@ -81,6 +88,11 @@ impl Engine {
         let runtime = replica
             .stream(&stream)
             .ok_or(Error::NotAllowed("the device holds no such stream"))?;
+        if replica.lacks_stood_for(&stream, &self.device_id()) {
+            return Err(Error::NotAllowed(
+                "the device fetches units of the stream that a snapshot no longer stands for",
+            ));
+        }
         let type_ = runtime.adapter_type().to_owned();
         // The snapshot object is sealed and kept before the unit that
         // names it.
@@ -117,11 +129,21 @@ impl Engine {
                 ));
             }
             let base = runtime.base_cover();
-            let excluded: Vec<EventId> = cover
+            let mut excluded: Vec<EventId> = cover
                 .iter()
                 .copied()
                 .filter(|id| !compaction.included.contains(&id.0) && !base.contains(&id.0))
                 .collect();
+            // Units of the cover it lacks, which a void snapshot unit
+            // stood for and no other device serves: the state does not
+            // include them (units.md, 3.7 Collecting, "A snapshot that
+            // turns void").
+            let lacked = replica.lacked_of_cover(&stream);
+            if excluded.len() + lacked.len() <= frasil_units::limits::MAX_EXCLUDED {
+                excluded.extend(lacked);
+                excluded.sort_unstable();
+                excluded.dedup();
+            }
             // The stubs of earlier snapshot units in the cover.
             let earlier: Vec<frasil_units::Stub> = cover
                 .iter()
@@ -131,6 +153,13 @@ impl Engine {
                 .flat_map(|compacts| compacts.stubs)
                 .collect();
             let stubs = boundary_stubs(log, &cover, &parents, &earlier);
+            #[cfg(test)]
+            let stubs = COMPACTED_WITH_STUBS.with(|more| {
+                let mut stubs = stubs;
+                stubs.extend(more.borrow().iter().cloned());
+                stubs.sort_by_key(|stub| stub.id);
+                stubs
+            });
             let plaintext = StreamSnapshot {
                 type_: type_.clone(),
                 stream,
@@ -595,7 +624,8 @@ pub(crate) fn stream_of(log: &frasil_events::Log, id: EventId) -> Option<StreamI
 /// The units the replica holds of the covers of `snapshots` that collecting
 /// by them takes (units.md, 3.7 "At a replica"): every unit of a cover it
 /// holds, except a refused unit of its own (`me`), a unit of a forked
-/// device, a unit in `outbox`, a unit whose content the replica applies or
+/// device, a unit that is one of two events it holds of one author at one
+/// `seq`, a unit in `outbox`, a unit whose content the replica applies or
 /// holds waiting and that the state its stream uses does not include, a
 /// unit that an event outside the cover names as a parent while no signed
 /// stub stands for it, and a unit that a space event outside the cover
@@ -614,6 +644,12 @@ pub(crate) fn collectable(
 ) -> BTreeSet<EventId> {
     let mut collected: BTreeSet<EventId> = BTreeSet::new();
     let mut covers: BTreeSet<EventId> = BTreeSet::new();
+    // Two events of one author at one `seq` are evidence of a fork,
+    // whatever their verdicts: neither is collected.
+    let mut at_seq: BTreeMap<(DeviceId, u64), usize> = BTreeMap::new();
+    for event in log.events() {
+        *at_seq.entry((*event.author(), event.seq())).or_default() += 1;
+    }
     for snapshot in snapshots {
         let Some(unit) = log
             .event(*snapshot)
@@ -656,6 +692,7 @@ pub(crate) fn collectable(
                 );
             if (Some(event.author()) == me && refused)
                 || replica.forked(event.author())
+                || at_seq.get(&(*event.author(), event.seq())).copied() > Some(1)
                 || left_out
                 || outbox.contains(id)
             {

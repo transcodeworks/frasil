@@ -802,7 +802,10 @@ Compaction is the adapter's; Frasil carries the declaration. A compactor:
    compactor refused, holds pending or cannot open are in the cover, so the
    cover is a function of the causal past alone. The state includes exactly
    the units of the cover the compactor applied; every other unit of the
-   cover is listed in `excluded`.
+   cover is listed in `excluded`, also one the compactor lacks because a
+   snapshot unit that stood for it turned void and no other device serves
+   it (section 3.7, "A snapshot that turns void"), while `excluded` has
+   room for all of those.
 3. **Lists the boundary stubs:** every unit of the cover that is a parent
    of an event in its view outside the cover, `s` included, and every stub
    of an earlier snapshot unit in the cover that is still such a parent.
@@ -816,7 +819,13 @@ Compaction is the adapter's; Frasil carries the declaration. A compactor:
 
 A snapshot unit is a unit. The write rule applies to it, and the adapter's
 capability checks run on it with a context that says so (section 3.17). Any
-writer whose adapter's checks let it compact MAY compact.
+writer whose adapter's checks let it compact MAY compact, except at a
+replica that lacks units a void snapshot unit of the stream stood for
+(section 3.7, "A snapshot that turns void") while some other device that
+reaches the space has not answered `Missing` for them since the replica
+opened: its cover would claim them, and its state would not hold them.
+It compacts once it holds them, or once every other such device has
+answered `Missing` for them.
 
 ### 3.6 Checking, using and settling a snapshot
 
@@ -874,10 +883,24 @@ excluded unit cannot hand it back, so such a check counts less there, and
 the replica MAY accept the content of a later unit that a replica holding
 the excluded unit refuses as content. Only content differs; verdicts are
 the same at both. If it later finds refused a unit the state includes, or a
-check fails, it drops the state and rebuilds (section 3.8). If it later
-finds the snapshot unit itself refused, by the write rule or as content, it
-no longer uses that snapshot: it drops the state and rebuilds from the
-units it holds.
+check fails, it drops the state and rebuilds (section 3.8). A snapshot
+whose state includes a unit the replica holds and refuses for good by the
+write rule, as where a removal or a checkpoint that the compactor had not
+judged refuses the unit since, stands for nothing at that replica,
+whenever it finds this, also as it opens again: it does not load that
+state, collects nothing by it, and where it collected under it, reads the
+stream from the units again as for a snapshot that turns void (section
+3.7). The snapshot unit stays valid. Such a unit is a unit of the stream by
+a writer of the cover, at a `seq` up to that writer's frontier there, that
+`excluded` does not list, on the branch of its writer's chain that the
+cover holds. A unit of a past the replica forgot, one that the record of
+the checkpoint it keeps places, keeps its frozen verdict and does not
+count, nor does one it judges late only through an event it collected
+above it (section 3.7, "A checkpoint's past"). A unit that record does
+not place is late, not forgotten, and counts. If it later finds the
+snapshot unit itself refused, by the write rule or as content, it no
+longer uses that snapshot: it drops the state and rebuilds from the units
+it holds.
 
 **Settling.** At a replica, in order:
 
@@ -899,7 +922,9 @@ snapshot it checked and uses, except:
 
 - a unit it authored that is refused ([roster.md](roster.md), keeping
   refused units);
-- a unit that is part of fork evidence it holds;
+- a unit that is part of fork evidence it holds: one whose author signed
+  another event it holds at the same `seq`, whatever the verdict of
+  either;
 - a unit whose content it applies or holds waiting and that the state it
   now uses for the stream does not include, whatever another snapshot's
   state holds: the replica hands that unit to its adapter over the state
@@ -956,6 +981,104 @@ units of the cover it rests on that no signed stub stands for (above). A
 peer keeps its own stub of each parent of such a unit that it collects,
 for its own placement, so that it serves the unit.
 
+**A checkpoint's past.** A replica may collect units of a checkpoint's
+past, or forget part of it ([roster.md](roster.md), section 3.15.6); either
+way it then no longer holds every event of that past. A checkpoint it
+judged valid while it held the whole of it keeps that verdict, which never
+changes ([roster.md](roster.md), section 3.15.2): the replica keeps it in
+the checkpoint's `event` record ([at-rest.md](at-rest.md)), and while it
+lacks an event of that past it never judges the checkpoint again on what
+is left, which would derive another record. Only a verdict it reached
+under keys it derived counts so: not a provisional one, not one forgetting
+froze, and no other state. Its own checkpoint counts once it has judged
+it: until then the record it wrote with the checkpoint is provisional. An
+event it keeps may then be in that past only through an event it no longer
+holds:
+an event it found valid the same way, by an author the checkpoint's record
+names, with a `seq` up to that author's tip there and below that author's
+fork point there, is in that past ([roster.md](roster.md), section
+3.15.3); an event after that tip is not, whatever its verdict. An event
+the replica holds and judges late by a checkpoint whose record places it
+in that past is judged so through an event it no longer holds, one it
+collected above it, as where it fetched the event back as a missing
+parent: while it holds one, it asks for each other event it collected and
+holds only as a stub, as for a snapshot that turns void (below), and does
+not forget that past while some other device that reaches the space has
+not answered `Missing` for them. An event on another branch of its
+author's chain than the one in that past is not such an event: the
+record's tip for its author is another event at that `seq`, or the
+replica holds another event of that author at that `seq` that does not
+follow that checkpoint and that it does not judge late by it. It is late
+for good, no event collected above it leads to it, and the replica asks
+for nothing on its account. Nor is an event of a past the replica forgot,
+whose verdict is frozen. Any other checkpoint whose past in its
+predecessor's world, or whole past without a
+predecessor, holds a unit the replica collected is held (`Pending`): the
+replica asks for each such unit, as for a missing parent, and judges the
+checkpoint once it holds them. Forgetting that past ([roster.md](roster.md),
+section 3.15.6) reads it the same way: an event the record of a checkpoint
+of the chain places in its past is of the past the replica forgets, as is
+what its parents reach, and each unit of it the replica keeps is frozen in
+the view that holds those events. A replica that holds every event of a
+checkpoint's past meets none of this.
+
+**A snapshot that turns void.** A replica may collect units under a
+snapshot unit while it judges it valid, and then judge it void, as when a
+checkpoint that takes effect since makes it late. Its state no longer
+stands for those units, and the stream reads them from the units again
+(section 3.6, "Using"), starting from the latest earlier snapshot of the
+stream it used that is still valid, as it does when it opens. Only a
+snapshot unit the replica judged valid
+itself counts here: one a settle found valid, which the unit's `event`
+record keeps as state 1, and, once the replica judges it void, as state 2
+with flag `0x02` ([at-rest.md](at-rest.md)), so that it counts across a
+restart. A snapshot unit it never judged valid, whoever signed it, stood
+for nothing it collected, and changes nothing here. A valid snapshot unit
+whose state includes a unit the replica refuses for good (section 3.6,
+"Using") counts as one it judged valid that turned void. For one it
+judged valid, the replica asks, as for a missing parent, for each event
+the unit stands for
+that it does not hold: its parents, the events its stubs stand for and
+the units its cover ends at, unless they are dropped, stubs of its base,
+covered by the valid snapshot whose state the stream uses, or listed in
+`excluded` by a valid snapshot unit of the stream that this device signed
+(below). A stub stands for an event only where it is a unit of the cover
+(section 3.5, item 3): the cover names its writer at its `seq` or a
+greater one, and the replica holds no other event of that writer at that
+`seq`, unless that writer forked. Any other stub the unit lists stands
+for nothing: the replica does not ask for it, and it holds nothing back.
+While it lacks one, or holds one it judges late, it asks too for each
+other event
+it collected and holds only as a stub: a unit fetched again is judged by
+its place, and the path from a checkpoint's tips down to it may run
+through a unit collected above it. It asks for these as the other side's
+`Heads` arrive in a sync session, so also in a session that brings it no
+event. One it holds pending, waiting for a parent, it does not ask for
+again: it asks for that parent. A member or peer that answers
+`Missing` for one of these is not asked for it again until the replica
+opens again, so a replica that nobody serves asks each side once each
+time it opens. While some other device that reaches the space has not
+answered `Missing` for them since the replica opened, it does not compact
+a stream that lacks units such a unit stood for, those its stubs stand
+for and those its cover ends at (section 3.5), and it does not forget a
+checkpoint's past while it asks for any of them
+([roster.md](roster.md), section 3.15.6). Once every other such device has
+answered `Missing`, no member serves them: it compacts and forgets, and
+the stream reads without them for good, as where a unit was collected
+before any other device received it. The snapshot unit it then signs
+lists the units it lacks so in `excluded` (section 3.5, item 2), and from
+then on, also after it opens again, they are not units a void snapshot
+unit stands for: it asks for them no more, and they hold back neither
+compaction nor forgetting. A past it forgot keeps them as dropped
+parents ([roster.md](roster.md), section 3.15.6), which lasts the same
+way. Until it has compacted the stream or forgotten that past, the
+answers count only until the replica opens again: it then asks each side
+once more. A unit of a checkpoint's past that it collected under a valid
+snapshot unit after that checkpoint is one such a unit may yet stand for:
+it does not forget that past while a checkpoint may still make the
+snapshot unit late ([roster.md](roster.md), section 3.15.6), since a
+dropped unit is fetched again by no one.
+
 **Objects.** An object is **referenced** while a stored unit that is
 neither replaced nor released lists it in `objects`; each such unit and
 locator is a **listing** of the object. A peer collects an unreferenced
@@ -1011,8 +1134,15 @@ classical sunset, a unit's stubs count only once the unit is covered
   on them out of its view until it judges the unit. If the write rule finds
   the unit valid, its stubs count from then on. If it refuses the unit, the
   replica takes its stubs back, with every event placed on them, which wait
-  for their parents again. Until it judges the unit, the replica asks for
-  each event those stubs stand for, as for a missing parent.
+  for their parents again; one that still has every parent, as one placed
+  on a stub the replica holds of the unit itself, stays placed. Until it
+  judges the unit, the replica asks for
+  each event those stubs stand for, as for a missing parent. It judges the
+  unit in the view that holds the events placed on its stubs, with the
+  checkpoints in effect there ([roster.md](roster.md), section 3.15.5): a
+  checkpoint may itself rest on those stubs, and a unit after it has its
+  verdict in its world, so the replica reads that checkpoint's record
+  first.
 - **A carried stub** (section 3.14, step 4) counts once its carrier is
   placed and valid. A carrier that is refused, or stays pending, carries
   nothing, and the replica asks for the event again.

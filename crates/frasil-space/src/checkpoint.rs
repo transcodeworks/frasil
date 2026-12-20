@@ -725,6 +725,19 @@ pub struct Checkpointed<'a> {
     /// At a replica that forgot, the events of its kept checkpoint's past
     /// that it keeps ([`Self::set_kept_past`]).
     kept_past: BTreeSet<EventId>,
+    /// The events whose valid verdict the replica reached before it
+    /// collected units of their past, and keeps at rest
+    /// ([`Self::set_judged_whole`]).
+    judged_whole: Option<&'a BTreeSet<EventId>>,
+    /// Whether each checkpoint asked of is such a one
+    /// ([`Self::judged_on_more`]).
+    on_more: RefCell<BTreeMap<EventId, bool>>,
+    /// The events the replica collected that it holds as stubs
+    /// ([`Self::set_collected`]).
+    collected: Option<&'a BTreeSet<EventId>>,
+    /// The collected events in the past of checkpoints this judgement held
+    /// for them ([`Self::past_wanted`]).
+    past_wanted: RefCell<BTreeSet<EventId>>,
 }
 
 impl core::fmt::Debug for Checkpointed<'_> {
@@ -760,7 +773,54 @@ impl<'a> Checkpointed<'a> {
             frozen_worlds: RefCell::default(),
             frozen_plains: RefCell::default(),
             kept_past: BTreeSet::new(),
+            judged_whole: None,
+            on_more: RefCell::default(),
+            collected: None,
+            past_wanted: RefCell::default(),
         }
+    }
+
+    /// Takes the events this replica found valid, by a verdict it reached
+    /// itself under keys it derived and keeps at rest (units.md, 3.7
+    /// Collecting, "A checkpoint's past"). A checkpoint among them whose
+    /// past the replica no longer holds whole, since it collected units of
+    /// it, keeps that verdict, which is final (roster.md, 3.15.2), and is
+    /// never judged on what is left; and an event among them by an author
+    /// its record names, up to that author's tip there, is in its past
+    /// ([`Self::held_past`]).
+    pub fn set_judged_whole(&mut self, valid: &'a BTreeSet<EventId>) {
+        self.judged_whole = Some(valid);
+    }
+
+    /// Takes the events the replica holds only as stubs since it, or the
+    /// member whose stubs it placed on, collected them: a stub of its base
+    /// is not among them. A checkpoint with such an event in its past, in
+    /// its predecessor's world, is not judged on what is left: it is held
+    /// (`Pending`) until the replica holds that event again, which it asks
+    /// for ([`Self::past_wanted`]; units.md, 3.7 Collecting, "A
+    /// checkpoint's past").
+    pub fn set_collected(&mut self, collected: &'a BTreeSet<EventId>) {
+        self.collected = Some(collected);
+    }
+
+    /// The collected events in the past of checkpoints this judgement held
+    /// for them ([`Self::set_collected`]): the replica asks for them.
+    pub fn past_wanted(&self) -> BTreeSet<EventId> {
+        self.past_wanted.borrow().clone()
+    }
+
+    /// Whether `c` is a checkpoint judged valid on its whole past of which
+    /// the replica no longer holds every event ([`Self::set_judged_whole`]).
+    fn judged_on_more(&self, c: EventId) -> bool {
+        if !self.judged_whole.is_some_and(|valid| valid.contains(&c)) {
+            return false;
+        }
+        if let Some(&known) = self.on_more.borrow().get(&c) {
+            return known;
+        }
+        let on_more = self.is_checkpoint(c) && !self.past_complete(c);
+        self.on_more.borrow_mut().insert(c, on_more);
+        on_more
     }
 
     /// Takes as known the judgement of the events `held`, as an earlier
@@ -1255,6 +1315,47 @@ impl<'a> Checkpointed<'a> {
         })
     }
 
+    /// The past of `c` among the events the replica holds. Where it
+    /// collected units of that past after it judged `c` valid on the whole
+    /// of it, the parents no longer lead to every event it keeps there: its
+    /// record names each author's tip there, so an event the replica found
+    /// valid, by an author the record names, with a `seq` up to that tip
+    /// and below the author's fork point there, is in that past (units.md,
+    /// 3.7 Collecting, "A checkpoint's past"; roster.md, 3.15.3).
+    pub fn held_past(&self, c: EventId) -> BTreeSet<EventId> {
+        let mut past = self.log().past(c);
+        past.extend(self.past_by_record(c));
+        past
+    }
+
+    /// The events [`Self::held_past`] places in `c`'s past by its record,
+    /// some of which its parents may reach too: none unless `c` is a
+    /// checkpoint judged valid on its whole past of which the replica no
+    /// longer holds every event. Forgetting reads them as of that past, as
+    /// the judgement does (roster.md, 3.15.6).
+    pub fn past_by_record(&self, c: EventId) -> BTreeSet<EventId> {
+        let Some(valid) = self.judged_whole else {
+            return BTreeSet::new();
+        };
+        if !self.judged_on_more(c) {
+            return BTreeSet::new();
+        }
+        let Some(record) = self.record(c) else {
+            return BTreeSet::new();
+        };
+        let log = self.log();
+        valid
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id != c
+                    && log
+                        .event(id)
+                        .is_some_and(|event| record.places(event.author(), event.seq()))
+            })
+            .collect()
+    }
+
     // -- Resolutions
 
     /// A view resolved with no checkpoint in effect: each checkpoint with
@@ -1634,6 +1735,13 @@ impl<'a> Checkpointed<'a> {
         if let Some(&known) = self.validity.borrow().get(&c) {
             return known;
         }
+        // Judged valid on its whole past before units of it were collected,
+        // it stays as it was judged: what is left would give another record.
+        if self.judged_on_more(c) {
+            let status = checkpoint_status();
+            self.validity.borrow_mut().insert(c, status);
+            return status;
+        }
         // A cycle never arises, since a checkpoint's validity reads only
         // checkpoints its cuts reach; guard anyway.
         self.validity
@@ -1719,7 +1827,14 @@ impl<'a> Checkpointed<'a> {
                 if !self.past_complete(c) {
                     // A checkpoint concurrent with the kept one, at a
                     // replica that forgot its past: held (roster.md,
-                    // 3.15.6).
+                    // 3.15.6). One whose past holds events the replica
+                    // collected is held until they arrive again, which it
+                    // asks for.
+                    let mut whole = past.clone();
+                    whole.insert(c);
+                    self.past_wanted
+                        .borrow_mut()
+                        .extend(self.collected_in(&whole, None));
                     return Err(ErrorClass::Pending.into());
                 }
                 self.plain(&past)
@@ -1752,6 +1867,15 @@ impl<'a> Checkpointed<'a> {
                 let mut held = self.past_in_world(p, c).map_err(pending)?;
                 held.remove(&c);
                 held.insert(p);
+                // An event of that past the replica collected, which it
+                // holds only as a stub, would leave the record derived
+                // here short of the one derived on the whole past: held
+                // until it arrives again.
+                let missing = self.collected_in(&held, Some(p));
+                if !missing.is_empty() {
+                    self.past_wanted.borrow_mut().extend(missing);
+                    return Err(ErrorClass::Pending.into());
+                }
                 if held
                     .iter()
                     .any(|&i| i != p && self.is_checkpoint(i) && self.validity(i).is_valid())
@@ -2002,6 +2126,28 @@ impl<'a> Checkpointed<'a> {
         }
     }
 
+    /// The parents of events of `held` which the replica collected and holds
+    /// only as stubs ([`Self::set_collected`]), those that follow `p` alone
+    /// when there is one.
+    fn collected_in(&self, held: &BTreeSet<EventId>, p: Option<EventId>) -> BTreeSet<EventId> {
+        let Some(collected) = self.collected else {
+            return BTreeSet::new();
+        };
+        if collected.is_empty() {
+            return BTreeSet::new();
+        }
+        let log = self.log();
+        held.iter()
+            .filter_map(|&id| log.event(id))
+            .flat_map(|event| event.parents().iter().copied())
+            .filter(|parent| {
+                collected.contains(parent)
+                    && !log.contains(*parent)
+                    && p.is_none_or(|p| self.follows(*parent, p) == Ok(true))
+            })
+            .collect()
+    }
+
     /// `x`'s past in `c`'s world: what it reaches through events that
     /// follow `c`, itself included, among the events the replica holds.
     ///
@@ -2011,13 +2157,18 @@ impl<'a> Checkpointed<'a> {
     /// is unknown could be in the world, so the answer is pending.
     fn past_in_world(&self, c: EventId, x: EventId) -> Result<BTreeSet<EventId>, Vec<EventId>> {
         let log = self.log();
-        let mut pool = log.past(x);
+        let mut pool = self.held_past(x);
         pool.insert(x);
         let mut members = BTreeSet::new();
         for id in pool {
             if self.follows(id, c)? {
                 members.insert(id);
             }
+        }
+        // Where units of `x`'s past were collected, its parents no longer
+        // lead to every event of it: the past its record names is used.
+        if self.judged_on_more(x) {
+            return Ok(members);
         }
         let mut out = BTreeSet::from([x]);
         // Walk x's parents among the events that follow c.
@@ -2862,7 +3013,7 @@ impl<'a> Checkpointed<'a> {
         let mut statuses = BTreeMap::new();
         let mut needs_later_rules = false;
         if self.kept.is_none() {
-            let before = self.judge(&log.past(chain[0]));
+            let before = self.judge(&self.held_past(chain[0]));
             statuses.extend(before.statuses.iter().map(|(&id, &s)| (id, s)));
             needs_later_rules |= before.needs_later_rules;
         }
