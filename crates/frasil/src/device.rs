@@ -3834,7 +3834,10 @@ impl Engine {
         // "Before the genesis").
         let record_fetch = replica.fetch_to_record();
         let discarded = replica.take_base_discarded();
-        if discarded || record_fetch {
+        // A base stub an event showed false leaves the record too
+        // (units.md, 3.9 "A base").
+        let voided = replica.take_base_voided();
+        if discarded || record_fetch || !voided.is_empty() {
             let kept = log_state(vault, &space.0).await?;
             let without = if discarded {
                 LogState {
@@ -3842,6 +3845,19 @@ impl Engine {
                     base_stubs: None,
                     ..kept
                 }
+            } else if !voided.is_empty() && kept.base_heads.is_some() {
+                let base_stubs = kept.base_stubs.map(|stubs| {
+                    stubs
+                        .into_iter()
+                        .filter(|bytes| {
+                            frasil_base::cbor::decode(bytes)
+                                .ok()
+                                .and_then(|value| frasil_units::Stub::read(&value).ok())
+                                .is_none_or(|stub| !voided.contains(&stub.id))
+                        })
+                        .collect()
+                });
+                LogState { base_stubs, ..kept }
             } else {
                 kept
             };
@@ -4205,7 +4221,15 @@ impl Engine {
             let replica = state.replicas.get(&space).expect("checked");
             for (index, decoded) in decoded.into_iter().enumerate() {
                 match decoded {
-                    Ok(event) if !replica.holds(event.id()) && event.log_id() == space => {
+                    // An event of another kind than the base stub that
+                    // names it shows the stub false, and is taken (units.md,
+                    // 3.9 "A base").
+                    Ok(event)
+                        if (!replica.holds(event.id())
+                            || event.kind() != kind::UNIT
+                                && replica.base_stub_belied(event.id()))
+                            && event.log_id() == space =>
+                    {
                         events.push(event)
                     }
                     Ok(_) => {}

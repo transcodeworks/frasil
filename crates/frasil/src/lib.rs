@@ -320,6 +320,8 @@ mod admitting;
 mod announce_tests;
 mod at_rest;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod base_stub_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod beside_checkpoint_tests;
 #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
 pub mod browser;

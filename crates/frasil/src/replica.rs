@@ -813,6 +813,10 @@ pub struct Replica {
     snapshot_streams: BTreeSet<StreamId>,
     /// The base was discarded since the device last stored the log's state.
     base_discarded: bool,
+    /// The base stubs found false since the last call to
+    /// [`Replica::take_base_voided`]: the device then stores the base
+    /// without them.
+    base_voided: BTreeSet<EventId>,
     /// How many times a refresh resolved the view in full, rather than
     /// from a kept resolution, for tests.
     #[cfg(test)]
@@ -1502,6 +1506,7 @@ impl Replica {
             snapshot_sender: None,
             snapshot_streams: BTreeSet::new(),
             base_discarded: false,
+            base_voided: BTreeSet::new(),
             #[cfg(test)]
             full_resolutions: 0,
             #[cfg(test)]
@@ -2605,7 +2610,9 @@ impl Replica {
     }
 
     /// Whether the replica holds an event, placed or pending, or a stub
-    /// of it from its base.
+    /// of it from its base. A stub of its base stands for a unit only: an
+    /// event of another kind with its ID is taken all the same
+    /// ([`Self::base_stub_belied`]).
     pub fn holds(&self, id: EventId) -> bool {
         self.base
             .as_ref()
@@ -2948,6 +2955,13 @@ impl Replica {
                     self.staged.insert(event.id(), event);
                 }
                 continue;
+            }
+            // A base stub stands for a unit. An event of another kind with
+            // its ID shows it false: the stub is void, reported as the
+            // snapshot sender's `BadStub`, and the event is held as it
+            // would be had the base no stub of it (units.md, 3.9 "A base").
+            if event.kind() != kind::UNIT && self.base_stub_belied(event.id()) {
+                self.void_base_stub(event.id());
             }
             // A unit in the past of the base is decided: the replica keeps
             // its stub, and checks the stub against the unit's author, `seq`,
@@ -3786,9 +3800,11 @@ impl Replica {
     }
 
     /// The stubs of this replica's base that an event it later held, or
-    /// another signer's stub, contradicted (units.md, "A base"): each a
-    /// `BadStub` against the space snapshot's sender. The base stands; the
-    /// report is what the newcomer acts on.
+    /// another signer's stub, contradicted (units.md, "A base"), and those
+    /// a base did not take for an event the replica held as another kind:
+    /// each a `BadStub` against the space snapshot's sender. The base
+    /// stands, but for a stub an event of another kind showed false, which
+    /// left it; the report is what the newcomer acts on.
     pub fn contradicted_base(&self) -> &BTreeSet<EventId> {
         &self.contradicted_base
     }
@@ -3797,14 +3813,67 @@ impl Replica {
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         self.wants_snapshot = false;
         self.snapshot_missing = false;
-        let base = self.base.get_or_insert_with(Base::default);
-        base.heads = heads;
+        self.base.get_or_insert_with(Base::default).heads = heads;
         for stub in stubs {
+            // A stub of an event the replica holds as another kind is
+            // false: it is reported, and the base does not take it
+            // (units.md, 3.9 "A base").
+            if self
+                .held_kind(stub.id)
+                .is_some_and(|kind| kind != stub.kind)
+            {
+                self.contradicted_base.insert(stub.id);
+                continue;
+            }
             if let Some(log) = &mut self.log {
                 log.add_stub(stub.event_stub());
             }
-            base.stubs.insert(stub.id, stub);
+            if let Some(base) = &mut self.base {
+                base.stubs.insert(stub.id, stub);
+            }
         }
+    }
+
+    /// The kind of an event this replica holds in full, placed, pending,
+    /// staged before its genesis or not yet in or out of its frame.
+    fn held_kind(&self, id: EventId) -> Option<u8> {
+        self.log
+            .as_ref()
+            .and_then(|log| log.event(id).or_else(|| log.pending_event(id)))
+            .or_else(|| self.staged.get(&id))
+            .or_else(|| self.undecided.iter().find(|e| e.id() == id))
+            .map(Event::kind)
+    }
+
+    /// Whether a stub of a unit in this replica's base names `id`, and the
+    /// replica neither holds that event in full nor dropped it: an event of
+    /// another kind with that ID shows the stub false, and is taken
+    /// (units.md, 3.9 "A base").
+    pub(crate) fn base_stub_belied(&self, id: EventId) -> bool {
+        self.base
+            .as_ref()
+            .and_then(|base| base.stubs.get(&id))
+            .is_some_and(|stub| stub.kind == kind::UNIT)
+            && self.held_kind(id).is_none()
+            && !self.log.as_ref().is_some_and(|log| log.is_dropped(id))
+    }
+
+    /// Voids a base stub that an event of another kind showed false: it
+    /// leaves the base and the log, what was placed on it waits again for
+    /// the event, and it is reported as the snapshot sender's `BadStub`.
+    fn void_base_stub(&mut self, id: EventId) {
+        if let Some(base) = &mut self.base {
+            base.stubs.remove(&id);
+        }
+        self.contradicted_base.insert(id);
+        self.base_voided.insert(id);
+        self.retract_base_stubs([id]);
+    }
+
+    /// The base stubs voided since the last call: the device then stores
+    /// its base's stubs again, without them.
+    pub(crate) fn take_base_voided(&mut self) -> BTreeSet<EventId> {
+        std::mem::take(&mut self.base_voided)
     }
 
     /// Counts the snapshot's list events at its base.
