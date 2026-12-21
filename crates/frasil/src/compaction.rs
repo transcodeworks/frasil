@@ -327,9 +327,11 @@ impl Engine {
             }
             replica.release_chunks();
         }
+        let takes_in_forgotten = self.takes_in_forgotten();
         let Some(replica) = state.replicas.get_mut(&space) else {
             return Ok(Vec::new());
         };
+        replica.set_takes_in_forgotten(takes_in_forgotten);
         let Some(log) = replica.log() else {
             return Ok(Vec::new());
         };
@@ -672,6 +674,28 @@ pub(crate) fn collectable(
             .stream(&stream)
             .map(|runtime| runtime.base_cover())
             .unwrap_or_default();
+        // A valid unit of a past the replica forgot is collected only
+        // under a snapshot unit of that past, whose verdict is frozen with
+        // it: one after the kept checkpoint may still turn void, and the
+        // unit, fetched again, would have no place to be judged at. Nothing
+        // is collected by such a snapshot while its cover holds such a
+        // unit, so that the replica holds the cover whole and reads the
+        // stream from it (units.md, 3.7 Collecting, "At a replica").
+        if !replica.takes_in_forgotten()
+            && replica.forgot_some()
+            && !replica.kept_frozen(log, snapshot)
+            && cover.iter().any(|id| {
+                log.event(*id).is_some()
+                    && !replica.gone(id)
+                    && replica.kept_frozen(log, id)
+                    && replica
+                        .status(id)
+                        .is_some_and(frasil_space::Status::is_valid)
+            })
+        {
+            covers.extend(cover);
+            continue;
+        }
         for id in &cover {
             let Some(event) = log.event(*id).filter(|_| !replica.gone(id)) else {
                 continue;

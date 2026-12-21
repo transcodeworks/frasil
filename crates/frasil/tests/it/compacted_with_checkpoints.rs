@@ -964,7 +964,7 @@ async fn holds(e: &Engine, space: EventId, ids: &[EventId]) -> Vec<bool> {
 /// What `from` holds but the events `to` collected, then what `to` asks
 /// for by ID, as a sync serves it: a member does not send again, unasked,
 /// what the other once held.
-async fn carry_new(from: &Engine, to: &Engine, space: EventId, gone: &[EventId]) {
+pub(crate) async fn carry_new(from: &Engine, to: &Engine, space: EventId, gone: &[EventId]) {
     let signed = from.events(&space).await;
     let by_id: BTreeMap<EventId, Vec<u8>> = signed
         .iter()

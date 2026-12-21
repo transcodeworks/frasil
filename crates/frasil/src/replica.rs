@@ -930,6 +930,15 @@ pub struct Replica {
     /// The units collected from the store since this replica loaded,
     /// which its log may still hold until it opens again.
     collected: BTreeSet<EventId>,
+    /// Whether the replica counted as dropped a unit of the past it forgot
+    /// that reached it again ([`Self::of_the_forgotten_past`]), whose
+    /// `dropped` record the device has yet to write.
+    dropped_unstored: bool,
+    /// Whether the replica takes in a unit of a past it forgot that reaches
+    /// it again, and collects units of that past by a snapshot unit after
+    /// its kept checkpoint, as a client without those rules does
+    /// ([`crate::Engine::take_in_forgotten_units`]): tests only.
+    takes_in_forgotten: bool,
     /// The device's reading at the last settling, by which a snapshot
     /// settles after `gap_key_timeout`.
     settle_reading: Option<Reading>,
@@ -1530,6 +1539,8 @@ impl Replica {
             stable_snapshots: BTreeSet::new(),
             declared_snapshots: BTreeMap::new(),
             collected: BTreeSet::new(),
+            dropped_unstored: false,
+            takes_in_forgotten: false,
             settle_reading: None,
             snapshot_candidates: BTreeMap::new(),
             statements: BTreeMap::new(),
@@ -2038,6 +2049,214 @@ impl Replica {
             }
             _ => false,
         }
+    }
+
+    /// Whether a unit that reaches this replica, which does not hold it, is
+    /// of the past of the checkpoint it keeps (roster.md, 3.15.6, "What a
+    /// replica forgot"): it collected the unit, before or after it forgot
+    /// that past. A replica that only started from a checkpoint forgot
+    /// nothing, and takes in what it is served. Read from what the
+    /// replica keeps and the unit's envelope: it dropped the unit as it
+    /// forgot, or took it for one of that past already; or the unit is
+    /// placed in that past by the kept checkpoint's record
+    /// ([`Self::placed_in_forgotten_past`]). A unit the replica asks for to
+    /// judge a rival of the kept checkpoint is taken in as any event.
+    fn of_the_forgotten_past(&self, event: &Event) -> bool {
+        let Some(log) = self.log.as_ref() else {
+            return false;
+        };
+        let id = event.id();
+        if log.contains(id) || log.is_pending(id) || log.witnessed(id).is_some() {
+            return false;
+        }
+        if !self.decides_forgotten_units(event) {
+            return false;
+        }
+        // One it dropped: its `dropped` record says so whether or not the
+        // kept checkpoint is placed yet.
+        if log.is_dropped(id)
+            && matches!(
+                self.checkpoints.dropped_origins.get(&id),
+                Some(frasil_store::tables::DroppedOrigin::Held { .. })
+            )
+        {
+            return true;
+        }
+        self.placed_in_forgotten_past(event)
+    }
+
+    /// Whether this replica decides a unit of the past it forgot that it
+    /// no longer holds, rather than take it in (roster.md, 3.15.6, "What a
+    /// replica forgot"): it forgot some past and keeps a checkpoint, holds
+    /// no rival of it, and does not ask for the unit to judge a rival or a
+    /// checkpoint held for its past.
+    fn decides_forgotten_units(&self, event: &Event) -> bool {
+        if self.takes_in_forgotten || event.kind() != kind::UNIT || !self.forgot_some() {
+            return false;
+        }
+        if self.log.is_none() || self.kept_checkpoint_id().is_none() {
+            return false;
+        }
+        let facts = &self.checkpoints.facts;
+        let id = event.id();
+        facts.rivals.is_empty()
+            && !facts.rival_wanted.contains(&id)
+            && !facts.past_wanted.contains(&id)
+    }
+
+    /// The checkpoint this replica keeps, placed or not yet.
+    fn kept_checkpoint_id(&self) -> Option<EventId> {
+        self.checkpoints
+            .kept
+            .as_ref()
+            .map(|kept| kept.checkpoint)
+            .or(self.checkpoints.kept_id)
+    }
+
+    /// Whether the record of the checkpoint this replica keeps places a
+    /// unit in that checkpoint's past, and the replica does not see it on
+    /// another branch of its author's chain (roster.md, 3.15.6, "What a
+    /// replica forgot"): every checkpoint the unit's cuts declare is one
+    /// the kept checkpoint's cuts reach, so that it does not follow the
+    /// kept checkpoint, and the record places its author at its `seq`. The
+    /// record's tip for the author at that `seq` is no other event, the
+    /// replica holds no other event of that author at that `seq` nor a stub
+    /// of one, and the author's next event of that past, where the replica
+    /// holds it, names the unit as `prev`.
+    fn placed_in_forgotten_past(&self, event: &Event) -> bool {
+        let (Some(log), Some(c)) = (self.log.as_ref(), self.kept_checkpoint_id()) else {
+            return false;
+        };
+        let id = event.id();
+        let Some(record) = self.checkpoints.records.get(&c) else {
+            return false;
+        };
+        // The record first: a unit above its author's tip there, as one
+        // written without the checkpoint is, is settled by two lookups, and
+        // the log is searched only for one the record places.
+        let (author, seq) = (event.author(), event.seq());
+        if !record.places(author, seq) {
+            return false;
+        }
+        let Ok(reached) = log.cuts_reach(c) else {
+            return false;
+        };
+        if !event.cuts().iter().all(|cut| reached.contains(cut)) {
+            return false;
+        }
+        let other_branch = record
+            .tips
+            .get(author)
+            .is_some_and(|&(tip, at)| tip == seq && at != id)
+            || log.other_at(author, seq, id)
+            || log.chain_at(author, seq.saturating_add(1)).any(|next| {
+                log.follows(next, c) != Ok(true)
+                    && log.event(next).is_some_and(|next| next.prev() != Some(id))
+            });
+        !other_branch
+    }
+
+    /// Drops each unit of the past of the checkpoint it keeps that it holds
+    /// without what forgetting froze of it and judges late: one it no
+    /// longer held after it forgot that past and took in again, either as a
+    /// client without the rule of roster.md, 3.15.6, "What a replica
+    /// forgot", does, or while the record of that checkpoint could not
+    /// place it, as while the checkpoint waits for an event. The device
+    /// calls it as it opens and after each intake. Such a unit is decided
+    /// as one that reaches the replica now is: kept as a dropped event, at
+    /// the height it was placed at when an event the log holds or waits on
+    /// rests on it, so that what rests on it keeps its height. The checked
+    /// snapshot units are taken up again, since the replica may now hold
+    /// part of their covers only. Returns the units dropped: the device
+    /// deletes their `event` records and writes their `dropped` records
+    /// (at-rest.md, 3.4 "Forgetting before a checkpoint").
+    pub(crate) fn drop_copies_of_the_forgotten_past(&mut self) -> Vec<EventId> {
+        if self.takes_in_forgotten || !self.forgot_some() {
+            return Vec::new();
+        }
+        let Some(log) = self.log.as_ref() else {
+            return Vec::new();
+        };
+        let late = frasil_space::RosterClass::from(frasil_space::SpaceClass::Late);
+        let copies: Vec<(EventId, Option<u64>)> = log
+            .events()
+            .filter(|event| {
+                let id = event.id();
+                !self.frozen_content.contains_key(&id)
+                    && !self.checkpoints.frozen.contains_key(&id)
+                    && self
+                        .statuses
+                        .get(&id)
+                        .is_some_and(|status| status.class() == Some(late))
+                    && self.decides_forgotten_units(event)
+                    && self.placed_in_forgotten_past(event)
+            })
+            .map(|event| {
+                let id = event.id();
+                let rests = log
+                    .events()
+                    .chain(log.pending())
+                    .any(|other| other.parents().contains(&id));
+                (id, log.height(id).filter(|_| rests).map(|h| h.max(1)))
+            })
+            .collect();
+        if copies.is_empty() {
+            return Vec::new();
+        }
+        let Some(log) = self.log.as_mut() else {
+            return Vec::new();
+        };
+        for (id, height) in &copies {
+            log.drop_placed(*id, *height);
+            self.checkpoints.dropped_origins.insert(
+                *id,
+                frasil_store::tables::DroppedOrigin::Held {
+                    kind: kind::UNIT,
+                    height: *height,
+                },
+            );
+        }
+        for (id, _) in &copies {
+            self.statuses.remove(id);
+            self.valid.remove(id);
+            self.verified.remove(id);
+            self.first_sight.remove(id);
+            self.opened_bodies.remove(id);
+            self.checkpoints.recorded.remove(id);
+        }
+        let checked: Vec<(EventId, SnapshotCandidate)> =
+            std::mem::take(&mut self.checked_snapshots)
+                .into_iter()
+                .collect();
+        self.snapshot_candidates.extend(checked);
+        self.appendable = None;
+        self.citable = None;
+        self.walked = None;
+        self.changed_log = true;
+        self.changed_for_others = true;
+        copies.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Makes this replica take in a unit of a past it forgot that reaches
+    /// it again, and collect units of that past by a snapshot unit after
+    /// its kept checkpoint, as a client without those rules does
+    /// ([`crate::Engine::take_in_forgotten_units`]).
+    pub(crate) fn set_takes_in_forgotten(&mut self, on: bool) {
+        self.takes_in_forgotten = on;
+    }
+
+    /// Whether this replica collects units of a past it forgot by a
+    /// snapshot unit after its kept checkpoint
+    /// ([`Self::set_takes_in_forgotten`]).
+    pub(crate) fn takes_in_forgotten(&self) -> bool {
+        self.takes_in_forgotten
+    }
+
+    /// Whether the replica counted a unit as dropped since the last call
+    /// ([`Self::of_the_forgotten_past`]): the device writes its `dropped`
+    /// record (at-rest.md, the `dropped` table).
+    pub(crate) fn take_dropped_unstored(&mut self) -> bool {
+        std::mem::take(&mut self.dropped_unstored)
     }
 
     /// Whether an event is of the past of the checkpoint this replica
@@ -2747,6 +2966,24 @@ impl Replica {
                 {
                     self.contradicted_base.insert(event.id());
                 }
+                continue;
+            }
+            // A unit of the past this replica forgot, which it no longer
+            // holds, is decided: it is not placed, stored or judged again,
+            // and counts as a dropped parent for what cites it (roster.md,
+            // 3.15.6, "What a replica forgot").
+            if self.of_the_forgotten_past(&event) {
+                let id = event.id();
+                if let Some(log) = &mut self.log {
+                    placed.extend(log.drop_parent(id));
+                }
+                self.checkpoints.dropped_origins.entry(id).or_insert(
+                    frasil_store::tables::DroppedOrigin::Held {
+                        kind: event.kind(),
+                        height: None,
+                    },
+                );
+                self.dropped_unstored = true;
                 continue;
             }
             match &mut self.log {
@@ -6860,7 +7097,7 @@ impl Replica {
     /// replica, having forgotten that past, keeps with its verdict: its
     /// place is gone with the past, so what reads its author's standing
     /// reads it at the root of the world, whose record carries it.
-    fn kept_frozen(&self, log: &Log, id: &EventId) -> bool {
+    pub(crate) fn kept_frozen(&self, log: &Log, id: &EventId) -> bool {
         let Some(c) = self
             .checkpoints
             .kept

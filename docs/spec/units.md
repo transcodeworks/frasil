@@ -939,7 +939,21 @@ snapshot it checked and uses, except:
   an event it keeps names as a parent: that event places on the stub when
   the replica opens again ("Where stubs come from");
 - a unit that a space event it holds outside the cover names as a parent
-  (below, "Parents of space events").
+  (below, "Parents of space events");
+- any unit of the cover of a snapshot unit after its kept checkpoint,
+  while that cover holds a valid unit of the past of that checkpoint that
+  the replica keeps, once it forgot that past ([roster.md](roster.md),
+  section 3.15.6). Such a snapshot unit may still turn void (below, "A
+  snapshot that turns void"), and the units it stood for are then read
+  again from the units: one of the past the replica forgot could be
+  neither fetched nor judged again ("What a replica forgot"), and the
+  stream would read without it for good. The replica collects nothing by
+  that snapshot unit, so that it holds the cover whole and reads the
+  stream from it, as before it collected: a replica that holds part of a
+  cover cannot check the snapshot unit. It collects by it once a
+  checkpoint that holds the snapshot unit in its past takes effect and it
+  forgets that past: the snapshot unit is then of the kept checkpoint's
+  past and frozen with the units.
 
 An event can name as a parent a unit that the replica collected before it
 held the event, while no signed stub stands for that unit because nothing
@@ -1077,7 +1091,10 @@ once more. A unit of a checkpoint's past that it collected under a valid
 snapshot unit after that checkpoint is one such a unit may yet stand for:
 it does not forget that past while a checkpoint may still make the
 snapshot unit late ([roster.md](roster.md), section 3.15.6), since a
-dropped unit is fetched again by no one.
+dropped unit is fetched again by no one. Once it forgot that past, a unit
+of it that it collected is decided: the replica asks for it no more,
+does not take in a copy that reaches it, and drops one it holds late
+([roster.md](roster.md), section 3.15.6, "What a replica forgot").
 
 **Objects.** An object is **referenced** while a stored unit that is
 neither replaced nor released lists it in `objects`; each such unit and
@@ -2060,7 +2077,13 @@ randomness or another stream.
   edit stays refused though it was raised to writer later, and an edit
   shows the labels its author had at it, though relabelled or removed
   since. Both read attribution at the unit's place, never the current
-  roster, so a replica that kept everything shows no other label.
+  roster, so a replica that kept everything shows no other label. A unit
+  of that past it collected has no frozen verdict left once its `event`
+  record is gone, and needs none: the state of the snapshot unit it was
+  collected under stands for it, that snapshot unit is of the same past
+  and frozen (section 3.7, "At a replica"), and a copy of the unit that
+  reaches the replica again is not taken in ([roster.md](roster.md),
+  section 3.15.6, "What a replica forgot").
 - **A newcomer** never judges a unit of the checkpoint's past: the space
   snapshot it starts from has its base at heads that hold the checkpoint
   (section 3.10, key 12), so that past is in the past of its base and

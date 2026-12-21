@@ -124,6 +124,44 @@ fn a_dropped_pending_event_is_fetched_again() {
     assert_eq!(log.pending_count(), 0);
 }
 
+/// A placed event taken out and kept as dropped: what rests on it stays
+/// placed, on the dropped parent, at the heights it had when the dropped
+/// event keeps its own; a dropped event without a height adds none. An
+/// event not placed is left as it is.
+#[test]
+fn a_placed_event_dropped_keeps_what_rests_on_it_placed() {
+    let founder = signer(1);
+    let writer = signer(2);
+    let g = genesis(&founder);
+    let mut log = Log::new(g.clone()).unwrap();
+    let a = unit(&founder, log.id(), 2, Some(g.id()), &[]);
+    let w = unit(&writer, log.id(), 1, None, &[a.id()]);
+    let b = unit(&founder, log.id(), 3, Some(a.id()), &[w.id()]);
+    for event in [&a, &w, &b] {
+        log.place(event.clone()).unwrap();
+    }
+    let heights: Vec<Option<u64>> = [a.id(), w.id(), b.id()]
+        .iter()
+        .map(|id| log.height(*id))
+        .collect();
+    assert_eq!(heights, [Some(1), Some(2), Some(3)]);
+    assert!(log.drop_placed(w.id(), Some(2)));
+    assert!(!log.contains(w.id()) && log.is_dropped(w.id()));
+    assert!(log.contains(b.id()) && !log.is_pending(b.id()));
+    assert_eq!(log.height(b.id()), Some(3));
+    assert_eq!(log.pending_count(), 0);
+    assert!(log.wanted().is_empty());
+    assert!(!log.drop_placed(w.id(), Some(2)));
+
+    let mut log = Log::new(g.clone()).unwrap();
+    for event in [&a, &w, &b] {
+        log.place(event.clone()).unwrap();
+    }
+    assert!(log.drop_placed(w.id(), None));
+    assert!(log.contains(b.id()) && !log.is_pending(b.id()));
+    assert_eq!(log.height(b.id()), Some(2));
+}
+
 #[test]
 fn pending_events_wait_for_their_parents() {
     let founder = signer(1);

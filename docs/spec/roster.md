@@ -2113,9 +2113,44 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   replicas that forgot, and only until they fetch the past, while a
   genuine administrator's use of an extension stops a replica that lacks
   it, as it must.
-- What a replica forgot it never asks for again, and it answers `Missing`
-  for it. A member that keeps everything, and every peer until it truncates
-  ([peers.md](peers.md), "Truncation"), serves it.
+- **What a replica forgot** it never asks for again, and it answers
+  `Missing` for it. A member that keeps everything, and every peer until it
+  truncates ([peers.md](peers.md), "Truncation"), serves it. A unit of
+  `c`'s past that the replica no longer holds, because it collected it
+  before or after it forgot ([units.md](units.md), section 3.7), is decided
+  the same way: its verdict was frozen or its snapshot's state stands for
+  it, and nothing the replica keeps gives its place in that past, where
+  alone it could be judged. When such a unit reaches the replica again,
+  as when an event that cites it makes the replica fetch it as a parent or
+  a member sends what it holds, the replica does not place, store or judge
+  it: it would read as late, and a replica that holds a unit of a cover
+  again reads the stream from its units. The unit counts as a dropped
+  parent of what cites it, and the replica keeps it as one
+  ([at-rest.md](at-rest.md), the `dropped` table). The replica knows such a
+  unit by what it keeps. It is one it dropped; or every checkpoint its
+  cuts declare is one `c`'s cuts reach, so that it does not follow `c`,
+  `c`'s record names its author with a tip at or above its `seq` and no
+  fork point at or below it (section 3.15.3), and nothing the replica
+  holds shows it on another branch of its author's chain: the record's
+  tip for the author at that `seq` is no other event, the replica holds
+  no other event of that author at that `seq` nor a stub of one, and the
+  author's next event of that past, where the replica holds it, names the
+  unit as `prev`. A unit on another branch is late, and is taken in and
+  judged so. While the replica holds a rival of `c` (above) it takes in
+  every event, and a unit it asks for to judge a rival or a checkpoint
+  held for its past it takes in as well. A replica that only started from
+  `c` forgot nothing and takes in what it is served: it judges no unit of
+  that past (units.md, "A newcomer").
+- A replica can hold such a unit late all the same: one a client without
+  the rule above took in, or one that reached it while `c`'s record could
+  not place it, as while `c` waits for an event the replica lacks. Each
+  time it opens and each time it takes in events, once `c`'s record reads,
+  it drops each unit it holds late, without a verdict frozen when it
+  forgot, that the rule above knows as one of `c`'s past, as it would
+  have when the unit arrived. The unit counts as a dropped parent at the
+  height it was placed at when an event the replica holds or waits on
+  cites it, so that what rests on it keeps its place, and the replica
+  reads the stream as it did before it took the unit in.
 
 #### 3.15.7 Clients
 
