@@ -13,7 +13,7 @@ use frasil_conformance::spawn_loopback;
 use frasil_events::EventId;
 use frasil_peers::body::StorageBody;
 use frasil_relay::blobs::{BlobError, Blobs};
-use frasil_relay::testing::spawn_with;
+use frasil_relay::testing::{refuse_events, spawn_with};
 use frasil_space::{HistoryMode, Via};
 use frasil_store::BoxFuture;
 use std::future::Future;
@@ -598,4 +598,81 @@ async fn administration_goes_on_past_the_peers_bound_on_open_connections() {
             .await
             .unwrap_or_else(|error| panic!("change {change}: {error}"));
     }
+}
+
+/// A peer that refuses a device's skeleton event for good each time it is
+/// sent (peers.md, 2.8 Refusal codes) is not asked again as fast as the
+/// device asks for administration connections, here at each wait for
+/// durability: after a connection that stored nothing, the next one for
+/// the same events waits, longer each time, to at most the longest a
+/// connection runs. Nothing is dropped meanwhile: once the peer stores
+/// again, the event becomes durable with nothing asked of the
+/// application.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skeleton_event_refused_for_good_is_offered_again_at_a_bounded_rate() {
+    let peer = spawn_loopback().await.unwrap();
+    let (alice, bob) = (device(31).await, device(32).await);
+    let space = alice.create_space().await.unwrap();
+    let id = EventId(*space.id().as_bytes());
+    alice.connect(&peer.origin).await.unwrap();
+    alice
+        .engine()
+        .grant_administrator(
+            id,
+            bob.engine().public_keys().clone(),
+            255,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    space.wait_durable(Duration::from_secs(30)).await.unwrap();
+    // Bob's enrolment, the one skeleton event of his that waits.
+    bob.engine().follow(id).await;
+    bob.engine()
+        .ingest(id, alice.engine().events(&id).await)
+        .await
+        .unwrap();
+    bob.engine().enrol(&id).await.unwrap();
+    let outbox = bob.engine().outbox(&id).await;
+    let enrolment = bob
+        .engine()
+        .events(&id)
+        .await
+        .into_iter()
+        .filter_map(|signed| frasil_events::decode(&signed).ok())
+        .find(|event| {
+            outbox.contains(&event.id()) && StorageBody::read(event.unverified_body()).is_ok()
+        })
+        .expect("the enrolment waits")
+        .id();
+    let refusals = refuse_events(id.0, "not_authorized", usize::MAX);
+    bob.connect(&peer.origin).await.unwrap();
+    let theirs = bob.space(space.id()).await.unwrap();
+    // Each wait asks for an administration connection.
+    let started = std::time::Instant::now();
+    let mut asked = 0;
+    while started.elapsed() < Duration::from_secs(2) {
+        let _ = theirs.wait_durable(Duration::from_millis(25)).await;
+        asked += 1;
+    }
+    let tries = refusals
+        .refused()
+        .iter()
+        .filter(|event| **event == enrolment.0)
+        .count();
+    assert!(asked > 5, "asked {asked} times");
+    assert!(
+        (1..=3).contains(&tries),
+        "the enrolment was sent {tries} times in 2 seconds"
+    );
+
+    refusals.set_remaining(0);
+    until("the enrolment acknowledged", || async {
+        !bob.engine().outbox(&id).await.contains(&enrolment)
+    })
+    .await;
+    bob.close().await.unwrap();
+    alice.close().await.unwrap();
+    peer.shutdown().await;
 }

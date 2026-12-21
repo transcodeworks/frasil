@@ -659,6 +659,10 @@ pub(crate) struct Inner {
     /// that one administration connection at a time carries them.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     administering: tokio::sync::Mutex<()>,
+    /// When the device opens its next administration connection of each
+    /// space at each peer, after ones that stored nothing.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    administration_retries: peers::AdministrationRetries,
     /// One collection of welcomes at a peer at a time, from collecting to
     /// taking; the checks that follow are waited on without it.
     #[cfg_attr(
@@ -880,6 +884,8 @@ impl Device {
             peers: Mutex::new(Vec::new()),
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             administering: tokio::sync::Mutex::new(()),
+            #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+            administration_retries: peers::AdministrationRetries::default(),
             receiving: tokio::sync::Mutex::new(()),
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             moves: moved::Moves::default(),

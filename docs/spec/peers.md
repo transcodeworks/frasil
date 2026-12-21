@@ -890,7 +890,19 @@ resumption. In addition:
   closes the connection as soon as a skeleton event of its own waits that
   is not among those it sent at the grant, without waiting for anything
   more from the peer: a cut it holds back and the events after it, an
-  event signed since, and that acknowledgement alike.
+  event signed since, and that acknowledgement alike. It MAY also close
+  the connection as soon as the peer will answer nothing more there for
+  any event it sent there that still waits: each was refused there with a
+  code other than `busy` or `rate_limited` (section 2.8), or names as a
+  parent, directly or through others, an event refused there with a code
+  under which the peer does not store it, so that the peer holds the
+  event that names it pending and answers nothing for it (section 3.2).
+  An event refused `conflict` or `extension_required` is stored, so the
+  events that name it are not held for it. The peer answers an event once
+  each time it is sent, and a device does not send again there an event
+  refused with a code other than `busy` or `rate_limited` (section 2.8,
+  "An event refused for now"). Those events wait for its next
+  administration connection.
 - **One place per pseudonym.** A peer MAY bound the administration
   connections of a space it keeps open at once, and refuse a present of an
   administrator pseudonym past that bound with `busy`

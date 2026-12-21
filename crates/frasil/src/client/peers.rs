@@ -132,6 +132,132 @@ pub(super) async fn administer(
     }
 }
 
+/// The wait after an administration connection of a space to a peer that
+/// left the device's skeleton events there as they were, before another
+/// opens for the same events: each further such connection in a row
+/// doubles it, to at most [`ADMINISTRATION_DEADLINE`](crate::peer::ADMINISTRATION_DEADLINE).
+const ADMINISTRATION_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// When the device opens its next administration connection of a space to
+/// a peer, after connections that ended and left what waited there as it
+/// was: the peer acknowledged none of it, as when it refused every event
+/// (peers.md, "Administration connections"), or answered nothing before
+/// the deadline. Each such connection starts a wait, from when it opened,
+/// [`ADMINISTRATION_RETRY_FIRST`] doubled for each before it in a row, to
+/// at most the longest a connection runs; until the wait ends, no other
+/// connection for the same events opens there, whatever asks for one, and
+/// the device's next round after it opens one. A connection that leaves
+/// anything changed, an event acknowledged or one signed since, ends the
+/// waits, and so does an event signed meanwhile: the events that wait are
+/// then not the same. A connection that failed, or whose present the peer
+/// refused, as a present of a space the peer does not host yet, changes
+/// nothing here, and neither does one that opened with no event waiting,
+/// for a vote the device owes a cut (peers.md, "Skeleton cuts"): it sent
+/// nothing, and only the peer's awaiting report tells the device when it
+/// can vote.
+#[derive(Default)]
+pub(super) struct AdministrationRetries(Mutex<BTreeMap<(EventId, String), Retry>>);
+
+/// A wait that runs from when it was made: a sleep on the device's tasks,
+/// looked at when a connection is asked for and never awaited, so that it
+/// ends whether or not the tasks run anything in the background. It is
+/// looked at once when made, so that a sleep that starts its timer when
+/// first polled, as one in an `async` block or over a browser's promise
+/// does, runs from then; and no more once it has run, since a future is
+/// not polled again after it finished.
+pub(super) struct Wait(Option<BoxFuture<'static, ()>>);
+
+impl Wait {
+    /// The wait that `sleep` times, from now.
+    pub(super) fn started(sleep: BoxFuture<'static, ()>) -> Self {
+        let mut wait = Self(Some(sleep));
+        wait.due();
+        wait
+    }
+
+    /// Whether the wait has run.
+    fn due(&mut self) -> bool {
+        let Some(sleep) = &mut self.0 else {
+            return true;
+        };
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        if std::future::Future::poll(sleep.as_mut(), &mut context).is_pending() {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+
+struct Retry {
+    /// The skeleton events that waited when the last connection opened.
+    waiting: BTreeSet<EventId>,
+    /// The connections in a row that left them as they were.
+    fruitless: u32,
+    /// The wait after the last of them, from when it opened.
+    wait: Wait,
+}
+
+impl AdministrationRetries {
+    /// Whether a connection of `space` to the peer at `url` opens now that
+    /// `waiting` waits: `None` while the wait after the last one that left
+    /// the same events as they were runs; otherwise the wait this one
+    /// starts if it leaves them as they were too.
+    pub(super) fn opening(
+        &self,
+        space: EventId,
+        url: &str,
+        waiting: &BTreeSet<EventId>,
+    ) -> Option<std::time::Duration> {
+        let mut retries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match retries.get_mut(&(space, url.to_owned())) {
+            Some(retry) if retry.waiting == *waiting => {
+                retry.wait.due().then(|| retry_wait(retry.fruitless + 1))
+            }
+            _ => Some(retry_wait(1)),
+        }
+    }
+
+    /// Notes how a connection that opened when `waiting` waited ended:
+    /// `left` waits after it, and `wait` is the wait it started, the sleep
+    /// for what [`opening`](Self::opening) answered, made when it opened.
+    pub(super) fn closed(
+        &self,
+        space: EventId,
+        url: &str,
+        waiting: BTreeSet<EventId>,
+        left: &BTreeSet<EventId>,
+        wait: Wait,
+    ) {
+        let mut retries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (space, url.to_owned());
+        if *left != waiting || waiting.is_empty() {
+            retries.remove(&key);
+            return;
+        }
+        let fruitless = match retries.get(&key) {
+            Some(retry) if retry.waiting == waiting => retry.fruitless.saturating_add(1),
+            _ => 1,
+        };
+        retries.insert(
+            key,
+            Retry {
+                waiting,
+                fruitless,
+                wait,
+            },
+        );
+    }
+}
+
+/// The wait after the `fruitless`th administration connection in a row
+/// that left what waited as it was.
+fn retry_wait(fruitless: u32) -> std::time::Duration {
+    ADMINISTRATION_RETRY_FIRST
+        .saturating_mul(1 << fruitless.saturating_sub(1).min(16))
+        .min(crate::peer::ADMINISTRATION_DEADLINE)
+}
+
 /// How long the device waits for a peer to take a cut's record object.
 const RECORD_UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -208,7 +334,9 @@ impl super::Device {
     /// then offers the space's unacknowledged events again on that peer's
     /// connection: a roster event that changes who administers cites its
     /// twin, so the peer acknowledges it only once it holds the twin
-    /// (peers.md, "The skeleton").
+    /// (peers.md, "The skeleton"). After connections to a peer that left
+    /// the same events waiting, none opens there until the wait the last
+    /// one started has run ([`AdministrationRetries`]).
     pub(super) async fn administer(&self, space: EventId) {
         let engine = self.engine();
         // Skeleton events of a space shown to no peer, such as an unhosted
@@ -223,6 +351,16 @@ impl super::Device {
             if !peer.status().connected || !engine.skeleton_pending(&space).await {
                 continue;
             }
+            // After connections that left what waits as it was, the next
+            // one for the same events waits ([`AdministrationRetries`]).
+            let waiting: BTreeSet<EventId> = crate::peer::pending_ids(engine, &space)
+                .await
+                .into_iter()
+                .collect();
+            let retries = &self.inner.administration_retries;
+            let Some(wait) = retries.opening(space, peer.url(), &waiting) else {
+                continue;
+            };
             // The record object a pending skeleton cut names reaches the
             // peer before the cut, on the space's own connection, which
             // holds the store right (roster.md, "The record object"); until
@@ -236,7 +374,17 @@ impl super::Device {
             {
                 continue;
             }
-            match administer(engine, self.inner.connect.as_ref(), peer.url(), space).await {
+            let wait = Wait::started(self.sleep(wait));
+            let administered =
+                administer(engine, self.inner.connect.as_ref(), peer.url(), space).await;
+            if administered.is_ok() {
+                let left: BTreeSet<EventId> = crate::peer::pending_ids(engine, &space)
+                    .await
+                    .into_iter()
+                    .collect();
+                retries.closed(space, peer.url(), waiting, &left, wait);
+            }
+            match administered {
                 Ok(true) => peer.handle().reoffer(space),
                 Err(crate::Error::Class("extension_required")) => {
                     self.report(super::Event::PeerNeedsVersion {
@@ -771,6 +919,128 @@ impl Peer {
 mod tests {
     use super::{RECORD_RETRY_CAP, RECORD_RETRY_FIRST, RecordRetries};
     use frasil_events::EventId;
+
+    /// After an administration connection that left what waited as it was,
+    /// none opens for the same events at the same peer until the wait it
+    /// started has run; the wait doubles with each such connection in a
+    /// row, to the longest a connection runs. Another peer, other events
+    /// waiting, or a connection that changed what waits open at once.
+    #[test]
+    fn a_fruitless_administration_connection_holds_the_next_back() {
+        use super::{ADMINISTRATION_RETRY_FIRST, AdministrationRetries, Wait};
+        use crate::peer::ADMINISTRATION_DEADLINE;
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // A wait that ends when the test says.
+        fn wait(due: &Arc<AtomicBool>) -> Wait {
+            let due = due.clone();
+            Wait::started(Box::pin(std::future::poll_fn(move |_| {
+                if due.load(Ordering::Acquire) {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })))
+        }
+        let retries = AdministrationRetries::default();
+        let space = EventId([1; 32]);
+        let (here, there) = ("https://a.example", "https://b.example");
+        let waiting = BTreeSet::from([EventId([2; 32])]);
+        let mut expected = ADMINISTRATION_RETRY_FIRST;
+        for _ in 0..8 {
+            let next = retries.opening(space, here, &waiting).expect("opens");
+            assert_eq!(next, expected);
+            let due = Arc::new(AtomicBool::new(false));
+            retries.closed(space, here, waiting.clone(), &waiting, wait(&due));
+            assert_eq!(retries.opening(space, here, &waiting), None, "held back");
+            assert!(retries.opening(space, there, &waiting).is_some());
+            let more = BTreeSet::from([EventId([2; 32]), EventId([3; 32])]);
+            assert!(retries.opening(space, here, &more).is_some());
+            due.store(true, Ordering::Release);
+            expected = (expected * 2).min(ADMINISTRATION_DEADLINE);
+        }
+        assert_eq!(expected, ADMINISTRATION_DEADLINE);
+        // A connection that changed what waits ends the waits.
+        let due = Arc::new(AtomicBool::new(false));
+        retries.closed(space, here, waiting.clone(), &BTreeSet::new(), wait(&due));
+        assert_eq!(
+            retries.opening(space, here, &waiting),
+            Some(ADMINISTRATION_RETRY_FIRST)
+        );
+    }
+
+    /// The wait is a sleep on the device's tasks that is looked at, not
+    /// awaited: it ends on time though nothing runs in the background, as
+    /// with tasks that run nothing there.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_with_nothing_run_in_the_background() {
+        use super::{AdministrationRetries, Wait};
+        use std::collections::BTreeSet;
+        use std::time::Duration;
+        let retries = AdministrationRetries::default();
+        let space = EventId([1; 32]);
+        let url = "https://a.example";
+        let waiting = BTreeSet::from([EventId([2; 32])]);
+        let wait = retries.opening(space, url, &waiting).unwrap();
+        let sleep = Wait::started(Box::pin(tokio::time::sleep(wait)));
+        retries.closed(space, url, waiting.clone(), &waiting, sleep);
+        assert_eq!(retries.opening(space, url, &waiting), None);
+        tokio::time::advance(wait - Duration::from_millis(1)).await;
+        assert_eq!(retries.opening(space, url, &waiting), None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(retries.opening(space, url, &waiting).is_some());
+    }
+
+    /// The wait runs from when it was made, though its sleep starts its
+    /// timer only when first polled, as one in an `async` block does; and
+    /// once it has run, it is looked at again without a poll of the
+    /// finished sleep, as after a connection that failed and so noted
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_runs_from_when_it_was_made_and_stays_run() {
+        use super::{AdministrationRetries, Wait};
+        use std::collections::BTreeSet;
+        use std::time::Duration;
+        let retries = AdministrationRetries::default();
+        let space = EventId([1; 32]);
+        let url = "https://a.example";
+        let waiting = BTreeSet::from([EventId([2; 32])]);
+        let wait = retries.opening(space, url, &waiting).unwrap();
+        let sleep = Wait::started(Box::pin(async move { tokio::time::sleep(wait).await }));
+        // The connection runs for a while before it is noted.
+        tokio::time::advance(wait / 2).await;
+        retries.closed(space, url, waiting.clone(), &waiting, sleep);
+        assert_eq!(retries.opening(space, url, &waiting), None);
+        tokio::time::advance(wait / 2 - Duration::from_millis(1)).await;
+        assert_eq!(retries.opening(space, url, &waiting), None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for _ in 0..3 {
+            assert!(retries.opening(space, url, &waiting).is_some());
+        }
+    }
+
+    /// A connection that opened with no event waiting, for a vote the
+    /// device owes a cut, sent nothing: it holds no other back, so that
+    /// the vote goes at the device's next round once the peer reports the
+    /// cut.
+    #[test]
+    fn a_connection_that_sent_nothing_holds_no_other_back() {
+        use super::{ADMINISTRATION_RETRY_FIRST, AdministrationRetries, Wait};
+        use std::collections::BTreeSet;
+        let retries = AdministrationRetries::default();
+        let space = EventId([1; 32]);
+        let url = "https://a.example";
+        let none = BTreeSet::new();
+        for _ in 0..3 {
+            assert_eq!(
+                retries.opening(space, url, &none),
+                Some(ADMINISTRATION_RETRY_FIRST)
+            );
+            let never = Wait::started(Box::pin(std::future::pending()));
+            retries.closed(space, url, none.clone(), &none, never);
+        }
+    }
 
     /// A record of a waiting checkpoint goes at once on a connection, then
     /// a minute after, and after a wait that doubles with each upload to
