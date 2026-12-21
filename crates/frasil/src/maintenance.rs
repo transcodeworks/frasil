@@ -14,7 +14,13 @@
 //!   delivers. Every response names the change in its sealed refs and
 //!   carries a notice for C's grant rotation. A candidate stands down only
 //!   when a principal of that rotation is in force, so a response whose
-//!   notice fails does not stop it.
+//!   notice fails does not stop it. A candidate whose only path into X is
+//!   through C, and that holds sealed a key change of X it cannot open,
+//!   waits for every candidate whose path passes through no granted
+//!   space: those answer with a delivery. A checkpoint of C is answered
+//!   only by an event of X that rotates and names it, or by a grant of C
+//!   that leaves no principal from before it in force; a key event that
+//!   only delivers answers none.
 //! - **Collapses.** A granted space whose grant state holds several
 //!   rotations, after two changes beside each other, cannot be noticed, so
 //!   no space that grants it responds. A writer of the granted space that
@@ -164,11 +170,39 @@ fn lost_through(
 }
 
 /// Whether a checkpoint of `other`'s chain in effect is `rotation` or in
-/// its past, and neither one of `in_force` nor in the past of one: the
-/// response to `rotation` is the first answer to that checkpoint. A
-/// principal in force that the replica forgot was before the checkpoint
-/// it keeps, so it answers none of the chain.
+/// its past, and neither one of `answered` nor in the past of one: the
+/// response to `rotation` is the first answer to that checkpoint.
+/// `answered` holds the events of `other` that the granting space's valid
+/// events that rotate, and its grants of `other`, name ([`Replica::answers_in`]):
+/// a key event that only delivers answers no checkpoint, though its notice
+/// puts the checkpoint's principal in force (keys.md, 3.10 Cascades,
+/// "Before the cascade"). An event named that the replica forgot was
+/// before the checkpoint it keeps, so it answers none of the chain.
+///
+/// [`Replica::answers_in`]: crate::replica::Replica::answers_in
 fn answers_checkpoint(
+    other: &crate::replica::Replica,
+    rotation: &EventId,
+    answered: &[EventId],
+) -> bool {
+    let Some(log) = other.log() else {
+        return false;
+    };
+    other.checkpoint_facts().chain.iter().any(|checkpoint| {
+        let at = |id: &EventId| id == checkpoint || log.precedes(*checkpoint, *id);
+        at(rotation) && !answered.iter().any(at)
+    })
+}
+
+/// Whether a principal of `in_force` is before a checkpoint of `other`'s
+/// chain in effect that `rotation` is or follows: the space's state is
+/// still sealed to a grant key from before that checkpoint, whatever names
+/// the checkpoint since, so the response to `rotation` rotates as the first
+/// answer does. A grant of `other` names its heads, which need not be
+/// rotations, and so can leave such a principal in force (keys.md, 3.4,
+/// "Space principals"). A principal the replica forgot was before the
+/// checkpoint it keeps.
+fn sealed_before_checkpoint(
     other: &crate::replica::Replica,
     rotation: &EventId,
     in_force: &[EventId],
@@ -178,16 +212,16 @@ fn answers_checkpoint(
     };
     other.checkpoint_facts().chain.iter().any(|checkpoint| {
         let at = |id: &EventId| id == checkpoint || log.precedes(*checkpoint, *id);
-        at(rotation) && !in_force.iter().any(at)
+        at(rotation) && in_force.iter().any(|p| !at(p))
     })
 }
 
 /// Whether `space` grants a space whose grant state holds several
 /// rotations, which no response can notice until it is collapsed, while
-/// its chain in effect holds a checkpoint that no principal in force in
-/// `space` is or follows: that checkpoint waits for its answer as one
-/// whose grant state is a single rotation does (keys.md, 3.10 Cascades,
-/// "Before the cascade").
+/// its chain in effect holds a checkpoint that no event answering it in
+/// `space` is or follows ([`answers_checkpoint`]): that checkpoint waits
+/// for its answer as one whose grant state is a single rotation does
+/// (keys.md, 3.10 Cascades, "Before the cascade").
 fn checkpoint_awaits_collapse(state: &State, space: &EventId) -> bool {
     let Some(replica) = state.replicas.get(space) else {
         return false;
@@ -205,14 +239,9 @@ fn checkpoint_awaits_collapse(state: &State, space: &EventId) -> bool {
                 if other.grant_current().is_none_or(|g| g.ids().len() <= 1) {
                     return false;
                 }
-                let in_force: Vec<EventId> = replica
-                    .principals()
-                    .iter()
-                    .filter(|(t, ..)| *t == granted)
-                    .map(|(_, r, ..)| *r)
-                    .collect();
+                let answered = replica.answers_in(&granted);
                 other.checkpoint_facts().chain.iter().any(|checkpoint| {
-                    !in_force
+                    !answered
                         .iter()
                         .any(|id| id == checkpoint || log.precedes(*checkpoint, *id))
                 })
@@ -383,7 +412,14 @@ impl Engine {
                 continue;
             }
             let (in_force, lost) = lost_through(replica, other, granted, &reached);
-            if in_force.contains(rotation) {
+            // A checkpoint of C in effect that no event of this space that
+            // rotates has answered is owed even while its principal is in
+            // force: a key event that only delivers noticed it, and sealed
+            // the state this space already had to it. So is one while a
+            // principal from before it is in force, whatever names it.
+            let checkpoint = answers_checkpoint(other, rotation, &replica.answers_in(&granted))
+                || sealed_before_checkpoint(other, rotation, &in_force);
+            if in_force.contains(rotation) && !checkpoint {
                 continue;
             }
             // Nor a response whose notice would admit nothing: a valid
@@ -408,19 +444,24 @@ impl Engine {
                 continue;
             }
             // A break for every admission "from now on" in C since the
-            // principals in force, not only at the rotation answered: one
-            // beside another change, or before a change, reaches this
-            // response only through its past (keys.md, 3.10 Cascades).
-            // With no principal in force, as at a device that forgot C's
-            // past before this space answered C's checkpoint, every one it
-            // holds counts: the response admits a principal, so the next
-            // counts from there.
+            // rotations of C that valid notices of this space admitted a
+            // principal for, in force now or not, not only at the rotation
+            // answered: one beside another change, or before a change,
+            // reaches this response only through its past (keys.md, 3.10
+            // Cascades, "The response"). After a key change of this space
+            // that carried no valid notice for C, no principal of C is in
+            // force, and the last valid notice still marks what was
+            // answered. With none of those rotations held, as at a device
+            // that forgot C's past before this space answered C's
+            // checkpoint, every admission it holds counts: the response
+            // admits a principal, so the next counts from there.
+            let noticed = replica.noticed(&granted);
             let breaks = breaks_at(other, rotation)
                 || other.log().is_some_and(|log| {
                     log.canonical().into_iter().any(|r| {
                         r != *rotation
                             && log.precedes(r, *rotation)
-                            && !in_force.iter().any(|p| *p == r || log.precedes(r, *p))
+                            && !noticed.iter().any(|p| *p == r || log.precedes(r, *p))
                             && breaks_at(other, &r)
                     })
                 });
@@ -432,7 +473,6 @@ impl Engine {
             // out, so no holder count of C names a device one of them gave
             // a grant key X sealed its state to. X's new state is sealed
             // for the checkpoint's grant key, which no late event carries.
-            let checkpoint = answers_checkpoint(other, rotation, &in_force);
             let heals = !in_force.is_empty() && !other.is_roster(rotation) || checkpoint;
             out.push(Owed {
                 granted,
@@ -629,6 +669,22 @@ impl Engine {
             .into_iter()
             .filter(|o| propagates && (o.list || self.notice_of(&state, &o.granted).is_ok()))
             .collect();
+        // A device whose only path into the space is through a granted
+        // space, and that holds sealed a key change it cannot open beside
+        // the state it holds, answers after every candidate whose path
+        // passes through no granted space: those hold that key change's key
+        // and answer with a delivery, where its own response would rotate
+        // beside it (keys.md, 3.10 Cascades, "Who rotates").
+        let responds = owed.iter().any(|o| !o.list);
+        let direct: BTreeSet<[u8; 32]> = if responds {
+            Self::direct_recipients(replica, &[], &state.lists, &state.replicas)
+                .into_keys()
+                .map(|d| d.0)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let after_direct = responds && !direct.contains(&me.0) && replica.holds_unopened_rotation();
         let mut due = Vec::new();
         let mut sights = Vec::new();
         for o in &owed {
@@ -645,9 +701,13 @@ impl Engine {
                 })
                 .map(|(d, _)| d.0)
                 .collect();
-            let Some(position) = rank::position(&space.0, &o.rotation.0, &candidates, &me.0) else {
+            let Some(mut position) = rank::position(&space.0, &o.rotation.0, &candidates, &me.0)
+            else {
                 continue;
             };
+            if after_direct && !o.list {
+                position += candidates.iter().filter(|d| direct.contains(*d)).count() as u64;
+            }
             // The trigger's first sight: its event record's, in the granted
             // space's log or the person's list.
             let key = (space, o.rotation.0.to_vec());

@@ -944,6 +944,14 @@ pub struct Replica {
     /// The events of other logs that opened events of the view name in
     /// their sealed refs.
     refs_named: BTreeSet<(EventId, EventId)>,
+    /// The events of other logs that valid events of the view that rotate,
+    /// and valid roster events that grant that log, name in their sealed
+    /// refs: what answers a checkpoint there (keys.md, 3.10 Cascades,
+    /// "Before the cascade").
+    answers_named: BTreeSet<(EventId, EventId)>,
+    /// For each granted space, its rotations that a valid notice of the
+    /// view admitted a principal for, in force now or not.
+    noticed: BTreeMap<EventId, BTreeSet<EventId>>,
     /// The invite keys the roster names, with what the administering
     /// devices act on (ext-invite-links.md, "Administering devices").
     #[cfg(feature = "ext-invite-links")]
@@ -1535,6 +1543,8 @@ impl Replica {
             statements: BTreeMap::new(),
             stated_asked: BTreeSet::new(),
             refs_named: BTreeSet::new(),
+            answers_named: BTreeSet::new(),
+            noticed: BTreeMap::new(),
             #[cfg(feature = "ext-invite-links")]
             invites: BTreeMap::new(),
             #[cfg(feature = "ext-invite-links")]
@@ -6171,6 +6181,25 @@ impl Replica {
                 .filter_map(|id| space.opened(*id))
                 .flat_map(|opened| opened.inner.refs.iter().map(|r| (r.log, r.id)))
                 .collect();
+            let parts = &self.visible_parts;
+            let grants_made = &self.grants_made;
+            self.answers_named = space
+                .valid()
+                .into_iter()
+                .filter_map(|id| Some((id, log.event(id)?, space.opened(id)?)))
+                .flat_map(|(id, event, opened)| {
+                    let rotates = parts.rotates(event);
+                    opened
+                        .inner
+                        .refs
+                        .iter()
+                        .filter(move |r| {
+                            rotates || grants_made.contains(&(id, MemberRef::space(r.log.0)))
+                        })
+                        .map(|r| (r.log, r.id))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             // Each unit's key reference, which the key graph reads as the
             // state it is sealed under (keys.md, "Deliveries").
             let reads = &self.unit_reads;
@@ -6235,6 +6264,7 @@ impl Replica {
                 None => view_current.clone(),
             };
             self.principals = principals_in_force(&space, log, &graph);
+            self.noticed = graph.noticed();
             self.grant_current = crate::healing::granting(
                 &space,
                 log,
@@ -9515,6 +9545,50 @@ impl Replica {
             })
     }
 
+    /// The events of a log that the view's valid events that rotate, and
+    /// its valid roster events that grant that log, name in their sealed
+    /// refs: a checkpoint of that log is answered here once one of them is
+    /// the checkpoint or has it in its past (keys.md, 3.10 Cascades,
+    /// "Before the cascade").
+    pub(crate) fn answers_in(&self, log: &EventId) -> Vec<EventId> {
+        self.answers_named
+            .iter()
+            .filter(|(l, _)| l == log)
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
+    /// The rotations of a granted space that a valid notice of the view
+    /// admitted a principal for, in force now or not (keys.md, 3.10
+    /// Cascades, "The response").
+    pub(crate) fn noticed(&self, granted: &EventId) -> Vec<EventId> {
+        self.noticed
+            .get(granted)
+            .map(|r| r.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether the replica holds `Sealed` a rotation of the space by a
+    /// device the view reaches that the current state does not have in its
+    /// past: a key change it cannot open beside the state it holds
+    /// (keys.md, 3.10 Cascades, "Who rotates").
+    pub(crate) fn holds_unopened_rotation(&self) -> bool {
+        let (Some(log), Some(current)) = (&self.log, &self.current) else {
+            return false;
+        };
+        let reached: BTreeSet<DeviceId> = self.devices().into_iter().map(|(d, _)| d).collect();
+        self.statuses.iter().any(|(id, status)| {
+            matches!(status, Status::Void { class, .. } if class.name() == "Sealed")
+                && log.event(*id).is_some_and(|event| {
+                    self.visible_parts.rotates(event) && reached.contains(event.author())
+                })
+                && !current
+                    .ids()
+                    .iter()
+                    .any(|c| c == id || log.precedes(*id, *c))
+        })
+    }
+
     /// The events of a log that the view's events name in their sealed
     /// refs.
     pub(crate) fn named_in(&self, log: &EventId) -> Vec<EventId> {
@@ -10882,7 +10956,11 @@ fn take_list_copies(
 
 /// The space principals in force in the merged roster, each with the grant
 /// key the notice that admitted it names (keys.md, "Notices and space
-/// principals").
+/// principals"). A notice for the same pair that failed its checks admits
+/// nothing, and nothing is sealed to the key it names: the key is read from
+/// the notices that admitted the principal, and only where none of their
+/// events is open here, as a checkpoint's record stands for them, from the
+/// newest notice for the pair.
 fn principals_in_force<H: frasil_space::keygraph::History>(
     space: &Space<'_>,
     log: &Log,
@@ -10894,20 +10972,35 @@ fn principals_in_force<H: frasil_space::keygraph::History>(
     Level,
 )> {
     let mut out = Vec::new();
+    let checks = GrantedNotices::new(space.options().others);
     for (member, membership) in graph.members(Kind::Content) {
         let frasil_space::keygraph::Member::Principal(principal) = member else {
             continue;
         };
-        let public = log.canonical().into_iter().rev().find_map(|id| {
+        // An event may carry several notices for the pair: only one that
+        // passes the checks names the key (keys.md, 3.4, check 3).
+        let notice_at = |id: EventId, admitting: bool| {
+            let author = log.event(id)?.author().0;
             space.opened(id).and_then(|opened| {
                 opened
                     .inner
                     .notices
                     .iter()
-                    .find(|n| n.space == principal.space && n.rotation == principal.rotation)
+                    .find(|n| {
+                        n.space == principal.space
+                            && n.rotation == principal.rotation
+                            && (!admitting || checks.admits(&author, n))
+                    })
                     .map(|n| n.public.clone())
             })
-        });
+        };
+        let canonical = log.canonical();
+        let public = canonical
+            .iter()
+            .rev()
+            .filter(|id| membership.grants.binary_search(id).is_ok())
+            .find_map(|id| notice_at(*id, true))
+            .or_else(|| canonical.iter().rev().find_map(|id| notice_at(*id, false)));
         if let Some(public) = public {
             out.push((
                 principal.space,

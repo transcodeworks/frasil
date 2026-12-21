@@ -251,6 +251,21 @@ impl<'h, H: History> KeyGraph<'h, H> {
         out
     }
 
+    /// For each granted space, its rotations that a notice of a valid event
+    /// admits a principal for at this replica ([`History::admits`]), in
+    /// force or not.
+    pub fn noticed(&self) -> BTreeMap<EventId, BTreeSet<EventId>> {
+        let mut out: BTreeMap<EventId, BTreeSet<EventId>> = BTreeMap::new();
+        for &i in &self.valid {
+            for notice in &self.facts(i).notices {
+                if self.history.admits(i, notice) {
+                    out.entry(notice.space).or_default().insert(notice.rotation);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether a principal is in force given the events of its space that
     /// events name in their sealed refs: its rotation has in its past, or
     /// is, every one of them that is a valid rotation there. A named event
