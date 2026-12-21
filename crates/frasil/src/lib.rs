@@ -463,6 +463,8 @@ mod unacknowledged_cut_tests;
 mod unhosted_tests;
 mod unjudged;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod unjudged_named_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod update_state_tests;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod void_checkpoint_tests;

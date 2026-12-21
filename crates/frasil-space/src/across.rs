@@ -252,6 +252,18 @@ pub trait GrantedSpace {
     /// Whether this replica holds an event of its log.
     fn holds(&self, event: EventId) -> bool;
 
+    /// Whether this replica judged a space event of its log that it holds:
+    /// `false` while its verdict waits (`Pending`) or it is held, as one
+    /// the replica cannot open (`Sealed`; roster.md, 3.9 and 3.18). Any
+    /// such event may be a rotation, so a notice's principal reads it as
+    /// one the replica does not hold (keys.md, 3.4 Notices and space
+    /// principals); nothing else reads this. `true` for every other event,
+    /// and by default.
+    fn judged(&self, event: EventId) -> bool {
+        let _ = event;
+        true
+    }
+
     /// Whether `earlier` is in the past of `later`, in its log.
     fn precedes(&self, earlier: EventId, later: EventId) -> bool;
 

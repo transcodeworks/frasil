@@ -399,7 +399,10 @@ impl History for SpaceHistory<'_, '_> {
 
     fn grantee_rotation(&self, space: EventId, event: EventId) -> Option<bool> {
         let granted = self.space.options().others.space(&space)?;
-        if !granted.holds(event) {
+        // An event held and not judged may be a rotation: it counts as one
+        // the replica does not hold (keys.md, 3.4 Notices and space
+        // principals).
+        if !granted.holds(event) || !granted.judged(event) {
             return None;
         }
         Some(

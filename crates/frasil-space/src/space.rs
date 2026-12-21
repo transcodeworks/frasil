@@ -379,6 +379,18 @@ impl Status {
         matches!(self, Self::Valid(_))
     }
 
+    /// Whether the event is judged: valid, or void with a final class. An
+    /// event whose verdict waits (`Pending`) or that is held, as one the
+    /// replica cannot open (`Sealed`), is not.
+    pub fn judged(&self) -> bool {
+        self.class().is_none_or(|class| {
+            !matches!(
+                frasil_base::errors::Class::sort(class),
+                frasil_base::errors::Sort::Pending | frasil_base::errors::Sort::Held
+            )
+        })
+    }
+
     /// A void status with this class and no event that voids it.
     pub fn void_with(class: impl Into<RosterClass>) -> Self {
         Self::void(class)
@@ -3335,6 +3347,13 @@ impl GrantedSpace for Space<'_> {
 
     fn holds(&self, event: EventId) -> bool {
         self.view.contains(&event)
+    }
+
+    fn judged(&self, event: EventId) -> bool {
+        self.log
+            .event(event)
+            .is_none_or(|e| e.kind() != kind::SPACE)
+            || self.status(event).is_none_or(Status::judged)
     }
 
     fn precedes(&self, earlier: EventId, later: EventId) -> bool {
