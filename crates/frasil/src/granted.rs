@@ -45,6 +45,9 @@ pub(crate) struct GrantedFacts {
     space: EventId,
     log: Log,
     view: BTreeSet<EventId>,
+    /// The space events of `view` whose verdict waits or that are held, as
+    /// ones it cannot open, in the stretch that judges them ([`unjudged`]).
+    unjudged: BTreeSet<EventId>,
     /// The devices a grant of its log names, valid or void, or a
     /// checkpoint's record lists.
     named: BTreeSet<DeviceId>,
@@ -109,6 +112,20 @@ impl core::fmt::Debug for GrantedFacts {
             .field("effective", &self.effective.len())
             .finish_non_exhaustive()
     }
+}
+
+/// The space events of a resolved space's view that it has not judged:
+/// their verdict waits (`Pending`), or they are held, as ones the replica
+/// cannot open (`Sealed`). Any of them may be a rotation, so a notice's
+/// principal reads each as an event the replica does not hold (keys.md,
+/// 3.4 Notices and space principals). No other event rotates.
+fn unjudged(space: &Space<'_>) -> BTreeSet<EventId> {
+    space
+        .view()
+        .iter()
+        .copied()
+        .filter(|id| !GrantedSpace::judged(space, *id))
+        .collect()
 }
 
 /// The spaces a resolved space's roster names, in or out: those whose
@@ -223,6 +240,9 @@ fn first_places_of(space: &Space<'_>, log: EventId) -> BTreeMap<[u8; 32], Vec<Re
 #[derive(Default)]
 pub(crate) struct Stretches {
     view: BTreeSet<EventId>,
+    /// The space events of `view` the stretch that judges them has not
+    /// judged.
+    unjudged: BTreeSet<EventId>,
     named: BTreeSet<DeviceId>,
     keys: KeyRing,
     rotations: BTreeMap<EventId, GranteeRotation>,
@@ -291,6 +311,12 @@ impl Stretches {
         let (keys, named) = keys_and_named(space);
         self.keys.extend(&keys);
         self.named.extend(named);
+        // An event both read is read from the later stretch, added first.
+        let unjudged: Vec<EventId> = unjudged(space)
+            .into_iter()
+            .filter(|id| !self.view.contains(id))
+            .collect();
+        self.unjudged.extend(unjudged);
         self.view.extend(space.view().iter().copied());
         self.spaces.extend(spaces_named(space));
         let (rotations, holders, propagating) = rotations_of(space, genesis);
@@ -343,6 +369,7 @@ impl GrantedFacts {
             space: log.id(),
             log: log.clone(),
             view: space.view().clone(),
+            unjudged: unjudged(space),
             named,
             keys,
             reentries: reentries_of(space, &ends),
@@ -377,6 +404,14 @@ impl GrantedFacts {
     /// unit as it does there; one that no longer does, over every earlier
     /// place where it did, merged as paths are (roster.md, 3.11, "Paths").
     pub fn join_earlier(&mut self, earlier: &Stretches, world: &Space<'_>) {
+        // An event the last world reads is read from it.
+        let unjudged: Vec<EventId> = earlier
+            .unjudged
+            .iter()
+            .copied()
+            .filter(|id| !self.view.contains(id))
+            .collect();
+        self.unjudged.extend(unjudged);
         self.view.extend(earlier.view.iter().copied());
         self.named.extend(earlier.named.iter().copied());
         self.keys.extend(&earlier.keys);
@@ -573,6 +608,10 @@ impl GrantedSpace for GrantedView<'_> {
         self.facts.holds(event)
     }
 
+    fn judged(&self, event: EventId) -> bool {
+        !self.facts.unjudged.contains(&event)
+    }
+
     fn precedes(&self, earlier: EventId, later: EventId) -> bool {
         self.facts.precedes(earlier, later)
     }
@@ -669,6 +708,7 @@ impl GrantedFacts {
     /// compares to tell whether the other spaces must be judged again.
     pub(crate) fn reads_as(&self, other: &Self) -> bool {
         self.space == other.space
+            && self.unjudged == other.unjudged
             && self.named == other.named
             && self.keys == other.keys
             && self.effective == other.effective

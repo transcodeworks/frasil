@@ -626,12 +626,18 @@ principal** of this space. Its devices are the devices of T that hold
   nothing more, and no later notice brings it back. This follows from the
   responses alone, in whatever order they arrive. A named event of T that
   the replica does not hold may be such a rotation, so it holds the
-  principal out of force until the replica holds it; one it forgot before
-  T's kept checkpoint is held and no valid rotation, since T's kept
-  checkpoint, which has it in its past, stands for it ([roster.md](roster.md),
-  section 3.15.8). T's rotations are read in each stretch of its chain in
-  effect as it was judged (roster.md, section 3.15.8), not only in its
-  last world.
+  principal out of force until the replica holds it. So does a named space
+  event of T that the replica holds and has not judged, one whose verdict
+  waits (`Pending`) or that it holds as one it cannot open (`Sealed`,
+  `ExtensionRequired`; [roster.md](roster.md), sections 3.9 and 3.16),
+  until the replica judges it. Unlike the hold of roster.md, section 3.18,
+  this has no bound in time: past that bound the device signs on the view
+  it holds, and seals nothing to a principal that such an event may have
+  put out of force. A named event the replica forgot before T's kept
+  checkpoint is held and no valid rotation, since T's kept checkpoint,
+  which has it in its past, stands for it (roster.md, section 3.15.8).
+  T's rotations are read in each stretch of its chain in effect as it was
+  judged (roster.md, section 3.15.8), not only in its last world.
 - For each space the roster grants, a rotator seals one space wrap to each
   principal in force, normally one.
 - A principal's devices count as **inside** only while this space's
