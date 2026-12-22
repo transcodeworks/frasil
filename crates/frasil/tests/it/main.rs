@@ -37,6 +37,7 @@ mod expected_person;
 mod file_versions;
 mod from_now_on;
 mod grant_collapses;
+mod grant_levels;
 mod granted;
 mod granted_checkpoints;
 mod granted_copies;
