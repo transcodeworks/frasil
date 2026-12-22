@@ -5965,13 +5965,28 @@ impl Replica {
                     &added,
                     &presets,
                 );
+                // The key world takes each verdict that is not valid from
+                // the judgement, as one resolved from scratch does
+                // (`crate::checkpoints::resolve_world`): a unit after an
+                // event the judgement holds is held there too (roster.md,
+                // 3.10 The write rule, step 0), though the key world, which
+                // took that event's verdict as decided, counts nothing as
+                // after it.
+                let mut key_presets = presets.clone();
+                for id in &added {
+                    if let Some(status) = judged.status(*id)
+                        && !status.is_valid()
+                    {
+                        key_presets.insert(*id, *status);
+                    }
+                }
                 let space = Space::resolve_appended_world(
                     world.log.log(),
                     log,
                     options,
                     world.keys,
                     &added,
-                    &presets,
+                    &key_presets,
                 );
                 // The verdicts are the judgement's, in the world; the rest,
                 // who wrote each unit included, reads the world as the key

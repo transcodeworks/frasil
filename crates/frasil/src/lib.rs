@@ -359,6 +359,8 @@ mod granted_return_tests;
 mod guests;
 mod healing;
 mod held;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod held_after_checkpoint_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod hints;
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]
