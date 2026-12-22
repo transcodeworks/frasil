@@ -376,7 +376,13 @@ impl Engine {
 
     /// Takes a space snapshot as a newcomer (units.md, "The space
     /// snapshot", "Using it", steps 1 to 3 and the base), with the parts
-    /// of the objects it names, before the space's events are placed.
+    /// of the objects it names, before the space's events are placed. A
+    /// replica that already placed the log, and opened none of it, as a
+    /// device the space reaches through a granted space that admitted it
+    /// "from now on", holds the base's stubs in place of the units in its
+    /// past and judges what it holds again (admission.md, 3.11 The
+    /// newcomer's snapshot). A base that may still give way to another
+    /// snapshot is discarded first.
     ///
     /// # Errors
     ///
@@ -391,6 +397,27 @@ impl Engine {
         SpaceSnapshot::read(signed, &space, &()).map_err(Error::class)?;
         self.follow(space).await;
         let mut state = self.lock().await;
+        // A base that may still give way to another snapshot does so, once
+        // this one reads (admission.md, 3.11 The newcomer's snapshot): the
+        // earlier base is discarded first, and the units it stood for are
+        // placed again.
+        let me = self.device_id();
+        let replacing = state
+            .replicas
+            .get(&space)
+            .is_some_and(|replica| replica.base_replaceable(&me));
+        if replacing {
+            SpaceSnapshot::read(signed, &space, &state.keys()).map_err(Error::class)?;
+            // The new base is stored in its place below.
+            if let Some(replica) = state.replicas.get_mut(&space) {
+                replica.discard_base();
+                replica.take_base_discarded();
+            }
+        }
+        let placed = replacing
+            || state.replicas.get(&space).is_some_and(|replica| {
+                !replica.has_base() && replica.system_stream().is_none() && replica.log().is_some()
+            });
         let adopted = Self::adopt_in(&mut state, space, signed, parts).await?;
         // A snapshot that came as a message, not as an object, is kept as
         // one, so that the device finds its stream entries again when it
@@ -399,6 +426,10 @@ impl Engine {
             replica.keep_snapshot_until_sealed(signed.to_vec());
         }
         self.adopt_granted(&mut state, adopted).await?;
+        if placed {
+            let reading = self.read_timeline(&mut state).await?;
+            Box::pin(self.settle(&mut state, space, Vec::new(), reading)).await?;
+        }
         self.keep_adopted_snapshot(&mut state, space).await
     }
 
@@ -820,6 +851,11 @@ impl Engine {
             vault, replicas, ..
         } = state;
         let replica = replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
+        // A replica that held the log before it knew to ask for a snapshot,
+        // and opened none of it (admission.md, 3.11 The newcomer's
+        // snapshot), holds the base's stubs in place of the units it placed.
+        let placed_unopened =
+            !replica.has_base() && replica.system_stream().is_none() && replica.log().is_some();
         // Until the device holds keys that hash to the sender's `kc`, the
         // snapshot is provisional: its ML-DSA-65 half is checked again when
         // the device's keys grow (units.md, "The space snapshot", "Using
@@ -831,6 +867,9 @@ impl Engine {
         replica.set_snapshot_sender(Some(snapshot.sender.device_id()));
         replica.set_system_stream(snapshot.system_stream);
         replica.set_base(snapshot.base.clone(), snapshot.stubs.clone());
+        if placed_unopened {
+            replica.stand_in_base_stubs();
+        }
         replica.set_base_lists(&snapshot.placed);
         replica.keep_bodies(&snapshot.body_keys);
         replica.keep_stream_entries(snapshot.streams.clone());

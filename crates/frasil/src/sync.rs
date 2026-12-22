@@ -205,6 +205,9 @@ pub struct SyncSession {
     refused: BTreeSet<Locator>,
     /// Where this side is with a space snapshot asked of the other.
     snapshot: SnapshotAsk,
+    /// Whether this side answered a `SnapshotWant` of the other side on
+    /// this session.
+    snapshot_answered: bool,
     /// The streams a partial replica's `Heads` named: of units, only
     /// theirs are sent in answer.
     their_streams: Option<Vec<StreamId>>,
@@ -279,6 +282,7 @@ impl SyncSession {
             with_units: BTreeSet::new(),
             refused: BTreeSet::new(),
             snapshot: SnapshotAsk::NotAsked,
+            snapshot_answered: false,
             their_streams: None,
             withheld: None,
             acknowledges: true,
@@ -542,6 +546,13 @@ impl SyncSession {
     /// Notes where this session is with a space snapshot.
     pub(crate) fn set_snapshot_ask(&mut self, ask: SnapshotAsk) {
         self.snapshot = ask;
+    }
+
+    /// Whether this side answers a `SnapshotWant` the other side sent on
+    /// this session: the first only (admission.md, 3.11 The newcomer's
+    /// snapshot, "Answering a `SnapshotWant`").
+    pub(crate) fn answer_snapshot_want(&mut self) -> bool {
+        !std::mem::replace(&mut self.snapshot_answered, true)
     }
 
     /// Keeps objects the other side announced in `ObjectHave`, which this

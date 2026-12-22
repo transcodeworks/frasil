@@ -425,6 +425,8 @@ mod platform;
 #[cfg(test)]
 mod presentation_tests;
 mod public_keys;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod reached_snapshot_tests;
 mod reading;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod readmission;

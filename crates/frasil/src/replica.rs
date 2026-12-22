@@ -808,6 +808,19 @@ pub struct Replica {
     /// view grants this device and shows whether the sender reaches the
     /// space (units.md, "The space snapshot", "Using it").
     snapshot_sender: Option<DeviceId>,
+    /// After a restart, whether the base this replica holds may still give
+    /// way to another member's snapshot: no record keeps the snapshot's
+    /// sender, so a base whose view did not grant this device as the store
+    /// opened is checked only by the view granting it (units.md, 3.13 "An
+    /// acknowledgement from a base"; admission.md, 3.11 The newcomer's
+    /// snapshot). Set from what the replica holds; nothing keeps it at
+    /// rest.
+    base_unchecked: bool,
+    /// The units of the log that the base's stubs took the place of while
+    /// the base may still give way to another snapshot, in memory only:
+    /// they are placed again if it does (units.md, 3.9 Placing against
+    /// stubs, "A base"). They stay stored at rest.
+    stood_in: BTreeMap<EventId, Event>,
     /// The streams whose state was loaded from the space snapshot's stream
     /// entries.
     snapshot_streams: BTreeSet<StreamId>,
@@ -1512,6 +1525,8 @@ impl Replica {
             awaits_keys: false,
             provisional_snapshot: None,
             snapshot_sender: None,
+            base_unchecked: false,
+            stood_in: BTreeMap::new(),
             snapshot_streams: BTreeSet::new(),
             base_discarded: false,
             base_voided: BTreeSet::new(),
@@ -2983,12 +2998,13 @@ impl Replica {
                     .as_ref()
                     .and_then(|base| base.stubs.get(&event.id()))
             {
-                if stub.author != *event.author()
-                    || stub.seq != event.seq()
-                    || stub.kind != event.kind()
-                    || stub.cuts.as_slice() != event.cuts()
-                {
+                if stub_differs(stub, &event) {
                     self.contradicted_base.insert(event.id());
+                }
+                // Kept in memory while the base may still give way to
+                // another snapshot, which then places it.
+                if self.base_unchecked || self.snapshot_sender.is_some() {
+                    self.stood_in.insert(event.id(), event);
                 }
                 continue;
             }
@@ -3823,6 +3839,8 @@ impl Replica {
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         self.wants_snapshot = false;
         self.snapshot_missing = false;
+        self.base_unchecked = false;
+        self.stood_in.clear();
         self.base.get_or_insert_with(Base::default).heads = heads;
         for stub in stubs {
             // A stub of an event the replica holds as another kind is
@@ -4884,13 +4902,157 @@ impl Replica {
         self.wants_snapshot
     }
 
+    /// Whether this replica asks members for a space snapshot as a device
+    /// the space reaches through a granted space that admitted it "from
+    /// now on" (admission.md, 3.11 The newcomer's snapshot): it holds the
+    /// log, started from no snapshot and awaits none, this device is not
+    /// its founder, it cannot open the genesis, and it holds the content
+    /// key of a rotation of the log that breaks. Such a rotation is a
+    /// response that broke for the admission (keys.md, 3.10 Cascades), and
+    /// the past before it opens only through the body keys a snapshot
+    /// hands. A device that can open the log from its genesis never asks.
+    /// Once a snapshot is used the replica asks instead while its base is
+    /// [replaceable](Self::base_replaceable). It holds nothing back
+    /// meanwhile: the replica places what arrives, as it did before it knew
+    /// to ask.
+    pub(crate) fn asks_snapshot(&self, me: &DeviceId) -> bool {
+        let Some(log) = &self.log else {
+            return false;
+        };
+        if self.base.is_some()
+            || self.awaited_snapshot.is_some()
+            || self.wants_snapshot
+            || self.system_stream.is_some()
+            || log.genesis().author() == me
+        {
+            return false;
+        }
+        self.secrets.iter().any(|(rotation, secrets)| {
+            let Some(content) = &secrets.content else {
+                return false;
+            };
+            let Some(event) = log.event(*rotation) else {
+                return false;
+            };
+            visible(event)
+                .filter(VisiblePart::rotates)
+                .and_then(|part| {
+                    part.open_with_secret(content, &self.space.0, event.author(), event.seq())
+                        .ok()
+                })
+                .is_some_and(|inner| inner.is_break)
+        })
+    }
+
+    /// The first valid event of the log, in canonical order, whose notice
+    /// admits the space principal (`granted`, `rotation`) (keys.md, 3.4
+    /// Notices and space principals), as this replica opened it.
+    pub(crate) fn admitting_notice(&self, granted: EventId, rotation: EventId) -> Option<EventId> {
+        let log = self.log.as_ref()?;
+        log.canonical().into_iter().find(|id| {
+            self.statuses.get(id).is_some_and(Status::is_valid)
+                && log.event(*id).is_some_and(|event| {
+                    let Some(key) = self.body_key(id) else {
+                        return false;
+                    };
+                    visible(event)
+                        .and_then(|part| {
+                            part.open(&key, &self.space.0, event.author(), event.seq())
+                                .ok()
+                        })
+                        .is_some_and(|inner| {
+                            inner
+                                .notices
+                                .iter()
+                                .any(|n| n.space == granted && n.rotation == rotation)
+                        })
+                })
+        })
+    }
+
+    /// Holds the base's stubs in place of the units in its past that the
+    /// log placed before the replica took the base, as if only the stubs
+    /// had arrived (units.md, 3.9 Placing against stubs, "A base"): a
+    /// device that held the log, and could open none of it, before it used
+    /// a member's snapshot (admission.md, 3.11 The newcomer's snapshot).
+    /// What was placed on such a unit stays placed, on its stub. A stub
+    /// whose author, `seq`, kind or cuts differ from the unit's contradicts
+    /// the base, as when the unit arrives after the base; a held event of
+    /// another kind is kept, and contradicts it too. The units given way
+    /// are kept in memory while the base may still be replaced. Returns
+    /// whether any unit gave way.
+    pub(crate) fn stand_in_base_stubs(&mut self) -> bool {
+        let (Some(base), Some(log)) = (&self.base, &mut self.log) else {
+            return false;
+        };
+        let mut stood = false;
+        for stub in base.stubs.values() {
+            if stub.kind != kind::UNIT || !log.contains(stub.id) {
+                continue;
+            }
+            match log.stand_in(stub.event_stub()) {
+                Some(unit) => {
+                    stood = true;
+                    self.statuses.remove(&stub.id);
+                    if stub_differs(stub, &unit) {
+                        self.contradicted_base.insert(stub.id);
+                    }
+                    self.stood_in.insert(stub.id, unit);
+                }
+                None => {
+                    self.contradicted_base.insert(stub.id);
+                }
+            }
+        }
+        stood
+    }
+
+    /// Notes a base read back from the store as the device opens: until
+    /// [`notice_unused_snapshot`](Self::notice_unused_snapshot) reads the
+    /// view, it may still give way to another snapshot.
+    pub(crate) fn note_stored_base(&mut self) {
+        self.base_unchecked = true;
+    }
+
+    /// Whether the replica holds the content key of a rotation of the log.
+    fn holds_a_state_key(&self) -> bool {
+        self.secrets
+            .values()
+            .any(|secrets| secrets.content.is_some())
+    }
+
+    /// Whether the base this replica holds may still give way to another
+    /// member's snapshot (admission.md, 3.11 The newcomer's snapshot): its
+    /// sender is not yet checked, or, after a restart, it was not in use;
+    /// the view does not grant this device; and the replica holds the
+    /// content key of a rotation of the log, as a member that waits to read
+    /// it does. Such a base is not in use (units.md, 3.13 "An
+    /// acknowledgement from a base"). Once the view grants this device the
+    /// sender is checked, and a base it keeps is in use until the device
+    /// restarts.
+    pub(crate) fn base_replaceable(&self, me: &DeviceId) -> bool {
+        self.base.is_some()
+            && (self.snapshot_sender.is_some() || self.base_unchecked)
+            && self.level_of(me).is_none()
+            && self.holds_a_state_key()
+    }
+
     /// After a restart, whether this device was admitted "from now on" and
     /// never used its snapshot: no record keeps the wait at rest, so a
     /// replica that is not the founder's, has no base, holds events it
     /// cannot place, and whose view does not yet grant this device, waits
     /// for any member's snapshot. Its admitting event names units it holds
     /// no stub of, so it cannot place it without one.
+    /// A base read back whose view does not grant this device is not in
+    /// use, and may still give way to another snapshot, while the replica
+    /// holds a state key of the log, also one that arrives later; a base
+    /// whose view grants this device is in use.
     pub(crate) fn notice_unused_snapshot(&mut self, me: &DeviceId) {
+        self.base_unchecked =
+            self.base_unchecked && self.base.is_some() && self.level_of(me).is_none();
+        if !self.base_unchecked && self.snapshot_sender.is_none() {
+            self.stood_in.clear();
+        }
         let Some(log) = &self.log else {
             return;
         };
@@ -8740,55 +8902,77 @@ impl Replica {
 
     /// Whether the space snapshot this replica started from is not yet
     /// attributed: its ML-DSA-65 half waits for keys, or the view does not
-    /// yet show its sender reaching the space. Until it is, nothing the
+    /// yet show its sender reaching the space, or, after a restart, the
+    /// view does not yet grant this device. Until it is, nothing the
     /// snapshot handed goes out under this device's name: no compaction
     /// and no snapshot for another newcomer.
     pub fn snapshot_unconfirmed(&self) -> bool {
-        self.provisional_snapshot.is_some() || self.snapshot_sender.is_some()
+        self.provisional_snapshot.is_some()
+            || self.snapshot_sender.is_some()
+            || (self.base_unchecked && self.holds_a_state_key())
     }
 
     /// Checks the adopted snapshot's sender once the view grants `me`
     /// (units.md, "The space snapshot", "Using it"): a sender that reaches
     /// the space confirms it; one that does not was not entitled to hand
-    /// the space over, and the base is discarded. Returns whether it was.
+    /// the space over, and the base is discarded. After a restart, where
+    /// no record keeps the sender, the view granting `me` puts the base in
+    /// use. A base confirmed or put in use no longer gives way to another
+    /// snapshot. Returns whether the base was discarded.
     pub(crate) fn check_snapshot_sender(&mut self, me: &DeviceId) -> bool {
-        let Some(sender) = self.snapshot_sender else {
+        if self.snapshot_sender.is_none() && !self.base_unchecked {
             return false;
-        };
+        }
         if self.level_of(me).is_none() {
             return false;
         }
-        if self.level_of(&sender).is_some() {
-            self.snapshot_sender = None;
-            return false;
+        if let Some(sender) = self.snapshot_sender
+            && self.level_of(&sender).is_none()
+        {
+            self.discard_base();
+            return true;
         }
-        self.discard_base();
-        true
+        self.snapshot_sender = None;
+        self.base_unchecked = false;
+        self.stood_in.clear();
+        false
     }
 
     /// Discards the base a space snapshot gave, and what came with it, and
     /// waits for a member's snapshot again: the base's stubs leave the log,
-    /// and what was placed on them is pending again; the streams loaded
-    /// from the snapshot's entries drop that state; the entries not yet
-    /// loaded are forgotten.
+    /// and what was placed on them is pending again; the units they took
+    /// the place of are placed again; the streams loaded from the
+    /// snapshot's entries drop that state; the entries not yet loaded are
+    /// forgotten, and so is the system stream the snapshot named, until the
+    /// genesis opens. A replica that held the log before the base, whose
+    /// units are placed again, asks as a device the space reaches through a
+    /// granted space does, and syncs on; any other waits for a snapshot
+    /// before it places anything (admission.md, 3.11 The newcomer's
+    /// snapshot).
     pub(crate) fn discard_base(&mut self) {
         self.provisional_snapshot = None;
         self.snapshot_sender = None;
+        self.base_unchecked = false;
         self.snapshot_to_keep = None;
         self.awaited_snapshot = None;
-        self.wants_snapshot = true;
         self.snapshot_missing = false;
+        let restored: Vec<Event> = std::mem::take(&mut self.stood_in).into_values().collect();
+        self.wants_snapshot = restored.is_empty();
         let Some(base) = self.base.take() else {
             return;
         };
         self.contradicted_base.clear();
         self.pending_streams.clear();
+        self.system_stream = None;
         for stream in std::mem::take(&mut self.snapshot_streams) {
             if let Some(runtime) = self.streams.get_mut(&stream) {
                 runtime.drop_snapshot();
             }
         }
         self.retract_base_stubs(base.stubs.into_keys());
+        if !restored.is_empty() {
+            self.place(restored);
+        }
         self.base_discarded = true;
     }
 
@@ -11907,3 +12091,14 @@ fn stable_snapshot_units(space: &Space<'_>, units: &[OpenedUnit], stable: &mut B
 
 #[cfg(test)]
 mod following_state_tests;
+
+/// Whether a base stub and the unit it names differ in author, `seq`, kind
+/// or cuts: a stub that contradicts its base (units.md, 3.9 Placing against
+/// stubs, "A base"). A unit's height is not compared: the replica holds no
+/// past below the base to compute it from.
+fn stub_differs(stub: &UnitStub, event: &Event) -> bool {
+    stub.author != *event.author()
+        || stub.seq != event.seq()
+        || stub.kind != event.kind()
+        || stub.cuts.as_slice() != event.cuts()
+}

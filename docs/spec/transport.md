@@ -510,6 +510,16 @@ current view** of the space:
   grant therefore cannot deadlock. Probation ends at the first of: the
   device is in (`Admit`); it is out (`Detach` as above); `probation` is
   spent, 30 seconds or 4,096 events (`Detach`, `UnknownMember`).
+- A device that asked a device in probation for a space snapshot on the
+  attach (admission.md, section 3.11) takes from it the one
+  `SnapshotOffer` that answers, signed by the device the connection
+  identified, and the object chunks that follow it, which it fetched. It
+  verifies the snapshot as any space snapshot (units.md, section 3.10).
+  Its base is not in use, and may give way to another member's snapshot,
+  until the device's view grants it and shows the sender reaching the
+  space; until then the device goes on asking. Besides these and what it
+  fetches as above, it takes nothing from that device before it is
+  admitted.
 - A verifier that has not received a removal admits the removed device.
   This is eventual removal for reads (overview, section 2.4). Section 3.7
   ends it as soon as either side holds the removal.

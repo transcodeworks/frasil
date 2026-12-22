@@ -1046,6 +1046,25 @@ fn taken_before_admission(
     }
 }
 
+/// Of a sync message from a device this side has not admitted for the
+/// attach, whether it is the space snapshot this side asked that device for
+/// on the attach, or a chunk that follows the one it took: a replica that
+/// cannot judge the space's roster before it holds a snapshot admits no one
+/// before it (admission.md, 3.11 The newcomer's snapshot). It verifies
+/// the snapshot as any space snapshot; its base is not in use, and may
+/// give way to another member's snapshot, until the view grants this
+/// device and shows the sender reaching the space (units.md, 3.10 The
+/// space snapshot, "Using it"; transport.md, 3.5 The roster check).
+fn asked_snapshot(sync: &SyncSession, message: &frasil_units::messages::SyncMessage) -> bool {
+    match message.message {
+        UnitMessage::SnapshotOffer { .. } => sync.snapshot_ask() == crate::sync::SnapshotAsk::Asked,
+        UnitMessage::ObjectChunks { .. } => {
+            sync.snapshot_ask() == crate::sync::SnapshotAsk::Adopted
+        }
+        _ => false,
+    }
+}
+
 async fn further_next(further: &mut Option<Further>) -> EventId {
     if let Some(receiver) = further {
         if let Some(space) = receiver.recv().await {
@@ -2982,15 +3001,16 @@ impl Driver {
         // Before this side admits the other, it takes only what it fetches
         // from a device in probation (transport.md, "The roster check"):
         // nothing that acts on trust in the sender, such as an
-        // acknowledgement, an object or a snapshot.
-        let units_message = if state.local == Local::Admitted {
-            units_message
-        } else {
-            let Some(taken) = taken_before_admission(units_message) else {
-                return Ok(());
+        // acknowledgement, an object or a snapshot it did not ask for.
+        let units_message =
+            if state.local == Local::Admitted || asked_snapshot(&state.sync, &units_message) {
+                units_message
+            } else {
+                let Some(taken) = taken_before_admission(units_message) else {
+                    return Ok(());
+                };
+                taken
             };
-            taken
-        };
         #[cfg(test)]
         let me = self.device.device_id();
         #[cfg(test)]

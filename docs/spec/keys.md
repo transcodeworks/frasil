@@ -943,7 +943,9 @@ and after, by its effective membership ([roster.md](roster.md)):
 - **X loses nothing:** X keeps its key.
 - **C admitted a member that propagates, "from now on":** every space C
   reaches through grants, transitively, breaks. Otherwise the newcomer would
-  read their history through C's new grant key.
+  read their history through C's new grant key. The newcomer starts in
+  each such space from a space snapshot it asks a member for
+  ([admission.md](admission.md), 3.11 The newcomer's snapshot).
 - **C healed its grant key:** every space C reaches through grants,
   transitively, rotates.
 - **A checkpoint of C takes effect:** every space C reaches through
