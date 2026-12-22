@@ -466,6 +466,13 @@ impl GrantedFacts {
         self.rotations.get(&id).is_some_and(|r| r.valid)
     }
 
+    /// Whether `id` is an event these facts do not hold, or hold and have
+    /// not judged: it may be a rotation, and a principal reads it as one
+    /// (keys.md, 3.4 Notices and space principals).
+    pub(crate) fn may_rotate_unjudged(&self, id: EventId) -> bool {
+        !self.holds(id) || self.unjudged.contains(&id)
+    }
+
     /// Whether `id` is a rotation these facts hold as void: a notice that
     /// names it admits no principal (keys.md, "Notices and space
     /// principals", check 2).

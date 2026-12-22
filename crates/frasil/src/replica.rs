@@ -970,6 +970,11 @@ pub struct Replica {
     /// The events of other logs that opened events of the view name in
     /// their sealed refs.
     refs_named: BTreeSet<(EventId, EventId)>,
+    /// The events of other logs that valid events of the view name in their
+    /// sealed refs, and that the record of a checkpoint in effect names:
+    /// the ones that put a space principal out of force (keys.md, 3.4
+    /// Notices and space principals).
+    valid_named: BTreeSet<(EventId, EventId)>,
     /// The events of other logs that valid events of the view that rotate,
     /// and valid roster events that grant that log, name in their sealed
     /// refs: what answers a checkpoint there (keys.md, 3.10 Cascades,
@@ -1574,6 +1579,7 @@ impl Replica {
             statements: BTreeMap::new(),
             stated_asked: BTreeSet::new(),
             refs_named: BTreeSet::new(),
+            valid_named: BTreeSet::new(),
             answers_named: BTreeSet::new(),
             noticed: BTreeMap::new(),
             #[cfg(feature = "ext-invite-links")]
@@ -6664,6 +6670,19 @@ impl Replica {
                 .filter_map(|id| space.opened(*id))
                 .flat_map(|opened| opened.inner.refs.iter().map(|r| (r.log, r.id)))
                 .collect();
+            // The root of a checkpoint's world names its record's `named`
+            // IDs (roster.md, 3.15.5 The world after a checkpoint).
+            self.valid_named = space
+                .valid()
+                .into_iter()
+                .flat_map(|id| space.refs_of(id).iter().map(|r| (r.log, r.id)))
+                .chain(
+                    space
+                        .world()
+                        .into_iter()
+                        .flat_map(|world| world.named.iter().map(|r| (r.log, r.id))),
+                )
+                .collect();
             let parts = &self.visible_parts;
             let grants_made = &self.grants_made;
             self.answers_named = space
@@ -10092,6 +10111,20 @@ impl Replica {
                     .iter()
                     .any(|c| c == id || log.precedes(*id, *c))
         })
+    }
+
+    /// The events of a log that the view's valid events name in their
+    /// sealed refs, and that the record of a checkpoint in effect names.
+    /// Each of them that is a valid rotation there puts the principals of
+    /// the rotations before it out of force, and so does each that this
+    /// device does not hold or has not judged (keys.md, 3.4 Notices and
+    /// space principals). An event that is not valid names nothing here.
+    pub(crate) fn named_by_valid(&self, log: &EventId) -> Vec<EventId> {
+        self.valid_named
+            .iter()
+            .filter(|(l, _)| l == log)
+            .map(|(_, id)| *id)
+            .collect()
     }
 
     /// The events of a log that the view's events name in their sealed
