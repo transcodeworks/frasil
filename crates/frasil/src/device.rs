@@ -8526,6 +8526,10 @@ fn measured_alike(parts: &UnitParts, content: &[u8]) -> bool {
 /// That unit is the next one's `prev` and joins its parents; the old
 /// `prev` leaves them unless it is a space event, so every space event the
 /// earlier unit cites stays (units.md, 3.4 What a writer does, item 3).
+/// A space event that is neither the checkpoint the device follows nor
+/// after it leaves as well: the earlier unit cites it as its `prev` only,
+/// and as a parent of the next it would make that one `MixedCut`
+/// (roster.md, 3.15.1, "Mixed parents"; 3.15.7, "Following").
 /// Past [`frasil_events::kind::MAX_PARENTS`] parents, the lowest of them
 /// that is not a space event leaves (events.md, "Limits"), or the lowest
 /// space event when every one is: the earlier unit cites it, and the write
@@ -8545,8 +8549,14 @@ pub(crate) fn after_statement(
         log.and_then(|log| log.event(*id))
             .is_some_and(|e| e.kind() == kind::SPACE)
     };
+    // As the fence keeps a parent that is not `prev`
+    // (`crate::checkpoints::fence`).
+    let fenced_out = |id: &EventId| {
+        log.zip(replica.checkpoint_facts().following)
+            .is_some_and(|(log, c)| log.contains(c) && *id != c && log.follows(*id, c) != Ok(true))
+    };
     if let Some(prev) = prev
-        && !space(&prev)
+        && (!space(&prev) || fenced_out(&prev))
     {
         parents.retain(|parent| *parent != prev);
     }
