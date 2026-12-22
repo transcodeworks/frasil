@@ -55,6 +55,7 @@ mod client_presents_for_now;
 mod client_published;
 mod client_put_release;
 mod client_ranks;
+mod client_reached_snapshot;
 mod client_readmission;
 mod client_reads;
 mod client_reconnect;

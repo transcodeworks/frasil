@@ -641,6 +641,26 @@ impl Log {
         self.add_entry(stub, false, None)
     }
 
+    /// Holds a stub in place of a unit the log places, as if only the stub
+    /// had arrived: a unit in the past of a base that the replica placed
+    /// before it took that base, which decides it (units.md, "A base").
+    /// The events placed on the unit stay placed, now on the stub, at the
+    /// stub's height. Returns the unit the stub took the place of, which
+    /// the log no longer holds; a stub of an event the log does not place,
+    /// that is no unit, or whose kind is not a unit's, changes nothing.
+    pub fn stand_in(&mut self, stub: Stub) -> Option<Event> {
+        let node = self.nodes.get(&stub.id)?;
+        if node.event.kind() != crate::kind::UNIT || stub.kind != crate::kind::UNIT {
+            return None;
+        }
+        let unit = node.event.clone();
+        let mut gone = self.resting_on([stub.id]);
+        gone.insert(stub.id);
+        self.unplace(&gone, Some(stub.id));
+        self.add_entry(stub, true, None);
+        Some(unit)
+    }
+
     /// Confirms a stub's height (units.md, "Confirming heights"), and
     /// places the space events that waited for it, returning their IDs in
     /// the order placed. A stub not held, or disputed, changes nothing.

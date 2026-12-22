@@ -2427,6 +2427,7 @@ impl Engine {
                         })
                         .collect();
                     replica.set_base(heads.into_iter().map(EventId).collect(), stubs);
+                    replica.note_stored_base();
                 }
             }
             // A log with no `state` record that keeps checkpoint records.
@@ -4957,21 +4958,27 @@ impl Engine {
         // (admission.md, "The newcomer's snapshot"). It names the system
         // stream, or, while it cannot open the genesis, 16 bytes of the
         // space ID: a member answers with a whole snapshot, every stream.
+        // A session that took an offer asks no more: a snapshot discarded
+        // since is asked for again at the next session.
         if replica.wants_snapshot() {
-            let named = replica.system_stream().unwrap_or_else(|| {
-                let mut stream = [0; 16];
-                stream.copy_from_slice(&session.space().0[..16]);
-                stream
-            });
+            if session.snapshot_ask() == crate::sync::SnapshotAsk::Adopted {
+                return Ok(Vec::new());
+            }
             session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
-            return Ok(vec![SyncMessage {
-                space: session.space(),
-                message: frasil_units::messages::Message::SnapshotWant {
-                    streams: vec![named],
-                },
-            }]);
+            return Ok(vec![snapshot_want(replica, session.space())]);
         }
-        Ok(sends(session.start(replica)))
+        // A device the space reaches through a granted space that admitted
+        // it "from now on" asks a member too, and syncs on meanwhile.
+        let mut out = Vec::new();
+        if session.acknowledges()
+            && session.snapshot_ask() != crate::sync::SnapshotAsk::Adopted
+            && replica.asks_snapshot(&self.device_id())
+        {
+            session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
+            out.push(snapshot_want(replica, session.space()));
+        }
+        out.extend(sends(session.start(replica)));
+        Ok(out)
     }
 
     /// Takes one sync message of a session: places and stores what
@@ -5112,17 +5119,33 @@ impl Engine {
                     }
                 }
                 Action::SnapshotWanted => {
-                    if let Acknowledger::Member(remote) = by {
+                    // One snapshot per session: a repeated ask on it is
+                    // answered with nothing (admission.md, 3.11 The
+                    // newcomer's snapshot, "Answering a `SnapshotWant`").
+                    if let Acknowledger::Member(remote) = by
+                        && session.answer_snapshot_want()
+                    {
                         out.extend(Box::pin(self.snapshot_for(space, &DeviceId(remote))).await?);
                     }
                 }
                 Action::SnapshotOffered(signed) => {
                     // Taken only on a session that asked for it, from the
                     // member the connection identified, which signed it
-                    // (units.md, "The space snapshot", "Using it"; the
-                    // caller takes it only from an attach it admitted).
+                    // (units.md, "The space snapshot", "Using it"), while
+                    // the replica waits for one, asks for one, or holds a
+                    // base that may still give way to another. The caller
+                    // takes it from an attach it admitted, or from a
+                    // device in probation that it asked (transport.md, 3.5
+                    // The roster check).
                     let from_asked = session.snapshot_ask() == crate::sync::SnapshotAsk::Asked;
-                    let wants = self.read(&space, Replica::wants_snapshot).await?;
+                    let me = self.device_id();
+                    let wants = self
+                        .read(&space, |replica| {
+                            replica.wants_snapshot()
+                                || replica.asks_snapshot(&me)
+                                || replica.base_replaceable(&me)
+                        })
+                        .await?;
                     if from_asked
                         && wants
                         && offered_by(&signed, &space, by)
@@ -5182,6 +5205,26 @@ impl Engine {
         }
         if names_more && session.has_sources() {
             out.extend(self.want_announced(session).await);
+        }
+        // What arrived may show that the space reaches this device through
+        // a granted space that admitted it "from now on": it asks this
+        // member for a snapshot once per session. So does a replica whose
+        // base may still give way to another, once it holds what this
+        // member's heads name and its view still does not grant this
+        // device (admission.md, 3.11 The newcomer's snapshot).
+        if session.acknowledges()
+            && session.snapshot_ask() == crate::sync::SnapshotAsk::NotAsked
+            && matches!(by, Acknowledger::Member(_))
+        {
+            let me = self.device_id();
+            let state = self.lock().await;
+            if let Some(replica) = state.replicas.get(&space)
+                && (replica.asks_snapshot(&me)
+                    || (session.caught_up(replica) && replica.base_replaceable(&me)))
+            {
+                session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
+                out.push(snapshot_want(replica, space));
+            }
         }
         self.judge_served(session, by, &mut out).await?;
         let caught_up = {
@@ -5640,25 +5683,31 @@ impl Engine {
 
     /// A member's snapshot for a newcomer that asked for one (units.md,
     /// `SnapshotWant`; admission.md, "The newcomer's snapshot"): the space
-    /// snapshot at this device's heads for the member's grant in force,
-    /// then the chunks of the stream snapshot objects it names, which this
-    /// device keeps so that it can serve them again.
+    /// snapshot at this device's heads for the member's grant in force, or,
+    /// for a device the space reaches through a granted space, for the
+    /// event whose notice admitted that space's principal in force; then
+    /// the chunks of the stream snapshot objects it names, which this
+    /// device keeps so that it can serve them again. A device the space
+    /// does not reach in this device's view, directly or through a granted
+    /// space, is answered with nothing.
     async fn snapshot_for(&self, space: EventId, member: &DeviceId) -> Result<Vec<SyncMessage>> {
-        let admitting = self
-            .read(&space, |replica| {
-                // A snapshot this replica cannot yet attribute is not
-                // passed on (units.md, "The space snapshot", "Using it"),
-                // nor one it cannot make whole: the member is answered with
-                // nothing and asks another.
-                if replica.snapshot_unconfirmed() || replica.snapshot_missing() {
-                    return None;
-                }
+        let admitting = {
+            let state = self.lock().await;
+            let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+            // A snapshot this replica cannot yet attribute is not passed on
+            // (units.md, "The space snapshot", "Using it"), nor one it
+            // cannot make whole: the member is answered with nothing and
+            // asks another.
+            if replica.snapshot_unconfirmed() || replica.snapshot_missing() {
+                None
+            } else {
                 replica
                     .roster()
                     .state(&MemberRef::device(*member))
                     .and_then(|s| s.grants.iter().next().copied())
-            })
-            .await?;
+                    .or_else(|| reached_through_space(&state, replica, member))
+            }
+        };
         let Some(admitting) = admitting else {
             return Ok(Vec::new());
         };
@@ -8065,9 +8114,64 @@ fn read_slot(item: &[u8]) -> Option<SlotId> {
     SlotId::read(&frasil_base::cbor::decode(item).ok()?).ok()
 }
 
+/// For a device a space reaches through a granted space in this device's
+/// view, the event whose notice admitted the principal in force it reaches
+/// the space through (keys.md, 3.4 Notices and space principals): the
+/// event a snapshot for it is made at (admission.md, 3.11 The newcomer's
+/// snapshot). `None` for a device the space does not reach that way, and
+/// for one that holds the grant seed of no principal in force: this
+/// device's view lacks the space's response to that device's admission, so
+/// it holds no state of the space that the device can open. Of several
+/// such principals, the one whose event comes first in canonical order.
+fn reached_through_space(state: &State, replica: &Replica, device: &DeviceId) -> Option<EventId> {
+    replica.level_of(device)?;
+    let admitting: BTreeSet<EventId> = replica
+        .principals()
+        .iter()
+        .filter_map(|(granted, rotation, ..)| {
+            let through = state.replicas.get(granted).is_some_and(|other| {
+                other.level_of(device).is_some()
+                    && other.propagates(device)
+                    && other
+                        .facts()
+                        .is_some_and(|facts| facts.grant_holders(*rotation).contains(&device.0))
+            });
+            through
+                .then(|| replica.admitting_notice(*granted, *rotation))
+                .flatten()
+        })
+        .collect();
+    if admitting.len() < 2 {
+        return admitting.into_iter().next();
+    }
+    replica
+        .log()?
+        .canonical()
+        .into_iter()
+        .find(|id| admitting.contains(id))
+}
+
+/// A `SnapshotWant` for a space (admission.md, 3.11 The newcomer's
+/// snapshot). It names the system stream, or, while the replica cannot open
+/// the genesis, 16 bytes of the space ID: a member answers with a whole
+/// snapshot, every stream.
+fn snapshot_want(replica: &Replica, space: EventId) -> SyncMessage {
+    let named = replica.system_stream().unwrap_or_else(|| {
+        let mut stream = [0; 16];
+        stream.copy_from_slice(&space.0[..16]);
+        stream
+    });
+    SyncMessage {
+        space,
+        message: frasil_units::messages::Message::SnapshotWant {
+            streams: vec![named],
+        },
+    }
+}
+
 /// The messages among a session's actions.
 /// An `ObjectChunks` message carrying one part of an object.
-fn chunk_message(space: EventId, part: crate::snapshots::ObjectPart) -> SyncMessage {
+pub(crate) fn chunk_message(space: EventId, part: crate::snapshots::ObjectPart) -> SyncMessage {
     SyncMessage {
         space,
         message: frasil_units::messages::Message::ObjectChunks {
