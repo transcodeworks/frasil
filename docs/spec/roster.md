@@ -2380,7 +2380,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   past, checked again as [keys.md](keys.md) checks any notice, and a
   device that `Y` admitted "from now on" after X responded is held to its
   floor (keys.md, section 3.17). X's checkpoint wraps for them by space
-  wrap as for any principal in force.
+  wrap as for any principal in force. X owes `Y` no response for its own
+  checkpoint: the checkpoint is a rotation of X that carries those notices
+  and names those IDs (section 3.15.5), so `Y`'s principals stay in force
+  with the grant keys the record keeps, and a checkpoint of `Y` that X
+  answered before stays answered.
 - **A granted space checkpoints** (`Y`'s checkpoint `cY` takes effect while
   X keeps its chain): `cY` is a grant rotation of `Y`, so it is a change of
   `Y` for X ([keys.md](keys.md), "Cascades"). An event of `Y` that `cY`
