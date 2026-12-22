@@ -1230,6 +1230,23 @@ judges only events after it, and space events, which it holds in full.
   compute a height, so nothing placed on a base stub is placed again. It
   MAY ask another member for a space snapshot and start from that one
   instead.
+- **Of units only.** A base stub stands for a unit (section 2.10). A signed
+  event of another kind whose ID a base stub names shows the stub false,
+  whenever it arrives: the newcomer reports the stub as `BadStub` against
+  the snapshot's sender, drops it from its base, and holds the event as it
+  would had the base carried no stub of it. Each event placed on the stub
+  waits for the event again, and is placed on it once the event is placed.
+  A base takes no stub of an event the replica already holds as another
+  kind, and reports it the same way. An event the replica forgot before
+  its kept checkpoint ([roster.md](roster.md), section 3.15.6) is not
+  taken again this way. A later space snapshot whose log
+  entry carries a log the device already follows changes nothing of that
+  log's base; of that entry's events, the device takes those that show a
+  stub of the base false, and judges every space that reads the log again,
+  as at any intake; while it follows the snapshot's space only to check a
+  welcome ([admission.md](admission.md), section 3.10), it takes none.
+  Until the newcomer holds the event, the stub stands: it never asks for
+  an event a base stub stands for.
 - **What a lying sender achieves.** It can give units in the past of the
   base false heights, so shift the canonical order among the events the
   newcomer places on them, the space events included; false cuts, so
@@ -1239,7 +1256,9 @@ judges only events after it, and space events, which it holds in full.
   an event it does not hold in full, other than a unit of the past of the
   base, nor forge an event or a signature, nor reach any other replica.
   Every lie is under its signature, and a lie of an author, `seq`, kind or
-  cuts is found once the newcomer holds the unit.
+  cuts is found once the newcomer holds the event. An event of another
+  kind named as a unit counts as one only until the newcomer holds it ("Of
+  units only").
 
 ### 3.10 The space snapshot
 

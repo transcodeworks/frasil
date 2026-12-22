@@ -612,8 +612,11 @@ impl Engine {
     /// rosters name, and the logs along the grant path, each a log this
     /// device follows from then on, from the space events, storage events
     /// and anchors the snapshot carries, with their body keys and the stubs
-    /// of the units they name. A log the device holds already is left as
-    /// it is. While the space is followed only to check a welcome, and not
+    /// of the units they name. A log the device holds already keeps its
+    /// base, and takes of the entry only the events that show a stub of
+    /// that base false: events of another kind than a unit whose ID such a
+    /// stub names (units.md, 3.9 "A base"). While the space is followed
+    /// only to check a welcome, and not
     /// to restore it after the device's erasure, each log along the grant
     /// path is followed under the same check (admission.md, 3.10 Welcomes,
     /// "Taking a welcome"): its `log` record goes as kind 3 in a commit of
@@ -658,7 +661,30 @@ impl Engine {
         let reading = self.read_timeline(state).await?;
         for entry in adopted.logs {
             let granted = entry.space;
-            if state.replicas.contains_key(&granted) {
+            if let Some(replica) = state.replicas.get_mut(&granted) {
+                // Under a check, nothing changes in a log the device
+                // follows.
+                if under.is_some() {
+                    continue;
+                }
+                let events: Vec<frasil_events::Event> = entry
+                    .events
+                    .iter()
+                    .filter_map(|signed| crate::intake::read_event(signed).ok())
+                    .filter(|event| {
+                        event.log_id() == granted
+                            && event.kind() != kind::UNIT
+                            && replica.base_stub_belied(event.id())
+                    })
+                    .collect();
+                if events.is_empty() {
+                    continue;
+                }
+                let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
+                replica.place(events);
+                // As at any intake: every space that reads this log is
+                // judged again with it, before the device signs there.
+                Box::pin(self.settle(state, granted, ids, reading)).await?;
                 continue;
             }
             // A log the device keeps as another kind, or holds at rest with
@@ -712,6 +738,15 @@ impl Engine {
             let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
             replica.place(events);
             replica.keep_bodies(&entry.body_keys);
+            // The stubs the base kept: none an event of the entry belies
+            // (units.md, 3.9 "A base"). Stored below.
+            let base_stubs: Vec<Vec<u8>> = entry
+                .stubs
+                .iter()
+                .filter(|stub| replica.base_stubs(&stub.id))
+                .map(|stub| stub.to_value().encode())
+                .collect();
+            let _ = replica.take_base_voided();
             if let Some(checking) = &under {
                 let at_rest = checking.at_rest() && !state.vault.is_memory_only(&granted.0);
                 if at_rest {
@@ -746,9 +781,7 @@ impl Engine {
                     &TableValue::State(LogState {
                         erasing: None,
                         base_heads: Some(heads.iter().map(|id| id.0).collect()),
-                        base_stubs: Some(
-                            entry.stubs.iter().map(|s| s.to_value().encode()).collect(),
-                        ),
+                        base_stubs: Some(base_stubs),
                         ..log_state
                     }),
                 )?;
@@ -837,10 +870,13 @@ impl Engine {
                 // never shares a record with the replica's base.
                 erasing: None,
                 base_heads: Some(snapshot.base.iter().map(|id| id.0).collect()),
+                // The snapshot's stubs the base took: none of an event the
+                // replica holds as another kind (units.md, 3.9 "A base").
                 base_stubs: Some(
                     snapshot
                         .stubs
                         .iter()
+                        .filter(|s| replica.base_stubs(&s.id))
                         .map(|s| s.to_value().encode())
                         .collect(),
                 ),
