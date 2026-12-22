@@ -324,8 +324,10 @@ per log.
 - **Refs are sealed,** so a peer cannot read which spaces grant which. An
   unresolved ref holds only the citing event and its author's later ones,
   so a stranger that cites events nobody holds freezes only its own chain.
-- **A grant carries the member's heads,** its known past: a device revoked
-  in that past never writes through the grant.
+- **A grant carries the member's known past:** a person's heads, or a
+  space's newest space events, which a device of the granting space that
+  holds the granted space's log holds. A device revoked in that past never
+  writes through the grant.
 - **A pending event is never applied, cited or refused.** Guessing an order
   between logs would make replicas disagree.
 - **An edge to a restricted space never counts,** since it would widen a

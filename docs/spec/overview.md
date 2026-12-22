@@ -889,7 +889,7 @@ defining document.
 | key name; self reference | how a wrap, link or delivery names a state; the name of the carrying event's own rotation | keys |
 | key reference | how a unit names the state it is sealed under | keys |
 | key set; key-set statement | the keys a device vouches for, by algorithm; the statement, signed under scheme 2 and carried by a `frasil:key-set` unit of the system stream, that binds them to the device ID | crypto |
-| known past | the heads of a person's or space's log that a grant carries in its refs | roster |
+| known past | what a grant carries in its refs of the member's log: a person's heads, or a space's newest space events | roster |
 | label | a string that separates one use of a primitive from every other | crypto |
 | late write | a unit of a moved document's original stream, a move unit aside, that is in the past of no accepted move unit | ext-restricted-spaces |
 | level | `read`, `write` or `administer` | roster |
