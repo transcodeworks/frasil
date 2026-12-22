@@ -1220,7 +1220,17 @@ judges only events after it, and space events, which it holds in full.
   parents, back past the base.
 - **Where it stops.** A newcomer never asks for an event a base stub stands
   for, nor for anything in its past. A unit a base stub names that reaches
-  it anyway is not placed: it stays decided, as its stub.
+  it anyway is not placed: it stays decided, as its stub. A unit a base
+  stub names that the replica placed before it took the base, as a device
+  that asks for a snapshot only once it holds the space's log
+  ([admission.md](admission.md), 3.11 The newcomer's snapshot), gives way
+  to the stub in the same way: it stays decided, as its stub, and what was
+  placed on it stays placed, on the stub, at the stub's height. A stub
+  whose author, `seq` or cuts differ from the unit's contradicts the base,
+  as below; its height is not compared. A stub that gives the unit another
+  kind is not taken, and the unit stays placed ("Of units only", below).
+  The stored unit reaches the replica after its base when the device opens
+  again, so it holds the same before a restart and after it.
 - **Provisional.** The base stands until something the newcomer later holds
   contradicts it: a unit a base stub names whose author, `seq`, kind or
   cuts differ from the stub's, or a stub of the same event, differing from it,
@@ -1263,7 +1273,8 @@ judges only events after it, and space events, which it holds in full.
 ### 3.10 The space snapshot
 
 A member admitted from now on, a member restored by a merge
-([keys.md](keys.md)) and a guest start from a space snapshot.
+([keys.md](keys.md)), a guest, and a device that a space reaches through a
+granted space that admitted it from now on start from a space snapshot.
 [admission.md](admission.md) says who sends it and when.
 
 **What it carries.**
@@ -1535,17 +1546,25 @@ rule, as a unit.
   snapshot objects, and of a stream the sender left out it holds nothing.
   It sends `Ack` only while its base is **in use**: the space snapshot is
   no longer provisional (section 3.10, "Using it", step 3), and its view
-  shows the snapshot's sender reaching the space. A stream entry whose
-  object it has not loaded yet does not hold an `Ack` back. So a device
-  that counts a unit durable on such an `Ack` counts, for a unit before
-  the acknowledger's base, on a base whose objects the acknowledger may
-  not hold yet. A base is discarded only before it is in use, and so was
-  never acknowledged on. Neither the snapshot's provisional state nor its
+  shows the snapshot's sender reaching the space, which the replica checks
+  once its view grants this device. A stream entry whose object it has not
+  loaded yet does not hold an `Ack` back. So a device that counts a unit
+  durable on such an `Ack` counts, for a unit before the acknowledger's
+  base, on a base whose objects the acknowledger may not hold yet. A base
+  is discarded, or gives way to
+  another snapshot ([admission.md](admission.md), 3.11 The newcomer's
+  snapshot), only while it is not in use; once in use it stays so until
+  the device restarts. Neither the snapshot's provisional state nor its
   sender's check is kept at rest: after a restart the replica counts its
-  base in use, though it was not before, acknowledges on it, and no longer
-  discards it. A base that the replica later finds contradicted stays in
-  use (section 3.9, "A base"), and an `Ack` sent on it asserted the base
-  as its sender gave it.
+  base in use, though it was not before, as soon as its view grants this
+  device, and from then on acknowledges on it and no longer discards it.
+  While its view does not grant this device, in a space whose state key
+  it holds, it counts the base not in use, also where it was in use before
+  the restart, as for a device the view no longer grants: a base in use
+  before a restart is in use after it exactly while the view grants the
+  device. A base that the replica later finds contradicted stays in use
+  (section 3.9, "A base"), and an `Ack` sent on it asserted the base as
+  its sender gave it.
 - **Durable.** A device counts its own event durable once an always-on peer
   of the space has acknowledged it, or, in a space with no always-on peer,
   once another member has; an application MAY require more. An unhosted

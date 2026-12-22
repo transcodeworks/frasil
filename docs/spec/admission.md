@@ -1867,6 +1867,104 @@ since every member that holds the space can make one. No record keeps the
 wait at rest ([at-rest.md](at-rest.md)): a newcomer that restarts before it
 has used a snapshot asks any member for one, as if it had found none.
 
+**A newcomer through a granted space.** When a space C that a space X
+grants, directly or through spaces between, admits a member "from now
+on", X breaks for it ([keys.md](keys.md), 3.10 Cascades), and that
+member's devices hold, of X, only the keys of X's response that broke
+and of what follows it. No welcome names a snapshot of X for them: such a
+device learns that it needs one only from X's log, once it holds that
+response's keys. A member that C admits with history after X broke for an
+earlier member is in the same place: it holds the keys of that break and
+of what follows, and nothing hands it X's past, so it reads X from a
+snapshot on, as a member admitted "from now on" does. A replica of X
+**asks for a snapshot** exactly while all three of these hold:
+
+1. it holds X's log, started from no space snapshot of X, and awaits none
+   that a welcome or an invite's drop names;
+2. the device is not X's founder, and the replica cannot open X's
+   genesis;
+3. it holds the content key of a rotation of X's log whose sealed `break`
+   is set.
+
+A device that can open X's log from its genesis never asks. The replica
+sends `SnapshotWant` ([units.md](units.md), 2.14 Sync messages) to a member
+it syncs X with on a member connection, as each sync session starts, and
+once within a session that did not start with it, when what arrives makes
+the three hold. It holds nothing back meanwhile, unlike a newcomer that
+awaits its snapshot: it places what arrives and syncs on as before. It
+takes a `SnapshotOffer` only on a session it asked on, from the member the
+connection identified, which signed it; it uses it as
+[units.md](units.md), 3.10 The space snapshot says, the units of the past
+of the base that it placed before included ([units.md](units.md), 3.9
+Placing against stubs, "A base"), and judges what it holds again. No
+record keeps the ask at rest: after a restart, the three are read again
+from what the replica holds.
+
+While no member answers, as where every member it reaches makes no such
+snapshot, the replica holds X's events as it did before it asked, none of
+them judged: the device reads nothing of X and writes nothing there, syncs
+X on, and asks again at each new session. The ask holds back nothing, in X
+or in any other space.
+
+**A base that may still give way.** Taking a snapshot does not end the
+ask by itself. The ask ends when the replica opens X's genesis, or when,
+holding a base, it judges X's log and its view grants the device. A
+replica that started from a space snapshot, here or as a newcomer from a
+welcome, holds a **replaceable** base while its view does not grant the
+device, the base is not yet in use ([units.md](units.md), 3.13 "An
+acknowledgement from a base"), and it holds the content key of a
+rotation of X's log. A snapshot that lacks body keys the device needs to
+judge the log keeps it so. While its base is
+replaceable, the replica asks too: once within a session with a member,
+when it holds every event that member's `Heads` named and its view still
+does not grant the device. A `SnapshotOffer` it takes then, on the terms
+above, takes the base's place: the replica discards the replaceable base
+first, places again the units its stubs stood for, and uses the new
+snapshot. Once the view grants the device, the replica checks the
+snapshot's sender ([units.md](units.md), 3.10, "Using it"): a base it
+keeps is in use, and does not give way again before the device restarts
+([units.md](units.md), 3.13). A base it discards on that
+check, as one whose sender the view shows removed, leaves the replica
+holding X's log as it held it before the base: a replica that placed the
+log first asks again as a device through a granted space does, and syncs
+on; any other waits for a snapshot as a newcomer does. No record keeps
+whether a base is replaceable: after a restart it is replaceable exactly
+while the view does not grant the device and the replica holds the
+content key of a rotation of X's log, whether or not it was in use
+before.
+
+**How often.** A replica sends at most one `SnapshotWant` on a sync
+session, and takes at most one `SnapshotOffer` on it; one whose base it
+then discards asks again at its next session. A member answers the first
+`SnapshotWant` of a sync session, and any later one on that session with
+nothing. So a device that goes on asking costs a member at most one space
+snapshot per sync session with it.
+
+**Answering a `SnapshotWant`.** A member answers with a space snapshot at
+its heads, made for:
+
+- a device the roster grants directly: the grant in force;
+- a device that X reaches, in the member's merged view, through a space
+  principal (T, `R`) in force ([keys.md](keys.md), 3.4 Notices and space
+  principals) whose space T reaches the device, which propagates there
+  and holds the grant seed of `R`, in the member's view of T: the first
+  valid event of X, in canonical order, whose notice admits that
+  principal. Where several principals in force qualify, the member takes
+  the one whose such event comes first in canonical order.
+
+It answers any other device, and every device while it cannot make one
+(such as while it misses the snapshot it started from, or holds a base
+that is not yet in use), with nothing. So a member whose view of X does
+not yet hold X's response to the device's admission answers with nothing:
+no principal in force there is one the device holds the grant seed of,
+and the member holds no state of X that the device can open. The device
+asks again at its next session, or another member. A snapshot made at
+such a notice carries what a newcomer's does: the body keys of the space
+events other than that event and those that follow it, the device lists,
+the rosters along the grant path, and the documents' history-free state
+sealed under X's current state, which the principal's devices hold. It
+carries no key of a state before the break and no unit sealed under one.
+
 ### 3.12 Top-ups
 
 The **top-up set** of a member admitted from now on is every space event
