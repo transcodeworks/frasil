@@ -6292,6 +6292,26 @@ impl Engine {
         lists: &BTreeMap<[u8; 32], crate::lists::PersonList>,
         others: &BTreeMap<EventId, Replica>,
     ) -> Vec<Recipient> {
+        let mut out = Self::direct_recipients(replica, changes, lists, others);
+        out.insert(
+            self.device_id(),
+            Recipient {
+                keys: self.shared.keys.public.clone(),
+                writes: true,
+                propagates: true,
+            },
+        );
+        out.into_values().collect()
+    }
+
+    /// [`recipients_after`](Self::recipients_after) but the author: the
+    /// devices whose path into the space passes through no granted space.
+    pub(crate) fn direct_recipients(
+        replica: &Replica,
+        changes: &[Change],
+        lists: &BTreeMap<[u8; 32], crate::lists::PersonList>,
+        others: &BTreeMap<EventId, Replica>,
+    ) -> BTreeMap<DeviceId, Recipient> {
         let removed: BTreeSet<MemberRef> = changes
             .iter()
             .filter(|c| c.op == Op::Remove)
@@ -6362,15 +6382,7 @@ impl Engine {
         out.retain(|device, _| {
             !replica.forked(device) && Self::reaches_parent(replica, others, device)
         });
-        out.insert(
-            self.device_id(),
-            Recipient {
-                keys: self.shared.keys.public.clone(),
-                writes: true,
-                propagates: true,
-            },
-        );
-        out.into_values().collect()
+        out
     }
 
     /// Signs a roster event of these changes (roster.md, "Changes"). It

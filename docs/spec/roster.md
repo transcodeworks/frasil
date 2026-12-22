@@ -2395,7 +2395,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   device that only a late event of `Y` admitted opens nothing written in X
   after the response. Until X has rotated, a device that knows that `cY`
   is in effect writes nothing to X (keys.md, section 3.10, "Before the
-  cascade"). Until then X keeps sealing space wraps to the rotation its
+  cascade"). X has rotated after `cY` once a valid event of X that rotates
+  names `cY`, or a later event of `Y` that has it in its past, in its sealed
+  refs, whether or not its notice for `Y` admits a principal, and no
+  principal of `Y` whose rotation is before `cY` is in force in X; a key
+  event of X that only delivers answers nothing, though its notice for `cY`
+  is valid. Until then X keeps sealing space wraps to the rotation its
   notice names, before `cY`: a replica that forgot `Y`'s events before
   `cY` keeps the visible part of each rotation of `Y` that a principal in
   force in a space it holds names, with its verdict and each notice

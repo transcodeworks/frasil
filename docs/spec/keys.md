@@ -967,10 +967,15 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   of a break.
 - A response breaks for every admission "from now on" in C that it is the
   first answer to: one at a grant rotation of C that the rotation it
-  notices is or follows, and that no principal of C in force in X is or
-  follows. So an admission beside a removal, or one that a later change in
-  C follows before X has answered it, breaks too, also where the replica
-  finds no principal of C in force.
+  notices is or follows, and that no rotation of C a valid notice of X
+  admitted a principal for, in force now or not, is or follows. So an
+  admission beside a removal, or one that a later change in C follows
+  before X has answered it, breaks too, also where the replica finds no
+  principal of C in force. After a key change of X that carries no valid
+  notice for C, which leaves no principal of C in force, an admission that
+  an earlier notice answered breaks nothing again, and one made since
+  breaks. A replica that holds none of the rotations those notices name,
+  as after forgetting C's past, counts every admission it holds.
 - Otherwise, when X loses nothing, the response only delivers: a notice
   for C's new grant rotation and a space wrap of X's current state to it.
 - Every response to a change in a space X grants carries a notice for C's
@@ -1001,6 +1006,18 @@ when it sees a valid rotation of X whose sealed refs name the change and
 whose notice for C is valid at the candidate. Two that rotate anyway
 merge.
 
+A candidate whose only path into X is through C cannot open a key change
+of X that sealed nothing to C. When it holds `Sealed` a rotation of X by a
+device X reaches, which the state it holds does not have in its past, it
+adds to its position (section 3.11) the number of candidates whose path
+into X passes through no granted space. One of them that holds that
+rotation's key answers with a delivery, where this candidate's response
+would rotate
+beside it and cost X a second key change. The cap is unchanged, so this
+candidate still rotates at most `rotation_rank_cap × rotation_step` after
+its first sight of the change. Like the rank, this orders only when
+candidates act: a response made in any order is valid by the same rules.
+
 **Before the cascade.** Until X has rotated after a change that cost it a
 device, or after a checkpoint of C took effect, a device that knows of the
 change (of the checkpoint: one at which it is in effect) MUST NOT write to
@@ -1009,6 +1026,17 @@ revocation, no key event other than the rotation or X's own collapse
 (section 3.12), and no ephemeral message. The copy follows the rotation.
 While a collapse of C's grant state is awaited first, only the devices that
 section 3.12 names hold back ("Writing meanwhile").
+
+X has rotated after a checkpoint of C once a valid event of X that rotates
+names the checkpoint, or a later event of C's log that has it in its past,
+in its sealed refs, whether or not that event's notice for C admits a
+principal; or once a valid roster event of X that grants C names one of
+them. In both cases no principal of C whose rotation is before the
+checkpoint is in force in X: while one is, as after two grants of C
+beside each other, X still seals to a grant key from before the
+checkpoint, the checkpoint is unanswered and the response rotates. A key
+event that only delivers answers no checkpoint, though its notice for the
+checkpoint is valid, and neither does a unit.
 
 **Limits.** A client warns when a change would cascade into more than 1,024
 spaces; a peer, which sees no grants, cannot count them. Only a writer of X

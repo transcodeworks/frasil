@@ -351,6 +351,8 @@ mod frozen;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod grant_collapse_tests;
 mod granted;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod granted_return_tests;
 #[cfg(feature = "ext-guests")]
 mod guests;
 mod healing;
