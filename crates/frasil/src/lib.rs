@@ -408,6 +408,8 @@ mod member_forget_tests;
 mod member_leave_tests;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod mutual_grant_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod named_units_tests;
 #[cfg(feature = "ext-next-endpoints")]
 mod next_endpoints;
 #[cfg(feature = "iroh")]
@@ -451,6 +453,8 @@ mod restricted;
 mod retention;
 #[cfg(test)]
 mod roster_cost;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod sealed_state_tests;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod settle_passes_tests;
 mod skeleton;

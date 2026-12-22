@@ -954,9 +954,9 @@ async fn a_grant_of_the_team_after_its_checkpoint_answers_it() {
 
 /// Two administrators grant the team in the project beside each other, one
 /// before the team's checkpoint and one after it. The later grant names the
-/// team's heads after the checkpoint, and the principal the earlier grant
-/// admitted stays in force: the project's state is still sealed to a grant
-/// key from before the checkpoint, so the checkpoint is unanswered. One key
+/// team's checkpoint, which puts the principal the earlier grant admitted
+/// out of force, but the project's state is still sealed to that grant key
+/// from before the checkpoint, so the checkpoint is unanswered. One key
 /// change follows, after which only the checkpoint's principal is in force
 /// and nothing more is signed (keys.md, 3.10 Cascades, "Before the
 /// cascade").
@@ -1016,7 +1016,9 @@ async fn a_second_grant_of_the_team_beside_the_first_does_not_answer_its_checkpo
         .unwrap();
     exchange(&[(team, &both), (project, &both)]).await;
     for d in both {
-        assert_eq!(in_force(d, project, team).await.len(), 2);
+        assert_eq!(in_force(d, project, team).await, vec![checkpoint]);
+        let sealed = d.read(&project, |r| r.sealed_to(&team)).await.unwrap();
+        assert_eq!(sealed.len(), 2);
         let state = d.lock().await;
         let owed = d.owed(&state, &project);
         assert!(

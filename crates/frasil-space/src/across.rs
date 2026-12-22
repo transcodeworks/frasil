@@ -252,6 +252,18 @@ pub trait GrantedSpace {
     /// Whether this replica holds an event of its log.
     fn holds(&self, event: EventId) -> bool;
 
+    /// Whether this replica holds an event of its log only as a stub of a
+    /// unit, confirmed, undisputed and resting on no snapshot unit it has
+    /// yet to judge, and, for a stub of its base, one whose unit it has
+    /// seen (units.md, 3.9 Placing against stubs, and "A base"). A
+    /// notice's principal reads such an event as held and no rotation
+    /// (keys.md, 3.4 Notices and space principals); nothing else counts it
+    /// as held. `false` by default.
+    fn holds_unit_stub(&self, event: EventId) -> bool {
+        let _ = event;
+        false
+    }
+
     /// Whether this replica judged a space event of its log that it holds:
     /// `false` while its verdict waits (`Pending`) or it is held, as one
     /// the replica cannot open (`Sealed`; roster.md, 3.9 and 3.18). Any

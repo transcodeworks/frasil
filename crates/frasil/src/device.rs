@@ -1554,6 +1554,7 @@ impl Engine {
             }
             Box::pin(self.settle_readers(state, judged, reading, true)).await?;
             Self::check_provisional_snapshots(state);
+            Self::note_named_elsewhere(state);
         }
         Ok(())
     }
@@ -2811,6 +2812,7 @@ impl Engine {
         }
         // A provisional snapshot, checked with every key held now.
         Self::check_provisional_snapshots(&mut state);
+        Self::note_named_elsewhere(&mut state);
         // A newcomer that restarts before it used its snapshot asks a
         // member for one (admission.md, "The newcomer's snapshot").
         let me = self.device_id();
@@ -3650,6 +3652,7 @@ impl Engine {
         }
         Box::pin(self.settle_readers(state, judged, reading, false)).await?;
         Self::check_provisional_snapshots(state);
+        Self::note_named_elsewhere(state);
         Ok(())
     }
 
@@ -3744,6 +3747,30 @@ impl Engine {
         Ok(())
     }
 
+    /// Tells each replica with a base which events of its log the other
+    /// spaces the device holds name in their sealed refs: the stubs of the
+    /// base among them, it asks for (units.md, 3.9 "A base", "Named
+    /// elsewhere").
+    fn note_named_elsewhere(state: &mut State) {
+        let based: Vec<EventId> = state
+            .replicas
+            .iter()
+            .filter(|(_, replica)| replica.has_base())
+            .map(|(id, _)| *id)
+            .collect();
+        for log in based {
+            let named: BTreeSet<EventId> = state
+                .replicas
+                .iter()
+                .filter(|(id, _)| **id != log)
+                .flat_map(|(_, replica)| replica.named_in(&log))
+                .collect();
+            if let Some(replica) = state.replicas.get_mut(&log) {
+                replica.set_named_elsewhere(&named);
+            }
+        }
+    }
+
     /// Checks again each provisional space snapshot's ML-DSA-65 half, with
     /// the keys the device holds now (units.md, "The space snapshot",
     /// "Using it", step 3): no resolution reads a snapshot. Keys from
@@ -3802,6 +3829,7 @@ impl Engine {
             self.settle(&mut state, space, Vec::new(), reading).await?;
         }
         Self::check_provisional_snapshots(&mut state);
+        Self::note_named_elsewhere(&mut state);
         Ok(())
     }
 
@@ -4337,10 +4365,14 @@ impl Engine {
                     // An event of another kind than the base stub that
                     // names it shows the stub false, and is taken (units.md,
                     // 3.9 "A base").
+                    // So does a unit the replica asks for behind a stub of
+                    // its base, which it compares with the stub (units.md,
+                    // 3.9 "A base", "Named elsewhere").
                     Ok(event)
                         if (!replica.holds(event.id())
                             || event.kind() != kind::UNIT
-                                && replica.base_stub_belied(event.id()))
+                                && replica.base_stub_belied(event.id())
+                            || event.kind() == kind::UNIT && replica.asks_for(&event.id()))
                             && event.log_id() == space =>
                     {
                         events.push(event)
@@ -5133,7 +5165,9 @@ impl Engine {
             // What the replica fetches again because it collected it, no
             // event that arrives asks for: it asks as the session starts
             // (units.md, 3.7 Collecting, "A snapshot that turns void").
-            if heads && replica.fetches_again() {
+            // Nor does any ask for the events behind stubs of its base that
+            // other logs name (units.md, 3.9 "A base", "Named elsewhere").
+            if heads && (replica.fetches_again() || !replica.stubs_asked().is_empty()) {
                 actions.extend(session.ask_wanted(replica));
             }
             // The state these `Heads` show is judged against what the
@@ -7042,9 +7076,10 @@ impl Engine {
         Ok((id, signed.wraps, owed))
     }
 
-    /// A notice of a granted space's current grant rotation, and the heads
-    /// of its log: this device must propagate there and hold the
-    /// rotation's grant seed (keys.md, "Notices and space principals").
+    /// A notice of a granted space's current grant rotation, and the
+    /// newest space events of its log: this device must propagate there
+    /// and hold the rotation's grant seed (keys.md, "Notices and space
+    /// principals").
     pub(crate) fn notice_of(
         &self,
         state: &State,
@@ -7083,7 +7118,14 @@ impl Engine {
             .and_then(crate::replica::visible)
             .and_then(|v| v.rotation().map(|r| r.grant_commitment));
         let from_now_on = commitment == Some(key.commitment(true));
-        let mut heads = replica.citable_heads();
+        // The granted space's known past: its newest space events, which
+        // a device of the granting space that holds the granted space's
+        // log holds (roster.md, 3.11 "Known past").
+        let mut heads = replica.citable_space_heads();
+        #[cfg(test)]
+        if GRANT_NAMES_HEADS.with(core::cell::Cell::get) {
+            heads = replica.citable_heads();
+        }
         heads.sort_unstable();
         Ok((
             frasil_keys::body::Notice {
@@ -8931,6 +8973,13 @@ std::thread_local! {
     /// without `write`, as a member that holds the space's keys can by
     /// hand: what replicas must judge.
     pub(crate) static SIGN_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Lets a test sign a grant of a space that names the granted space's
+    /// heads of any kind, as a grant signed by an earlier version does.
+    pub(crate) static GRANT_NAMES_HEADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a test lets this thread sign roster events without

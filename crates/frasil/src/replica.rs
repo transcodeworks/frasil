@@ -830,6 +830,15 @@ pub struct Replica {
     /// [`Replica::take_base_voided`]: the device then stores the base
     /// without them.
     base_voided: BTreeSet<EventId>,
+    /// The stubs of the base whose ID an event of another log the device
+    /// holds names in its sealed refs: the replica asks for each event
+    /// ([`Replica::stubs_asked`]; units.md, 3.9 "A base", "Named
+    /// elsewhere"). Set by the device from the other spaces it holds.
+    stubs_named: BTreeSet<EventId>,
+    /// The stubs of the base whose unit reached the replica and matched
+    /// them since it opened: a notice's principal counts these, and no
+    /// other stub of the base (keys.md, 3.4 Notices and space principals).
+    stubs_shown: BTreeSet<EventId>,
     /// How many times a refresh resolved the view in full, rather than
     /// from a kept resolution, for tests.
     #[cfg(test)]
@@ -990,6 +999,10 @@ pub struct Replica {
     /// For each granted space, its rotations that a valid notice of the
     /// view admitted a principal for, in force now or not.
     noticed: BTreeMap<EventId, BTreeSet<EventId>>,
+    /// For each granted space, the rotations of the principals that the
+    /// current state is sealed to, in force now or not (keys.md, 3.10
+    /// Cascades, "What a state is sealed to").
+    sealed_to: BTreeMap<EventId, BTreeSet<EventId>>,
     /// The invite keys the roster names, with what the administering
     /// devices act on (ext-invite-links.md, "Administering devices").
     #[cfg(feature = "ext-invite-links")]
@@ -1542,6 +1555,8 @@ impl Replica {
             snapshot_streams: BTreeSet::new(),
             base_discarded: false,
             base_voided: BTreeSet::new(),
+            stubs_named: BTreeSet::new(),
+            stubs_shown: BTreeSet::new(),
             #[cfg(test)]
             full_resolutions: 0,
             #[cfg(test)]
@@ -1592,6 +1607,7 @@ impl Replica {
             valid_named: BTreeSet::new(),
             answers_named: BTreeSet::new(),
             noticed: BTreeMap::new(),
+            sealed_to: BTreeMap::new(),
             #[cfg(feature = "ext-invite-links")]
             invites: BTreeMap::new(),
             #[cfg(feature = "ext-invite-links")]
@@ -2600,10 +2616,13 @@ impl Replica {
     /// those of them this replica fetches again only because it collected
     /// them ([`Self::fetched_again`]), and does not wait for as missing
     /// parents, are not asked of that side again until the device opens
-    /// again (units.md, 3.7 Collecting, "A snapshot that turns void").
+    /// again (units.md, 3.7 Collecting, "A snapshot that turns void"); nor
+    /// are those it asks for behind stubs of its base ([`Self::stubs_asked`];
+    /// units.md, 3.9 "A base", "Named elsewhere").
     pub(crate) fn note_unserved(&mut self, side: [u8; 32], ids: &[EventId]) {
+        let asked: BTreeSet<EventId> = self.stubs_asked().into_iter().collect();
         let again = self.fetched_again();
-        if again.is_empty() {
+        if again.is_empty() && asked.is_empty() {
             return;
         }
         let plain: BTreeSet<EventId> = self.wanted_plain().into_iter().collect();
@@ -2611,7 +2630,7 @@ impl Replica {
         unserved.extend(
             ids.iter()
                 .copied()
-                .filter(|id| again.contains(id) && !plain.contains(id)),
+                .filter(|id| asked.contains(id) || (again.contains(id) && !plain.contains(id))),
         );
     }
 
@@ -3016,6 +3035,11 @@ impl Replica {
             {
                 if stub_differs(stub, &event) {
                     self.contradicted_base.insert(event.id());
+                    self.appendable = None;
+                } else if self.stubs_shown.insert(event.id()) {
+                    // The unit shows the stub true: a notice's principal
+                    // counts it from now on (keys.md, 3.4).
+                    self.appendable = None;
                 }
                 // Kept in memory while the base may still give way to
                 // another snapshot, which then places it.
@@ -3918,6 +3942,65 @@ impl Replica {
     /// its base's stubs again, without them.
     pub(crate) fn take_base_voided(&mut self) -> BTreeSet<EventId> {
         std::mem::take(&mut self.base_voided)
+    }
+
+    /// The stubs of this replica's base that a notice's principal does not
+    /// count: those whose unit the replica has not seen since it opened,
+    /// and those a signed source contradicted (keys.md, 3.4 Notices and
+    /// space principals; units.md, 3.9 "A base").
+    pub(crate) fn unshown_base_stubs(&self) -> BTreeSet<EventId> {
+        let mut out: BTreeSet<EventId> = self
+            .base
+            .iter()
+            .flat_map(|base| base.stubs.keys())
+            .filter(|id| !self.stubs_shown.contains(id))
+            .copied()
+            .collect();
+        out.extend(self.contradicted_base.iter().copied());
+        out
+    }
+
+    /// Notes the events of this log that events of other logs the device
+    /// holds name in their sealed refs: those of them that stubs of the
+    /// base stand for, the replica asks for ([`Self::stubs_asked`]).
+    pub(crate) fn set_named_elsewhere(&mut self, named: &BTreeSet<EventId>) {
+        let Some(base) = &self.base else {
+            self.stubs_named.clear();
+            return;
+        };
+        self.stubs_named = named
+            .iter()
+            .filter(|id| base.stubs.contains_key(id))
+            .copied()
+            .collect();
+    }
+
+    /// The stubs of the base that an event of another log names and that
+    /// the replica asks for (units.md, 3.9 "A base", "Named elsewhere"):
+    /// stubs of units, whose event it does not hold in full and did not
+    /// forget, whose unit it has not seen, and that no signed source
+    /// contradicted.
+    pub fn stubs_asked(&self) -> Vec<EventId> {
+        self.stubs_named
+            .iter()
+            .filter(|id| self.asks_for(id))
+            .copied()
+            .collect()
+    }
+
+    /// Whether the replica asks for this event although a stub of its base
+    /// stands for it ([`Self::stubs_asked`]).
+    pub(crate) fn asks_for(&self, id: &EventId) -> bool {
+        self.stubs_named.contains(id)
+            && self
+                .base
+                .as_ref()
+                .and_then(|base| base.stubs.get(id))
+                .is_some_and(|stub| stub.kind == kind::UNIT)
+            && self.held_kind(*id).is_none()
+            && !self.log.as_ref().is_some_and(|log| log.is_dropped(*id))
+            && !self.stubs_shown.contains(id)
+            && !self.contradicted_base.contains(id)
     }
 
     /// Counts the snapshot's list events at its base.
@@ -5012,6 +5095,10 @@ impl Replica {
                     self.statuses.remove(&stub.id);
                     if stub_differs(stub, &unit) {
                         self.contradicted_base.insert(stub.id);
+                    } else {
+                        // The unit the replica held shows the stub true,
+                        // as one arriving after the base does.
+                        self.stubs_shown.insert(stub.id);
                     }
                     self.stood_in.insert(stub.id, unit);
                 }
@@ -5182,9 +5269,17 @@ impl Replica {
         let mut refreshed = self.refresh_once(me, registry, held);
         self.was_member |= self.level_of(&me.device).is_some();
         let mut placed = self.place_undecided();
+        let unshown = self.unshown_base_stubs();
         placed.extend(self.add_carried_stubs());
         let learned_system = !knew_system && self.system_stream.is_some();
         let mut again = !placed.is_empty() || learned_system;
+        // A stub of the base another signer contradicted, or whose unit
+        // arrived, changes what a notice's principal reads of it: what
+        // other spaces read of this one is made again.
+        if self.unshown_base_stubs() != unshown {
+            self.appendable = None;
+            again = true;
+        }
         // Units placed on their own stubs are judged, and the view resolved
         // again with what they placed or without it. Each pass judges at
         // least one unit, which no later pass places again.
@@ -5474,6 +5569,7 @@ impl Replica {
                     && (judged.is_none() || waited)
                 {
                     let mut fresh = crate::granted::GrantedFacts::of(&space, log);
+                    fresh.leave_out_stubs(&self.unshown_base_stubs());
                     fresh.set_reads_forgotten(kept.reads_forgotten());
                     fresh.set_kept(self.checkpoints.kept_id);
                     if let Some(fence) =
@@ -5706,6 +5802,7 @@ impl Replica {
                 let mut fresh = crate::checkpoints::granted_facts(
                     &judgement, world, plain, log, options, &mut None,
                 );
+                fresh.leave_out_stubs(&self.unshown_base_stubs());
                 fresh.set_kept(
                     judgement
                         .kept
@@ -6611,6 +6708,7 @@ impl Replica {
                 (Some(judgement), Some(_)) => judgement.earlier_key.clone(),
                 _ => Vec::new(),
             };
+            facts.leave_out_stubs(&self.unshown_base_stubs());
             facts.set_kept(
                 judgement
                     .as_ref()
@@ -6786,6 +6884,11 @@ impl Replica {
             };
             self.principals = principals_in_force(&space, log, &graph);
             self.noticed = graph.noticed();
+            self.sealed_to = self
+                .current
+                .as_ref()
+                .map(|state| graph.sealed_to(state))
+                .unwrap_or_default();
             self.grant_current = crate::healing::granting(
                 &space,
                 log,
@@ -9028,6 +9131,8 @@ impl Replica {
             return;
         };
         self.contradicted_base.clear();
+        self.stubs_named.clear();
+        self.stubs_shown.clear();
         self.pending_streams.clear();
         self.system_stream = None;
         for stream in std::mem::take(&mut self.snapshot_streams) {
@@ -10150,6 +10255,18 @@ impl Replica {
             .unwrap_or_default()
     }
 
+    /// The rotations of a granted space whose principals the current state
+    /// is sealed to, in force now or not: those in force at the place of
+    /// each rotation of the state, or of a later key event or grant of a
+    /// space, that every rotation of the state shares (keys.md, 3.10
+    /// Cascades, "What a state is sealed to").
+    pub(crate) fn sealed_to(&self, granted: &EventId) -> Vec<EventId> {
+        self.sealed_to
+            .get(granted)
+            .map(|r| r.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// Whether the replica holds `Sealed` a rotation of the space by a
     /// device the view reaches that the current state does not have in its
     /// past: a key change it cannot open beside the state it holds
@@ -10643,6 +10760,33 @@ impl Replica {
         log.heads_in(&citable)
     }
 
+    /// The space events of the view this device may cite that no other
+    /// space event of that view follows: what a grant of this space names
+    /// of it as its known past (roster.md, 3.11 "Known past"). A device of
+    /// a granting space that holds this space's log holds these; a unit of
+    /// this space reaches only its members.
+    pub(crate) fn citable_space_heads(&self) -> Vec<EventId> {
+        let Some(log) = &self.log else {
+            return Vec::new();
+        };
+        let citable = match &self.citable {
+            Some((citable, _)) if self.citable_at == (log.placed_count(), log.revision()) => {
+                Cow::Borrowed(citable)
+            }
+            _ => Cow::Owned(log.citable(|event| self.accepted(&event.id()))),
+        };
+        let space = space_events(log, &citable);
+        space
+            .iter()
+            .copied()
+            .filter(|id| {
+                !space
+                    .iter()
+                    .any(|other| other != id && log.precedes(*id, *other))
+            })
+            .collect()
+    }
+
     /// The heads of the valid roster events of the merged view, a
     /// checkpoint that roots its world among them: what a unit cites of a
     /// space it writes through after its path there ended once (units.md,
@@ -10682,6 +10826,9 @@ impl Replica {
                 // An event known only through a stub its unit's judgement
                 // may take back.
                 wanted.extend(log.provisional_stubs());
+                // The events behind stubs of the base that events of other
+                // logs name (units.md, 3.9 "A base", "Named elsewhere").
+                wanted.extend(self.stubs_asked());
                 wanted.extend(
                     self.heights_wanted
                         .iter()
