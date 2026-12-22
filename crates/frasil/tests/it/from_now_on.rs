@@ -457,13 +457,14 @@ async fn carried_team(team_first: bool, cited: bool) -> (Result<String, String>,
     let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
         .await
         .unwrap();
-    let team = alice.create_space().await.unwrap();
-    let project = loop {
-        let project = alice.create_space().await.unwrap();
-        if (team < project) == team_first {
-            break project;
-        }
-    };
+    // Two spaces, named by the order of their IDs. No space is drawn again
+    // until it sorts on the asked side of another: the number of draws that
+    // takes has no bound, as an ID near either end leaves almost none on
+    // one side of it.
+    let first = alice.create_space().await.unwrap();
+    let second = alice.create_space().await.unwrap();
+    let (low, high) = (first.min(second), first.max(second));
+    let (team, project) = if team_first { (low, high) } else { (high, low) };
     let note = alice.new_document().unwrap();
     alice
         .edit_document(team, &note, |d| {
