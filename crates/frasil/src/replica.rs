@@ -865,6 +865,9 @@ pub struct Replica {
     authorship: BTreeMap<EventId, Authorship>,
     /// The events that void each unit of the view the write rule voids.
     voiders: BTreeMap<EventId, Vec<EventId>>,
+    /// The spaces the roster grants over no edge that counts (roster.md,
+    /// 3.3): nothing is sealed to their principals.
+    uncounted_grants: BTreeSet<EventId>,
     /// The space principals in force, with the grant key a notice names.
     principals: Vec<(
         EventId,
@@ -1542,6 +1545,7 @@ impl Replica {
             list_copies: BTreeSet::new(),
             authorship: BTreeMap::new(),
             voiders: BTreeMap::new(),
+            uncounted_grants: BTreeSet::new(),
             principals: Vec::new(),
             heals: Vec::new(),
             top_ups: Vec::new(),
@@ -6551,6 +6555,7 @@ impl Replica {
                 self.authorship.remove(&id);
             }
             self.effective = space.effective_at(space.valid_roster(), 0, &[]);
+            self.uncounted_grants = space.uncounted_grants(space.valid_roster());
             self.refuses_my_keys = space.refuses_keys_of(&me.device.0);
             // With a chain in effect, what other spaces read of this one
             // comes from each stretch of it, those before its last
@@ -9992,6 +9997,32 @@ impl Replica {
         Level,
     )] {
         &self.principals
+    }
+
+    /// Whether the roster grants `granted` over an edge that counts at this
+    /// replica (roster.md, 3.3 Grants of spaces and effective membership).
+    /// Over one that does not, the space makes no response and seals
+    /// nothing (keys.md, 3.4 Notices and space principals).
+    pub(crate) fn counts_grant(&self, granted: &EventId) -> bool {
+        !self.uncounted_grants.contains(granted)
+    }
+
+    /// The space principals in force whose grant counts: those a rotation
+    /// or a delivery seals a space wrap to (keys.md, 3.4 Notices and space
+    /// principals).
+    pub(crate) fn sealed_principals(
+        &self,
+    ) -> impl Iterator<
+        Item = &(
+            EventId,
+            EventId,
+            Box<[u8; frasil_crypto::sizes::XWING_PUBLIC]>,
+            Level,
+        ),
+    > {
+        self.principals
+            .iter()
+            .filter(|(t, ..)| self.counts_grant(t))
     }
 
     /// Whether the author administered at this event's place. The caller

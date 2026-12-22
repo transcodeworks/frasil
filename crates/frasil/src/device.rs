@@ -6847,8 +6847,7 @@ impl Engine {
                 .collect();
             principals.extend(
                 replica
-                    .principals()
-                    .iter()
+                    .sealed_principals()
                     .filter(|(t, ..)| !removed.contains(&MemberRef::space(t.0)))
                     .map(|(t, r, public, level)| writer::SpacePrincipal {
                         space: *t,

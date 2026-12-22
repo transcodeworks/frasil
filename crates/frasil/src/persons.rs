@@ -820,8 +820,7 @@ impl Engine {
             .into_iter()
             .filter_map(|planned| {
                 let (_, _, public, level) = replica
-                    .principals()
-                    .iter()
+                    .sealed_principals()
                     .find(|(t, r, ..)| *t == planned.space && *r == planned.rotation)?;
                 Some(writer::SpacePrincipal {
                     public: public.clone(),
