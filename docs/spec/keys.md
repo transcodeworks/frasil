@@ -638,8 +638,13 @@ principal** of this space. Its devices are the devices of T that hold
   which has it in its past, stands for it (roster.md, section 3.15.8).
   T's rotations are read in each stretch of its chain in effect as it was
   judged (roster.md, section 3.15.8), not only in its last world.
-- For each space the roster grants, a rotator seals one space wrap to each
-  principal in force, normally one.
+- For each space the roster grants over a grant that counts
+  ([roster.md](roster.md), section 3.3), a rotator seals one space wrap to
+  each principal in force, normally one. A grant that does not count
+  delivers nothing: no rotation and no delivery seals anything to a
+  principal of that space, though one may be in force, admitted while the
+  grant counted or by a replica that judges the grant otherwise. Section
+  3.10 says how a response retires it.
 - A principal's devices count as **inside** only while this space's
   effective membership holds them: the devices still in T as this replica
   holds T's log. Every other holder of `g_R` counts as outside. A replica
@@ -998,6 +1003,34 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   holder of X's current key, so the heal test of any member that holds both
   logs fires. One candidate cannot suppress a cascade.
 
+**Grants that do not count.** X answers changes only in the spaces it
+grants over a grant that counts at this replica ([roster.md](roster.md),
+section 3.3). Over a grant that does not count, such as the one of two
+spaces that grant each other made by the space with the higher ID, X
+makes no response, carries no notice, and is not held back by a change
+in C, by C's checkpoint or by a collapse awaited in C. One response is
+owed all the same: while a principal of C is in force in X over a grant
+that does not count, and C's current grant rotation is not that
+principal's, X **retires** it. The retiring response rotates, as a grant
+rotation, names C's current grant rotation in its sealed refs, and seals
+nothing to C. Its notice for C, which section 3.3, step 8, asks for, is
+that of a principal it retires: the principal's rotation and grant key,
+with key 4 unset. The event's own sealed refs make that notice stale
+(section 3.4, check 4) wherever no earlier check fails it, so it admits
+nothing. It puts every principal of C from before that rotation out of
+force, at every replica that judges the event and holds C's log, and no
+later response is owed over that grant. Its candidates are those of any
+response to C, and while it is owed and the principals stand for a
+device X does not reach, "Before the cascade" holds as for a change that
+cost X a device. A space whose grant of X counts answers the retiring
+response as it answers any other rotation of X.
+
+While C's grant state holds several rotations, no single rotation names
+it, and no retiring response is owed: X is not held, a heal of X
+(section 3.9) seals nothing to C, and the retiring response is owed once
+C's grant state is a single rotation again. No device collapses C's
+grant state for X's sake (section 3.12).
+
 **Who rotates.** Any **informed writer** of X: a device that reaches X at
 `write`, propagates there, and holds C's new state. The **candidates** for a
 change in a space C that X grants are X's writer devices that propagate and
@@ -1116,12 +1149,13 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   "A person's new device"), which only a device that may write to X
   meanwhile makes ("Writing meanwhile", below).
   A collapse of `G` is then due at each writer device of T that propagates
-  there and that is a writer of a space granting T that propagates there
-  and holds its log: a device that could respond. It waits its rank delay
-  over T's writer devices that propagate, with `encode_set(G)` as the
-  trigger, and drops its collapse if a grant rotation that follows every
-  member of `G` arrives first. The collapse is a grant rotation, and has
-  every rotation of `G` in its past; a device whose event would not, such
+  there and that is a writer of a space granting T over a grant that
+  counts, propagates there and holds its log: a device that could
+  respond. It waits its rank delay over T's writer devices that
+  propagate, with `encode_set(G)` as the trigger, and drops its collapse
+  if a grant rotation that follows every member of `G` arrives first. The
+  collapse is a grant rotation, and has every rotation of `G` in its
+  past; a device whose event would not, such
   as one that builds on no event of a checkpoint between them, leaves the
   collapse to the other candidates. A device whose event would follow a
   checkpoint of T that waits for votes ([roster.md](roster.md), 3.15.4
@@ -1159,8 +1193,8 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
 - **A space's own collapse.** A space's own collapse never waits for a
   response it owes, and carries every response its author owes there: a
   device that can make it makes no response there that only delivers
-  before it. Two spaces that grant each other each collapse their own
-  grant state, then respond to each other's.
+  before it. Of two spaces that grant each other, each collapses its own
+  grant state; then the one whose grant counts responds to the other's.
 - **Collapses that cross.** Two collapses beside each other, or a collapse
   beside another grant rotation of T, leave `G` with several rotations
   again, and a collapse of that state is due in turn. A **collapse** here
