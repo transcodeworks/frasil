@@ -137,6 +137,11 @@ async fn forge(
 /// it.
 async fn known_space(granter: &Device, newcomer: &Device) -> Space {
     let space = granter.create_space().await.unwrap();
+    join_known(space, newcomer).await
+}
+
+/// `newcomer` joins `space` as it joins a [`known_space`].
+async fn join_known(space: Space, newcomer: &Device) -> Space {
     let invitation = space
         .invite(Level::Write, "granter", |_, _| async { true })
         .await
@@ -883,13 +888,25 @@ async fn alone(dir: &Path, key: u8) -> Device {
 /// the granter dials it where it listens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_genuine_welcome_that_times_out_comes_again() {
-    let granter_dir = dir("timeout-granter");
     let before_dir = dir("timeout-granter-before");
     let victim_dir = dir("timeout-victim");
     let clock = clock();
-    let granter = on_system_clock(&granter_dir, 122).await;
+    // The known space's ID sorts in the lower half, so that a space made
+    // later sorts after it in one draw out of two at least. A granter
+    // whose first space does not is left for a new one, which holds
+    // nothing else.
+    let (granter_dir, granter, first) = loop {
+        let granter_dir = dir("timeout-granter");
+        let granter = on_system_clock(&granter_dir, 122).await;
+        let first = granter.create_space().await.unwrap();
+        if ev(first.id()).0[0] < 0x80 {
+            break (granter_dir, granter, first);
+        }
+        drop(first);
+        granter.close().await.unwrap();
+    };
     let victim = stored(&victim_dir, 123, &clock).await;
-    let known = known_space(&granter, &victim).await;
+    let known = join_known(first, &victim).await;
     let known_id = known.id();
     let id = victim.id();
     drop(known);
