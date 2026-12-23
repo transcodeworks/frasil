@@ -381,7 +381,11 @@ impl Engine {
     ///
     /// [`Error::UnknownSpace`] for a parent the device does not hold;
     /// [`Error::NotAllowed`] unless this device writes in P and its grant
-    /// propagates, or when P is restricted; as [`Engine::move_stream`].
+    /// propagates, or when P is restricted; `GrantTooDeep`
+    /// ([`Error::Class`]) when the new space's grant of P would, over every
+    /// roster this device holds, make a chain of granted spaces longer than
+    /// 8 (roster.md, 3.3 Grants of spaces and effective membership): no
+    /// space is made; as [`Engine::move_stream`].
     pub async fn create_carve_out(&self, parent: EventId, stream: StreamId) -> Result<CarveOut> {
         let me = self.device_id();
         let administrators = {
@@ -403,6 +407,10 @@ impl Engine {
             // Before the new space is made.
             Self::check_view_current(&state, &parent)?;
             refuses_to_move(replica)?;
+            // The new space grants P: a grant no client signs is refused
+            // here, with no space made (roster.md, 3.3 Grants of spaces and
+            // effective membership).
+            crate::device::new_space_may_grant(&state.replicas, DescriptorKind::CarveOut, parent)?;
             replica
                 .devices()
                 .into_iter()

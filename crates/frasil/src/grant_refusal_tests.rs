@@ -227,6 +227,50 @@ async fn a_device_refuses_a_grant_past_the_depth() {
         .unwrap();
 }
 
+/// A carve-out grants the space it is made under, so one made under the
+/// top space of a chain of eight would be a ninth: it is refused before the
+/// new space is made, and the device holds no space more. Under the top of
+/// a chain of seven it is made.
+#[cfg(all(feature = "ext-restricted-spaces", feature = "adapter-loro"))]
+#[tokio::test]
+async fn a_carve_out_past_the_depth_is_refused_before_its_space_is_made() {
+    let clock = clock();
+    let alice = device(&clock, 1).await;
+    for (length, made) in [(8, false), (7, true)] {
+        let chain = spaces(&alice, length).await;
+        for i in 0..length - 1 {
+            alice
+                .grant_space(chain[i + 1], chain[i], Level::Write)
+                .await
+                .unwrap();
+        }
+        let top = chain[length - 1];
+        let doc = alice.new_document().unwrap();
+        alice
+            .edit_document(top, &doc, |d| {
+                d.get_text("body").insert(0, "hello").unwrap();
+            })
+            .await
+            .unwrap();
+        let before = alice.spaces().await.len();
+        let carved = alice.create_carve_out(top, doc.stream()).await;
+        if made {
+            carved.unwrap_or_else(|e| panic!("a chain of {length}: {e}"));
+            assert_eq!(alice.spaces().await.len(), before + 1);
+        } else {
+            assert_eq!(
+                carved.map(|c| c.space),
+                Err(Error::Class("GrantTooDeep")),
+                "a chain of {length}"
+            );
+            assert_eq!(alice.spaces().await.len(), before, "no space was made");
+            for i in 0..length - 1 {
+                assert!(counts(&alice, chain[i + 1], chain[i]).await, "edge {i}");
+            }
+        }
+    }
+}
+
 /// The space wraps the event `id` of `space` seals, as `device` holds it.
 async fn space_wraps(device: &Engine, space: EventId, id: EventId) -> usize {
     device

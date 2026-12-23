@@ -8910,6 +8910,37 @@ fn proposed_grants(
     frasil_space::graph::propose(&spaces, space, &granted, &removed)
 }
 
+/// Refuses, before a space of `kind` is made under `parent` to grant it,
+/// the grant that the new space could not sign: one that would, over every
+/// roster this device holds, pass the depth (roster.md, 3.3 Grants of
+/// spaces and effective membership). The new space grants nothing else and
+/// no space grants it, so its ID decides nothing here.
+#[cfg(feature = "ext-restricted-spaces")]
+pub(crate) fn new_space_may_grant(
+    replicas: &BTreeMap<EventId, Replica>,
+    kind: frasil_space::DescriptorKind,
+    parent: EventId,
+) -> Result<()> {
+    let unmade = EventId([0xff; 32]);
+    let mut spaces: BTreeMap<EventId, frasil_space::graph::SpaceGrants> = replicas
+        .iter()
+        .filter_map(|(id, replica)| Some((*id, replica.space_grants()?)))
+        .collect();
+    spaces.insert(
+        unmade,
+        frasil_space::graph::SpaceGrants {
+            kind,
+            parent: Some(parent),
+            grants: Vec::new(),
+        },
+    );
+    let proposed =
+        frasil_space::graph::propose(&spaces, unmade, &BTreeSet::from([parent]), &BTreeSet::new());
+    proposed
+        .refused
+        .map_or(Ok(()), |class| Err(Error::class(class)))
+}
+
 /// roster.md, 2.3 Changes: capability names that begin `frasil.` are
 /// Frasil's, and an application defines none. A client signs a reserved
 /// capability only where a document of Frasil's sets it, as the guest
