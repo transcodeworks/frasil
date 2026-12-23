@@ -180,6 +180,12 @@ impl Error {
             Self::Class("Cancelled") => {
                 "the other side, or this application, ended the exchange before the device was admitted: start a new one; if it keeps failing, an administrator removes the device and invites it again"
             }
+            Self::Class("GrantCycle") => {
+                "the grant would make the spaces grant one another in a circle, where one grant delivers nothing: grant the other way round only, or remove the grant that closes the circle first"
+            }
+            Self::Class("GrantTooDeep") => {
+                "the grant would make a chain of spaces granted to one another longer than eight: grant a space nearer the top of the chain, or grant its members directly"
+            }
             Self::Class("Missing") => {
                 "what this needs has not reached this device whole: let it sync with a peer or a member that holds it, then try again; a document whose earlier state came in a space snapshot this device no longer finds stays unread here, and the members that hold it read it whole"
             }

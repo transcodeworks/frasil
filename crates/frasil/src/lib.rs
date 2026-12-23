@@ -352,6 +352,8 @@ mod forgotten;
 mod frozen;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod grant_collapse_tests;
+#[cfg(test)]
+mod grant_refusal_tests;
 mod granted;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod granted_return_tests;

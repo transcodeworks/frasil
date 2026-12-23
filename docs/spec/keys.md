@@ -611,7 +611,12 @@ them or is unresolved admits nothing, and nothing is sealed to it. A
 replica checks a notice again whenever it learns more of T's log.
 
 A roster event that grants a space carries a notice for the granted space's
-current grant rotation. Section 3.10 says which responses carry one.
+current grant rotation, and seals a space wrap to the principal it admits,
+when the grant counts in its signer's view with the event's changes in
+place ([roster.md](roster.md), section 3.3). Where the grant would not
+count there, as a grant of an unhosted space never does, the event carries
+no notice for that space and seals nothing to it. Section 3.10 says which
+responses carry one.
 
 **Space principals.** The pair (T, `R`) of a valid notice is a **space
 principal** of this space. Its devices are the devices of T that hold

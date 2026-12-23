@@ -177,6 +177,86 @@ pub fn edge_verdicts(spaces: &BTreeMap<EventId, SpaceGrants>) -> Verdicts {
     verdicts
 }
 
+/// What grants of spaces that a client is about to sign in space `from`
+/// would do to the grant graph in its own view (roster.md, 3.3 Grants of
+/// spaces and effective membership): a client MUST NOT sign a grant that
+/// would, in its own view, close a cycle or pass the depth.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Proposed {
+    /// `GrantCycle` when the grants would close a cycle, `GrantTooDeep`
+    /// when they would pass the depth, `None` when neither: an edge they
+    /// add, or one that counts now, would stop counting for that reason.
+    pub refused: Option<SpaceClass>,
+    /// The spaces granted whose new grant would not count.
+    pub uncounted: BTreeSet<EventId>,
+}
+
+/// [`Proposed`] for grants signed in `from`, over `spaces`, every roster
+/// the client holds: `from` grants each space of `granted` by one new
+/// grant, which follows every grant of it in force there, and grants none
+/// of `removed`. An edge that is in force now and does not count refuses
+/// nothing: a grant of a member in force is void whatever it does to the
+/// graph (`AlreadyMember`, roster.md, 3.6 Authority at the place).
+pub fn propose(
+    spaces: &BTreeMap<EventId, SpaceGrants>,
+    from: EventId,
+    granted: &BTreeSet<EventId>,
+    removed: &BTreeSet<EventId>,
+) -> Proposed {
+    let Some(own) = spaces.get(&from) else {
+        return Proposed::default();
+    };
+    let pair = |edge: &Edge| (edge.from, edge.to);
+    let before = edge_verdicts(spaces);
+    let in_force: BTreeSet<(EventId, EventId)> = before.keys().map(pair).collect();
+    let mut watched: BTreeSet<(EventId, EventId)> = before
+        .iter()
+        .filter(|(_, verdict)| verdict.is_ok())
+        .map(|(edge, _)| pair(edge))
+        .collect();
+    watched.extend(
+        granted
+            .iter()
+            .map(|&to| (from, to))
+            .filter(|edge| !in_force.contains(edge)),
+    );
+    // The event's ID is not known before it is signed. It breaks ties only
+    // between grants of one space by one space, and the new grant is then
+    // the only one.
+    let unsigned = EventId([0xff; 32]);
+    let mut own = own.clone();
+    own.grants.retain(|grant| match grant.target {
+        GrantTarget::Space(to) => !granted.contains(&to) && !removed.contains(&to),
+        _ => true,
+    });
+    own.grants.extend(granted.iter().map(|&to| GrantInForce {
+        event: unsigned,
+        target: GrantTarget::Space(to),
+        level: Level::Write,
+        session: false,
+        capabilities: Vec::new(),
+    }));
+    let mut after = spaces.clone();
+    after.insert(from, own);
+    let verdicts = edge_verdicts(&after);
+    let lost = |class: SpaceClass| {
+        verdicts
+            .iter()
+            .any(|(edge, verdict)| *verdict == Err(class) && watched.contains(&pair(edge)))
+    };
+    let refused = [SpaceClass::GrantCycle, SpaceClass::GrantTooDeep]
+        .into_iter()
+        .find(|&class| lost(class));
+    let uncounted = verdicts
+        .iter()
+        .filter(|(edge, verdict)| {
+            edge.from == from && granted.contains(&edge.to) && verdict.is_err()
+        })
+        .map(|(edge, _)| edge.to)
+        .collect();
+    Proposed { refused, uncounted }
+}
+
 /// The spaces a path of edges leads to from `from`, `from` included.
 fn reachable(edges: &[Edge], from: EventId) -> BTreeSet<EventId> {
     let mut next: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();

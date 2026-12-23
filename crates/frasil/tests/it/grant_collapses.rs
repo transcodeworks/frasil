@@ -61,6 +61,20 @@ struct Scene {
 
 impl Scene {
     async fn new(admins: usize, writers: usize) -> Self {
+        let scene = Self::ungranted(admins, writers).await;
+        scene.devices[0]
+            .grant_space(scene.project, scene.team, Level::Write)
+            .await
+            .unwrap();
+        scene.write(0, "start ").await.unwrap();
+        let all: Vec<usize> = (0..scene.devices.len()).collect();
+        scene.exchange(&all).await;
+        scene
+    }
+
+    /// The scene before the project grants the team; nothing is written
+    /// yet, and only device 0 holds the project's log.
+    async fn ungranted(admins: usize, writers: usize) -> Self {
         let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
         let mut devices = Vec::new();
         for _ in 0..1 + admins + writers {
@@ -76,22 +90,14 @@ impl Scene {
             grant(&devices[0], other, team, level, HistoryMode::WithHistory).await;
         }
         let project = devices[0].create_space().await.unwrap();
-        devices[0]
-            .grant_space(project, team, Level::Write)
-            .await
-            .unwrap();
         let doc = devices[0].new_document().unwrap();
-        let scene = Self {
+        Self {
             clock,
             devices,
             team,
             project,
             doc,
-        };
-        scene.write(0, "start ").await.unwrap();
-        let all: Vec<usize> = (0..scene.devices.len()).collect();
-        scene.exchange(&all).await;
-        scene
+        }
     }
 
     /// Adds a device the team grants at `in_team` and the project at
@@ -460,12 +466,8 @@ async fn an_admission_from_now_on_the_answer_did_not_name_still_breaks() {
 /// again.
 #[tokio::test]
 async fn two_spaces_that_grant_each_other_do_not_block_each_other() {
-    let scene = Scene::new(2, 2).await;
+    let scene = Scene::ungranted(2, 2).await;
     let (team, project) = (scene.team, scene.project);
-    scene.devices[0]
-        .grant_space(team, project, Level::Write)
-        .await
-        .unwrap();
     for admin in [1, 2] {
         grant(
             &scene.devices[0],
@@ -484,7 +486,20 @@ async fn two_spaces_that_grant_each_other_do_not_block_each_other() {
         HistoryMode::WithHistory,
     )
     .await;
+    scene.write(0, "start ").await.unwrap();
     let all: Vec<usize> = (0..scene.devices.len()).collect();
+    scene.exchange(&all).await;
+    // Devices 0 and 1 each grant one space in the other before either sees
+    // the other's grant: a client signs no grant that closes a cycle in its
+    // own view (roster.md, 3.3).
+    scene.devices[0]
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    scene.devices[1]
+        .grant_space(team, project, Level::Write)
+        .await
+        .unwrap();
     scene.exchange(&all).await;
     let bob = MemberRef::device(scene.devices[3].device_id());
     for admin in [1, 2] {
