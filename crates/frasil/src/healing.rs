@@ -12,7 +12,17 @@
 //!   list member, or a person's device where an active agent is forbidden,
 //!   holds nothing (identity.md, "Kinds of list member").
 //! - **Space wraps:** a wrap to each device of each space principal of the
-//!   roster at that place.
+//!   roster at that place; and, where a delivery carries more space wraps
+//!   than it was due, to each device of each principal that a notice of
+//!   its event names and this space does not hold there: the notices of
+//!   an event that is not valid, and of a valid event those that fail a
+//!   check (keys.md, "Healing", "Space wraps beside a notice that admits
+//!   nothing"). A device still in a space this space grants over a grant
+//!   that counts is left out of those: its effective membership holds it.
+//! - **Events that are not valid:** the wraps counted for the member a
+//!   void grant names, and for the principals its notices name, count
+//!   only where the event's author holds the state the delivery names: an
+//!   event names any state, and its author wrapped it only if it held it.
 //! - **Links and gap records,** from the sealed parts it opened.
 //!
 //! With them, `frasil-space`'s heal test runs over each graph, and the
@@ -59,8 +69,8 @@ use frasil_keys::body::Delivery;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::change::Op;
 use frasil_space::keygraph::{
-    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, SpaceHistory, Unreached,
-    entitled_lacking, heal_candidates, heal_due, outside_derives,
+    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, Roster, SpaceHistory, Unreached,
+    check_notice, entitled_lacking, heal_candidates, heal_due, outside_derives,
 };
 use frasil_space::{Level, MemberRef, MemberType, Space};
 use std::collections::{BTreeMap, BTreeSet};
@@ -590,6 +600,9 @@ fn artifacts(
     let close = (count == Count::Lack).then(|| Close::new(graph));
     let inside = fence.map(|_| graph.inside(Kind::Content));
     let admitted = fence.map_or(0, |fence| fence.admitted_uncited(space, log, graph));
+    // The wraps of events that are not valid, each with its event's author:
+    // counted below, once the rest of the view is.
+    let mut unproven: Vec<([u8; 32], Artifact<[u8; 32]>)> = Vec::new();
     for &id in space.view() {
         let Some(event) = log.event(id) else {
             continue;
@@ -687,17 +700,98 @@ fn artifacts(
                             continue;
                         };
                         for &device in &named {
-                            out.push(Artifact::Wrap {
-                                kind,
-                                state: state.clone(),
-                                device,
-                            });
+                            unproven.push((
+                                event.author().0,
+                                Artifact::Wrap {
+                                    kind,
+                                    state: state.clone(),
+                                    device,
+                                },
+                            ));
                         }
                     }
                 }
             }
             if let Some(close) = &close {
                 close.reached(space, id, &roster, &visible.deliveries, &mut out);
+            }
+            // A space wrap opens for every device that holds the grant key
+            // it was sealed to, whatever this replica makes of the event
+            // that carries it or of that event's notice. A delivery with
+            // more space wraps than the principals it was due to seal to
+            // sealed the others to the principals its event's notices name
+            // and this space does not hold at its place.
+            if count == Count::Heal {
+                let wrapped = visible.deliveries.iter().any(|d| !d.space_wraps.is_empty());
+                let mut devices: BTreeSet<[u8; 32]> = wrapped
+                    .then(|| refused_principals(space, log, graph, id, &roster))
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|principal| graph.devices(&Member::Principal(principal)))
+                    .collect();
+                let uncounted = if devices.is_empty() {
+                    BTreeSet::new()
+                } else {
+                    space.uncounted_grants(space.valid_roster())
+                };
+                // A device still in a space this space grants over a grant
+                // that counts is held by its effective membership, whether
+                // or not a principal of that space is in force.
+                if !devices.is_empty() {
+                    use frasil_space::keygraph::History;
+                    let held: BTreeSet<[u8; 32]> = space
+                        .roster_at(space.valid_roster())
+                        .members_in()
+                        .filter(|(m, _)| m.kind == MemberType::Space)
+                        .map(|(m, _)| EventId(m.id))
+                        .filter(|granted| !uncounted.contains(granted))
+                        .filter_map(|granted| graph.history().grantee_current(granted))
+                        .flatten()
+                        .collect();
+                    devices.retain(|device| !held.contains(device));
+                }
+                if !devices.is_empty() {
+                    let valid = space.status(id).is_some_and(|status| status.is_valid());
+                    for delivery in &visible.deliveries {
+                        let own =
+                            delivery.key_name.as_ref().map(&name) == Some(RotationSet::single(id));
+                        // A rotation seals its own state to every principal
+                        // in force whose grant counts; any other delivery
+                        // beside a notice is made for the principals the
+                        // event admits.
+                        let due = roster
+                            .iter()
+                            .filter(|(member, membership)| match member {
+                                Member::Principal(p) if own => !uncounted.contains(&p.space),
+                                Member::Principal(_) => membership.grants.contains(&id),
+                                Member::Roster(_) => false,
+                            })
+                            .count();
+                        if delivery.space_wraps.len() <= due {
+                            continue;
+                        }
+                        for (kind, state) in [
+                            (Kind::Content, delivery.key_name.as_ref()),
+                            (Kind::Grant, delivery.grant_name.as_ref()),
+                        ] {
+                            let Some(state) = state.map(&name) else {
+                                continue;
+                            };
+                            for &device in &devices {
+                                let wrap = Artifact::Wrap {
+                                    kind,
+                                    state: state.clone(),
+                                    device,
+                                };
+                                if valid {
+                                    out.push(wrap);
+                                } else {
+                                    unproven.push((event.author().0, wrap));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         let Some(opened) = space.opened(id) else {
@@ -727,9 +821,153 @@ fn artifacts(
             });
         }
     }
+    held_by_author(graph, &mut out, unproven);
     out.sort();
     out.dedup();
     out
+}
+
+/// Adds to `out` the wraps of events that are not valid whose author
+/// holds the state they name, as `out` counts it (keys.md, "Healing", the
+/// heal test). An event names any state it likes, and no replica can tell
+/// a wrap of that state from a wrap of anything else; but its author
+/// wrapped the state only if it held it, and the count never misses a
+/// holder. A wrap so counted may make the author of another a holder, so
+/// the rest are tried again until none is added.
+fn held_by_author(
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    out: &mut Vec<Artifact<[u8; 32]>>,
+    mut unproven: Vec<([u8; 32], Artifact<[u8; 32]>)>,
+) {
+    while !unproven.is_empty() {
+        let before = unproven.len();
+        for kind in [Kind::Content, Kind::Grant] {
+            if !unproven.iter().any(|(_, wrap)| wrap.kind() == kind) {
+                continue;
+            }
+            let holdings = Holdings::new(graph, out, kind);
+            unproven.retain(|(author, wrap)| {
+                let Artifact::Wrap { state, .. } = wrap else {
+                    return false;
+                };
+                if wrap.kind() != kind {
+                    return true;
+                }
+                // A merged state the view names nowhere else is held when
+                // each of its rotations is.
+                let derived = holdings.reach(std::iter::once(author));
+                let held = derived.contains(state)
+                    || state
+                        .ids()
+                        .iter()
+                        .all(|&id| derived.contains(&RotationSet::single(id)));
+                if held {
+                    out.push(wrap.clone());
+                }
+                !held
+            });
+        }
+        if unproven.len() == before {
+            break;
+        }
+    }
+}
+
+/// The principals that the notices of event `id` name and that this
+/// replica can tell are no principals of this space at the event (keys.md,
+/// "Healing", the heal test): every one a notice of an event that is not
+/// valid names, and of a valid event every one whose notice fails a check
+/// (keys.md, 3.4 Notices and space principals, checks 2 to 5). An event
+/// whose verdict waits, or that the replica cannot open, names none, and
+/// neither does a notice that is unresolved or names a space whose log the
+/// replica does not hold: the heal is left to a replica that can tell.
+fn refused_principals(
+    space: &Space<'_>,
+    log: &Log,
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    id: EventId,
+    roster: &Roster<MemberRef>,
+) -> Vec<Principal> {
+    let (Some(event), Some(status)) = (log.event(id), space.status(id)) else {
+        return Vec::new();
+    };
+    if !status.judged() {
+        return Vec::new();
+    }
+    let others = space.options().others;
+    let held = |principal: &Principal| others.space(&principal.space).is_some();
+    let Some(opened) = space.opened(id) else {
+        // An event whose body is void: its notices as far as they read,
+        // under the body key that showed it void.
+        let (Some(key), Some(visible)) = (
+            space.screened().void_body_key(id),
+            crate::replica::visible(event),
+        ) else {
+            return Vec::new();
+        };
+        let space_id = log.id();
+        let nonce = visible.nonce.unwrap_or_default();
+        let log_bytes: &[u8] = if id == space_id { &nonce } else { &space_id.0 };
+        return visible
+            .noticed(key, log_bytes, event.author(), event.seq())
+            .into_iter()
+            .map(|(space, rotation)| Principal { space, rotation })
+            .filter(held)
+            .collect();
+    };
+    let author = event.author().0;
+    // Check 4 reads the events of the granted space that the valid events
+    // of this space at the event's place name, its own included.
+    let named = |granted: EventId| -> Vec<EventId> {
+        graph
+            .valid()
+            .iter()
+            .filter(|&&x| x == id || log.precedes(x, id))
+            .flat_map(|&x| space.refs_of(x))
+            .filter(|r| r.log == granted)
+            .map(|r| r.id)
+            .collect()
+    };
+    opened
+        .inner
+        .notices
+        .iter()
+        .filter(|notice| {
+            let Some(granted) = others.space(&notice.space) else {
+                return false;
+            };
+            if !status.is_valid() {
+                return true;
+            }
+            // A principal of the roster at the event's place is held there.
+            if roster.contains_key(&Member::Principal(Principal {
+                space: notice.space,
+                rotation: notice.rotation,
+            })) {
+                return false;
+            }
+            let stale = granted.rotation(notice.rotation).is_some()
+                && named(notice.space).into_iter().any(|x| {
+                    x != notice.rotation
+                        && granted
+                            .rotation(x)
+                            .is_some_and(|r| r.valid && r.grant_commitment.is_some())
+                        && !granted.precedes(x, notice.rotation)
+                });
+            let checked = check_notice(
+                &notice.public,
+                notice.from_now_on,
+                granted.rotation(notice.rotation).as_ref(),
+                stale,
+                granted.propagates_at(&author, notice.rotation),
+            );
+            checked.is_err_and(|class| class != frasil_base::ErrorClass::Pending.into())
+        })
+        .map(|notice| Principal {
+            space: notice.space,
+            rotation: notice.rotation,
+        })
+        .collect()
 }
 
 /// The devices a delivery at event `id` wrapped for, of a member of the

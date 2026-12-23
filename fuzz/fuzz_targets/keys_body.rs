@@ -98,6 +98,10 @@ fuzz_target!(|data: &[u8]| {
         ),
     }
 
+    // The notices of a void body, as far as they read: of a sealed part
+    // that passes its checks, exactly the notices it carries.
+    let noticed = Inner::noticed(data);
+
     for visible in bodies() {
         let read = Inner::read(data, visible, &own());
         match &read {
@@ -105,6 +109,12 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(inner.encode(), data, "a second encoding of a sealed part");
                 assert!(visible.rotates() || (inner.grant.is_none() && !inner.is_break));
                 assert!(inner.refs.len() <= 64);
+                let named: Vec<(EventId, EventId)> = inner
+                    .notices
+                    .iter()
+                    .map(|notice| (notice.space, notice.rotation))
+                    .collect();
+                assert_eq!(noticed, named, "the notices of a sealed part");
             }
             Err(class) => assert!(allowed(*class), "{class:?}"),
         }

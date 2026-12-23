@@ -175,8 +175,8 @@ fn keys_and_named(space: &Space<'_>) -> (KeyRing, BTreeSet<DeviceId>) {
 }
 
 /// A resolved space's rotations that commit to a grant key, valid or void,
-/// with the grant holders and propagating devices of each valid one. In a
-/// checkpoint's world the genesis takes no part.
+/// with the grant holders of each and the propagating devices of each
+/// valid one. In a checkpoint's world the genesis takes no part.
 type Rotations = (
     BTreeMap<EventId, GranteeRotation>,
     BTreeMap<EventId, BTreeSet<[u8; 32]>>,
@@ -196,10 +196,15 @@ fn rotations_of(space: &Space<'_>, genesis: EventId) -> Rotations {
             && rotation.grant_commitment.is_some()
         {
             rotations.insert(id, rotation);
+            // A rotation that is not valid wrapped its grant key all the
+            // same: for the devices of its place, and its author holds it.
+            let mut reached = GrantedSpace::grant_holders(space, id);
             if rotation.valid {
-                holders.insert(id, GrantedSpace::grant_holders(space, id));
                 propagating.insert(id, space.holders_of(id, false));
+            } else {
+                reached.extend(space.device_of(id));
             }
+            holders.insert(id, reached);
         }
     }
     (rotations, holders, propagating)
