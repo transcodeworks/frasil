@@ -222,7 +222,9 @@ whose log holds every rotation of `S_P`; F's genesis, once held, decides.
 ### 3.5 Creating a carve-out
 
 A writer of P whose grant propagates creates N for a guest and one
-document, in this order:
+document. N grants P, so a client that would refuse that grant
+([roster.md](roster.md), section 3.3) creates nothing and reports
+`GrantTooDeep`. Otherwise, in this order:
 
 1. **The genesis.** Its founder change grants the creator's device
    `administer`. It carries the descriptor kind 2 with `parent` P, and a

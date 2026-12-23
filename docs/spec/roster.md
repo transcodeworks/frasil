@@ -728,9 +728,15 @@ members reach X through it. Which edges **count**, in order:
 An edge that does not count delivers nothing: no device reaches X through
 it, and X's rotations make no space wrap for Y. These verdicts refuse no
 event. A client MUST NOT sign a grant that would, in its own view, close a
-cycle, pass the depth, or make a counted edge stop counting. Space IDs, not
-event IDs, decide cycles, because a space ID is fixed when the space is
-made and a granter cannot grind it.
+cycle, pass the depth, or make a counted edge stop counting. Its view is
+the grant graph over every roster it holds, with the grant in place of the
+granting space's grants in force of the granted space. A client asked for
+such a grant signs nothing and reports `GrantCycle` or `GrantTooDeep`: the
+verdict that an edge the grant adds, or an edge that counts, would take.
+An edge in force that does not count closes nothing when its grant is
+signed again, so a client signs that grant. Space IDs, not event IDs,
+decide cycles, because a space ID is fixed when the space is made and a
+granter cannot grind it.
 
 **Effective membership.** The effective membership of space X is every
 device that reaches X, each with a level, whether it propagates there, and
@@ -2512,7 +2518,8 @@ Besides [overview.md](overview.md)'s classes (section 5.5):
   ID. `NotAMember` is an anchor whose author holds no level.
 - `UnknownSpace`, `GrantOfRestricted`, `GrantOfReserved`, `GrantCycle` and `GrantTooDeep` are
   verdicts on an edge of the grant graph, not on an event: they say the edge
-  delivers nothing.
+  delivers nothing. A client also reports `GrantCycle` and `GrantTooDeep`
+  for a grant it refuses to sign (section 3.3).
 
 ### 3.18 Handing out keys while an event waits
 
