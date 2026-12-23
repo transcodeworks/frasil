@@ -418,6 +418,14 @@ impl Cause {
 impl Pair {
     /// With the team's ID higher than the project's when `team_high`.
     async fn new(team_high: bool) -> Self {
+        Self::made(team_high, true).await
+    }
+
+    /// [`Self::new`] when `beside`. Otherwise Alice signs both grants, the
+    /// second after the first has spread, as a client that does not check
+    /// its grants signs it: the grant that closes the cycle then carries a
+    /// notice and a space wrap whichever space has the higher ID.
+    async fn made(team_high: bool, beside: bool) -> Self {
         let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
         let mut devices = Vec::new();
         for key in [1, 3, 7, 6, 2, 8] {
@@ -472,10 +480,20 @@ impl Pair {
             .grant_space(project, team, Level::Write)
             .await
             .unwrap();
-        world.devices[CAROL]
-            .grant_space(team, project, Level::Write)
-            .await
-            .unwrap();
+        if beside {
+            world.devices[CAROL]
+                .grant_space(team, project, Level::Write)
+                .await
+                .unwrap();
+        } else {
+            world.spread().await;
+            crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(true));
+            let closed = world.devices[ALICE]
+                .grant_space(team, project, Level::Write)
+                .await;
+            crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(false));
+            closed.unwrap();
+        }
         world.spread().await;
         let (high, low) = if team > project {
             (team, project)
@@ -625,8 +643,14 @@ impl Pair {
 /// bounded number of key changes, nothing is sealed over the grant that
 /// does not count, and writing goes on.
 async fn pair_settles(cause: Cause, most: usize) {
+    pair_made_settles(cause, most, true).await;
+}
+
+/// [`pair_settles`] for a pair made beside each other when `beside`, and
+/// otherwise in sequence by a client that does not check its grants.
+async fn pair_made_settles(cause: Cause, most: usize, beside: bool) {
     for team_high in [true, false] {
-        let mut pair = Pair::new(team_high).await;
+        let mut pair = Pair::made(team_high, beside).await;
         let quiet = pair.world.rounds(2).await;
         assert!(
             quiet.iter().all(Round::quiet),
@@ -652,6 +676,14 @@ async fn pair_settles(cause: Cause, most: usize) {
 #[tokio::test]
 async fn a_pair_that_grants_each_other_settles_after_a_removal_in_the_team() {
     pair_settles(Cause::RemovalInTeam, 3 + BESIDE).await;
+}
+
+/// A pair whose cycle one device closed in sequence, as a client that does
+/// not check its grants signs it, settles as one closed by two
+/// administrators beside each other.
+#[tokio::test]
+async fn a_pair_closed_in_sequence_settles_after_a_removal_in_the_team() {
+    pair_made_settles(Cause::RemovalInTeam, 3 + BESIDE, false).await;
 }
 
 #[tokio::test]

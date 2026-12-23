@@ -6933,7 +6933,7 @@ impl Engine {
         // Spaces this event grants: a notice of each one's current grant
         // rotation, its heads in the refs as its known past (roster.md,
         // "Checks across logs"), and a space wrap to the new principal
-        // (keys.md, "Notices and space principals").
+        // where the grant counts (keys.md, "Notices and space principals").
         let mut notices = Vec::new();
         let mut principals = Vec::new();
         let mut refs = person_refs(&changes, &state.lists);
@@ -6956,6 +6956,18 @@ impl Engine {
                 return Err(Error::SyncBeforeWriting);
             }
             let (notice, heads) = self.notice_of(state, &granted)?;
+            refs.extend(
+                heads
+                    .into_iter()
+                    .map(|id| frasil_events::Ref { log: granted, id }),
+            );
+            // A grant that does not count in this device's view, the event
+            // included, delivers nothing: no notice of the granted space and
+            // no space wrap to it (keys.md, 3.4 Notices and space
+            // principals).
+            if proposed.uncounted.contains(&granted) && !signs_unchecked() {
+                continue;
+            }
             principals.push(writer::SpacePrincipal {
                 space: granted,
                 rotation: notice.rotation,
@@ -6963,11 +6975,6 @@ impl Engine {
                 writes: change.level >= Some(Level::Write),
             });
             notices.push(notice);
-            refs.extend(
-                heads
-                    .into_iter()
-                    .map(|id| frasil_events::Ref { log: granted, id }),
-            );
         }
         refs.sort_unstable_by_key(|a| (a.log.0, a.id.0));
         refs.dedup();
@@ -7107,8 +7114,10 @@ impl Engine {
 
     /// Grants a space (roster.md, "Grants of spaces and effective
     /// membership"): its members that propagate reach this space at the
-    /// lower of the two levels, never above `write`. The grant carries a
-    /// notice of the granted space's grant key and seals it a space wrap.
+    /// lower of the two levels, never above `write`. Where the grant counts
+    /// in this device's view, it carries a notice of the granted space's
+    /// grant key and seals it a space wrap; where it does not, as a grant of
+    /// an unhosted space never does, it seals nothing to that space.
     ///
     /// # Errors
     ///

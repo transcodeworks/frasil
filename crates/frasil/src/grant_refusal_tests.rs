@@ -2,7 +2,9 @@
 //! cycle or pass the depth (roster.md, 3.3 Grants of spaces and effective
 //! membership): it reports `GrantCycle` or `GrantTooDeep` and signs
 //! nothing. Two administrators that each grant before seeing the other's
-//! grant still close a cycle, which the grant graph then breaks.
+//! grant still close a cycle, which the grant graph then breaks. A grant
+//! that does not count in its signer's view seals nothing to the granted
+//! space (keys.md, 3.4 Notices and space principals).
 
 use crate::Error;
 use crate::advanced::{AdapterRegistry, Engine, ManualClock, Platform};
@@ -223,4 +225,263 @@ async fn a_device_refuses_a_grant_past_the_depth() {
         .grant_space(chain[8], chain[7], Level::Write)
         .await
         .unwrap();
+}
+
+/// The space wraps the event `id` of `space` seals, as `device` holds it.
+async fn space_wraps(device: &Engine, space: EventId, id: EventId) -> usize {
+    device
+        .read(&space, |r| {
+            let visible = crate::replica::visible(r.event(id).expect("the event")).unwrap();
+            visible.deliveries.iter().map(|d| d.space_wraps.len()).sum()
+        })
+        .await
+        .unwrap()
+}
+
+/// The rotations of `granted` whose principals are in force in `space`.
+async fn in_force(device: &Engine, space: EventId, granted: EventId) -> Vec<EventId> {
+    device
+        .read(&space, |r| {
+            r.principals()
+                .iter()
+                .filter(|(t, ..)| *t == granted)
+                .map(|(_, r, ..)| *r)
+                .collect()
+        })
+        .await
+        .unwrap()
+}
+
+#[cfg(feature = "ext-unhosted-spaces")]
+async fn valid(device: &Engine, space: EventId, id: EventId) -> bool {
+    device
+        .read(&space, |r| {
+            matches!(r.status(&id), Some(frasil_space::Status::Valid(_)))
+        })
+        .await
+        .unwrap()
+}
+
+/// Whether `device` derives the current content state of `space` as
+/// `holder` has it.
+async fn opens_current(holder: &Engine, device: &Engine, space: EventId) -> bool {
+    let state = holder
+        .read(&space, |r| r.current().cloned())
+        .await
+        .unwrap()
+        .expect("a current state");
+    device
+        .read(&space, |r| r.state_key(&state).is_some())
+        .await
+        .unwrap_or(false)
+}
+
+/// Alice and Carol administer two spaces and grant each other's beside
+/// each other, Alice the lower space in the higher at `read`, Carol the
+/// higher in the lower; Ida writes in the lower one only, so she reaches
+/// the higher one only through its grant, which does not count. Everyone
+/// holds both logs.
+struct Beside {
+    alice: Engine,
+    carol: Engine,
+    ida: Engine,
+    high: EventId,
+    low: EventId,
+}
+
+impl Beside {
+    async fn new() -> Self {
+        let clock = clock();
+        let alice = device(&clock, 1).await;
+        let carol = device(&clock, 3).await;
+        let ida = device(&clock, 8).await;
+        let pair = spaces(&alice, 2).await;
+        let (low, high) = (pair[0], pair[1]);
+        for space in pair.iter().copied() {
+            alice
+                .grant_administrator(
+                    space,
+                    carol.public_keys().clone(),
+                    10,
+                    HistoryMode::WithHistory,
+                    Via::Code,
+                )
+                .await
+                .unwrap();
+        }
+        alice
+            .grant_device(
+                low,
+                ida.public_keys().clone(),
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let scene = Self {
+            alice,
+            carol,
+            ida,
+            high,
+            low,
+        };
+        scene.exchange().await;
+        scene
+            .alice
+            .grant_space(high, low, Level::Read)
+            .await
+            .unwrap();
+        scene
+            .carol
+            .grant_space(low, high, Level::Write)
+            .await
+            .unwrap();
+        scene.exchange().await;
+        assert!(!counts(&scene.alice, high, low).await);
+        scene
+    }
+
+    async fn exchange(&self) {
+        let all = [&self.alice, &self.carol, &self.ida];
+        for _ in 0..2 {
+            for space in [self.high, self.low] {
+                for from in all {
+                    for to in all {
+                        if !std::ptr::eq(from, to) {
+                            carry(from, to, space).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A change of the level of a grant that does not count seals nothing to
+/// the granted space and is valid at every replica; lowered to `read`, it
+/// rotates, and a member that reaches the space only through that grant
+/// cannot open the new state.
+#[tokio::test]
+async fn a_level_change_of_a_grant_that_does_not_count_seals_nothing() {
+    let scene = Beside::new().await;
+    let (high, low) = (scene.high, scene.low);
+    let before = in_force(&scene.alice, high, low).await;
+    let all = [
+        ("Alice", &scene.alice),
+        ("Carol", &scene.carol),
+        ("Ida", &scene.ida),
+    ];
+    for level in [Level::Write, Level::Read] {
+        let change = scene
+            .alice
+            .sign_roster(
+                high,
+                vec![frasil_space::Change::set_level(
+                    frasil_space::MemberRef::space(low.0),
+                    level,
+                )],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            space_wraps(&scene.alice, high, change).await,
+            0,
+            "{level:?}"
+        );
+        assert_eq!(in_force(&scene.alice, high, low).await, before, "{level:?}");
+        scene.exchange().await;
+        for (name, at) in all {
+            // Ida cannot open a rotation of a space she is not in: she holds
+            // it unjudged, and voids it nowhere.
+            let status = at
+                .read(&high, |r| r.status(&change).cloned())
+                .await
+                .unwrap()
+                .expect("held");
+            assert!(
+                status.is_valid() || (name == "Ida" && !status.judged()),
+                "{name}: {level:?}: {status:?}"
+            );
+        }
+        assert!(!counts(&scene.carol, high, low).await);
+    }
+    assert!(opens_current(&scene.alice, &scene.carol, high).await);
+    assert!(
+        !opens_current(&scene.alice, &scene.ida, high).await,
+        "Ida reaches the higher space only through its grant, which does not count"
+    );
+}
+
+/// A grant of a space already in force is void at every replica
+/// (`AlreadyMember`, roster.md, 3.6 Authority at the place). Signed again
+/// for a grant that does not count, it seals nothing to the granted space
+/// and admits no principal there either.
+#[tokio::test]
+async fn a_grant_signed_again_over_a_grant_that_does_not_count_seals_nothing() {
+    let scene = Beside::new().await;
+    let (high, low) = (scene.high, scene.low);
+    let before = in_force(&scene.alice, high, low).await;
+    // A client that refuses such a grant outright signs nothing at all.
+    if let Ok(again) = scene.alice.grant_space(high, low, Level::Write).await {
+        assert_eq!(space_wraps(&scene.alice, high, again).await, 0);
+        assert_eq!(in_force(&scene.alice, high, low).await, before);
+    }
+}
+
+/// An edge to an unhosted space never counts (`GrantOfReserved`;
+/// ext-unhosted-spaces.md), so a grant of one, which is valid, seals
+/// nothing to it, with history or from now on: Ida, who writes in the
+/// unhosted space only, opens neither granting space's current state.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test]
+async fn a_grant_of_an_unhosted_space_seals_nothing_to_it() {
+    let clock = clock();
+    let alice = device(&clock, 1).await;
+    let ida = device(&clock, 8).await;
+    let unhosted = alice
+        .create_space_as(
+            frasil_space::Policy::default(),
+            frasil_space::Descriptor {
+                kind: frasil_space::DescriptorKind::Unhosted,
+                parent: None,
+                application: None,
+            },
+        )
+        .await
+        .unwrap();
+    alice
+        .grant_device(
+            unhosted,
+            ida.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carry(&alice, &ida, unhosted).await;
+    for history in [HistoryMode::WithHistory, HistoryMode::FromNowOn] {
+        let space = alice.create_space().await.unwrap();
+        let grant = alice
+            .sign_roster(
+                space,
+                vec![frasil_space::Change::grant(
+                    frasil_space::MemberRef::space(unhosted.0),
+                    Level::Write,
+                    history,
+                    Via::None,
+                )],
+            )
+            .await
+            .unwrap();
+        assert!(valid(&alice, space, grant).await, "{history:?}");
+        assert!(!counts(&alice, space, unhosted).await, "{history:?}");
+        assert_eq!(space_wraps(&alice, space, grant).await, 0, "{history:?}");
+        carry(&alice, &ida, space).await;
+        assert!(
+            !opens_current(&alice, &ida, space).await,
+            "{history:?}: Ida reaches the space only through a grant that does not count"
+        );
+    }
 }

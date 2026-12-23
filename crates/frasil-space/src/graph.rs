@@ -194,9 +194,9 @@ pub struct Proposed {
 /// [`Proposed`] for grants signed in `from`, over `spaces`, every roster
 /// the client holds: `from` grants each space of `granted` by one new
 /// grant, which follows every grant of it in force there, and grants none
-/// of `removed`. An edge that is in force now and does not count, such as
-/// the one of two spaces that already grant each other whose grant is
-/// signed again, refuses nothing: the grant closes no cycle.
+/// of `removed`. An edge that is in force now and does not count refuses
+/// nothing: a grant of a member in force is void whatever it does to the
+/// graph (`AlreadyMember`, roster.md, 3.6 Authority at the place).
 pub fn propose(
     spaces: &BTreeMap<EventId, SpaceGrants>,
     from: EventId,
