@@ -2427,6 +2427,38 @@ impl<'a> Space<'a> {
         edge_verdicts(&spaces)
     }
 
+    /// The spaces the roster at `valid` grants over no edge that counts
+    /// (roster.md, 3.3 Grants of spaces and effective membership): an edge
+    /// on a cycle, past the depth, to a restricted or reserved space, or to
+    /// a space whose roster this replica does not hold. Such a grant
+    /// delivers nothing.
+    pub fn uncounted_grants(&self, valid: &BTreeSet<EventId>) -> BTreeSet<EventId> {
+        let me = self.log.id();
+        let roster = self.roster_at(valid);
+        let granted: Vec<(EventId, BTreeSet<EventId>)> = roster
+            .members_in()
+            .filter(|(m, _)| m.kind == MemberType::Space)
+            .map(|(m, state)| (EventId(m.id), state.grants.clone()))
+            .collect();
+        if granted.is_empty() {
+            return BTreeSet::new();
+        }
+        let verdicts = self.grant_verdicts(valid);
+        granted
+            .into_iter()
+            .filter(|(to, grants)| {
+                !grants.iter().any(|&event| {
+                    verdicts.get(&Edge {
+                        from: me,
+                        to: *to,
+                        event,
+                    }) == Some(&Ok(()))
+                })
+            })
+            .map(|(to, _)| to)
+            .collect()
+    }
+
     /// A granted space among the other logs, or theirs in turn.
     fn find_space(&self, id: EventId) -> Option<&'a dyn GrantedSpace> {
         if let Some(space) = self.options.others.space(&id) {

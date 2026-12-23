@@ -226,8 +226,7 @@ impl Engine {
         // (keys.md, 3.17; `checkpoint_delivery`).
         let kept_principals = frasil_space::keygraph::record_principals(&record);
         let principals: Vec<SpacePrincipal> = replica
-            .principals()
-            .iter()
+            .sealed_principals()
             .filter(|(granted, rotation, _, _)| {
                 kept_principals.contains(&frasil_space::keygraph::Principal {
                     space: *granted,

@@ -24,6 +24,14 @@
 //!   only by an event of X that rotates and names it, or by a grant of C
 //!   that leaves no principal from before it in force; a key event that
 //!   only delivers answers none.
+//! - **Grants that do not count.** Only a grant that counts carries keys
+//!   (roster.md, 3.3): over one on a cycle, past the depth, or to a space
+//!   whose roster this device lacks, X owes no response and waits for
+//!   nothing in C, and no rotation or delivery seals to C. A principal of
+//!   C still in force there, sealed to while the grant counted, is retired
+//!   once C's grant rotation is another: X rotates, names that rotation,
+//!   carries the retired principal's notice, which the names make stale,
+//!   and seals nothing to C.
 //! - **Collapses.** A granted space whose grant state holds several
 //!   rotations, after two changes beside each other, cannot be noticed, so
 //!   no space that grants it responds. A writer of the granted space that
@@ -108,6 +116,10 @@ pub(crate) struct Owed {
     /// rotates, and until X has rotated a device that knows of the
     /// checkpoint writes nothing to X.
     pub checkpoint: bool,
+    /// Whether it retires the principals of C in force over a grant that
+    /// does not count: it rotates, names C's grant rotation, and seals
+    /// nothing to C (keys.md, 3.10 Cascades, "Grants that do not count").
+    pub retires: bool,
     /// X's grant of C, at most `write`.
     pub level: Level,
 }
@@ -235,6 +247,9 @@ fn checkpoint_awaits_collapse(state: &State, space: &EventId) -> bool {
         .filter(|(member, _)| member.kind == MemberType::Space)
         .any(|(member, _)| {
             let granted = EventId(member.id);
+            if !replica.counts_grant(&granted) {
+                return false;
+            }
             state.replicas.get(&granted).is_some_and(|other| {
                 let Some(log) = other.log() else {
                     return false;
@@ -266,6 +281,7 @@ fn collapses_awaited(state: &State, space: &EventId) -> Vec<EventId> {
         .members_in()
         .filter(|(member, _)| member.kind == MemberType::Space)
         .map(|(member, _)| EventId(member.id))
+        .filter(|granted| replica.counts_grant(granted))
         .filter(|granted| {
             state.replicas.get(granted).is_some_and(|other| {
                 (other.grant_current().is_some_and(|g| g.ids().len() > 1)
@@ -435,6 +451,28 @@ impl Engine {
                 continue;
             }
             let (in_force, lost) = lost_through(replica, other, granted, &reached);
+            // Over a grant that does not count, this space answers nothing,
+            // but retires a principal of C still in force there once C's
+            // grant rotation is another: it was sealed to while the grant
+            // counted, or by a replica that judges the grant otherwise
+            // (keys.md, 3.10 Cascades, "Grants that do not count").
+            if !replica.counts_grant(&granted) {
+                if in_force.iter().all(|r| r == rotation) {
+                    continue;
+                }
+                out.push(Owed {
+                    granted,
+                    rotation: *rotation,
+                    list: false,
+                    lost: lost.into_iter().collect(),
+                    rotates: true,
+                    breaks: false,
+                    checkpoint: false,
+                    retires: true,
+                    level: membership.level.min(Level::Write),
+                });
+                continue;
+            }
             // A checkpoint of C in effect that no event of this space that
             // rotates has answered is owed even while its principal is in
             // force: a key event that only delivers noticed it, and sealed
@@ -525,6 +563,7 @@ impl Engine {
                 lost: lost.into_iter().collect(),
                 breaks,
                 checkpoint,
+                retires: false,
                 level: membership.level.min(Level::Write),
             });
         }
@@ -562,6 +601,7 @@ impl Engine {
                     rotates: true,
                     breaks: false,
                     checkpoint: false,
+                    retires: false,
                     level: membership.level.min(Level::Write),
                 });
             }
@@ -596,6 +636,7 @@ impl Engine {
         let (merged, in_world) = replica.grant_to_collapse()?;
         let responds = state.replicas.iter().any(|(id, above)| {
             id != space
+                && above.counts_grant(space)
                 && above.level_of(&me) >= Some(Level::Write)
                 && above.propagates(&me)
                 && above
@@ -707,7 +748,9 @@ impl Engine {
         let owed: Vec<Owed> = self
             .owed(&state, &space)
             .into_iter()
-            .filter(|o| propagates && (o.list || self.notice_of(&state, &o.granted).is_ok()))
+            .filter(|o| {
+                propagates && (o.list || o.retires || self.notice_of(&state, &o.granted).is_ok())
+            })
             .collect();
         // A device whose only path into the space is through a granted
         // space, and that holds sealed a key change it cannot open beside
@@ -1448,7 +1491,7 @@ impl Engine {
         let mut notices = Vec::new();
         let mut refs = Vec::new();
         let renewed: BTreeSet<EventId> = owed.iter().map(|o| o.granted).collect();
-        for (t, r, public, level) in replica.principals() {
+        for (t, r, public, level) in replica.sealed_principals() {
             if renewed.contains(t) {
                 continue;
             }
@@ -1470,6 +1513,29 @@ impl Engine {
                             .map(|id| Ref { log: o.granted, id }),
                     );
                 }
+                continue;
+            }
+            if o.retires {
+                // The notice of a principal it retires, which its refs make
+                // stale (keys.md, 3.4, check 4): it admits nothing, and
+                // covers the refs (keys.md, 3.3, step 8).
+                let Some((_, retired, public, _)) = replica
+                    .principals()
+                    .iter()
+                    .find(|(t, r, ..)| *t == o.granted && *r != o.rotation)
+                else {
+                    continue;
+                };
+                notices.push(Notice {
+                    space: o.granted,
+                    rotation: *retired,
+                    public: public.clone(),
+                    from_now_on: false,
+                });
+                refs.push(Ref {
+                    log: o.granted,
+                    id: o.rotation,
+                });
                 continue;
             }
             let (notice, _) = self.notice_of(state, &o.granted)?;
@@ -1717,8 +1783,7 @@ fn principal_recipients(
     lacking: &crate::healing::Lacking,
 ) -> Vec<SpacePrincipal> {
     replica
-        .principals()
-        .iter()
+        .sealed_principals()
         .filter(|(t, r, ..)| {
             lacking
                 .principals

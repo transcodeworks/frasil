@@ -406,6 +406,8 @@ mod member_close_tests;
 mod member_forget_tests;
 #[cfg(all(test, feature = "iroh", feature = "ext-unhosted-spaces"))]
 mod member_leave_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod mutual_grant_tests;
 #[cfg(feature = "ext-next-endpoints")]
 mod next_endpoints;
 #[cfg(feature = "iroh")]
