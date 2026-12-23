@@ -733,10 +733,10 @@ the grant graph over every roster it holds, with the grant in place of the
 granting space's grants in force of the granted space. A client asked for
 such a grant signs nothing and reports `GrantCycle` or `GrantTooDeep`: the
 verdict that an edge the grant adds, or an edge that counts, would take.
-An edge in force that does not count closes nothing when its grant is
-signed again, so a client signs that grant. Space IDs, not event IDs,
-decide cycles, because a space ID is fixed when the space is made and a
-granter cannot grind it.
+A grant that would not count in its signer's view seals nothing to the
+granted space ([keys.md](keys.md), section 3.4). Space IDs, not event
+IDs, decide cycles, because a space ID is fixed when the space is made and
+a granter cannot grind it.
 
 **Effective membership.** The effective membership of space X is every
 device that reaches X, each with a level, whether it propagates there, and
