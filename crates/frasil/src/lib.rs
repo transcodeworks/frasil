@@ -455,6 +455,8 @@ mod snapshot_choice_tests;
 mod snapshots;
 #[cfg(feature = "space-files")]
 mod space_file;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod statement_after_checkpoint_tests;
 mod statements;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod stub_parent_tests;

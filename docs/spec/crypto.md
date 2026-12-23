@@ -650,7 +650,13 @@ device.
   space event. Every space event the statement unit cites stays among
   them ([units.md](units.md), 3.4 What a writer does, item 3), the old
   `prev` included when it is one, as for a founder's or an
-  administrator's first unit after its own space events. When that makes
+  administrator's first unit after its own space events. One space event
+  does not stay: an old `prev` that is neither the checkpoint the device
+  follows nor after it ([roster.md](roster.md), 3.15.7, "Following"). The
+  statement unit cites it as its `prev`, which may be any event; as a
+  parent of the next unit it would make that unit `MixedCut`
+  ([roster.md](roster.md), 3.15.1), and the checkpoint, a later space
+  event, is in the statement unit's past. When that makes
   257 parents, the next unit leaves out the lowest of them, by height and
   then by ID, that is not a space event, so that it names at most 256
   ([events.md](events.md), "Limits"); the statement unit cites that
