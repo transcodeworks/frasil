@@ -442,6 +442,30 @@ impl VisiblePart {
         Inner::read(&plaintext, self, &SelfRef::new(*author, seq))
     }
 
+    /// The granted space and the rotation that each notice of the sealed
+    /// part names, as far as they read, with none of the sealed part's
+    /// checks: what a replica reads of an event whose body is void, to
+    /// count whom its space wraps were sealed to (keys.md, "Healing").
+    /// Nothing for a body key that does not open the sealed part.
+    pub fn noticed(
+        &self,
+        body_key: &[u8; 32],
+        log: &[u8],
+        author: &DeviceId,
+        seq: u64,
+    ) -> Vec<(EventId, EventId)> {
+        if body_commitment(body_key) != self.commitment {
+            return Vec::new();
+        }
+        let Some((nonce, ciphertext)) = self.sealed.split_first_chunk::<XCHACHA20POLY1305_NONCE>()
+        else {
+            return Vec::new();
+        };
+        xchacha20poly1305_open(body_key, nonce, &body_aad(log, author, seq), ciphertext)
+            .map(|plaintext| Inner::noticed(&plaintext))
+            .unwrap_or_default()
+    }
+
     /// [`VisiblePart::open`] with the secret the event is sealed under:
     /// `k_R` in an event that rotates, `k(S)` of `sealed_under` otherwise.
     ///
@@ -665,6 +689,32 @@ impl Inner {
         let ciphertext =
             xchacha20poly1305_seal(body_key, nonce, &body_aad(log, author, seq), &self.encode());
         [&nonce[..], &ciphertext].concat()
+    }
+
+    /// The granted space and the rotation that each notice of a sealed
+    /// part's plaintext names, as far as they read: a notice of another
+    /// shape names nothing, and neither does a plaintext that does not
+    /// decode. None of [`Inner::read`]'s checks is made.
+    pub fn noticed(plaintext: &[u8]) -> Vec<(EventId, EventId)> {
+        let Ok(value) = cbor::decode(plaintext) else {
+            return Vec::new();
+        };
+        let Some(Value::Array(items)) = value
+            .as_map()
+            .ok()
+            .and_then(|map| map.get(&sealed_key::NOTICES))
+        else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| {
+                let map = item.as_map().ok()?;
+                let space = map.get(&notice_key::SPACE)?.as_byte_array().ok()?;
+                let rotation = map.get(&notice_key::ROTATION)?.as_byte_array().ok()?;
+                Some((EventId(space), EventId(rotation)))
+            })
+            .collect()
     }
 
     /// Reads and checks an opened sealed part, in keys.md's order (section

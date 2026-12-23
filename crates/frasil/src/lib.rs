@@ -440,6 +440,8 @@ mod received;
 mod recovery;
 #[cfg(feature = "ext-recovery-agent")]
 mod recovery_agent;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod refused_wrap_tests;
 mod release;
 mod replica;
 #[cfg(test)]
