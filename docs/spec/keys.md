@@ -859,8 +859,47 @@ costs a second delivery, never a missed one.
   says when an invite key does. A grant the view voids, as one beside a
   removal of the same member that wins, still wrapped its deliveries for
   the member it names, whom the roster at its place lacks: its wraps count
-  for that member's devices too; or
+  for that member's devices too. So do the space wraps beside a notice
+  that admits nothing. The wraps of an event that is not valid count only
+  for a state its author holds, as below; or
 - **unreachable:** no inside device derives the current state.
+
+**Space wraps beside a notice that admits nothing.** A space wrap opens
+for every device that holds the grant key it was sealed to, whatever a
+replica makes of the event that carries it. A notice names a principal
+this space does not hold at its event when the event is not valid, or when
+the event is valid and the notice fails check 2, 3, 4 or 5 of section 3.4.
+The notices of an event whose body is void (section 3.2) are read as far
+as they read, under the body key that showed it void. For each such
+principal (T, `R`), the devices of T that hold `g_R` count as holders of
+every state that a delivery of the event names with more space wraps than
+it was due: than the principals of the roster at the event's place whose
+grant counts ([roster.md](roster.md), section 3.3), for a delivery of the
+event's own rotation, and than the principals the event's own valid
+notices admit, for a delivery of any other state. A delivery with no more
+space wraps than that sealed nothing to them, as a response that retires a
+principal carries its notice and no wrap for it (section 3.10). Those
+devices are outside unless this space's effective membership holds them,
+so a grant of a space that is not valid, and a key change that sealed its
+state to a principal out of force, are healed by any writer that holds
+both logs. An event whose verdict waits or that the replica cannot open, a
+notice that is unresolved, and a notice for a space whose log the replica
+does not hold count for no device: the test is left to a replica that can
+tell. Where `R` is itself not valid in T, the devices that hold `g_R` are
+those of the roster at `R`'s place in T whose grant propagates, and `R`'s
+author.
+
+**Wraps of an event that is not valid.** A delivery names whatever state
+its author writes, and a wrap opens only for its recipient, so no replica
+can tell whether a wrap carries the state its delivery names. An author
+wraps a state only if it holds it. So the wraps of an event that is not
+valid, a bundle wrap for the member a void grant names and a space wrap
+for a principal its notice names alike, count only where the event's
+author holds the named state by this count, or every rotation of it. A
+wrap so counted can make the author of another such event a holder, so
+the count is repeated until it adds nothing. An event by a device that
+holds no state it names, as a device removed before that state was made,
+counts for nothing, however many such events it places.
 
 While a checkpoint waits for votes, a device cites nothing beyond its
 fence ([roster.md](roster.md), section 3.15.7, "Following"): nothing
@@ -1576,8 +1615,15 @@ Those of section 3.4 are a notice's own, and change no verdict.
   to junk. Readers then cannot open units under that state, as with a
   missing key; content is signed by its writer, so junk keys never make a
   reader accept content. A misaddressed wrap makes its recipient a holder,
-  which the heal test counts. A junk merged key received whole can make a
-  device hold honest space events, never void them, until it derives the key.
+  which the heal test counts. So does a space wrap beside a notice that
+  admits nothing, for the devices of the principal the notice names
+  (section 3.9). No replica can tell a wrap that carries the state its
+  delivery names from one that does not, so in an event that is not valid
+  a wrap counts only where the event's author holds that state: a device
+  that holds the current state can make the space heal once with each
+  such event, and a device that does not hold it cannot. A junk merged
+  key received whole can make a device hold honest space events, never
+  void them, until it derives the key.
 - **The upload seed and quota.** A space wrap to a space granted at `write`
   carries the upload seed, which every propagating member of the granted
   space opens, a reader there included. Such a reader can store data at a
