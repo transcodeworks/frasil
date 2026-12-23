@@ -381,13 +381,17 @@ async fn a_newcomer_stops_when_the_approver_cannot_finish() {
     peer.shutdown().await;
 }
 
-/// A device whose clocks the test moves by hand, starting at the time of
-/// day.
-async fn device_with_clock(key: u8) -> (Device, Arc<frasil::advanced::ManualClock>) {
-    let now = std::time::SystemTime::now()
+/// The time of day, in seconds.
+fn now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_secs()
+}
+
+/// A device whose clocks the test moves by hand, its wall clock starting
+/// at `now`.
+async fn device_with_clock(key: u8, now: u64) -> (Device, Arc<frasil::advanced::ManualClock>) {
     let clock = Arc::new(frasil::advanced::ManualClock::new(1_000, Some(now)));
     let device = Device::open_with(
         Storage::Memory,
@@ -413,7 +417,7 @@ async fn the_newcomer_stops_at_expires_at_while_its_person_compares() {
     let alice = device(19).await;
     let space = alice.create_space().await.unwrap();
     alice.connect(&peer.origin).await.unwrap();
-    let (bob, clock) = device_with_clock(20).await;
+    let (bob, clock) = device_with_clock(20, now()).await;
     let dropped = Arc::new(AtomicBool::new(false));
     let guard = Dropped(dropped.clone());
     let (shown, asked) = tokio::sync::oneshot::channel();
@@ -461,10 +465,15 @@ async fn the_newcomer_stops_at_expires_at_while_its_person_compares() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_approver_stops_at_expires_at_while_its_person_compares() {
     let peer = spawn_loopback().await.unwrap();
-    let (alice, clock) = device_with_clock(21).await;
+    // The newcomer's clock sets `expires_at`, and the approver's decides
+    // when it has passed: both start at one reading and stand still, so
+    // that `expires_at` is the lifetime after the approver's reading
+    // however long the steps before the request take.
+    let start = now();
+    let (alice, clock) = device_with_clock(21, start).await;
     let space = alice.create_space().await.unwrap();
     alice.connect(&peer.origin).await.unwrap();
-    let bob = device(22).await;
+    let (bob, _bobs_clock) = device_with_clock(22, start).await;
     let joining = within(bob.join_via_peer(&peer.origin, "Bob's browser", |_, _| {
         std::future::pending::<bool>()
     }))
