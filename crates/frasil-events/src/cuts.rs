@@ -1131,16 +1131,65 @@ mod tests {
             kept: &kept,
         };
         assert_eq!(check(&with, &checkpoints, &after), CutsCheck::Correct);
-        // A kept envelope is never dropped; the state keeps the IDs.
-        assert!(!forgot.mark_dropped(c1.id()));
+        // A checkpoint whose envelope is kept is dropped beside it: the
+        // check still reads what its envelope declares, and the state
+        // keeps both.
+        assert!(forgot.mark_dropped_at(c1.id(), 1));
+        assert!(forgot.is_dropped(c1.id()));
+        assert_eq!(forgot.kept_envelope_of(c1.id()), Some(&c1));
+        assert_eq!(forgot.check_cuts(&checkpoints, &after), CutsCheck::Correct);
+        assert_eq!(forgot.cuts_for(&checkpoints, &[c1.id()]), Ok(vec![c1.id()]));
         let back = Log::decode_state(&forgot.encode_state()).unwrap();
         assert!(back.is_dropped(before.id()));
+        assert!(back.is_dropped(c1.id()));
+        assert_eq!(back.dropped_height(c1.id()), Some(1));
+        assert_eq!(back.kept_envelope_of(c1.id()), Some(&c1));
         assert_eq!(back.encode_state(), forgot.encode_state());
         // Once the event is held again, it is no longer dropped.
         forgot.witness(before.clone()).unwrap();
         assert!(!forgot.is_dropped(before.id()));
         let back = Log::decode_state(&forgot.encode_state()).unwrap();
-        assert_eq!(back.dropped_ids().count(), 0);
+        assert_eq!(back.dropped_ids().collect::<Vec<_>>(), [c1.id()]);
+    }
+
+    /// A newcomer keeps the envelope a space snapshot hands it of a
+    /// checkpoint before the one it starts from (units.md, "The space
+    /// snapshot", key 14). A peer that truncated that checkpoint answers
+    /// `Missing` for it (roster.md, 3.15.6, "Starting from a checkpoint"):
+    /// it is dropped beside its envelope, what cites it is placed, and the
+    /// check reads the envelope. Served in full after all, it is held and
+    /// no longer dropped, and its envelope stays kept.
+    #[test]
+    fn a_kept_envelope_answered_missing_is_a_dropped_parent() {
+        let mut b = Builder::new();
+        let c1 = b.add(kind::SPACE, &[], &[]);
+        let checkpoints: BTreeSet<EventId> = [c1.id()].into();
+        let after = b.add(kind::UNIT, &[], &[c1.id()]);
+        let mut newcomer = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(newcomer.keep_envelope(c1.clone()).unwrap());
+        assert!(matches!(
+            newcomer.place(after.clone()),
+            Ok(Placement::Pending(wanted)) if wanted == [c1.id()]
+        ));
+        assert_eq!(newcomer.drop_parent(c1.id()), [after.id()]);
+        assert!(newcomer.is_dropped(c1.id()));
+        assert_eq!(newcomer.dropped_height(c1.id()), None);
+        assert_eq!(newcomer.kept_envelope_of(c1.id()), Some(&c1));
+        assert_eq!(
+            newcomer.check_cuts(&checkpoints, &after),
+            CutsCheck::Correct
+        );
+        assert!(matches!(
+            newcomer.place(c1.clone()),
+            Ok(Placement::Placed(placed)) if placed == [c1.id()]
+        ));
+        assert!(newcomer.contains(c1.id()) && !newcomer.is_dropped(c1.id()));
+        assert_eq!(newcomer.kept_envelope_of(c1.id()), Some(&c1));
+        assert_eq!(
+            newcomer.check_cuts(&checkpoints, &after),
+            CutsCheck::Correct
+        );
+        assert_eq!(newcomer.height(after.id()), b.log.height(after.id()));
     }
 
     /// An event held only as a stub follows what the cuts its stub carries

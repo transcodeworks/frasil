@@ -28,7 +28,8 @@
 //! when it carries any. The ninth item holds the checkpoint envelopes the
 //! log keeps ([`Log::keep_envelope`]), strictly ascending by ID; the tenth
 //! the IDs of the events it dropped ([`Log::mark_dropped`]), strictly
-//! ascending. The tenth is present exactly when there is one such ID; the
+//! ascending, a checkpoint whose envelope the ninth holds among them where
+//! the log dropped it. The tenth is present exactly when there is one such ID; the
 //! ninth when the tenth is, or when there is one kept envelope, and it is
 //! empty only when the tenth is present. The eleventh holds the heights
 //! kept of dropped events ([`Log::mark_dropped_at`]), strictly ascending by
@@ -493,11 +494,9 @@ impl Log {
         if items >= 10 {
             let dropped = read_ids(&mut reader, true)?;
             if dropped.is_empty()
-                || dropped.iter().any(|id| {
-                    log.nodes.contains_key(id)
-                        || log.witnesses.contains_key(id)
-                        || log.kept.contains_key(id)
-                })
+                || dropped
+                    .iter()
+                    .any(|id| log.nodes.contains_key(id) || log.witnesses.contains_key(id))
             {
                 return None;
             }

@@ -830,8 +830,12 @@ impl Log {
     /// 3.15.6 Forgetting, and starting from a checkpoint), and a newcomer
     /// keeps those a space snapshot hands it (units.md, "The space
     /// snapshot", key 14). The cuts check reads them to order checkpoints;
-    /// a kept envelope is never placed, cited or judged here. Returns
-    /// whether it was not kept already.
+    /// a kept envelope is never placed, cited or judged here. A checkpoint
+    /// the replica dropped stays dropped beside its envelope
+    /// ([`mark_dropped`](Log::mark_dropped)): the events kept of the
+    /// forgotten past that cite it are placed on it as on any dropped
+    /// parent, at the height it kept. Returns whether it was not kept
+    /// already.
     ///
     /// The caller decoded the event, which checked its envelope and its
     /// Ed25519 signature or half.
@@ -851,7 +855,6 @@ impl Log {
         if self.kept.contains_key(&id) {
             return Ok(false);
         }
-        self.undrop(id);
         self.kept.insert(id, event);
         self.revision += 1;
         Ok(true)
@@ -882,8 +885,10 @@ impl Log {
     /// peer answered `Missing` for a parent outside the world it fetched.
     /// The cuts check counts such a parent as contributing nothing and
     /// never waits for it (events.md, 3.11 Cuts), and placement counts it
-    /// as present. An event the log places, witnesses or keeps the envelope
-    /// of is not dropped: the caller first lets go of it. Returns whether
+    /// as present. An event the log places or witnesses is not dropped: the
+    /// caller first lets go of it. A checkpoint whose envelope the log keeps
+    /// ([`keep_envelope`](Log::keep_envelope)) is dropped as any other: the
+    /// cuts check still reads what its envelope declares. Returns whether
     /// it was not recorded already.
     ///
     /// Events already pending on it stay pending until
@@ -892,7 +897,6 @@ impl Log {
     pub fn mark_dropped(&mut self, id: EventId) -> bool {
         if self.nodes.contains_key(&id)
             || self.witnesses.contains_key(&id)
-            || self.kept.contains_key(&id)
             || !self.dropped.insert(id)
         {
             return false;
@@ -910,14 +914,9 @@ impl Log {
     /// the height it was judged at; the heights of events already placed
     /// on it are computed again. Returns whether anything changed: the
     /// event was not dropped, or not at this height. An event the log
-    /// places, witnesses or keeps the envelope of, and a height of 0,
-    /// change nothing.
+    /// places or witnesses, and a height of 0, change nothing.
     pub fn mark_dropped_at(&mut self, id: EventId, height: u64) -> bool {
-        if height == 0
-            || self.nodes.contains_key(&id)
-            || self.witnesses.contains_key(&id)
-            || self.kept.contains_key(&id)
-        {
+        if height == 0 || self.nodes.contains_key(&id) || self.witnesses.contains_key(&id) {
             return false;
         }
         let new = self.dropped.insert(id);
@@ -966,7 +965,7 @@ impl Log {
     /// release in turn: a newcomer answered `Missing` for a parent in its
     /// checkpoint's past places what rests on it without a stand-in stub.
     /// Returns the events placed, in the order placed; none when the event
-    /// is placed, witnessed or kept as an envelope.
+    /// is placed or witnessed.
     pub fn drop_parent(&mut self, id: EventId) -> Vec<EventId> {
         self.mark_dropped(id);
         self.release_dropped(id)
