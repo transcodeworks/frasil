@@ -817,6 +817,9 @@ record as missing.
   origin 1 for each, with its kind, and, in a space, with its height
   (key 3) exactly when it is a parent of an event the log keeps of the
   kept checkpoint's past; and marks state 6 on each event it keeps alone.
+  A checkpoint it forgets and keeps the envelope of has both: its `event`
+  record, in state 6, and its `dropped` record, with key 3 as for any
+  event it forgets.
   A stub the log holds of the kept checkpoint's past that a kept event
   cites, other than one of a stream's base (keys 1 and 2), is dropped the
   same way, with the stub's kind and height: the snapshot unit that
@@ -838,7 +841,10 @@ record as missing.
   ([events.md](events.md), "Placement and order"), so that it keeps the
   height it was judged at. Height alone is kept: a dropped `prev` is not
   checked against its chain again, and nothing else reads a dropped
-  event. A unit of that past that the device collected and that reaches
+  event. A device that reads the envelope of a checkpoint its kept
+  checkpoint's cuts reach, in a log whose past it forgot, and no `dropped`
+  record of it, places what cites it as on a dropped parent without key 3.
+  A unit of that past that the device collected and that reaches
   it again ([roster.md](roster.md), section 3.15.6, "What a replica
   forgot") gets a `dropped` record of origin 1 with kind 4 when it
   arrives, before the events it arrived with are stored, unless it has
