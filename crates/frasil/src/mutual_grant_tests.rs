@@ -464,13 +464,19 @@ impl Pair {
         let notes = alice.new_document().unwrap();
         assert!(write(alice, project, &note, "start").await);
         assert!(write(alice, team, &notes, "start").await);
-        for (from, to) in [(project, team), (team, project)] {
-            world.devices[ALICE]
-                .grant_space(from, to, Level::Write)
-                .await
-                .unwrap();
-            world.spread().await;
-        }
+        world.spread().await;
+        // Alice and Carol each grant one space in the other before either
+        // sees the other's grant: a client signs no grant that closes a
+        // cycle in its own view (roster.md, 3.3).
+        world.devices[ALICE]
+            .grant_space(project, team, Level::Write)
+            .await
+            .unwrap();
+        world.devices[CAROL]
+            .grant_space(team, project, Level::Write)
+            .await
+            .unwrap();
+        world.spread().await;
         let (high, low) = if team > project {
             (team, project)
         } else {
@@ -784,6 +790,11 @@ impl Cycle {
                 .barred
                 .extend((0..3).map(|space| (space, CYCLE_FRANK)));
         }
+        // Carol writes in `a` and administers the third space, for the
+        // grant that closes the cycle: a client signs none that closes one
+        // in its own view (roster.md, 3.3), so she signs it before she sees
+        // Alice's grants, and Alice signs hers before she sees Carol's.
+        members.push((0, CAROL));
         for (space, at) in members {
             world.devices[ALICE]
                 .grant_device(
@@ -796,14 +807,30 @@ impl Cycle {
                 .await
                 .unwrap();
         }
+        world.devices[ALICE]
+            .grant_administrator(
+                spaces[2],
+                world.devices[CAROL].public_keys().clone(),
+                10,
+                with,
+                Via::Code,
+            )
+            .await
+            .unwrap();
         world.spread().await;
-        for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+        world.devices[CAROL]
+            .grant_space(spaces[2], spaces[0], Level::Write)
+            .await
+            .unwrap();
+        for (from, to) in [(0, 1), (1, 2)] {
             world.devices[ALICE]
                 .grant_space(spaces[from], spaces[to], Level::Write)
                 .await
                 .unwrap();
-            world.spread().await;
         }
+        world.spread().await;
+        // Carol is not part of what follows.
+        world.live.retain(|d| *d != CAROL);
         Self {
             world,
             a: spaces[0],

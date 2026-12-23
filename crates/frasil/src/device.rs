@@ -6583,6 +6583,8 @@ impl Engine {
     /// which is Frasil's, but one a document of Frasil's sets
     /// ([`Capability::is_set_by_frasil`](frasil_space::Capability::is_set_by_frasil))
     /// or one a change carries over from the member's own state;
+    /// `GrantCycle` or `GrantTooDeep` ([`Error::Class`]) for a grant of a
+    /// space that [`grant_space`](Self::grant_space) refuses;
     /// [`Error::SyncBeforeWriting`]; the store's.
     pub async fn sign_roster(&self, space: EventId, changes: Vec<Change>) -> Result<EventId> {
         Ok(self.sign_roster_with(space, changes).await?.0)
@@ -6768,6 +6770,13 @@ impl Engine {
         }
         refuses_from_now_on(replica, &changes)?;
         reserved_capabilities(replica, &changes)?;
+        // A client signs no grant of a space that would, in its own view,
+        // close a cycle or pass the depth (roster.md, 3.3 Grants of spaces
+        // and effective membership).
+        let proposed = proposed_grants(&state.replicas, space, &changes);
+        if let Some(class) = proposed.refused.filter(|_| !signs_unchecked()) {
+            return Err(Error::class(class));
+        }
         if !signs_unchecked()
             && !self
                 .shared
@@ -7106,7 +7115,11 @@ impl Engine {
     /// [`Error::NotAllowed`] unless this device administers this space and
     /// propagates in the granted one; [`Error::SyncBeforeWriting`] while an
     /// event of the granted space that this space names is one this device
-    /// does not hold or has not judged; as [`Engine::sign_roster`].
+    /// does not hold or has not judged; `GrantCycle` or `GrantTooDeep`
+    /// ([`Error::Class`]) for a grant that would, over every roster this
+    /// device holds, close a cycle or make a chain of granted spaces longer
+    /// than 8 (roster.md, 3.3 Grants of spaces and effective membership):
+    /// nothing is signed; as [`Engine::sign_roster`].
     pub async fn grant_space(
         &self,
         space: EventId,
@@ -8858,6 +8871,34 @@ pub(crate) fn refuses_from_now_on(replica: &Replica, changes: &[Change]) -> Resu
         ));
     }
     Ok(())
+}
+
+/// What the grants and removals of spaces among `changes`, signed in
+/// `space`, would do to the grant graph over every roster this device holds
+/// (roster.md, 3.3 Grants of spaces and effective membership).
+fn proposed_grants(
+    replicas: &BTreeMap<EventId, Replica>,
+    space: EventId,
+    changes: &[Change],
+) -> frasil_space::graph::Proposed {
+    let named = |op: Op| -> BTreeSet<EventId> {
+        changes
+            .iter()
+            .filter(|change| change.op == op)
+            .filter_map(|change| change.member)
+            .filter(|member| member.kind == MemberType::Space)
+            .map(|member| EventId(member.id))
+            .collect()
+    };
+    let (granted, removed) = (named(Op::Grant), named(Op::Remove));
+    if granted.is_empty() {
+        return frasil_space::graph::Proposed::default();
+    }
+    let spaces = replicas
+        .iter()
+        .filter_map(|(id, replica)| Some((*id, replica.space_grants()?)))
+        .collect();
+    frasil_space::graph::propose(&spaces, space, &granted, &removed)
 }
 
 /// roster.md, 2.3 Changes: capability names that begin `frasil.` are

@@ -233,14 +233,32 @@ async fn two_spaces_that_grant_each_other_are_judged_a_bounded_number_of_times()
         let (team, project) = (pair[0], pair[1]);
         grant(&alice, team, &carol).await;
         grant(&alice, team, &gone).await;
+        // Bea administers the team and writes in the project. She and
+        // Alice each grant one space in the other before either sees the
+        // other's grant: a client signs no grant that closes a cycle in its
+        // own view (roster.md, 3.3).
+        let bea = device().await;
+        alice
+            .grant_administrator(
+                team,
+                bea.public_keys().clone(),
+                10,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        grant(&alice, project, &bea).await;
+        for space in &pair {
+            bea.follow(*space).await;
+            carry(&alice, &bea, *space).await;
+        }
+        bea.grant_space(team, project, Level::Write).await.unwrap();
         alice
             .grant_space(project, team, Level::Write)
             .await
             .unwrap();
-        alice
-            .grant_space(team, project, Level::Write)
-            .await
-            .unwrap();
+        carry(&bea, &alice, team).await;
         for space in &pair {
             carol.follow(*space).await;
             carry(&alice, &carol, *space).await;

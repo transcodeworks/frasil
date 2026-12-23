@@ -738,6 +738,9 @@ pub struct Replica {
     /// The application kind the genesis's descriptor names, once read
     /// (roster.md, "The space descriptor").
     application: Option<String>,
+    /// The kind and parent the genesis's descriptor names, once read
+    /// (roster.md, "The space descriptor").
+    descriptor: Option<(frasil_space::DescriptorKind, Option<EventId>)>,
     /// Whether the genesis's descriptor carries key 5, the mark of an
     /// unhosted space, once read, in every build (ext-unhosted-spaces.md,
     /// "The client's rule"). The descriptor never changes, so the mark,
@@ -1516,6 +1519,7 @@ impl Replica {
             space_wraps_tried: SpaceWrapsTried::new(),
             was_member: false,
             application: None,
+            descriptor: None,
             mark: std::sync::OnceLock::new(),
             fetches_from_peers: false,
             fetch_recorded: false,
@@ -6377,6 +6381,10 @@ impl Replica {
             (self.administer_named, self.unopened) = administer_named(skeleton_view, log);
             self.application
                 .clone_from(&space.screened().genesis().descriptor.application);
+            self.descriptor = Some((
+                space.screened().genesis().descriptor.kind,
+                space.screened().genesis().descriptor.parent.map(EventId),
+            ));
             let _ = self.mark.set(space.screened().genesis().unhosted);
             self.checkpoints.later_descriptor =
                 space.screened().genesis().descriptor.kind.is_reserved();
@@ -8658,6 +8666,34 @@ impl Replica {
     /// The roster of the merged view.
     pub fn roster(&self) -> &Roster {
         &self.roster
+    }
+
+    /// This space's grants of spaces in force in the merged view, as the
+    /// grant graph reads them (roster.md, 3.3 Grants of spaces and
+    /// effective membership). `None` before its descriptor is read: the
+    /// replica then holds no roster of it.
+    pub(crate) fn space_grants(&self) -> Option<frasil_space::graph::SpaceGrants> {
+        use frasil_space::graph::{GrantInForce, GrantTarget, SpaceGrants};
+        let (kind, parent) = self.descriptor?;
+        let grants = self
+            .roster
+            .members_in()
+            .filter(|(member, _)| member.kind == MemberType::Space)
+            .flat_map(|(member, state)| {
+                state.grants.iter().map(move |&event| GrantInForce {
+                    event,
+                    target: GrantTarget::Space(EventId(member.id)),
+                    level: state.level,
+                    session: state.session.is_some(),
+                    capabilities: Vec::new(),
+                })
+            })
+            .collect();
+        Some(SpaceGrants {
+            kind,
+            parent,
+            grants,
+        })
     }
 
     /// The space policy of the merged view.
