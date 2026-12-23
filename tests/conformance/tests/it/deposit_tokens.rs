@@ -146,7 +146,7 @@ mod with_tokens {
     use super::*;
     use common::tokens::*;
     use frasil::advanced::ManualClock;
-    use frasil::{Device, Event, Options, Storage};
+    use frasil::{DepositTokens, Device, Event, Options, Storage};
     use frasil_conformance::history::History;
     use frasil_deposit_tokens::{Batch, Draw, Role, Token, TokenKeysGet};
     use frasil_libraries::LibraryId;
@@ -185,6 +185,26 @@ mod with_tokens {
         device.deposit_upkeep().await;
         clock.advance(HOUR + 1);
         device.deposit_upkeep().await;
+    }
+
+    /// The device's tokens at the peer once `settled` holds of them, or as
+    /// they are when the deadline passes, for the assertions that follow.
+    /// The device's own upkeep may be making the draw that came due when
+    /// the test runs its upkeep, which then leaves the draw to it: the
+    /// draw's outcome is waited for, not read at once.
+    pub(super) async fn tokens_once(
+        device: &Device,
+        origin: &str,
+        settled: impl Fn(&DepositTokens) -> bool,
+    ) -> DepositTokens {
+        let begin = std::time::Instant::now();
+        loop {
+            let tokens = device.deposit_tokens(origin).await;
+            if settled(&tokens) || begin.elapsed() >= DEADLINE {
+                return tokens;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The connections that drew, deposited with a token, or presented.
@@ -233,7 +253,7 @@ mod with_tokens {
                 "never at once"
             );
             an_hour_later(&alice, &clock).await;
-            let tokens = alice.deposit_tokens(&peer.origin).await;
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16 && !t.grant).await;
             assert_eq!(tokens.held, 16);
             assert!(!tokens.grant, "a grant draws once");
             // The keys came on a connection that showed nothing; the draw on
@@ -544,7 +564,7 @@ mod with_tokens {
             let space_id = *space.id().as_bytes();
             assert!(peer.peer.hosts(&space_id));
             an_hour_later(&alice, &clock).await;
-            let tokens = alice.deposit_tokens(&peer.origin).await;
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 3).await;
             assert_eq!(tokens.held, 3, "cut to the space's share");
             let shown = watch.connections();
             let draws = drawing(&shown);
@@ -565,7 +585,7 @@ mod with_tokens {
             // Below the low mark, the device draws again within the hour,
             // and the share is spent: it pauses.
             an_hour_later(&alice, &clock).await;
-            let tokens = alice.deposit_tokens(&peer.origin).await;
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.paused).await;
             assert_eq!(tokens.held, 3);
             assert!(tokens.paused);
             let count = || drawing(&watch.connections()).len();
@@ -577,7 +597,8 @@ mod with_tokens {
             peer.advance(DAY).await;
             clock.advance(DAY);
             an_hour_later(&alice, &clock).await;
-            assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 6);
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 6).await;
+            assert_eq!(tokens.held, 6);
             assert_eq!(count(), 3);
             assert!(connection.status().connected);
             alice.close().await.unwrap();
@@ -646,7 +667,8 @@ mod with_tokens {
             let alice = device(&dir, &clock).await;
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 1));
             an_hour_later(&alice, &clock).await;
-            assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 16);
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
+            assert_eq!(tokens.held, 16);
             let mut raw = connect(&peer, Binding::WebSocket, Purpose::SpaceTraffic).await;
             let first = keys(&mut raw).await;
             let first_key = first.issuing().id;
@@ -795,7 +817,8 @@ mod with_tokens {
             let mut events = alice.events();
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 1));
             an_hour_later(&alice, &clock).await;
-            assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 16);
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
+            assert_eq!(tokens.held, 16);
             // The peer replaces its issuing key: the device takes it as a
             // rotation, drops the first key's tokens and draws again.
             let blocking = peer.peer.clone();
@@ -808,7 +831,7 @@ mod with_tokens {
             assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 0);
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 2));
             an_hour_later(&alice, &clock).await;
-            let tokens = alice.deposit_tokens(&peer.origin).await;
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
             assert!(!tokens.distrusted);
             assert_eq!(tokens.held, 16);
             // And again, within the day: a third issuing key.
@@ -858,7 +881,7 @@ mod with_tokens {
             alice.trust_deposit_keys(&peer.origin).await.unwrap();
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 4));
             an_hour_later(&alice, &clock).await;
-            let tokens = alice.deposit_tokens(&peer.origin).await;
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
             assert!(!tokens.distrusted);
             assert_eq!(tokens.held, 16);
             alice.close().await.unwrap();
@@ -1076,7 +1099,8 @@ mod with_tokens {
             let mut events = alice.events();
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 2));
             an_hour_later(&alice, &clock).await;
-            assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 16);
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
+            assert_eq!(tokens.held, 16);
             let bob = recipient(1);
             let first = alice
                 .deposit_item(&peer.origin, bob.id, b"a welcome".to_vec())
@@ -1177,6 +1201,12 @@ mod with_tokens {
             };
             let retention = settings.mailbox_retention;
             let peer = peer(settings).await;
+            // The library gives its spaces no tokens. Alice's device draws
+            // at a moment of the hour it picks at random, which the minute
+            // passed below may reach; with nothing to draw, it deposits
+            // every welcome without a token, as the peer's refusals here
+            // need.
+            allowance(&peer, 0, 0);
             // Alice's clock reads the true wall time, as Bob's does.
             let wall = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1408,7 +1438,8 @@ mod with_tokens {
             space.flush().await.unwrap();
             alice.give_deposit_grant(&peer.origin, grant(&peer, 16, 1));
             an_hour_later(&alice, &clock).await;
-            assert_eq!(alice.deposit_tokens(&peer.origin).await.held, 16);
+            let tokens = tokens_once(&alice, &peer.origin, |t| t.held == 16).await;
+            assert_eq!(tokens.held, 16);
             let bob = recipient(1);
             alice
                 .deposit_item(&peer.origin, bob.id, b"a sealed welcome".to_vec())
