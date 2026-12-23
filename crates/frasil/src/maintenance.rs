@@ -14,7 +14,10 @@
 //!   delivers. Every response names the change in its sealed refs and
 //!   carries a notice for C's grant rotation. A candidate stands down only
 //!   when a principal of that rotation is in force, so a response whose
-//!   notice fails does not stop it. A candidate whose only path into X is
+//!   notice fails does not stop it. While an event of C that a valid event
+//!   of X names is one this device has not judged, it makes no response to
+//!   C: the event holds C's principals out of force here, and a device that
+//!   judges it answers. A candidate whose only path into X is
 //!   through C, and that holds sealed a key change of X it cannot open,
 //!   waits for every candidate whose path passes through no granted
 //!   space: those answer with a delivery. A checkpoint of C is answered
@@ -377,6 +380,26 @@ fn collapse_delay(
     Some(rank::delay(position, step).saturating_add(k * rotation_step()))
 }
 
+/// Whether an event of `granted` that a valid event of `replica`'s space
+/// names, or that the record of its checkpoint in effect names, is one
+/// `other`, this device's replica of `granted`, does not hold or has not
+/// judged. Such an event may be a rotation of `granted`: it holds every
+/// principal of `granted` out of force, and until the device judges it the
+/// device signs no notice of `granted` in the space (keys.md, 3.4 Notices
+/// and space principals).
+pub(crate) fn names_unjudged(
+    replica: &crate::replica::Replica,
+    other: &crate::replica::Replica,
+    granted: &EventId,
+) -> bool {
+    other.facts().is_some_and(|facts| {
+        replica
+            .named_by_valid(granted)
+            .into_iter()
+            .any(|named| facts.may_rotate_unjudged(named))
+    })
+}
+
 /// `rotation_step`, in seconds.
 pub(crate) fn rotation_step() -> u64 {
     Timer::RotationStep.spec().default.unwrap_or(5)
@@ -441,6 +464,23 @@ impl Engine {
                 })
             });
             if stale && lost.is_empty() {
+                continue;
+            }
+            // Nor a response while an event of C that a valid event of
+            // this space names is one this device does not hold or has not
+            // judged: it may be a rotation of C, so it holds every
+            // principal of C out of force here, the one this response
+            // would notice too (keys.md, 3.4 Notices and space principals).
+            // The notice would put none in force, so the response would be
+            // owed again at once, and its space wrap would seal this
+            // space's state to a principal that event may have put out of
+            // force. The response is left to a device that judges the
+            // event, and is owed here again once this device does. No
+            // principal of C is in force meanwhile, so the space has lost
+            // no device through one that this device knows of. An event of
+            // this space that is not valid names nothing: what it names
+            // puts no principal out of force and holds back no response.
+            if names_unjudged(replica, other, &granted) {
                 continue;
             }
             // A break for every admission "from now on" in C since the

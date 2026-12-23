@@ -633,7 +633,8 @@ principal** of this space. Its devices are the devices of T that hold
   until the replica judges it. Unlike the hold of roster.md, section 3.18,
   this has no bound in time: past that bound the device signs on the view
   it holds, and seals nothing to a principal that such an event may have
-  put out of force. A named event the replica forgot before T's kept
+  put out of force. Nor does it notice T in this space meanwhile (section
+  3.10, "The response"). A named event the replica forgot before T's kept
   checkpoint is held and no valid rotation, since T's kept checkpoint,
   which has it in its past, stands for it (roster.md, section 3.15.8).
   T's rotations are read in each stretch of its chain in effect as it was
@@ -994,6 +995,22 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   device X no longer reaches, the response is made all the same: it
   rotates, and leaves no principal of C in force, which keeps that device
   out.
+- Nor does a device respond to C while an event of C that a valid event
+  of X names, or that the record of X's checkpoint in effect names, is one
+  it does not hold or has not judged (section 3.4). That
+  event holds every principal of C out of force at the device, the one
+  its notice would admit among them: the response would put no principal
+  in force there, so it would be owed again at once, and its space wrap
+  would seal X's state to a principal that the event may have put out of
+  force. Until the device judges the event it signs no notice of C in X
+  and seals nothing to C there, however long that takes, and that response
+  holds back none of its writing in X; the rest of its upkeep in X goes
+  on. The response is made by a device that judges the event, as the
+  author of the event of X that names it did. Once the device judges it,
+  it responds as any candidate does, if a response is still owed. An event
+  of X that is not valid names nothing here: what it names holds back no
+  response. Nor does the device sign a grant of C in X meanwhile, which
+  would carry such a notice and such a wrap.
 - A response that only delivers where X lost a device leaves an outside
   holder of X's current key, so the heal test of any member that holds both
   logs fires. One candidate cannot suppress a cascade.

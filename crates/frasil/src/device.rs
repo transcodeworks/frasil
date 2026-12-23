@@ -6822,6 +6822,18 @@ impl Engine {
                 continue;
             };
             let granted = EventId(member.id);
+            // No notice of a space while an event of it that this space
+            // names is one this device has not judged: the principal would
+            // not be in force, and the wrap would seal this space's state
+            // to one that event may have put out of force (keys.md, 3.4
+            // Notices and space principals).
+            if state
+                .replicas
+                .get(&granted)
+                .is_some_and(|other| crate::maintenance::names_unjudged(replica, other, &granted))
+            {
+                return Err(Error::SyncBeforeWriting);
+            }
             let (notice, heads) = self.notice_of(state, &granted)?;
             principals.push(writer::SpacePrincipal {
                 space: granted,
@@ -6981,7 +6993,9 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::NotAllowed`] unless this device administers this space and
-    /// propagates in the granted one; as [`Engine::sign_roster`].
+    /// propagates in the granted one; [`Error::SyncBeforeWriting`] while an
+    /// event of the granted space that this space names is one this device
+    /// does not hold or has not judged; as [`Engine::sign_roster`].
     pub async fn grant_space(
         &self,
         space: EventId,
