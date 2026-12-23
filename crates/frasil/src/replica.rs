@@ -834,6 +834,10 @@ pub struct Replica {
     /// from a kept resolution, for tests.
     #[cfg(test)]
     full_resolutions: usize,
+    /// How many times the device judged this replica against the other
+    /// logs it holds, for tests.
+    #[cfg(test)]
+    judged: usize,
     /// How many units handed before were opened whole again for a stream
     /// about to load from a space snapshot's entry, for tests.
     #[cfg(test)]
@@ -1537,6 +1541,8 @@ impl Replica {
             base_voided: BTreeSet::new(),
             #[cfg(test)]
             full_resolutions: 0,
+            #[cfg(test)]
+            judged: 0,
             #[cfg(test)]
             reloaded: std::sync::atomic::AtomicUsize::new(0),
             effective: BTreeMap::new(),
@@ -8904,6 +8910,19 @@ impl Replica {
     #[cfg(all(test, feature = "adapter-loro"))]
     pub(crate) fn full_resolutions(&self) -> usize {
         self.full_resolutions
+    }
+
+    /// How many times the device judged this replica against the other
+    /// logs it holds, for tests.
+    #[cfg(all(test, feature = "adapter-loro"))]
+    pub(crate) fn judged(&self) -> usize {
+        self.judged
+    }
+
+    /// Counts a judgement against the other logs, for tests.
+    #[cfg(test)]
+    pub(crate) fn note_judged(&mut self) {
+        self.judged += 1;
     }
 
     /// How many units handed before were opened whole again for a stream

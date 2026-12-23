@@ -447,6 +447,8 @@ mod restricted;
 mod retention;
 #[cfg(test)]
 mod roster_cost;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod settle_passes_tests;
 mod skeleton;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod snapshot_choice_tests;

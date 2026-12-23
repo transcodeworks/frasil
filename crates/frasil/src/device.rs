@@ -1534,9 +1534,25 @@ impl Engine {
         if self.keep_list_events(state, events).await? {
             let reading = self.read_timeline(state).await?;
             let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
+            let mut judged = Vec::new();
             for space in spaces {
+                // What an earlier call left is not this pass's change:
+                // every space is judged after it here.
+                let earlier = state
+                    .replicas
+                    .get_mut(&space)
+                    .map(Replica::take_changes)
+                    .unwrap_or_default();
                 Box::pin(self.settle_one(state, space, Vec::new(), reading)).await?;
+                if let Some(replica) = state.replicas.get_mut(&space) {
+                    // Left in place for the next settle, as before: only
+                    // read here.
+                    let (for_others, log) = replica.take_changes();
+                    replica.keep_changes(earlier.0 || for_others, earlier.1 || log);
+                    judged.push((space, for_others, log));
+                }
             }
+            Box::pin(self.settle_readers(state, judged, reading, true)).await?;
             Self::check_provisional_snapshots(state);
         }
         Ok(())
@@ -3607,6 +3623,7 @@ impl Engine {
             })
             .map(|(id, _)| *id)
             .collect();
+        let mut judged = Vec::new();
         for other in others {
             let Some(replica) = state.replicas.get(&other) else {
                 continue;
@@ -3628,9 +3645,102 @@ impl Engine {
             if let Some(replica) = state.replicas.get_mut(&other) {
                 let (for_others, log) = replica.take_changes();
                 sources.push((other, for_others, log));
+                judged.push((other, for_others, log));
             }
         }
+        Box::pin(self.settle_readers(state, judged, reading, false)).await?;
         Self::check_provisional_snapshots(state);
+        Ok(())
+    }
+
+    /// Judges again each space that reads a space changed since the space
+    /// itself was last judged, after a pass that judged `judged`, in that
+    /// order, each with what it changed for others and in its log.
+    ///
+    /// A space judged in a pass before one it reads read that space as it
+    /// was, while its effective membership holds the devices that reach a
+    /// space it grants as this replica holds that space's log (roster.md,
+    /// 3.3 Grants of spaces and effective membership). So the pass is
+    /// repeated over such spaces, its facts read through
+    /// [`Replica::reads_facts_of`] and its log through
+    /// [`Replica::may_read_log_of`], until a pass changes nothing that a
+    /// space judged before the change reads. Each pass brings at least one
+    /// more level of a chain of counted grants up to date, so there are at
+    /// most as many passes as such a chain holds spaces. A space judged
+    /// after every space it reads changed, or that reads no other space, is
+    /// not judged again. A space that could not be resolved has not read
+    /// its roster, so which spaces it names is not known, and the keys of
+    /// any space may open it: it reads what every space gives others. With
+    /// `keep`, what changed is left for the next settle, as a pass that
+    /// judged every space leaves it.
+    async fn settle_readers(
+        &self,
+        state: &mut State,
+        judged: Vec<(EventId, bool, bool)>,
+        reading: Reading,
+        keep: bool,
+    ) -> Result<()> {
+        // When each space was last judged, by step, and what changed in the
+        // last pass, with the step at which it changed.
+        let mut at: BTreeMap<EventId, usize> = BTreeMap::new();
+        let mut changed: Vec<(EventId, usize, bool, bool)> = Vec::new();
+        let mut step = 0;
+        for (space, for_others, log) in judged {
+            step += 1;
+            at.insert(space, step);
+            if for_others || log {
+                changed.push((space, step, for_others, log));
+            }
+        }
+        for _ in 1..frasil_space::graph::MAX_GRANT_DEPTH {
+            if changed.is_empty() {
+                break;
+            }
+            let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
+            let mut next: Vec<(EventId, usize, bool, bool)> = Vec::new();
+            for space in spaces {
+                let Some(replica) = state.replicas.get(&space) else {
+                    continue;
+                };
+                let since = at.get(&space).copied().unwrap_or(0);
+                let due = changed
+                    .iter()
+                    .chain(&next)
+                    .any(|(source, when, for_others, log)| {
+                        *source != space
+                            && *when > since
+                            && ((*for_others
+                                && (replica.reads_facts_of(source)
+                                    || replica.unresolved().is_some()))
+                                || (*log
+                                    && state
+                                        .replicas
+                                        .get(source)
+                                        .is_some_and(|source| replica.may_read_log_of(source))))
+                    });
+                if !due {
+                    continue;
+                }
+                let earlier = state
+                    .replicas
+                    .get_mut(&space)
+                    .map(Replica::take_changes)
+                    .unwrap_or_default();
+                Box::pin(self.settle_one(state, space, Vec::new(), reading)).await?;
+                step += 1;
+                at.insert(space, step);
+                if let Some(replica) = state.replicas.get_mut(&space) {
+                    let (for_others, log) = replica.take_changes();
+                    if keep {
+                        replica.keep_changes(earlier.0 || for_others, earlier.1 || log);
+                    }
+                    if for_others || log {
+                        next.push((space, step, for_others, log));
+                    }
+                }
+            }
+            changed = next;
+        }
         Ok(())
     }
 
@@ -3710,6 +3820,8 @@ impl Engine {
         let mut replica = state.replicas.remove(&space).ok_or(Error::UnknownSpace)?;
         replica.checkpoints.peer_holdings = holdings;
         replica.set_settle_reading(reading);
+        #[cfg(test)]
+        replica.note_judged();
         #[cfg(feature = "partial-replicas")]
         if self.is_partial() {
             replica.make_partial();
