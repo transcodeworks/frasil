@@ -417,6 +417,8 @@ mod object_source;
 mod object_upload;
 mod objects;
 mod outbox;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod own_checkpoint_tests;
 #[cfg(feature = "iroh")]
 mod pairing;
 mod parallel;

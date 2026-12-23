@@ -6713,6 +6713,14 @@ impl Replica {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            // The root of a checkpoint's world, which rotates, names in its
+            // sealed refs the IDs its record names (roster.md, 3.15.5,
+            // "Granted spaces"): a checkpoint of a granted space answered
+            // before it stays answered.
+            if let Some(world) = space.world() {
+                self.answers_named
+                    .extend(world.named.iter().map(|r| (r.log, r.id)));
+            }
             // Each unit's key reference, which the key graph reads as the
             // state it is sealed under (keys.md, "Deliveries").
             let reads = &self.unit_reads;
@@ -11568,6 +11576,20 @@ fn principals_in_force<H: frasil_space::keygraph::History>(
         // An event may carry several notices for the pair: only one that
         // passes the checks names the key (keys.md, 3.4, check 3).
         let notice_at = |id: EventId, admitting: bool| {
+            // The root of a checkpoint's world carries its record's
+            // notices as its own, each by the author the record names
+            // (roster.md, 3.15.5, "Granted spaces").
+            if let Some(world) = space.world().filter(|world| world.root == id) {
+                return world
+                    .notices
+                    .iter()
+                    .find(|(granted, n)| {
+                        *granted == principal.space
+                            && n.rotation == principal.rotation
+                            && (!admitting || checks.admits(&n.author.0, &n.notice(*granted)))
+                    })
+                    .map(|(_, n)| n.public.clone());
+            }
             let author = log.event(id)?.author().0;
             space.opened(id).and_then(|opened| {
                 opened
