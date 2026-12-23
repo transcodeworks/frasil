@@ -266,6 +266,60 @@ impl<'h, H: History> KeyGraph<'h, H> {
         out
     }
 
+    /// For each granted space, the rotations of the principals that a state
+    /// of this space is sealed to (keys.md, 3.10 Cascades, "What a state is
+    /// sealed to"), in force now or not: those that, for each rotation of
+    /// the state, are in force at the place of that rotation or of a valid
+    /// event after it that is a key event or carries a notice. Each
+    /// rotation wrapped its key to the principals in force at its place,
+    /// and the key events and grants of spaces after it wrapped the state
+    /// they were sealed under to those in force at theirs; a principal that
+    /// a later event put out of force still holds what they wrapped. A
+    /// roster event that carries no notice and does not rotate wraps the
+    /// state only for the members it admits. A merged state opens only to
+    /// a principal that holds the key of each of its rotations.
+    pub fn sealed_to(&self, state: &RotationSet) -> BTreeMap<EventId, BTreeSet<EventId>> {
+        let roster_events = self.valid_roster(&self.valid);
+        let noticing: Vec<EventId> = self
+            .valid
+            .iter()
+            .copied()
+            .filter(|&e| {
+                let facts = self.facts(e);
+                !facts.notices.is_empty() || facts.role == Role::Key
+            })
+            .collect();
+        let mut common: Option<BTreeSet<Principal>> = None;
+        for &rotation in state.ids() {
+            let places: BTreeSet<BTreeSet<EventId>> = core::iter::once(rotation)
+                .chain(noticing.iter().copied().filter(|&e| self.le(rotation, e)))
+                .map(|e| {
+                    roster_events
+                        .iter()
+                        .copied()
+                        .filter(|&p| self.le(p, e))
+                        .collect()
+                })
+                .collect();
+            let mut reached = BTreeSet::new();
+            for place in &places {
+                reached.extend(self.roster_at(place).keys().filter_map(|m| match m {
+                    Member::Principal(p) => Some(*p),
+                    Member::Roster(_) => None,
+                }));
+            }
+            common = Some(match common {
+                None => reached,
+                Some(before) => before.intersection(&reached).copied().collect(),
+            });
+        }
+        let mut out: BTreeMap<EventId, BTreeSet<EventId>> = BTreeMap::new();
+        for p in common.unwrap_or_default() {
+            out.entry(p.space).or_default().insert(p.rotation);
+        }
+        out
+    }
+
     /// Whether a principal is in force given the events of its space that
     /// events name in their sealed refs: its rotation has in its past, or
     /// is, every one of them that is a valid rotation there. A named event

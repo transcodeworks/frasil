@@ -1287,10 +1287,15 @@ refs never hold it: until they resolve, it is no response and gives no known
 past.
 
 **Known past.** A roster event that grants or changes a person or a space
-member SHOULD carry in its refs the heads of that member's log as its author
-holds them. That past is the space's **known past** of the member: a device
-revoked from the person's list, or gone from the granted space, in it never
-writes through the grant. A grant that carries none gives no known past.
+member SHOULD carry in its refs, for a person, the heads of that member's
+log as its author holds them, and for a space member, the space events of
+that member's log, as its author holds them, that no other space event it
+holds follows. A device of this space that holds the granted space's log
+holds its space events; a unit of the granted space reaches only that
+space's members.
+That past is the space's **known past** of the member: a device revoked
+from the person's list, or gone from the granted space, in it never writes
+through the grant. A grant that carries none gives no known past.
 
 **A list at an event's place.** List events reach a space only as the
 content of `frasil:list` units of its system stream ([identity.md](identity.md),
@@ -1360,8 +1365,8 @@ for a unit, if it names a re-entry after `X` (below).
   across logs is eventual. A device that knows of the end writes nothing to
   the space until it has rotated ([keys.md](keys.md)).
 - If `X` is voided later in its own log, its responses lose this effect.
-- A grant that carries the member's heads is a response to every end in
-  that past.
+- A grant that carries the member's known past is a response to every
+  end in that past.
 
 **Re-entries.** A **re-entry** of `d` into a granted space `Y` after an end
 `X` of `d`'s path in `Y`'s own log is a valid event of `Y` that has `X` in
@@ -2401,10 +2406,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   is in effect writes nothing to X (keys.md, section 3.10, "Before the
   cascade"). X has rotated after `cY` once a valid event of X that rotates
   names `cY`, or a later event of `Y` that has it in its past, in its sealed
-  refs, whether or not its notice for `Y` admits a principal, and no
-  principal of `Y` whose rotation is before `cY` is in force in X; a key
-  event of X that only delivers answers nothing, though its notice for `cY`
-  is valid. Until then X keeps sealing space wraps to the rotation its
+  refs, whether or not its notice for `Y` admits a principal, and X's
+  current state is sealed to no principal of `Y` whose rotation is before
+  `cY`, in force or not (keys.md, section 3.10, "What a state is sealed
+  to"); a key event of X that only delivers answers nothing, though its
+  notice for `cY` is valid. Until then X keeps sealing space wraps to the rotation its
   notice names, before `cY`: a replica that forgot `Y`'s events before
   `cY` keeps the visible part of each rotation of `Y` that a principal in
   force in a space it holds names, with its verdict and each notice

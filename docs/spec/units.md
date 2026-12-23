@@ -1219,8 +1219,8 @@ judges only events after it, and space events, which it holds in full.
   of this space from before its base would have it ask for that unit's
   parents, back past the base.
 - **Where it stops.** A newcomer never asks for an event a base stub stands
-  for, nor for anything in its past. A unit a base stub names that reaches
-  it anyway is not placed: it stays decided, as its stub. A unit a base
+  for, nor for anything in its past, except as "Named elsewhere" says. A
+  unit a base stub names that reaches it anyway is not placed: it stays decided, as its stub. A unit a base
   stub names that the replica placed before it took the base, as a device
   that asks for a snapshot only once it holds the space's log
   ([admission.md](admission.md), 3.11 The newcomer's snapshot), gives way
@@ -1255,8 +1255,34 @@ judges only events after it, and space events, which it holds in full.
   stub of the base false, and judges every space that reads the log again,
   as at any intake; while it follows the snapshot's space only to check a
   welcome ([admission.md](admission.md), section 3.10), it takes none.
-  Until the newcomer holds the event, the stub stands: it never asks for
-  an event a base stub stands for.
+  Until the newcomer holds the event, the stub stands: it asks for an event
+  a base stub stands for only as "Named elsewhere" says.
+- **Named elsewhere.** An event of another log the device holds may name,
+  in its sealed refs, an event that a stub of this base stands for: a grant
+  of this space names its newest space events ([roster.md](roster.md),
+  section 3.11, "Known past"), and one signed by an earlier version names
+  its heads, which may be units. A stub of the base counts for a notice's
+  principal only once the unit it stands for has reached the replica and
+  matched it ([keys.md](keys.md), section 3.4, "Space principals"), so the
+  newcomer asks for each such event that it does not hold in full and did
+  not forget, whose unit it has not seen, and that nothing contradicted. It
+  asks by ID in `Want`, on the sync sessions of this space it holds, with
+  members and peers alike (section 3.14, step 3), once per session. A unit
+  that arrives for it is not placed: it is checked against the stub as
+  "Provisional" says, a match shows the stub true, and a mismatch is
+  reported there and holds the principal out of force. An event of another
+  kind takes the stub's place ("Of units only"). The ask for an event ends
+  when it arrives, when it shows the stub false, or when the replica forgets
+  it ([roster.md](roster.md), section 3.15.6). A side that answers `Missing`
+  for it is not asked for it again until the device opens again. That the
+  unit matched is not stored: a device opened again asks again, and holds
+  the principal out of force until the unit reaches it again. While it
+  asks, the newcomer writes and seals as the principals it counts say;
+  nothing waits for an answer, and a side that sends none holds nothing
+  back. A device that holds no state of this space has no sync session of
+  it ([transport.md](transport.md), section 3.2), and asks nothing: of this
+  space's log it holds what its snapshots carry, so a principal whose grant
+  names a unit of this space stays out of force there.
 - **What a lying sender achieves.** It can give units in the past of the
   base false heights, so shift the canonical order among the events the
   newcomer places on them, the space events included; false cuts, so
@@ -1268,7 +1294,8 @@ judges only events after it, and space events, which it holds in full.
   Every lie is under its signature, and a lie of an author, `seq`, kind or
   cuts is found once the newcomer holds the event. An event of another
   kind named as a unit counts as one only until the newcomer holds it ("Of
-  units only").
+  units only"), and a stub of the base admits no principal before its unit
+  shows it true ("Named elsewhere").
 
 ### 3.10 The space snapshot
 
@@ -1671,7 +1698,9 @@ frame's. A receiver refuses a message that breaks its type's shape as
    fork; the side asks for both chains from the fork and passes the evidence
    on ([events.md](events.md)).
 3. Each side places what arrives. An event that stays pending names parents
-   to ask for by ID.
+   to ask for by ID. A side with a base also asks by ID, as it receives
+   `Heads`, for the events behind stubs of its base that events of other
+   logs name (section 3.9, "A base", "Named elsewhere").
 4. A side asked for a collected unit names, in `Missing`, a snapshot unit
    whose cover holds it and whose stubs carry it; if none exists, it still
    holds the unit (section 3.9).

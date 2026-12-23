@@ -1153,7 +1153,7 @@ impl SyncSession {
         let wanted: Vec<EventId> = replica
             .wanted()
             .into_iter()
-            .filter(|id| !replica.holds(*id))
+            .filter(|id| !replica.holds(*id) || replica.asks_for(id))
             .collect();
         self.want(wanted)
     }
@@ -1221,7 +1221,7 @@ impl SyncSession {
         let wanted: Vec<EventId> = replica
             .wanted()
             .into_iter()
-            .filter(|id| !replica.holds(*id))
+            .filter(|id| !replica.holds(*id) || replica.asks_for(id))
             .collect();
         let mut actions = self.want(wanted);
         actions.extend(self.ask_peer_stated(replica));

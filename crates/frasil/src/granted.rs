@@ -45,6 +45,11 @@ pub(crate) struct GrantedFacts {
     space: EventId,
     log: Log,
     view: BTreeSet<EventId>,
+    /// The units of its log it holds only as stubs, confirmed, undisputed
+    /// and resting on no snapshot unit it has yet to judge, less the stubs
+    /// of its base it has not seen the unit of ([`unit_stubs`],
+    /// [`GrantedFacts::leave_out_stubs`]).
+    unit_stubs: BTreeSet<EventId>,
     /// The space events of `view` whose verdict waits or that are held, as
     /// ones it cannot open, in the stretch that judges them ([`unjudged`]).
     unjudged: BTreeSet<EventId>,
@@ -112,6 +117,24 @@ impl core::fmt::Debug for GrantedFacts {
             .field("effective", &self.effective.len())
             .finish_non_exhaustive()
     }
+}
+
+/// The units of a log it holds only as stubs: confirmed and undisputed
+/// (units.md, 3.9 Placing against stubs), and none a pending snapshot
+/// unit's own, which the replica may yet take back. A notice's principal
+/// reads each as held and no rotation (keys.md, 3.4 Notices and space
+/// principals).
+fn unit_stubs(log: &Log) -> BTreeSet<EventId> {
+    let provisional: BTreeSet<EventId> = log.provisional_stubs().collect();
+    log.stubs()
+        .filter(|stub| {
+            stub.kind == frasil_events::kind::UNIT
+                && !log.contains(stub.id)
+                && log.is_stub_confirmed(stub.id)
+                && !provisional.contains(&stub.id)
+        })
+        .map(|stub| stub.id)
+        .collect()
 }
 
 /// The space events of a resolved space's view that it has not judged:
@@ -369,6 +392,7 @@ impl GrantedFacts {
             space: log.id(),
             log: log.clone(),
             view: space.view().clone(),
+            unit_stubs: unit_stubs(log),
             unjudged: unjudged(space),
             named,
             keys,
@@ -468,9 +492,11 @@ impl GrantedFacts {
 
     /// Whether `id` is an event these facts do not hold, or hold and have
     /// not judged: it may be a rotation, and a principal reads it as one
-    /// (keys.md, 3.4 Notices and space principals).
+    /// (keys.md, 3.4 Notices and space principals). An event held only as
+    /// a stub of a unit that counts for a principal is held and no
+    /// rotation.
     pub(crate) fn may_rotate_unjudged(&self, id: EventId) -> bool {
-        !self.holds(id) || self.unjudged.contains(&id)
+        !self.holds(id) && !self.unit_stubs.contains(&id) || self.unjudged.contains(&id)
     }
 
     /// Whether `id` is a rotation these facts hold as void: a notice that
@@ -484,6 +510,16 @@ impl GrantedFacts {
     /// chain judges among them: void, whatever they are.
     pub fn hold_rest(&mut self, all: &BTreeSet<EventId>) {
         self.view.extend(all.iter().copied());
+    }
+
+    /// Leaves out of the unit stubs those that do not count for a notice's
+    /// principal: the stubs of the replica's base whose unit it has not
+    /// seen, and those a signed source contradicted
+    /// ([`crate::replica::Replica::unshown_base_stubs`]). Each holds the
+    /// principal out of force, as an event the replica does not hold does
+    /// (keys.md, 3.4 Notices and space principals).
+    pub fn leave_out_stubs(&mut self, stubs: &BTreeSet<EventId>) {
+        self.unit_stubs.retain(|id| !stubs.contains(id));
     }
 
     /// Notes the checkpoint this device keeps, when it forgot what came
@@ -567,6 +603,7 @@ impl GrantedFacts {
             if let Some(event) = log.event(*id) {
                 let _ = self.log.place(event.clone());
                 self.view.insert(*id);
+                self.unit_stubs.remove(id);
             }
         }
         self.generation = next_generation();
@@ -613,6 +650,10 @@ impl GrantedSpace for GrantedView<'_> {
 
     fn holds(&self, event: EventId) -> bool {
         self.facts.holds(event)
+    }
+
+    fn holds_unit_stub(&self, event: EventId) -> bool {
+        self.facts.unit_stubs.contains(&event)
     }
 
     fn judged(&self, event: EventId) -> bool {
@@ -715,6 +756,7 @@ impl GrantedFacts {
     /// compares to tell whether the other spaces must be judged again.
     pub(crate) fn reads_as(&self, other: &Self) -> bool {
         self.space == other.space
+            && self.unit_stubs == other.unit_stubs
             && self.unjudged == other.unjudged
             && self.named == other.named
             && self.keys == other.keys

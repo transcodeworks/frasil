@@ -21,9 +21,9 @@
 //!   through C, and that holds sealed a key change of X it cannot open,
 //!   waits for every candidate whose path passes through no granted
 //!   space: those answer with a delivery. A checkpoint of C is answered
-//!   only by an event of X that rotates and names it, or by a grant of C
-//!   that leaves no principal from before it in force; a key event that
-//!   only delivers answers none.
+//!   only by an event of X that rotates and names it, or by a grant of C,
+//!   once X's current state is sealed to no principal from before it; a
+//!   key event that only delivers answers none.
 //! - **Grants that do not count.** Only a grant that counts carries keys
 //!   (roster.md, 3.3): over one on a cycle, past the depth, or to a space
 //!   whose roster this device lacks, X owes no response and waits for
@@ -31,7 +31,20 @@
 //!   C still in force there, sealed to while the grant counted, is retired
 //!   once C's grant rotation is another: X rotates, names that rotation,
 //!   carries the retired principal's notice, which the names make stale,
-//!   and seals nothing to C.
+//!   and seals nothing to C. X rotates alike while its state is sealed to
+//!   a principal of C out of force that stands for a device X does not
+//!   reach and C's grant rotation does not stand for: that rotation names
+//!   nothing of C and carries no notice for it.
+//! - **What X's state is sealed to.** The principals of C that X's
+//!   current state was wrapped to, in force now or not, and those in force
+//!   (`KeyGraph::sealed_to`). A grant of C that names a key change of C
+//!   puts an earlier principal out of force, but the state is still sealed
+//!   to its grant key: the change cost X the devices only that principal
+//!   stands for, a checkpoint of C is unanswered, and the response
+//!   rotates. A grant of C that names no rotation of C, as one signed by
+//!   an earlier version may, leaves the earlier principal in force beside
+//!   the newer one: the change cost X the devices only the earlier one
+//!   stands for all the same.
 //! - **Collapses.** A granted space whose grant state holds several
 //!   rotations, after two changes beside each other, cannot be noticed, so
 //!   no space that grants it responds. A writer of the granted space that
@@ -93,7 +106,7 @@ use frasil_events::{EventId, Ref};
 use frasil_keys::body::Notice;
 use frasil_space::keygraph::rank;
 use frasil_space::{Level, MemberType};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A response space X owes to a change: in a space C it grants, or a
 /// person's list's revocation of a device X reached through the person.
@@ -156,32 +169,134 @@ struct ListAdditions {
     adds: Vec<EventId>,
 }
 
-/// The principals of `granted` in force in `replica`, by their rotations,
-/// and the devices they stood for that the space no longer reaches.
+/// What X's state holds of a space C it grants: the principals of C in
+/// force in X, those X's current state is sealed to, in force now or not,
+/// and the devices they stand for that X no longer reaches.
+struct SealedTo {
+    /// The rotations of C whose principals are in force in X.
+    in_force: Vec<EventId>,
+    /// The rotations of C whose principals X's current state is sealed to,
+    /// those in force among them (keys.md, 3.10 Cascades, "What a state is
+    /// sealed to").
+    sealed: Vec<EventId>,
+    /// The devices of the principals in force that X no longer reaches.
+    lost_in_force: BTreeSet<[u8; 32]>,
+    /// The devices that only a principal out of force, which X's current
+    /// state is sealed to, stands for, and that X no longer reaches.
+    lost_out_of_force: BTreeSet<[u8; 32]>,
+    /// For each principal in force, the devices it stands for that X no
+    /// longer reaches.
+    lost_by_rotation: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+}
+
+impl SealedTo {
+    /// Whether a principal in force other than `rotation`'s stands for a
+    /// device X no longer reaches that `rotation`'s does not stand for: a
+    /// grant that named no rotation of C left it in force beside the
+    /// newer one, and a response that names `rotation` puts it out of
+    /// force.
+    fn lost_beside(&self, rotation: &EventId) -> bool {
+        let kept = self.lost_by_rotation.get(rotation);
+        self.lost_by_rotation.iter().any(|(r, lost)| {
+            r != rotation && lost.iter().any(|d| kept.is_none_or(|k| !k.contains(d)))
+        })
+    }
+
+    /// The devices the change cost X.
+    fn lost(&self) -> BTreeSet<[u8; 32]> {
+        self.lost_in_force
+            .union(&self.lost_out_of_force)
+            .copied()
+            .collect()
+    }
+}
+
+/// The principals of `granted` in force in `replica` and those its current
+/// state is sealed to, by their rotations, and the devices they stood for
+/// that the space no longer reaches. A change in `granted` cost the space a
+/// device when a device of a principal its state is sealed to is no longer
+/// reached, in force now or not, unless the principal of the grant
+/// rotation a response would notice stands for it too: a later grant or
+/// delivery that put the earlier principal out of force, or left it in
+/// force, wrapped nothing away from it (keys.md, 3.10 Cascades, "What a
+/// state is sealed to").
 fn lost_through(
     replica: &crate::replica::Replica,
     other: &crate::replica::Replica,
     granted: EventId,
     reached: &BTreeSet<[u8; 32]>,
-) -> (Vec<EventId>, BTreeSet<[u8; 32]>) {
+) -> SealedTo {
     let in_force: Vec<EventId> = replica
         .principals()
         .iter()
         .filter(|(t, ..)| *t == granted)
         .map(|(_, r, ..)| *r)
         .collect();
-    let mut lost: BTreeSet<[u8; 32]> = BTreeSet::new();
-    if let Some(facts) = other.facts() {
-        for r in &in_force {
-            lost.extend(
-                facts
-                    .grant_holders(*r)
-                    .into_iter()
-                    .filter(|d| !reached.contains(d)),
-            );
+    let mut sealed = replica.sealed_to(&granted);
+    sealed.extend(in_force.iter().copied());
+    sealed.sort_unstable();
+    sealed.dedup();
+    let holders = |rotations: &mut dyn Iterator<Item = &EventId>| {
+        let mut out: BTreeSet<[u8; 32]> = BTreeSet::new();
+        if let Some(facts) = other.facts() {
+            for r in rotations {
+                out.extend(facts.grant_holders(*r));
+            }
         }
+        out
+    };
+    let held_in_force = holders(&mut in_force.iter());
+    let lost_by_rotation = in_force
+        .iter()
+        .map(|r| {
+            let lost = holders(&mut core::iter::once(r))
+                .into_iter()
+                .filter(|d| !reached.contains(d))
+                .collect();
+            (*r, lost)
+        })
+        .collect();
+    let held_out_of_force = holders(&mut sealed.iter().filter(|r| !in_force.contains(r)));
+    SealedTo {
+        lost_in_force: held_in_force
+            .iter()
+            .filter(|d| !reached.contains(*d))
+            .copied()
+            .collect(),
+        lost_out_of_force: held_out_of_force
+            .iter()
+            .filter(|d| !reached.contains(*d) && !held_in_force.contains(*d))
+            .copied()
+            .collect(),
+        lost_by_rotation,
+        in_force,
+        sealed,
     }
-    (in_force, lost)
+}
+
+/// The devices `replica`'s space does not reach that a principal of
+/// `other` out of force, which the space's current state is sealed to,
+/// stands for, and that the principal of `rotation`, `other`'s grant
+/// rotation, does not stand for: the devices that only an earlier grant key
+/// still opens the state for (keys.md, 3.10 Cascades, "What a state is
+/// sealed to").
+fn lost_to_earlier(
+    other: &crate::replica::Replica,
+    sealed: &SealedTo,
+    rotation: &EventId,
+    reached: &BTreeSet<[u8; 32]>,
+) -> BTreeSet<[u8; 32]> {
+    let Some(facts) = other.facts() else {
+        return BTreeSet::new();
+    };
+    let kept: BTreeSet<[u8; 32]> = facts.grant_holders(*rotation).into_iter().collect();
+    sealed
+        .sealed
+        .iter()
+        .filter(|r| *r != rotation && !sealed.in_force.contains(r))
+        .flat_map(|r| facts.grant_holders(*r))
+        .filter(|d| !reached.contains(d) && !kept.contains(d))
+        .collect()
 }
 
 /// Whether a checkpoint of `other`'s chain in effect is `rotation` or in
@@ -209,25 +324,27 @@ fn answers_checkpoint(
     })
 }
 
-/// Whether a principal of `in_force` is before a checkpoint of `other`'s
+/// Whether a principal of `principals` is before a checkpoint of `other`'s
 /// chain in effect that `rotation` is or follows: the space's state is
 /// still sealed to a grant key from before that checkpoint, whatever names
 /// the checkpoint since, so the response to `rotation` rotates as the first
-/// answer does. A grant of `other` names its heads, which need not be
-/// rotations, and so can leave such a principal in force (keys.md, 3.4,
-/// "Space principals"). A principal the replica forgot was before the
+/// answer does. `principals` are those in force, or those the space's
+/// current state is sealed to, in force now or not: a grant of `other` that
+/// names the checkpoint puts the principal from before it out of force, but
+/// the state is still sealed to its grant key (keys.md, 3.10 Cascades,
+/// "Before the cascade"). A principal the replica forgot was before the
 /// checkpoint it keeps.
 fn sealed_before_checkpoint(
     other: &crate::replica::Replica,
     rotation: &EventId,
-    in_force: &[EventId],
+    principals: &[EventId],
 ) -> bool {
     let Some(log) = other.log() else {
         return false;
     };
     other.checkpoint_facts().chain.iter().any(|checkpoint| {
         let at = |id: &EventId| id == checkpoint || log.precedes(*checkpoint, *id);
-        at(rotation) && in_force.iter().any(|p| !at(p))
+        at(rotation) && principals.iter().any(|p| !at(p))
     })
 }
 
@@ -287,7 +404,7 @@ fn collapses_awaited(state: &State, space: &EventId) -> Vec<EventId> {
                 (other.grant_current().is_some_and(|g| g.ids().len() > 1)
                     || other.grant_unnoticed())
                     && !lost_through(replica, other, *granted, &reached)
-                        .1
+                        .lost()
                         .is_empty()
             })
         })
@@ -450,21 +567,27 @@ impl Engine {
             if other.grant_unnoticed() {
                 continue;
             }
-            let (in_force, lost) = lost_through(replica, other, granted, &reached);
+            let sealed = lost_through(replica, other, granted, &reached);
             // Over a grant that does not count, this space answers nothing,
             // but retires a principal of C still in force there once C's
             // grant rotation is another: it was sealed to while the grant
             // counted, or by a replica that judges the grant otherwise
-            // (keys.md, 3.10 Cascades, "Grants that do not count").
+            // (keys.md, 3.10 Cascades, "Grants that do not count"). So it
+            // does while its state is sealed to a principal of C out of
+            // force that stands for a device it does not reach and C's
+            // grant rotation does not stand for, as after two grants of C
+            // beside each other, the later of which names a removal in C.
             if !replica.counts_grant(&granted) {
-                if in_force.iter().all(|r| r == rotation) {
+                if sealed.in_force.iter().all(|r| r == rotation)
+                    && lost_to_earlier(other, &sealed, rotation, &reached).is_empty()
+                {
                     continue;
                 }
                 out.push(Owed {
                     granted,
                     rotation: *rotation,
                     list: false,
-                    lost: lost.into_iter().collect(),
+                    lost: sealed.lost().into_iter().collect(),
                     rotates: true,
                     breaks: false,
                     checkpoint: false,
@@ -476,13 +599,19 @@ impl Engine {
             // A checkpoint of C in effect that no event of this space that
             // rotates has answered is owed even while its principal is in
             // force: a key event that only delivers noticed it, and sealed
-            // the state this space already had to it. So is one while a
-            // principal from before it is in force, whatever names it.
+            // the state this space already had to it. So is one while the
+            // space's current state is sealed to a principal from before
+            // it, in force or not, whatever names it.
             let checkpoint = answers_checkpoint(other, rotation, &replica.answers_in(&granted))
-                || sealed_before_checkpoint(other, rotation, &in_force);
-            if in_force.contains(rotation) && !checkpoint {
+                || sealed_before_checkpoint(other, rotation, &sealed.sealed);
+            if sealed.in_force.contains(rotation)
+                && !checkpoint
+                && sealed.lost_out_of_force.is_empty()
+                && !sealed.lost_beside(rotation)
+            {
                 continue;
             }
+            let lost = sealed.lost();
             // Nor a response whose notice would admit nothing: a valid
             // rotation of C that an event of this space already names is
             // neither the rotation nor in its past, so the notice would be
@@ -514,8 +643,11 @@ impl Engine {
             // space's state to a principal that event may have put out of
             // force. The response is left to a device that judges the
             // event, and is owed here again once this device does. No
-            // principal of C is in force meanwhile, so the space has lost
-            // no device through one that this device knows of. An event of
+            // principal of C is in force meanwhile, and the response holds
+            // back no writing here, also where the space's state is still
+            // sealed to an earlier principal of C: the heal test (keys.md,
+            // 3.9 Healing) fires for a device only that one stands for. An
+            // event of
             // this space that is not valid names nothing: what it names
             // puts no principal out of force and holds back no response.
             if names_unjudged(replica, other, &granted) {
@@ -551,7 +683,7 @@ impl Engine {
             // out, so no holder count of C names a device one of them gave
             // a grant key X sealed its state to. X's new state is sealed
             // for the checkpoint's grant key, which no late event carries.
-            let heals = !in_force.is_empty() && !other.is_roster(rotation) || checkpoint;
+            let heals = !sealed.in_force.is_empty() && !other.is_roster(rotation) || checkpoint;
             out.push(Owed {
                 granted,
                 rotation: *rotation,
@@ -1518,7 +1650,10 @@ impl Engine {
             if o.retires {
                 // The notice of a principal it retires, which its refs make
                 // stale (keys.md, 3.4, check 4): it admits nothing, and
-                // covers the refs (keys.md, 3.3, step 8).
+                // covers the refs (keys.md, 3.3, step 8). With none in
+                // force but C's grant rotation's, the rotation is owed for
+                // an earlier principal already out of force: it names
+                // nothing of C and carries no notice for it.
                 let Some((_, retired, public, _)) = replica
                     .principals()
                     .iter()

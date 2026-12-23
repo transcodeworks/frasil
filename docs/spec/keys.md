@@ -636,9 +636,22 @@ principal** of this space. Its devices are the devices of T that hold
   put out of force. Nor does it notice T in this space meanwhile (section
   3.10, "The response"). A named event the replica forgot before T's kept
   checkpoint is held and no valid rotation, since T's kept checkpoint,
-  which has it in its past, stands for it (roster.md, section 3.15.8).
-  T's rotations are read in each stretch of its chain in effect as it was
-  judged (roster.md, section 3.15.8), not only in its last world.
+  which has it in its past, stands for it (roster.md, section 3.15.8). For
+  this rule, a named event that the replica holds only as a stub of a unit
+  ([units.md](units.md), section 3.9), confirmed and undisputed and not
+  resting on a snapshot unit it has yet to judge, is held and no valid
+  rotation: a unit rotates nothing. A stub of the replica's own base counts
+  so only once the unit it stands for has reached the replica since it
+  opened and matched the stub; until then the replica asks for the event
+  (units.md, section 3.9, "A base", "Named elsewhere") and holds the
+  principal out of force. A stub stands for a unit only: a signed event of
+  another kind with its ID takes the stub's place (units.md, section 3.9,
+  "A base", "Of units only"). Two stubs that disagree, or a stub of the
+  replica's base that another signer's stub or the event itself
+  contradicts, hold the principal out of force, and once the replica holds
+  the event itself it reads the event. T's rotations are read in each
+  stretch of its chain in effect as it was judged (roster.md, section
+  3.15.8), not only in its last world.
 - For each space the roster grants over a grant that counts
   ([roster.md](roster.md), section 3.3), a rotator seals one space wrap to
   each principal in force, normally one. A grant that does not count
@@ -1002,7 +1015,8 @@ in its past, one pair per change it covers ([roster.md](roster.md)).
   out.
 - Nor does a device respond to C while an event of C that a valid event
   of X names, or that the record of X's checkpoint in effect names, is one
-  it does not hold or has not judged (section 3.4). That
+  it does not hold or has not judged (section 3.4). An event it holds only
+  as a stub of a unit that section 3.4 reads as held is no such event. That
   event holds every principal of C out of force at the device, the one
   its notice would admit among them: the response would put no principal
   in force there, so it would be owed again at once, and its space wrap
@@ -1042,6 +1056,16 @@ device X does not reach, "Before the cascade" holds as for a change that
 cost X a device. A space whose grant of X counts answers the retiring
 response as it answers any other rotation of X.
 
+The rotation is owed alike while X's current state is sealed to a
+principal of C that is out of force ("What a state is sealed to") and
+stands for a device that X does not reach and that the principal of C's
+current grant rotation does not stand for, as after two grants of C
+beside each other, the later of which names a removal in C. No principal
+is left to retire then: where none but that of C's current grant rotation
+is in force, the rotation names nothing of C and carries no notice for
+it. X's new state is sealed to no principal from before it, and "Before
+the cascade" holds until then.
+
 While C's grant state holds several rotations, no single rotation names
 it, and no retiring response is owed: X is not held, a heal of X
 (section 3.9) seals nothing to C, and the retiring response is owed once
@@ -1070,6 +1094,43 @@ candidate still rotates at most `rotation_rank_cap × rotation_step` after
 its first sight of the change. Like the rank, this orders only when
 candidates act: a response made in any order is valid by the same rules.
 
+**What a state is sealed to.** A principal of C that a later event of X
+put out of force still holds what was wrapped to it before: each rotation
+of X wrapped its key to the principals in force at its place, and each
+key event and each grant of a space after it wrapped the state it was
+sealed under to the principals in force at its own place. The principals
+of C that X's current state is **sealed to** are those in force in X, and
+those that, for each rotation of the state, are in force at the place of
+that rotation or of a valid event of X after it that is a key event or
+carries a notice, in force now or not: a state of several rotations opens
+only to a principal that holds the key of each. After two grants of C
+beside each other, each made by a device that did not hold the other, one
+before a key change of C and one that names it, the earlier grant's
+principal is out of force, and X's state is still sealed to it. Three rules
+of this section read the principals X's current state is sealed to, not
+only those in force; whether a heal, a collapse or a cascade of C's grant
+key calls for a rotation reads those in force ("Which spaces rotate"):
+
+- X loses a device when a device of such a principal, in force or not, is
+  not in X's effective membership after the change and the principal of
+  C's current grant rotation does not stand for it. A grant that names no
+  rotation of C, as one that names C's heads where they are units
+  (section 3.4), leaves the earlier principal in force beside the newer
+  one: X has lost the devices that only the earlier one stands for, and
+  the response, which names C's grant rotation, puts it out of force.
+- X has not rotated after a checkpoint of C while its current state is
+  sealed to a principal of C whose rotation is before the checkpoint
+  ("Before the cascade", below).
+- Over a grant that does not count, X owes a rotation while its current
+  state is sealed to a principal of C out of force that stands for such
+  a device ("Grants that do not count").
+
+Once X has rotated after the change, and its new state is sealed to no
+such principal, the change is answered: nothing more is owed for it, and
+writing resumes. A rotation of X signed after the change seals to the
+principals in force at its place, and a response's notice puts the earlier
+principal out of force there.
+
 **Before the cascade.** Until X has rotated after a change that cost it a
 device, or after a checkpoint of C took effect, a device that knows of the
 change (of the checkpoint: one at which it is in effect) MUST NOT write to
@@ -1077,18 +1138,22 @@ X: no unit, not even the `frasil:list` copy that carries a list's
 revocation, no key event other than the rotation or X's own collapse
 (section 3.12), and no ephemeral message. The copy follows the rotation.
 While a collapse of C's grant state is awaited first, only the devices that
-section 3.12 names hold back ("Writing meanwhile").
+section 3.12 names hold back ("Writing meanwhile"). A device holds back
+alike whether a principal in force or one out of force that X's current
+state is sealed to calls for it, and whether or not it can make the
+rotation itself.
 
 X has rotated after a checkpoint of C once a valid event of X that rotates
 names the checkpoint, or a later event of C's log that has it in its past,
 in its sealed refs, whether or not that event's notice for C admits a
 principal; or once a valid roster event of X that grants C names one of
-them. In both cases no principal of C whose rotation is before the
-checkpoint is in force in X: while one is, as after two grants of C
-beside each other, X still seals to a grant key from before the
-checkpoint, the checkpoint is unanswered and the response rotates. A key
-event that only delivers answers no checkpoint, though its notice for the
-checkpoint is valid, and neither does a unit.
+them. In both cases X's current state is sealed to no principal of C whose
+rotation is before the checkpoint, in force or not ("What a state is sealed
+to"): while it is, as after two grants of C beside each other, the later of
+which names the checkpoint, X's state is still sealed to a grant key from
+before the checkpoint, the checkpoint is unanswered and the response
+rotates. A key event that only delivers answers no checkpoint, though its
+notice for the checkpoint is valid, and neither does a unit.
 
 **Limits.** A client warns when a change would cascade into more than 1,024
 spaces; a peer, which sees no grants, cannot count them. Only a writer of X
