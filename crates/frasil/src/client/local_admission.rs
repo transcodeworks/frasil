@@ -419,19 +419,29 @@ where
             return Err(error);
         }
     };
-    send(&mut sender, result).await?;
-    // The person's spaces, each a Welcome and then its events, the
-    // unhosted ones last, then the end of the stream: a device that reads
-    // welcome keys 1 to 9 only refuses the first welcome with key 10 and
-    // ends the exchange there, after every other space (admission.md, 3.4
-    // A person's new device). The new device closes the connection once it
-    // has read everything. One whose person answered no after the `add` was
-    // signed sends a Cancel instead, read while the spaces are handed over
-    // and after, until the new device closes or the pairing's deadline:
-    // it takes nothing of the person, and the `add` stands, which ends the
-    // exchange with `AlreadyListed`, as the deadline does (admission.md,
-    // 3.2 The approver, "A Cancel after the Result", "The deadline after
-    // I signs").
+    // The Result, then the person's spaces, each a Welcome and then its
+    // events, the unhosted ones last, then the end of the stream: a device
+    // that reads welcome keys 1 to 9 only refuses the first welcome with
+    // key 10 and ends the exchange there, after every other space
+    // (admission.md, 3.4 A person's new device). The new device closes the
+    // connection once it has read everything. One whose person answered no
+    // after the `add` was signed sends a Cancel instead, read before the
+    // Result is sent, while the spaces are handed over and after, until
+    // the new device closes or the pairing's deadline: it takes nothing of
+    // the person, and the `add` stands, which ends the exchange with
+    // `AlreadyListed`, as the deadline does (admission.md, 3.2 The
+    // approver, "A Cancel after the Result", "The deadline after I
+    // signs"). Such a device waits a few seconds for this device to close
+    // the connection and then closes it, which it may do while this
+    // device still signs the deliveries: its Cancel, read by then, is the
+    // exchange's ending, not the send that finds the connection closed.
+    #[cfg(test)]
+    if crate::member::hooks::has(
+        &crate::member::hooks::RESULT_AFTER_CLOSE,
+        &engine.device_id(),
+    ) {
+        let _ = connection.closed().await;
+    }
     let member = ticket.encode().map_err(Error::class)?;
     let mut ordered = Vec::with_capacity(reached.len());
     for (space, delivery, wrap) in reached {
@@ -439,6 +449,7 @@ where
     }
     ordered.sort_by_key(|(unhosted, ..)| *unhosted);
     let handing = async {
+        send(&mut sender, result).await?;
         for (unhosted, space, delivery, wrap) in ordered {
             let welcome = Welcome {
                 space: space.0,
@@ -789,6 +800,48 @@ mod tests {
         );
         desktop.close().await.unwrap();
         phone.close().await.unwrap();
+    }
+
+    /// The new device's person answers no after the `add` was signed, and
+    /// the new device, which waits a few seconds after its Cancel for this
+    /// device to close the connection, closes it before this device sent
+    /// the Result, as when the deliveries take that long to sign
+    /// (`RESULT_AFTER_CLOSE` stands that in). The Cancel this device read
+    /// by then ends the exchange with `AlreadyListed`, as one read after
+    /// the Result does, and not with the failure of a send on the closed
+    /// connection: the `add` stands, and the new device took nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_no_read_before_the_result_is_sent_ends_with_already_listed() {
+        use crate::member::hooks;
+        let desktop = device(7).await;
+        let person = desktop.make_person(&[7; 32]).await.unwrap();
+        hooks::add(&hooks::RESULT_AFTER_CLOSE, desktop.engine().device_id());
+        let (text, hosted) = hosting(&desktop, WITHIN, |_, _| async { true }).await;
+        let tablet = device(8).await;
+        let adding = desktop.engine().clone();
+        let declined = tokio::time::timeout(
+            WITHIN,
+            tablet.join_person(&text, person, "Tablet", &[8; 32], move |_, _| async move {
+                while adding.person_devices(person.as_bytes()).await.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                false
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(declined.err(), Some(Error::Class("Mismatch")));
+        let hosted = tokio::time::timeout(WITHIN, hosted).await.unwrap().unwrap();
+        assert_eq!(hosted, Err(Error::Class("AlreadyListed")));
+        let devices = desktop.engine().person_devices(person.as_bytes()).await;
+        assert!(
+            devices.contains(&tablet.engine().device_id()),
+            "the add stands"
+        );
+        assert_eq!(tablet.person().await, None);
+        assert!(tablet.spaces().await.is_empty());
+        desktop.close().await.unwrap();
+        tablet.close().await.unwrap();
     }
 
     /// A build without ext-unhosted-spaces joins a person whose approver

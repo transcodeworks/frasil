@@ -755,6 +755,13 @@ pub(crate) mod hooks {
     /// of a test of a build that lacks an extension.
     pub(crate) static SIGNS_LATER: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 
+    /// Devices that, once they signed the `add` of a person's new device
+    /// over a direct connection, send the Result only after the connection
+    /// closed, as an approver does whose deliveries take longer to sign
+    /// than the new device waits after its Cancel: the send finds the
+    /// connection closed, with the Cancel read.
+    pub(crate) static RESULT_AFTER_CLOSE: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
     /// Devices whose welcome checks over member connections wait, once
     /// they settled their space, for the device to leave this set before
     /// the connection hears that the check is over.
