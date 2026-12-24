@@ -223,6 +223,10 @@ pub(crate) struct State {
     pub(crate) checking: BTreeMap<EventId, crate::received::Checking>,
     /// The number the next such check gets.
     pub(crate) next_check: u64,
+    /// Granted copies the replicas read and the device has not taken yet,
+    /// each with the space whose system stream carries it (units.md, 3.11
+    /// "Granted copies"). In memory only.
+    pub(crate) copies: Vec<(EventId, crate::replica::ReadCopy)>,
     /// The spaces whose welcome's checks passed that this device holds for
     /// its application, and those the application expects (admission.md,
     /// 3.10 Welcomes, "A welcome held for the application").
@@ -775,6 +779,7 @@ impl Engine {
                     forgotten: crate::forgotten::Forgotten::default(),
                     checking: BTreeMap::new(),
                     next_check: 0,
+                    copies: Vec::new(),
                     checked_at_open: Vec::new(),
                     holding: crate::holding::Holding::default(),
                     #[cfg(feature = "adapter-loro")]
@@ -2148,6 +2153,7 @@ impl Engine {
         );
         let (for_others, log) = replica.take_changes();
         replica.keep_changes(earlier_for_others || for_others, earlier_log || log);
+        replica.read_copies_again();
         replica.note_unjudged(&self.device_id(), state.clock.monotonic());
         state.replicas.insert(*space, replica);
         for_others
@@ -3653,6 +3659,7 @@ impl Engine {
         Box::pin(self.settle_readers(state, judged, reading, false)).await?;
         Self::check_provisional_snapshots(state);
         Self::note_named_elsewhere(state);
+        Box::pin(self.take_copies(state, reading)).await?;
         Ok(())
     }
 
@@ -3937,7 +3944,14 @@ impl Engine {
         replica.note_unjudged(&me.device, state.clock.monotonic());
         replica.note_valid_snapshots();
         earlier.absorb(refreshed);
-        let refreshed = earlier;
+        let mut refreshed = earlier;
+        // The copies read are taken by `settle`, once this replica and
+        // every space it reads are settled.
+        state.copies.extend(
+            std::mem::take(&mut refreshed.copies)
+                .into_iter()
+                .map(|copy| (space, copy)),
+        );
         state.replicas.insert(space, replica);
         state.note_later_version(&space);
         self.shared.refreshed.notify_waiters();
@@ -4336,6 +4350,331 @@ impl Engine {
         Ok(true)
     }
 
+    /// Places events taken in for `space`, as [`Engine::ingest`] does for
+    /// a peer's: returns the IDs placed and the parents the replica now
+    /// waits for. The space is judged again by [`Engine::settle_taken`].
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    async fn place_taken(
+        &self,
+        state: &mut State,
+        space: EventId,
+        events: Vec<Event>,
+    ) -> Result<(Vec<EventId>, Vec<EventId>)> {
+        let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
+        #[cfg(feature = "partial-replicas")]
+        if self.is_partial() {
+            replica.make_partial();
+        }
+        replica.set_takes_in_forgotten(self.takes_in_forgotten());
+        let placed = replica.place(events);
+        // A unit of the past this device forgot that reached it again is
+        // kept as a dropped event (roster.md, 3.15.6, "What a replica
+        // forgot"; at-rest.md, the `dropped` table).
+        if replica.take_dropped_unstored() {
+            self.keep_checkpoint_state(state, space).await?;
+        }
+        Ok(placed)
+    }
+
+    /// Judges `space` again after [`Engine::place_taken`] placed `new`,
+    /// and every space that reads it. Returns whether units of the
+    /// forgotten past were dropped meanwhile, which may leave events placed
+    /// then out of the log.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    async fn settle_taken(
+        &self,
+        state: &mut State,
+        space: EventId,
+        new: Vec<EventId>,
+        reading: Reading,
+    ) -> Result<bool> {
+        self.settle(state, space, new, reading).await?;
+        // A unit of the past this device forgot taken in while the record
+        // of the checkpoint it keeps could not place it, as while that
+        // checkpoint waits for an event: dropped once the record places it.
+        if Self::drop_forgotten_copies(state, &space).await? {
+            self.settle(state, space, Vec::new(), reading).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Takes what the granted copies read since the last call carry
+    /// (units.md, 3.11 "Granted copies"): a member of a copy's space takes
+    /// the signed events it lacks, and a device outside it builds or
+    /// extends its replica of that space from the events and their body
+    /// keys. Each event is taken alone, through the checks of any event a
+    /// peer hands over. Each space taken into is then settled once, with
+    /// every space that reads it. A copy read while the space that carries
+    /// it, or the copy's own space, is followed only to check a welcome
+    /// waits until that check ends.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    async fn take_copies(&self, state: &mut State, reading: Reading) -> Result<()> {
+        if state.copies.is_empty() {
+            return Ok(());
+        }
+        let me = self.device_id();
+        let mut taken: Vec<(EventId, Vec<EventId>)> = Vec::new();
+        // Events the replica holds in another signed copy whose ML-DSA-65
+        // half it could not check yet, for want of the author's keys.
+        let mut unchecked: Vec<(EventId, Vec<Event>)> = Vec::new();
+        for (space, read) in std::mem::take(&mut state.copies) {
+            let granted = read.copy.space;
+            // A copy of a space the device stopped following goes with it.
+            if !state.replicas.contains_key(&space) {
+                continue;
+            }
+            if state.checking.contains_key(&space) || state.checking.contains_key(&granted) {
+                state.copies.push((space, read));
+                continue;
+            }
+            if !Self::copies_of(state, space, granted) {
+                continue;
+            }
+            let Some(entry) = read.copy.entry else {
+                continue;
+            };
+            // The signed events, each checked as an event of the granted
+            // space's log; a unit is dropped.
+            let events: Vec<Event> = entry
+                .events
+                .iter()
+                .filter_map(|signed| crate::intake::read_event(signed).ok())
+                .filter(|event| event.log_id() == granted && event.kind() != kind::UNIT)
+                .collect();
+            let events = Self::check_copied(state, granted, events);
+            let held_unchecked = held_unchecked(state.replicas.get(&granted), &events);
+            if !held_unchecked.is_empty() {
+                match unchecked.iter_mut().find(|(id, _)| *id == granted) {
+                    Some((_, events)) => events.extend(held_unchecked),
+                    None => unchecked.push((granted, held_unchecked)),
+                }
+            }
+            let member = state
+                .replicas
+                .get(&granted)
+                .is_some_and(|replica| replica.level_of(&me).is_some());
+            let new = if member {
+                // A member takes the events it lacks, and nothing else.
+                let replica = &state.replicas[&granted];
+                let events: Vec<Event> = events
+                    .into_iter()
+                    .filter(|event| takes_copied(replica, event, granted))
+                    .collect();
+                if events.is_empty() {
+                    continue;
+                }
+                let new = events.iter().map(Event::id).collect();
+                self.place_taken(state, granted, events).await?;
+                new
+            } else if state.replicas.contains_key(&granted) {
+                self.extend_carried(state, granted, events, &entry.body_keys, read.author)
+                    .await?
+            } else {
+                // A log the device keeps as another kind, or that a route
+                // of its own is taking up, is left to it; with no genesis
+                // of the space, nothing is kept.
+                if !events.iter().any(|event| event.id() == granted)
+                    || state
+                        .vault
+                        .log_kind(&granted.0)
+                        .is_some_and(|kind| kind != LogKind::Space)
+                    || self
+                        .taking_up()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(&granted)
+                {
+                    continue;
+                }
+                let body_keys = carried_body_keys(&events, &entry.body_keys);
+                let entry = frasil_units::snapshot::LogEntry {
+                    space: granted,
+                    events: events.iter().map(Event::signed).collect(),
+                    stubs: Vec::new(),
+                    body_keys,
+                    proofs: Vec::new(),
+                };
+                self.carry_log(state, space, read.author.0, entry, None)
+                    .await?
+            };
+            match taken.iter_mut().find(|(id, _)| *id == granted) {
+                Some((_, ids)) => ids.extend(new),
+                None => taken.push((granted, new)),
+            }
+        }
+        for (granted, new) in taken {
+            if !state.replicas.contains_key(&granted) {
+                continue;
+            }
+            Box::pin(self.settle_taken(state, granted, new, reading)).await?;
+            // What this pass took may hold the keys of an author whose
+            // event the replica held unchecked: a held copy whose half
+            // fails under them gives way to the one these copies carry.
+            let Some(at) = unchecked.iter().position(|(id, _)| *id == granted) else {
+                continue;
+            };
+            let events = Self::check_copied(state, granted, unchecked.swap_remove(at).1);
+            let Some(replica) = state.replicas.get(&granted) else {
+                continue;
+            };
+            let events: Vec<Event> = events
+                .into_iter()
+                .filter(|event| takes_copied(replica, event, granted))
+                .collect();
+            if events.is_empty() {
+                continue;
+            }
+            let new = events.iter().map(Event::id).collect();
+            self.place_taken(state, granted, events).await?;
+            Box::pin(self.settle_taken(state, granted, new, reading)).await?;
+        }
+        Ok(())
+    }
+
+    /// The events of a copy, with the ML-DSA-65 half checked where the
+    /// device holds the author's keys (events.md, 3.3 The ML-DSA-65 half):
+    /// an event whose half fails is dropped, and one the replica of
+    /// `granted` holds in another signed copy, not yet verified, has that
+    /// copy checked, so that a copy whose half fails gives way to this one.
+    /// One writer's copy with a forged half then leaves no event refused
+    /// in place of the one its author signed.
+    fn check_copied(state: &mut State, granted: EventId, events: Vec<Event>) -> Vec<Event> {
+        let mut out = Vec::new();
+        let mut check = Vec::new();
+        {
+            let keys = state.keys();
+            let log = state.replicas.get(&granted).and_then(Replica::log);
+            for event in events {
+                let found = keys.hybrid_keys(event.kc());
+                if found
+                    .as_ref()
+                    .is_some_and(|found| event.verify_hybrid(Some(found)).is_err())
+                {
+                    continue;
+                }
+                if let (Some(log), Some(found)) = (log, found)
+                    && log
+                        .signature_state(event.id())
+                        .is_some_and(|held| held != frasil_events::SignatureState::Verified)
+                    && log
+                        .event(event.id())
+                        .is_some_and(|held| held.signature() != event.signature())
+                {
+                    check.push((event.id(), found));
+                }
+                out.push(event);
+            }
+        }
+        if let Some(replica) = state.replicas.get_mut(&granted) {
+            for (id, keys) in &check {
+                replica.verify_held_hybrid(*id, keys);
+            }
+        }
+        out
+    }
+
+    /// Places the events a copy carries that a device outside `granted`
+    /// lacks in its replica of that space, and keeps the body keys of the
+    /// events the replica holds that it lacks, each checked against its
+    /// event's commitment and stored with `author` as the hand that gave
+    /// it (keys.md, 2.6; units.md, 3.11 "Granted copies"). Returns the
+    /// events placed or kept with a new key, to settle the replica with.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    async fn extend_carried(
+        &self,
+        state: &mut State,
+        granted: EventId,
+        events: Vec<Event>,
+        body_keys: &[(EventId, [u8; 32])],
+        author: DeviceId,
+    ) -> Result<Vec<EventId>> {
+        let replica = state.replicas.get(&granted).ok_or(Error::UnknownSpace)?;
+        let events: Vec<Event> = events
+            .into_iter()
+            .filter(|event| takes_copied(replica, event, granted))
+            .collect();
+        let mut new: Vec<EventId> = events.iter().map(Event::id).collect();
+        if !events.is_empty() {
+            self.place_taken(state, granted, events).await?;
+        }
+        let replica = state
+            .replicas
+            .get_mut(&granted)
+            .ok_or(Error::UnknownSpace)?;
+        // A key is kept only for an event the replica holds, whose
+        // commitment it is checked against.
+        let held: Vec<(EventId, [u8; 32])> = body_keys
+            .iter()
+            .filter(|(id, _)| replica.event(*id).is_some())
+            .copied()
+            .collect();
+        let kept = replica.keep_bodies(&held);
+        if !kept.is_empty() {
+            let mut batch = Batch::default();
+            for (id, key) in held.iter().filter(|(id, _)| kept.contains(id)) {
+                crate::snapshots::put_body_key(
+                    &state.vault,
+                    &mut batch,
+                    &granted,
+                    id,
+                    key,
+                    author.0,
+                )?;
+            }
+            state.vault.commit(batch).await?;
+            new.extend(kept);
+        }
+        Ok(new)
+    }
+
+    /// Whether the device takes copies of `granted` from the system stream
+    /// of `space`: the roster of `space`, or of a space on its grant path
+    /// whose replica the device holds, names `granted`, in or out, at most
+    /// [`frasil_space::graph::MAX_GRANT_DEPTH`] grants deep (units.md, 3.11
+    /// "Granted copies").
+    fn copies_of(state: &State, space: EventId, granted: EventId) -> bool {
+        if granted == space {
+            return false;
+        }
+        let mut seen = BTreeSet::from([space]);
+        let mut level = vec![space];
+        for _ in 0..frasil_space::graph::MAX_GRANT_DEPTH {
+            let names = |id: &EventId, of: &EventId| {
+                state
+                    .replicas
+                    .get(id)
+                    .is_some_and(|replica| replica.names_space(of))
+            };
+            if level.iter().any(|id| names(id, &granted)) {
+                return true;
+            }
+            level = state
+                .replicas
+                .keys()
+                .filter(|of| !seen.contains(*of) && level.iter().any(|id| names(id, of)))
+                .copied()
+                .collect();
+            if level.is_empty() {
+                return false;
+            }
+            seen.extend(level.iter().copied());
+        }
+        false
+    }
+
     /// Places and stores events another party sent (events.md, "Handing an
     /// event to its kind"), then judges the space again.
     ///
@@ -4362,21 +4701,7 @@ impl Engine {
             let replica = state.replicas.get(&space).expect("checked");
             for (index, decoded) in decoded.into_iter().enumerate() {
                 match decoded {
-                    // An event of another kind than the base stub that
-                    // names it shows the stub false, and is taken (units.md,
-                    // 3.9 "A base").
-                    // So does a unit the replica asks for behind a stub of
-                    // its base, which it compares with the stub (units.md,
-                    // 3.9 "A base", "Named elsewhere").
-                    Ok(event)
-                        if (!replica.holds(event.id())
-                            || event.kind() != kind::UNIT
-                                && replica.base_stub_belied(event.id())
-                            || event.kind() == kind::UNIT && replica.asks_for(&event.id()))
-                            && event.log_id() == space =>
-                    {
-                        events.push(event)
-                    }
+                    Ok(event) if takes_event(replica, &event, space) => events.push(event),
                     Ok(_) => {}
                     Err(class) => ingested.refused.push((index, class)),
                 }
@@ -4387,31 +4712,14 @@ impl Engine {
             return Ok(ingested);
         }
         let new: Vec<EventId> = events.iter().map(Event::id).collect();
-        let replica = state.replicas.get_mut(&space).expect("checked");
-        #[cfg(feature = "partial-replicas")]
-        if self.is_partial() {
-            replica.make_partial();
-        }
-        replica.set_takes_in_forgotten(self.takes_in_forgotten());
-        let (mut placed, wanted) = replica.place(events);
+        let (mut placed, wanted) = self.place_taken(&mut state, space, events).await?;
         ingested.placed = placed.clone();
         ingested.wanted = wanted;
-        // A unit of the past this device forgot that reached it again is
-        // kept as a dropped event (roster.md, 3.15.6, "What a replica
-        // forgot"; at-rest.md, the `dropped` table).
-        if replica.take_dropped_unstored() {
-            self.keep_checkpoint_state(&mut state, space).await?;
-        }
-        self.settle(&mut state, space, new, reading).await?;
-        // A unit of the past this device forgot taken in while the record
-        // of the checkpoint it keeps could not place it, as while that
-        // checkpoint waits for an event: dropped once the record places it.
-        if Self::drop_forgotten_copies(&mut state, &space).await? {
-            if let Some(log) = state.replicas.get(&space).and_then(Replica::log) {
-                placed.retain(|id| log.contains(*id));
-                ingested.placed.retain(|id| log.contains(*id));
-            }
-            self.settle(&mut state, space, Vec::new(), reading).await?;
+        if self.settle_taken(&mut state, space, new, reading).await?
+            && let Some(log) = state.replicas.get(&space).and_then(Replica::log)
+        {
+            placed.retain(|id| log.contains(*id));
+            ingested.placed.retain(|id| log.contains(*id));
         }
         // Acknowledgements that named heads not placed until now.
         let now_held = {
@@ -8288,6 +8596,70 @@ impl Engine {
             .filter_map(|id| log.event(id).map(Event::signed))
             .collect()
     }
+}
+
+/// Whether a replica takes `event`, handed over for `space`: an event of
+/// that log it does not hold. An event of another kind than the base stub
+/// that names it shows the stub false, and is taken (units.md, 3.9 "A
+/// base"). So does a unit the replica asks for behind a stub of its base,
+/// which it compares with the stub (units.md, 3.9 "A base", "Named
+/// elsewhere").
+fn takes_event(replica: &Replica, event: &Event, space: EventId) -> bool {
+    (!replica.holds(event.id())
+        || event.kind() != kind::UNIT && replica.base_stub_belied(event.id())
+        || event.kind() == kind::UNIT && replica.asks_for(&event.id()))
+        && event.log_id() == space
+}
+
+/// Whether a replica takes `event` from a granted copy: as
+/// [`takes_event`] says, or, for an event whose copy in the log failed its
+/// ML-DSA-65 half, this other signed copy, which the log keeps in its place
+/// (events.md, 2.5 and 3.3).
+fn takes_copied(replica: &Replica, event: &Event, space: EventId) -> bool {
+    takes_event(replica, event, space)
+        || event.log_id() == space
+            && replica.log().is_some_and(|log| {
+                log.signature_state(event.id()) == Some(frasil_events::SignatureState::BadSignature)
+                    && log
+                        .event(event.id())
+                        .is_some_and(|held| held.signature() != event.signature())
+            })
+}
+
+/// The events of a copy that the replica holds in another signed copy
+/// whose ML-DSA-65 half is not checked yet (events.md, 3.3 The ML-DSA-65
+/// half): once the author's keys are held, the held copy gives way to
+/// this one if its half fails.
+fn held_unchecked(replica: Option<&Replica>, events: &[Event]) -> Vec<Event> {
+    let Some(log) = replica.and_then(Replica::log) else {
+        return Vec::new();
+    };
+    events
+        .iter()
+        .filter(|event| {
+            log.signature_state(event.id()) == Some(frasil_events::SignatureState::NoHybridKey)
+                && log
+                    .event(event.id())
+                    .is_some_and(|held| held.signature() != event.signature())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The body keys of a copy that are those of its events: each matches the
+/// commitment of a space event among `events` (keys.md, 2.6).
+fn carried_body_keys(events: &[Event], keys: &[(EventId, [u8; 32])]) -> Vec<(EventId, [u8; 32])> {
+    keys.iter()
+        .filter(|(id, key)| {
+            events.iter().any(|event| {
+                event.id() == *id
+                    && crate::replica::visible(event).is_some_and(|part| {
+                        frasil_keys::derive::body_commitment(key) == part.commitment
+                    })
+            })
+        })
+        .copied()
+        .collect()
 }
 
 /// A replica's states for the member handshake, newest first: the current

@@ -360,6 +360,8 @@ mod granted;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod granted_again_tests;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod granted_copy_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod granted_return_tests;
 #[cfg(feature = "ext-guests")]
 mod guests;
