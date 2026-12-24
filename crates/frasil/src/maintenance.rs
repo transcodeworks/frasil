@@ -73,6 +73,15 @@
 //! Until X has rotated after a change that cost it a device, or after a
 //! checkpoint of C in effect, this device writes no unit to X.
 //!
+//! - **The wait below.** C may itself owe a rotation: a response, a
+//!   collapse it awaits, or one it waits on in a space it grants in turn.
+//!   While the devices C has yet to exclude are devices that X's principal
+//!   of C's current grant rotation stands for, X has not been answered: X
+//!   owes no response, and a device that knows of it makes no heal in X
+//!   and no delivery there but to a person's new device. A device that
+//!   could make the awaited rotation below writes nothing to X; any other
+//!   device writes on. The wait ends when C rotates.
+//!
 //! - **Deliveries.** An inside device that derives no current state, such
 //!   as a member admitted "from now on" whose break merged with a rotation
 //!   concurrent with it, receives that state in a key event that only
@@ -752,7 +761,11 @@ impl Engine {
     fn grant_collapse(&self, state: &State, space: &EventId) -> Option<frasil_keys::RotationSet> {
         let me = self.device_id();
         let replica = state.replicas.get(space)?;
+        // Nor a collapse that every replica would refuse: its event would
+        // not count, so the device is no candidate for it and holds back
+        // nothing for it (keys.md, 3.12 Collapsing, "Writing meanwhile").
         if replica.level_of(&me) < Some(Level::Write)
+            || replica.refuses_my_keys()
             || Self::check_may_sign(state, space).is_err()
             || !replica.propagates(&me)
             || !Self::draws_grant(replica)
@@ -813,8 +826,18 @@ impl Engine {
     /// writer of the granted space that keeps signing rotations beside the
     /// others' would otherwise keep every one of them from writing (keys.md,
     /// 3.12 Collapsing, "Writing meanwhile").
+    ///
+    /// A granted space that still owes a rotation itself, for devices the
+    /// principal of its current grant rotation in force here stands for,
+    /// holds back only a device that could make that rotation below: it
+    /// does so after its own delay at the latest, and any other device
+    /// writes on (keys.md, 3.10 Cascades, "Before the cascade").
     pub(crate) fn cascade_waits(&self, state: &State, space: &EventId) -> bool {
         self.owed(state, space).iter().any(Owed::holds_writing)
+            || self
+                .awaited_below(state, space, &mut vec![*space])
+                .keys()
+                .any(|granted| self.can_answer(state, granted, &mut vec![*space]))
             || checkpoint_awaits_collapse(state, space)
             || collapses_awaited(state, space).iter().any(|granted| {
                 // A grant state of one rotation that no notice can name
@@ -831,6 +854,162 @@ impl Engine {
                         })
                     })
             })
+    }
+
+    /// The spaces `space` grants over a grant that counts that have not
+    /// answered a change yet, each with the devices `space` waits on there:
+    /// the principal of the granted space's current grant rotation is in
+    /// force in `space` and stands for devices `space` no longer reaches,
+    /// and the granted space has yet to exclude them, since it owes a
+    /// response, awaits a collapse or waits in turn on a space it grants
+    /// ([`Self::pending_below`]). Until the granted space rotates, `space`
+    /// has not been answered: no response is owed in `space`, which can
+    /// notice nothing newer, and a device that finds the wait makes no heal
+    /// there and no delivery but to a person's new device (keys.md, 3.10
+    /// Cascades, "Before the cascade").
+    ///
+    /// `path` holds the spaces on the way here, `space` last, so that a
+    /// cycle of grants is followed once, and no further than a chain of
+    /// counted grants reaches (roster.md, 3.3).
+    fn awaited_below(
+        &self,
+        state: &State,
+        space: &EventId,
+        path: &mut Vec<EventId>,
+    ) -> BTreeMap<EventId, BTreeSet<[u8; 32]>> {
+        let mut out = BTreeMap::new();
+        let Some(replica) = state.replicas.get(space) else {
+            return out;
+        };
+        if path.len() >= frasil_space::graph::MAX_GRANT_DEPTH {
+            return out;
+        }
+        let mut reached: Option<BTreeSet<[u8; 32]>> = None;
+        for (member, _) in replica.roster().members_in() {
+            if member.kind != MemberType::Space {
+                continue;
+            }
+            let granted = EventId(member.id);
+            if path.contains(&granted) || !replica.counts_grant(&granted) {
+                continue;
+            }
+            let Some(other) = state.replicas.get(&granted) else {
+                continue;
+            };
+            let Some([rotation]) = other.grant_current().map(frasil_keys::RotationSet::ids) else {
+                continue;
+            };
+            let reached = reached
+                .get_or_insert_with(|| replica.devices().into_iter().map(|(d, _)| d.0).collect());
+            // The devices of that rotation's principal, when it is in force
+            // here, that this space no longer reaches.
+            let sealed = lost_through(replica, other, granted, reached);
+            let Some(lost) = sealed
+                .lost_by_rotation
+                .get(rotation)
+                .filter(|lost| !lost.is_empty())
+            else {
+                continue;
+            };
+            path.push(granted);
+            let pending = self.pending_below(state, &granted, path);
+            path.pop();
+            let awaited: BTreeSet<[u8; 32]> = pending.intersection(lost).copied().collect();
+            if !awaited.is_empty() {
+                out.insert(granted, awaited);
+            }
+        }
+        out
+    }
+
+    /// The devices `space` has yet to exclude by a rotation: those the
+    /// responses it owes lost it, those the collapses it awaits in a space
+    /// it grants stand for, and those it waits on in a space it grants in
+    /// turn ([`Self::awaited_below`]). `path` ends with `space`.
+    fn pending_below(
+        &self,
+        state: &State,
+        space: &EventId,
+        path: &mut Vec<EventId>,
+    ) -> BTreeSet<[u8; 32]> {
+        let mut pending: BTreeSet<[u8; 32]> = self
+            .owed(state, space)
+            .into_iter()
+            .flat_map(|o| o.lost)
+            .collect();
+        if let Some(replica) = state.replicas.get(space) {
+            let awaited = collapses_awaited(state, space);
+            if !awaited.is_empty() {
+                let reached: BTreeSet<[u8; 32]> =
+                    replica.devices().into_iter().map(|(d, _)| d.0).collect();
+                for granted in awaited {
+                    if let Some(other) = state.replicas.get(&granted) {
+                        pending.extend(lost_through(replica, other, granted, &reached).lost());
+                    }
+                }
+            }
+        }
+        pending.extend(
+            self.awaited_below(state, space, path)
+                .into_values()
+                .flatten(),
+        );
+        pending
+    }
+
+    /// Whether this device is a candidate for the response `owed` in
+    /// `space`, as [`Engine::maintain`] weighs one: it writes and
+    /// propagates there and may sign there, and for a change in a granted
+    /// space it can notice that space's grant rotation (keys.md, 3.10
+    /// Cascades, "Who rotates").
+    fn can_respond(&self, state: &State, space: &EventId, owed: &Owed) -> bool {
+        let me = self.device_id();
+        let Some(replica) = state.replicas.get(space) else {
+            return false;
+        };
+        replica.level_of(&me) >= Some(Level::Write)
+            && !replica.refuses_my_keys()
+            && Self::check_may_sign(state, space).is_ok()
+            && replica.propagates(&me)
+            && (owed.list || owed.retires || self.notice_of(state, &owed.granted).is_ok())
+    }
+
+    /// Whether this device can make a rotation of `space` that a space
+    /// granting it waits on ([`Self::awaited_below`]): a response that
+    /// holds writing there and that it is a candidate for, a collapse of a
+    /// grant state `space` awaits that it can make and that still holds
+    /// writing back, fewer than [`COLLAPSES_COUNTED`] collapses having
+    /// crossed (keys.md, 3.12 Collapsing, "Writing meanwhile"), or the
+    /// same in a space `space` waits on in turn. `path` holds the spaces
+    /// on the way here, without `space`.
+    fn can_answer(&self, state: &State, space: &EventId, path: &mut Vec<EventId>) -> bool {
+        if path.len() >= frasil_space::graph::MAX_GRANT_DEPTH {
+            return false;
+        }
+        if self
+            .owed(state, space)
+            .iter()
+            .any(|o| o.holds_writing() && self.can_respond(state, space, o))
+        {
+            return true;
+        }
+        if collapses_awaited(state, space).iter().any(|granted| {
+            self.grant_collapse(state, granted).is_some_and(|merged| {
+                state
+                    .replicas
+                    .get(granted)
+                    .is_some_and(|other| collapses_since_change(other, &merged) < COLLAPSES_COUNTED)
+            })
+        }) {
+            return true;
+        }
+        path.push(*space);
+        let below = self
+            .awaited_below(state, space, path)
+            .into_keys()
+            .any(|granted| self.can_answer(state, &granted, path));
+        path.pop();
+        below
     }
 
     /// The spaces granted by `space` that owe a response, as this device
@@ -970,9 +1149,19 @@ impl Engine {
         // awaited, which may take as long as every candidate is away, a
         // person's new device is still delivered to, by a device that may
         // write to the space meanwhile (keys.md, 3.12 Collapsing, "A grant
-        // state under a grant").
+        // state under a grant"). So it is while the space waits on a space
+        // it grants, which has yet to exclude devices the space's principal
+        // of it stands for, and which may take as long as every device that
+        // can make the rotation below is away: no heal, which the response
+        // would repeat, and a person's new device is delivered to by a
+        // device that may write to the space meanwhile (keys.md, 3.10
+        // Cascades, "Before the cascade").
         let owing = !owed.is_empty() || self.owed(&state, &space).iter().any(Owed::holds_writing);
-        let held = owing || !collapses_awaited(&state, &space).is_empty();
+        let held = owing
+            || !collapses_awaited(&state, &space).is_empty()
+            || !self
+                .awaited_below(&state, &space, &mut vec![space])
+                .is_empty();
         // A person's new devices, which this device's copy of the list holds
         // and the space's list copies do not (identity.md, "Other spaces";
         // admission.md, "A person's new device"): after the rank delay from

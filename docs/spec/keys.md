@@ -1203,6 +1203,32 @@ before the checkpoint, the checkpoint is unanswered and the response
 rotates. A key event that only delivers answers no checkpoint, though its
 notice for the checkpoint is valid, and neither does a unit.
 
+C may itself have yet to answer a change: it owes a response for which it
+lost a device, it awaits a collapse of a space it grants (section 3.12, "A
+grant state under a grant"), or it waits in turn on a space it grants, as
+this paragraph says, along a chain of grants that count
+([roster.md](roster.md), section 3.3). The devices C has **yet to exclude**
+are those that response lost it, those the principals of the grant state it
+awaits stand for and C no longer reaches, and those it waits on in turn.
+While the principal of C's current grant rotation is in force in X and
+stands for a device that X does not reach and that C has yet to exclude, X
+has not been answered either, though it owes no response yet: a response
+notices a rotation of C, and C has not made the one that excludes that
+device. Until C rotates, a device that knows of this MUST NOT heal X
+(section 3.9) or deliver there (section 3.13), but to a person's new device
+([admission.md](admission.md), "A person's new device"), which only a
+device that may write to X meanwhile delivers to: the wait may last as long
+as every device that can end it is away. Its responses to changes in other
+spaces X grants go on. A device
+that could itself make the rotation C awaits MUST NOT write to X, as this
+section says: a candidate for C's response, a device whose collapse of the
+grant state C awaits would count and that section 3.12 holds back ("Writing
+meanwhile"), or one that could end C's own wait in the same way. Any other
+device writes to X as before the change, since it cannot end the wait. A
+device that can end it does so after its own delay (section 3.11; for a
+collapse, section 3.12) at the latest, at each level of the chain. The wait ends when C rotates, and X
+then owes its response as for any change in C.
+
 **Limits.** A client warns when a change would cascade into more than 1,024
 spaces; a peer, which sees no grants, cannot count them. Only a writer of X
 that is a propagating member of C can notice C's grant rotations. A client
@@ -1319,7 +1345,12 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   3.10 says, whether or not it can collapse: the space it would write to
   has not answered that change, and still reaches the devices it cost.
   Once `G` is a single rotation that a notice can name, section 3.10
-  holds for every device again.
+  holds for every device again. A space that waits on a space it grants,
+  which has yet to answer a change itself (section 3.10, "Before the
+  cascade"), waits for no collapse of its own, and no count of collapses
+  ends its wait: it holds back the devices that could end the wait below
+  until the space below rotates, and a collapse awaited further down holds
+  back from it only the devices it holds back there.
 - **A space's own collapse.** A space's own collapse never waits for a
   response it owes, and carries every response its author owes there: a
   device that can make it makes no response there that only delivers
