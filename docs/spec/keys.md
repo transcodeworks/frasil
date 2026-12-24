@@ -1421,7 +1421,9 @@ fires, the heal comes first: no link hangs under the condemned state.
    while it runs.
 2. Every state a member is entitled to and lacks: every rotation of the view
    and every state an event of the view is sealed under, a unit's key
-   reference or a space event's sealed state. Keys waiting for stability
+   reference or a space event's sealed state; in a checkpoint's world,
+   also the states before the checkpoint, as section 3.17 says
+   ("Delivering states before the checkpoint"). Keys waiting for stability
    are held back. The writers that derive a state wait their rank delay,
    with its `encode_set` as the trigger, as for the first. A merged state
    that item 1 would deliver whole stops being current at the next
@@ -1494,8 +1496,10 @@ its grant admits "with history" at once, with no rank delay. It wraps for
 them each content state it holds, other than provisionally (section 3.5),
 that they are entitled to and would not derive from the current state by
 links and merges: the inputs of a merge and the states a break cut off
-among them. A state that a link under another wrapped state reaches is not
-wrapped, nor a merged state whose rotations the wrapped states give. A
+among them, and, in a checkpoint's world, the states before the
+checkpoint that section 3.17 delivers. A state that a link under another
+wrapped state reaches is not wrapped, nor a merged state whose rotations
+the wrapped states give. A
 grant that does not rotate carries these wraps beside its delivery of the
 current state, in deliveries that name no grant state, as many as fit the
 limits on deliveries and wraps (section 2.9) and a space event's size
@@ -1652,10 +1656,11 @@ is the key graph's too:
   event a replica judges there opens under keys checked against rotations
   it holds.
 
-**States before the checkpoint** are reached only through links and gap
-keys made under it or after it, and their keys are provisional where the
-replica does not hold their rotations (section 3.5). Entitlement to them,
-which only decides what an honest client delivers or links:
+**States before the checkpoint** are reached through links and gap keys
+made under it or after it, and through the deliveries below, and their
+keys are provisional where the replica does not hold their rotations
+(section 3.5). Entitlement to them, which only decides what an honest
+client delivers or links:
 
 - a member with a "with history" grant after the checkpoint is entitled to
   every state before it (each precedes the grant); a member of the record
@@ -1674,6 +1679,39 @@ which only decides what an honest client delivers or links:
   never blocks a link after it (section 3.7, condition 2);
 - a device tries a delivery that names states before the checkpoint when
   it is entitled to them (section 3.1, "Trial decryption").
+
+**Delivering states before the checkpoint.** A replica delivers them, by
+section 3.13, to the devices of a member that a "with history" grant or
+notice after the checkpoint entitles to them: the granter of a "with
+history" grant at once, and any writer under item 2. A granted space is
+given them as section 3.13 delivers to a space principal, by space wrap
+and not with its notice. A member of the record is given none of them:
+the entitlement above from its past is not counted. The replica counts,
+in each
+stretch of the chain in effect before the last checkpoint, read as the
+view that judges the stretch's events ([roster.md](roster.md), section
+3.15.5, "Verdicts"), every valid rotation and every state an event is
+sealed under whose rotations are all valid, with the stretch's links and
+merges, and leaves out what the member derives. A state with a void
+rotation is left out, as the key graph of a checkpoint's world leaves it
+out: no delivery reaches it, and the body keys of the space events sealed
+under it reach members instead ([roster.md](roster.md), section 3.9, "Body
+keys of states no delivery reaches"). A state with a void rotation that a
+unit of the stretch names as its key reference is counted all the same: a
+unit sealed under it stays readable (section 3.13, item 4), and no body
+key of a unit is handed over. The member derives what the current
+state leads to by links and merges. The checkpoint linked back to the
+current state of its view, so that leads into the last stretch, and from
+there each stretch's links lead on, through the link back of the
+checkpoint that roots it, into the stretch before. A break carries no link
+back: the state it cut off is wrapped, as is a merge input that no link
+reaches, so the member is owed one wrap per break and per such merge input
+before the checkpoint, and none in a history with neither, however many
+checkpoints it has. A replica that forgot that past holds no event that
+links its states: it delivers each rotation before the checkpoint whose
+content key it still holds, those "What is kept" keeps and the genesis's,
+other than one the current state leads to: one wrap each. A replica that
+holds some stretches and forgot what came before them counts both ways.
 
 **What is kept.** Keys are kept apart from events ([at-rest.md](at-rest.md)).
 A replica that forgets the events before a checkpoint keeps the content
