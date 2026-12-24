@@ -10119,6 +10119,7 @@ impl Replica {
             .iter()
             .filter_map(|signed| frasil_events::decode(signed).ok())
             .collect();
+        let kept: Vec<EventId> = envelopes.iter().map(Event::id).collect();
         for (c, key) in &restored.record_keys {
             self.checkpoints
                 .object_keys
@@ -10146,6 +10147,25 @@ impl Replica {
         self.checkpoints
             .restored_dropped
             .extend(restored.dropped.into_iter().map(|d| EventId(d.id)));
+        // A checkpoint this device dropped and keeps the envelope of is a
+        // dropped parent of the events it keeps of that past, which are
+        // placed on it (roster.md, 3.15.6, "What must be kept"). A store
+        // that holds its envelope and no `dropped` record of it gives no
+        // height for it: it is dropped without one, which adds nothing to
+        // a height (events.md, "Placement and order").
+        if self.forgot_some() {
+            for id in kept {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    self.checkpoints.dropped_origins.entry(id)
+                {
+                    entry.insert(frasil_store::tables::DroppedOrigin::Held {
+                        kind: kind::SPACE,
+                        height: None,
+                    });
+                    self.checkpoints.restored_dropped.push(id);
+                }
+            }
+        }
     }
 
     /// Whether the replica dropped events it held, by its `dropped`

@@ -98,6 +98,8 @@ async fn valid(device: &Engine, space: EventId, id: EventId) -> bool {
 struct Scene {
     alice: Engine,
     carol: Engine,
+    /// Alice's store and sealed keys, to open her device again.
+    alices: (Platform, Vec<u8>),
     /// Carol's store and sealed keys, to open her device again.
     carols: (Platform, Vec<u8>),
     space: EventId,
@@ -119,9 +121,10 @@ impl Scene {
         let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
         let registry = AdapterRegistry::with_builtins;
         let platform = Platform::memory().with_clock(clock.clone());
-        let (alice, _) = Engine::create(platform, &[1; 32], registry())
+        let (alice, alices) = Engine::create(platform.clone(), &[1; 32], registry())
             .await
             .unwrap();
+        let alices = (platform, alices.to_vec());
         let platform = Platform::memory().with_clock(clock.clone());
         let (carol, sealed) = Engine::create(platform.clone(), &[3; 32], registry())
             .await
@@ -161,6 +164,7 @@ impl Scene {
         let scene = Self {
             alice,
             carol,
+            alices,
             carols: (platform, sealed.to_vec()),
             space,
             note,
@@ -441,3 +445,5 @@ async fn a_device_that_forgot_once_writes() {
         scene.run(steps).await;
     }
 }
+
+mod reopened;

@@ -2056,7 +2056,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   contributes to an event's cuts nothing that `c` does not reach
   ([events.md](events.md), "Cuts"): the check counts it as contributing
   nothing, and never waits for it. A parent other than `prev` that it
-  dropped makes an event after `c` `MixedCut`.
+  dropped makes an event after `c` `MixedCut`. A checkpoint the replica
+  dropped and keeps the envelope of is a dropped parent as any other: an
+  event that cites it is placed on it, at the height kept for it, and is
+  one the replica may cite, as is what follows it; its rotation's secrets,
+  where kept, open what is sealed under it; and the cuts check reads what
+  its envelope declares.
 - **Envelopes it fetches.** An event's cuts check orders the checkpoints
   its parents are and declare. Each is at or before `c`, and kept as an
   envelope; or in the causal past of a parent it holds and not in `c`'s
