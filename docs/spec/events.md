@@ -466,10 +466,11 @@ log's units only from some point on ([admission.md](admission.md),
 [units.md](units.md)). The units before that point stand in its base as
 authenticated stubs, which placement accepts as parents (section 3.2). It
 applies this document's rules to the events it holds. A merge that brings in
-a branch reaching before its base sends it to a fresh snapshot. A member
-that is, or becomes, entitled to the space's past holds a stub of its base
-until the unit takes its place ([units.md](units.md), 3.9 "A base",
-"Entitled to the past").
+a branch reaching before its base sends it to a fresh snapshot
+([units.md](units.md), 3.8 Rebuilds, "A document behind its base"). A
+member that is, or becomes, entitled to the space's past holds a stub of
+its base until the unit takes its place ([units.md](units.md), 3.9 "A
+base", "Entitled to the past").
 
 A space's frame (its space events, anchors and storage events) is held from
 its genesis on, unless a checkpoint is in effect: then a replica, a newcomer

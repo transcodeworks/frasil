@@ -266,6 +266,24 @@ order:
   such state. A
   replica that started from one and meets an accept of a suggestion it does
   not hold asks for a fresh export ([units.md](units.md), section 3.8).
+- **Behind its base.** Over a history-free state, the pinned Loro refuses
+  to import an accepted unit whose operations depend on operations before
+  the export's cut, written by a branch concurrent with it
+  (`LoroDoc::import` fails). Such a unit is not applied, nor is an
+  imported unit whose operations wait inside Loro on its operations,
+  directly or through another such unit; their content waits, and the
+  stream is behind its base ([units.md](units.md), 3.8
+  Rebuilds, "A document behind its base"). A blob Loro panicked in is not
+  one. A fresh export holds everything an earlier state holds and the
+  content of at least one of those units when its main document's version
+  vector (`LoroDoc::oplog_vv`), after the units after its cover are
+  applied, holds for every peer at least the counters of the earlier main
+  document's version vector, and the end of the span of at least one of
+  those units, while each other of those units is behind the fresh
+  export too. For an export taken again at open, over the state rebuilt
+  without it, an imported unit of that state whose span the fresh
+  export's version vector does not hold may be behind the fresh export
+  instead, and the counters of the earlier state's own base are held.
 - **Checking a snapshot** ([units.md](units.md), section 3.6): a replica that
   holds the cover rebuilds from the units the snapshot includes. The
   snapshot matches when both main documents have the same version vector
