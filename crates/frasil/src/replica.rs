@@ -4005,6 +4005,22 @@ impl Replica {
         }
     }
 
+    /// The stub this replica's base holds for `id` in place of the unit,
+    /// as the base holds it, which a space snapshot this device makes
+    /// carries for a parent or head it does not hold in full: none for a
+    /// stub that something the replica later held contradicted, nor for
+    /// one the log no longer holds (units.md, 3.10 The space snapshot,
+    /// "The base and its stubs").
+    pub(crate) fn base_stub_to_pass_on(&self, id: &EventId) -> Option<&UnitStub> {
+        if self.contradicted_base.contains(id) {
+            return None;
+        }
+        let stub = self.base.as_ref()?.stubs.get(id)?;
+        let held = self.log.as_ref()?.stub(*id)?;
+        (stub.kind == kind::UNIT && stub.stream.is_some() && *held == stub.event_stub())
+            .then_some(stub)
+    }
+
     /// Starts from a base: its heads and stubs (units.md, "A base").
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         // What the log placed before is checked against the base it was

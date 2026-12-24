@@ -436,6 +436,8 @@ mod own_checkpoint_tests;
 #[cfg(feature = "iroh")]
 mod pairing;
 mod parallel;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod passed_on_stub_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod peer;
 #[cfg(all(test, feature = "server-socket", feature = "ext-unhosted-spaces"))]
