@@ -354,10 +354,10 @@ too.
 
 ## The policy
 
-`Device::set_checkpoint_policy` (`device.setCheckpointPolicy(policy)` in the
-browser package, `setCheckpointPolicy` with a `CheckpointPolicy` record in
-Swift and Kotlin) changes what
-the device does by itself:
+`Options::checkpoint_policy` sets what the device does by itself as it
+opens, and `Device::set_checkpoint_policy` (`device.setCheckpointPolicy(policy)`
+in the browser package, `setCheckpointPolicy` with a `CheckpointPolicy` record
+in Swift and Kotlin) changes it later:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -371,6 +371,14 @@ In Rust, build a policy from `CheckpointPolicy::AUTOMATIC` (the default) or
 `.forgetting(on)` and `.proposing_at(roster_events, frame_bytes)`. In the
 browser package, fields left out take their default. A threshold of 0
 counts as 1.
+
+The device's upkeep starts as it opens, and its first pass reads the policy
+at once. Give a policy other than the default with `Options::checkpoint_policy`:
+set with `Device::set_checkpoint_policy` after the open, it may come after a
+first pass that forgets under the default, and a device does not take back
+what it forgot. The policy is not stored, so give it at each open. The
+browser package and the Swift and Kotlin bindings take no policy at open:
+their devices set it with `setCheckpointPolicy` after the open.
 
 Votes are not part of the policy: a device that administers always votes
 for the checkpoint it follows, so that the space's checkpoints can take

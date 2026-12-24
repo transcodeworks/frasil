@@ -1953,7 +1953,11 @@ impl Device {
 
     /// Sets what the device does about checkpoints by itself: whether it
     /// proposes them when the space's history calls for one, and whether
-    /// it forgets what came before one in effect.
+    /// it forgets what came before one in effect. It takes effect from the
+    /// next upkeep pass. The device's first pass starts as it opens, under
+    /// the policy given with [`Options::checkpoint_policy`](crate::Options::checkpoint_policy)
+    /// or else the default, which forgets: a policy other than the default
+    /// is given there, and this call changes it later.
     pub fn set_checkpoint_policy(&self, policy: CheckpointPolicy) {
         self.engine().set_checkpoint_policy(policy);
     }

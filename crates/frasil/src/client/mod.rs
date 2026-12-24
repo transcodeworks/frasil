@@ -266,6 +266,9 @@ pub struct Options {
     blob_cache: Option<u64>,
     keep_all_blobs: bool,
     welcome_policy: crate::WelcomePolicy,
+    /// The checkpoint policy applied before the upkeep starts; none leaves
+    /// the engine's own.
+    checkpoint_policy: Option<crate::CheckpointPolicy>,
     /// `version_compaction_interval`, in seconds (ext-file-versions.md).
     #[cfg(feature = "ext-file-versions")]
     version_compaction_interval: Option<u64>,
@@ -294,6 +297,7 @@ impl core::fmt::Debug for Options {
             .field("blob_cache", &self.blob_cache)
             .field("keep_all_blobs", &self.keep_all_blobs)
             .field("welcome_policy", &self.welcome_policy)
+            .field("checkpoint_policy", &self.checkpoint_policy)
             .finish_non_exhaustive()
     }
 }
@@ -504,6 +508,22 @@ impl Options {
     #[must_use]
     pub fn welcome_policy(mut self, policy: crate::WelcomePolicy) -> Self {
         self.welcome_policy = policy;
+        self
+    }
+
+    /// What the device does about checkpoints by itself
+    /// ([`CheckpointPolicy`](crate::CheckpointPolicy)), from its first
+    /// upkeep pass on. That pass starts as the device opens, so a policy
+    /// other than the default, which proposes and forgets, is given here:
+    /// set with [`Device::set_checkpoint_policy`] after the open, it may
+    /// come after that first pass, which then forgets under the default,
+    /// and what a device forgets it cannot take back. The policy is not
+    /// stored: give it at each open. Without it, a device opened from a
+    /// store has the default, and one made with [`Device::from_engine`]
+    /// keeps the policy its engine holds.
+    #[must_use]
+    pub fn checkpoint_policy(mut self, policy: crate::CheckpointPolicy) -> Self {
+        self.checkpoint_policy = Some(policy);
         self
     }
 
@@ -846,6 +866,10 @@ impl Device {
             engine.keep_all_blobs();
         }
         engine.set_welcome_policy(options.welcome_policy);
+        // Before the upkeep starts below, whose first pass reads the policy.
+        if let Some(policy) = options.checkpoint_policy {
+            engine.set_checkpoint_policy(policy);
+        }
         #[cfg(feature = "ext-file-versions")]
         let version_interval = options
             .version_compaction_interval

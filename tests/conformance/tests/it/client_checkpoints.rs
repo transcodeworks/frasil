@@ -318,17 +318,20 @@ async fn the_text_of_a_member_admitted_between_two_checkpoints_stays_at_every_de
     peer.shutdown().await;
 }
 
-/// [`device`], kept in the directory `dir`, from which it opens again.
+/// [`device`], kept in the directory `dir`, from which it opens again. Its
+/// policy is given at open: the upkeep that starts there would otherwise
+/// forget under the default policy before the test sets its own.
 async fn device_in(dir: &std::path::Path, key: u8) -> Device {
-    let device = Device::open_with(
+    Device::open_with(
         Storage::Directory(dir.to_owned()),
         &[key; 32],
-        Options::new().loopback().never_restored(),
+        Options::new()
+            .loopback()
+            .never_restored()
+            .checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false)),
     )
     .await
-    .expect("a device");
-    device.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
-    device
+    .expect("a device")
 }
 
 /// Has `device` forget what came before the checkpoint in effect, once a
@@ -414,6 +417,117 @@ async fn a_writer_from_before_the_first_checkpoint_keeps_their_text_where_device
     append(&note, " a").await;
     expected.push_str(" a");
     reads(&carols, &note, &expected).await;
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How many checkpoint envelopes `device` keeps of the space: one per
+/// checkpoint before the one it last forgot under, after the first.
+async fn envelopes(device: &Device, id: EventId) -> usize {
+    device
+        .engine()
+        .read(&id, |replica| {
+            replica.log().map_or(0, |log| log.kept_envelopes().count())
+        })
+        .await
+        .unwrap()
+}
+
+/// A space with three checkpoints in effect, Carol's device having
+/// forgotten under the first, kept in `dir` and closed. Returns the peer,
+/// Alice's device and space, and the last checkpoint.
+async fn three_checkpoints_then_closed(
+    dir: &std::path::Path,
+) -> (frasil_relay::testing::TestPeer, Device, Space, CheckpointId) {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let carol = device_in(dir, 3).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    let note = space.create_document().unwrap();
+    append(&note, "0").await;
+    share(&alice, &space, &carol, Level::Write).await;
+    alice.connect(&peer.origin).await.unwrap();
+    carol.connect(&peer.origin).await.unwrap();
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, "0").await;
+    until(|| async { space.is_durable().await && carols.is_durable().await }).await;
+    let mut last = within(space.propose_checkpoint()).await.unwrap();
+    until(|| async { in_effect(&carols).await == Some(last) }).await;
+    assert!(forget(&carol, &carols).await > 0);
+    for _ in 0..2 {
+        alice.engine().acknowledge_checkpoint(id).await.unwrap();
+        until(|| async { space.is_durable().await }).await;
+        last = within(space.propose_checkpoint()).await.unwrap();
+        until(|| async { in_effect(&carols).await == Some(last) }).await;
+    }
+    carol.close().await.unwrap();
+    (peer, alice, space, last)
+}
+
+/// A device opened again runs its upkeep at once. Under the policy given
+/// at open it keeps everything through that upkeep, and forgets only when
+/// told to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_opened_to_keep_everything_forgets_nothing_by_itself() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "conformance-checkpoints-opened-to-keep-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (peer, alice, space, last) = three_checkpoints_then_closed(&dir).await;
+    let id = event_of(&space);
+
+    let carol = device_in(&dir, 3).await;
+    assert_eq!(
+        carol.engine().checkpoint_policy(),
+        CheckpointPolicy::MANUAL.forgetting(false)
+    );
+    let carols = carol.space(space.id()).await.unwrap();
+    assert_eq!(in_effect(&carols).await, Some(last));
+    let held = carol.engine().events(&id).await.len();
+    // Its own upkeep, as the device runs it.
+    carol.engine().maintain_all().await.unwrap();
+    assert_eq!(carol.engine().events(&id).await.len(), held);
+    assert_eq!(envelopes(&carol, id).await, 0);
+    carol.connect(&peer.origin).await.unwrap();
+    assert!(forget(&carol, &carols).await > 0);
+    assert_eq!(envelopes(&carol, id).await, 2);
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opened with no policy, the device forgets by itself under the default
+/// one: from what it kept, with no call and no peer connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_opened_under_the_default_policy_forgets_by_itself() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "conformance-checkpoints-opened-by-default-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (peer, alice, space, last) = three_checkpoints_then_closed(&dir).await;
+    let id = event_of(&space);
+
+    let carol = Device::open_with(
+        Storage::Directory(dir.clone()),
+        &[3; 32],
+        Options::new().loopback().never_restored(),
+    )
+    .await
+    .expect("a device");
+    let carols = carol.space(space.id()).await.unwrap();
+    until(|| async { envelopes(&carol, id).await == 2 }).await;
+    assert_eq!(in_effect(&carols).await, Some(last));
+    assert!(carols.checkpoints().await.unwrap().forgot);
 
     alice.close().await.unwrap();
     carol.close().await.unwrap();
