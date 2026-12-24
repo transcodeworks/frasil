@@ -1382,14 +1382,18 @@ judges only events after it, and space events, which it holds in full.
   void at the newcomer (`MixedCut`, `BadCuts`, [roster.md](roster.md),
   section 3.15.1); and it can withhold. It cannot make the newcomer place
   an event it does not hold in full, other than a unit of the past of the
-  base, nor forge an event or a signature, nor reach any other replica.
-  Every lie is under its signature, and a lie of an author, `seq`, kind or
-  cuts is found once the newcomer holds the event, and ends at a device
-  entitled to the space's past once the unit takes the stub's place
-  ("Entitled to the past"). An event of another
-  kind named as a unit counts as one only until the newcomer holds it ("Of
-  units only"), and a stub of the base admits no principal before its unit
-  shows it true ("Named elsewhere").
+  base, nor forge an event or a signature, nor reach any other replica
+  but through the newcomer's own snapshots: a newcomer that later sends
+  one passes on, under its own signature, the stubs of this space's base
+  that events it holds name, but none that something it holds
+  contradicted (section 3.10, "Stubs of the sender's own base"). Every lie
+  is under its signature, a passed-on lie under the passing sender's too,
+  and a lie of an author, `seq`, kind or cuts is found once the newcomer
+  holds the event, and ends at a device entitled to the space's past once
+  the unit takes the stub's place ("Entitled to the past"). An event of
+  another kind named as a unit counts as one only until the newcomer
+  holds it ("Of units only"), and a stub of the base admits no principal
+  before its unit shows it true ("Named elsewhere").
 
 ### 3.10 The space snapshot
 
@@ -1417,6 +1421,19 @@ granted space that admitted it from now on start from a space snapshot.
   sender's view after the base. This space's space events, storage events
   and anchors are not in the snapshot; the newcomer fetches them, by kind or
   as parents by ID.
+- **Stubs of the sender's own base.** A sender that itself started from a
+  space snapshot holds some of this space's units only as stubs of its base
+  (section 3.9, "A base"). It carries each such stub as its base holds it,
+  stream and cuts included, at the height its base gave, but not one that
+  something it later held contradicted ("Provisional"). It makes a space
+  snapshot only while its base is in use (section 3.13, "An acknowledgement
+  from a base"), so only once the snapshot it took the stub from is
+  attributed. A stub it carries is under its own signature, as every stub of
+  the snapshot is: its newcomer confirms it on that signature, checks it as
+  any stub of its base, and reports a mismatch against this sender. Whether
+  a stub was contradicted is not kept at rest: after a restart the sender
+  carries it again until something it holds contradicts it again. A sender
+  that holds every unit in full carries no such stub.
 - **Body keys:** for every space event in the past of the base that the
   sender opened and that the newcomer cannot open with the rotation keys it
   will hold ([keys.md](keys.md), body keys).
@@ -1432,7 +1449,10 @@ granted space that admitted it from now on start from a space snapshot.
   parent of one, in full, with the body keys the newcomer needs and stubs of
   the units they name as parents; no unit or object of those spaces. Later
   events of those logs reach the newcomer through refs
-  ([roster.md](roster.md), checks across logs).
+  ([roster.md](roster.md), checks across logs). Of those units the sender
+  stubs only the ones it holds in full: a unit of such a log that it holds
+  only as a stub of that log's base, as an earlier snapshot's log entry
+  gave it, is left out.
 - **Fork evidence:** one equivocation proof for every author of this
   space's log or a grant path's log whose fork the sender holds evidence of,
   at key 10 or in that log's entry, with stubs of the parents of its two
@@ -2474,8 +2494,12 @@ stands.
   Its base stubs are confirmed on that signature alone, so a false height
   there can shift the order of the space events the newcomer places on
   them, and false cuts can change whether an event that cites one is void
-  there, at that newcomer only, until it starts from another member's
-  snapshot (section 3.9, "A base").
+  there, at that newcomer and, for a stub of the space's own log, at each
+  newcomer it later makes a snapshot for, which carries the stub on under
+  its signature, until each starts from another member's snapshot or, at a
+  device entitled to the space's past, until the unit takes the stub's
+  place (section 3.9, "A base", "Entitled to the past"; section 3.10,
+  "Stubs of the sender's own base").
 - **Capabilities.** A replica that finds no path for a valid unit's author
   never treats it as an unnarrowed writer: the content waits or is refused
   (section 3.17).
