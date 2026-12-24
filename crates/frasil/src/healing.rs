@@ -70,7 +70,8 @@ use frasil_keys::{KeyName, RotationSet};
 use frasil_space::change::Op;
 use frasil_space::keygraph::{
     Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, Roster, SpaceHistory, Unreached,
-    check_notice, entitled_lacking, heal_candidates, heal_due, outside_derives,
+    check_notice, entitled_lacking, entitled_lacking_among, heal_candidates, heal_due,
+    outside_derives,
 };
 use frasil_space::{Level, MemberRef, MemberType, Space};
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,6 +132,27 @@ pub(crate) struct Called {
     /// The content states a member granted "with history" now would not
     /// derive from the current state.
     pub unreached: Unreached,
+    /// In a checkpoint's world, the content states before the checkpoint
+    /// that such a member would not derive either: for each stretch of the
+    /// chain before it that the replica holds, the last first, then the
+    /// rotations of a past it forgot whose secrets it kept (keys.md, 3.17
+    /// Keys after a checkpoint, "Delivering states before the checkpoint").
+    pub before: Vec<Unreached>,
+}
+
+/// What a replica holds of the time before the checkpoint its view is
+/// rooted at, for [`heals`] (keys.md, 3.17 Keys after a checkpoint,
+/// "Delivering states before the checkpoint"). Empty when the view is
+/// rooted at none.
+pub(crate) struct Past<'a> {
+    /// The content states of each stretch of the chain in effect before
+    /// its last checkpoint, the last first ([`stretch_states`]), then, at a
+    /// replica that forgot a past, the rotations of it whose secrets it
+    /// kept, with no link among them ([`Unreached::unlinked`]).
+    pub earlier: &'a [&'a Unreached],
+    /// Whether the device holds a content state other than provisionally
+    /// (keys.md, 3.5 Taking a key).
+    pub holds: &'a dyn Fn(&RotationSet) -> bool,
 }
 
 /// What the events of a device cite nothing beyond while a checkpoint
@@ -226,6 +248,14 @@ impl Fence {
 /// that holds every removal this replica holds wraps for no more, which
 /// ends the test for the state it heals; one by a device that lacked a
 /// removal wraps for more, and is healed once more.
+///
+/// `past` is what the replica holds of the time before the checkpoint the
+/// view is rooted at ([`Past`]). A member granted "with history" after the
+/// checkpoint is entitled to every state before it: those it would not
+/// derive from the current state, through the checkpoints' links back and
+/// each stretch's links and merges, are owed as the states of the view are
+/// (keys.md, 3.17 Keys after a checkpoint, "Delivering states before the
+/// checkpoint").
 pub(crate) fn heals(
     space: &Space<'_>,
     log: &Log,
@@ -233,7 +263,9 @@ pub(crate) fn heals(
     fence: Option<&Fence>,
     sealing: Option<&RotationSet>,
     granting: Option<&RotationSet>,
+    past: Past<'_>,
 ) -> Called {
+    let Past { earlier, holds } = past;
     let heal = artifacts(space, log, graph, Count::Heal, None);
     let fenced = fence.map(|fence| artifacts(space, log, graph, Count::Heal, Some(fence)));
     let avoiding = matches!(fence, Some(Fence::Avoiding(_)));
@@ -241,10 +273,22 @@ pub(crate) fn heals(
     let mut lacking = None;
     let mut entitled = Vec::new();
     let mut unreached = Unreached::default();
+    let mut before = Vec::new();
     for kind in [Kind::Content, Kind::Grant] {
         let holdings = Holdings::new(graph, &heal, kind);
         if kind == Kind::Content {
             unreached = Unreached::new(graph, &holdings, kind);
+            // What the current state leads to reaches into the stretch
+            // before, by the checkpoint's link back, and so on down the
+            // chain.
+            if let Some(current) = graph.current(kind).filter(|_| !earlier.is_empty()) {
+                let mut derived = holdings.reach_from([current]);
+                for stretch in earlier {
+                    let (left, with) = stretch.beside(&derived);
+                    derived = with;
+                    before.push(left);
+                }
+            }
         }
         let counted = fenced
             .as_ref()
@@ -293,7 +337,11 @@ pub(crate) fn heals(
                 let reached = artifacts(space, log, graph, Count::Lack, None);
                 let reached = Holdings::new(graph, &reached, Kind::Content);
                 lacking = lacking_current(graph, &reached);
-                entitled = lacking_entitled(space, graph, &reached);
+                let before = before
+                    .iter()
+                    .flat_map(|stretch| stretch.cover(holds))
+                    .collect();
+                entitled = lacking_entitled(space, graph, &reached, &before);
             }
             continue;
         };
@@ -312,7 +360,25 @@ pub(crate) fn heals(
         lacking,
         entitled,
         unreached,
+        before,
     }
+}
+
+/// Every content state of a stretch of the chain in effect before its last
+/// checkpoint whose rotations are all valid, resolved in the view that
+/// judges its events, with its links and merges ([`Unreached::whole`]):
+/// what [`heals`] takes as `earlier`. `unit_state` reads a unit's key
+/// reference.
+pub(crate) fn stretch_states(
+    space: &Space<'_>,
+    log: &Log,
+    unit_state: &dyn Fn(&frasil_events::Event) -> Option<RotationSet>,
+) -> Unreached {
+    let history = SpaceHistory::with_units(space, unit_state);
+    let graph = history.key_graph();
+    let found = artifacts(space, log, &graph, Count::Heal, None);
+    let holdings = Holdings::new(&graph, &found, Kind::Content);
+    Unreached::whole(&graph, &holdings, Kind::Content)
 }
 
 /// "Deliveries", item 2, for the content graph: each state other than the
@@ -325,15 +391,33 @@ pub(crate) fn heals(
 /// lacks and from what it holds, by the view's links and merged states, is
 /// left out ([`cover`]): a device that lacks a long history is owed one
 /// state per merge input and per break, not one per rotation.
+///
+/// `before` holds the states before the checkpoint the view is rooted at
+/// that this device delivers: those of them a member is entitled to, as
+/// one granted "with history" after the checkpoint is, and lacks, are owed
+/// the same way (keys.md, 3.17 Keys after a checkpoint, "Delivering states
+/// before the checkpoint").
 fn lacking_entitled(
     space: &Space<'_>,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
     holdings: &Holdings<[u8; 32]>,
+    before: &BTreeSet<RotationSet>,
 ) -> Vec<Lacking> {
     let inside = graph.inside(Kind::Content);
     let mut recipients: BTreeMap<RotationSet, BTreeSet<[u8; 32]>> = BTreeMap::new();
     let mut owed: BTreeMap<[u8; 32], BTreeSet<RotationSet>> = BTreeMap::new();
-    let lacks = entitled_lacking(graph, holdings, Kind::Content, false, false);
+    let mut lacks = entitled_lacking(graph, holdings, Kind::Content, false, false);
+    if !before.is_empty() {
+        lacks.extend(entitled_lacking_among(
+            graph,
+            holdings,
+            Kind::Content,
+            false,
+            before,
+        ));
+        lacks.sort();
+        lacks.dedup();
+    }
     let principals = principals_lacking(space, graph, holdings, &inside, &lacks);
     for (state, device, pending) in lacks {
         if pending || !inside.contains(&device) {

@@ -954,6 +954,9 @@ pub(crate) fn resolve_world<'a>(
 /// 3.15.5, "Verdicts"). `earlier` is what the stretches gave under
 /// `judgement.earlier_key`, made again when the judgement judged them.
 /// `graph` is the key graph of `world`'s view and valid set.
+/// `unit_state` reads a unit's key reference, for the content states of
+/// each stretch ([`crate::healing::stretch_states`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn granted_facts(
     judgement: &Judgement,
     world: &Space<'_>,
@@ -965,6 +968,7 @@ pub(crate) fn granted_facts(
     log: &Log,
     options: Options<'_>,
     earlier: &mut Option<Arc<crate::granted::Stretches>>,
+    unit_state: &dyn Fn(&frasil_events::Event) -> Option<frasil_keys::RotationSet>,
 ) -> crate::granted::GrantedFacts {
     let mut facts = crate::granted::GrantedFacts::of(world, log, Some(graph));
     if judgement.earlier_key.is_empty() {
@@ -976,6 +980,7 @@ pub(crate) fn granted_facts(
             plain,
             log,
             options,
+            unit_state,
         )));
     }
     if let Some(stretches) = earlier.as_deref() {
@@ -993,6 +998,7 @@ fn stretches_facts(
     plain: &Space<'_>,
     log: &Log,
     options: Options<'_>,
+    unit_state: &dyn Fn(&frasil_events::Event) -> Option<frasil_keys::RotationSet>,
 ) -> crate::granted::Stretches {
     let mut out = crate::granted::Stretches::default();
     for stretch in stretches.iter().rev() {
@@ -1012,6 +1018,7 @@ fn stretches_facts(
         };
         if let Some(space) = space {
             out.add_earlier(&space, log.id());
+            out.add_states(crate::healing::stretch_states(&space, log, unit_state));
         }
     }
     out

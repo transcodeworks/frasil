@@ -273,6 +273,17 @@ impl UnitReads {
         read
     }
 
+    /// The state a unit's key reference names, a restricted space's own
+    /// state for its units: what the key graph reads as the state the unit
+    /// is sealed under (keys.md, 3.15 Reading a unit's key reference).
+    pub(crate) fn key_state(&self, event: &Event) -> Option<RotationSet> {
+        match &self.unit(event).ok()?.body.reference {
+            KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                Some(state.clone())
+            }
+        }
+    }
+
     /// A unit's sealed part, opened at a member (steps 11 to 14).
     pub(crate) fn open(
         &self,
@@ -932,6 +943,12 @@ pub struct Replica {
     /// derive from the current state, at the last resolution (keys.md,
     /// "Deliveries", items 2 and 5).
     owed_with_history: frasil_space::keygraph::Unreached,
+    /// In a checkpoint's world, the content states before the checkpoint
+    /// that such a member would not derive either, for each stretch of the
+    /// chain before it that this replica holds, and of a past it forgot
+    /// (keys.md, 3.17 Keys after a checkpoint, "Delivering states before
+    /// the checkpoint").
+    owed_before: Vec<frasil_space::keygraph::Unreached>,
     /// The valid roster events of the merged view.
     roster_events: BTreeSet<EventId>,
     /// Each valid roster event of the merged view with each member it
@@ -1604,6 +1621,7 @@ impl Replica {
             lacking: None,
             entitled: Vec::new(),
             owed_with_history: frasil_space::keygraph::Unreached::default(),
+            owed_before: Vec::new(),
             roster_events: BTreeSet::new(),
             grants_made: BTreeSet::new(),
             openings: BTreeMap::new(),
@@ -5843,7 +5861,14 @@ impl Replica {
             // chain judged again.
             if let Some(kept) = &self.facts {
                 let mut fresh = crate::checkpoints::granted_facts(
-                    &judgement, world, &graph, plain, log, options, &mut None,
+                    &judgement,
+                    world,
+                    &graph,
+                    plain,
+                    log,
+                    options,
+                    &mut None,
+                    &|event| self.unit_reads.key_state(event),
                 );
                 fresh.leave_out_stubs(&self.unshown_base_stubs());
                 fresh.set_kept(
@@ -6755,15 +6780,19 @@ impl Replica {
             // comes from each stretch of it, those before its last
             // checkpoint kept from the judgement that judged them.
             let mut facts = match (&judgement, &whole) {
-                (Some(judgement), Some(whole)) => crate::checkpoints::granted_facts(
-                    judgement,
-                    &space,
-                    &graph,
-                    whole,
-                    log,
-                    options,
-                    &mut self.earlier_facts,
-                ),
+                (Some(judgement), Some(whole)) => {
+                    let reads = &self.unit_reads;
+                    crate::checkpoints::granted_facts(
+                        judgement,
+                        &space,
+                        &graph,
+                        whole,
+                        log,
+                        options,
+                        &mut self.earlier_facts,
+                        &|event| reads.key_state(event),
+                    )
+                }
                 _ => {
                     self.earlier_facts = None;
                     crate::granted::GrantedFacts::of(&space, log, Some(&graph))
@@ -6969,12 +6998,61 @@ impl Replica {
                     .grant_current
                     .as_ref()
                     .filter(|_| self.grant_current != view_grant);
-                crate::healing::heals(&space, log, &graph, fence.as_ref(), sealing, granting)
+                // The states before the checkpoint the view is rooted at,
+                // which only a replica that holds that past delivers: each
+                // earlier stretch of the chain, and, of a past it forgot,
+                // the rotations whose secrets it keeps because they still
+                // open what it reads (roster.md, 3.15.6, "What must be
+                // kept"), with no event that links them. Those are the
+                // rotations it dropped, and the genesis, which it keeps and
+                // which precedes every checkpoint.
+                #[cfg(test)]
+                let rooted = space.world().is_some()
+                    && !LEAVES_OUT_STATES_BEFORE_CHECKPOINT.with(std::cell::Cell::get);
+                #[cfg(not(test))]
+                let rooted = space.world().is_some();
+                let kept = (rooted && self.forgot_some()).then(|| {
+                    let dropped = |id: &EventId| {
+                        matches!(
+                            self.checkpoints.dropped_origins.get(id),
+                            Some(frasil_store::tables::DroppedOrigin::Held { .. })
+                        )
+                    };
+                    frasil_space::keygraph::Unreached::unlinked(
+                        self.secrets
+                            .iter()
+                            .filter(|(id, secrets)| {
+                                secrets.content.is_some() && (dropped(id) || **id == log.id())
+                            })
+                            .map(|(id, _)| RotationSet::single(*id)),
+                    )
+                });
+                let earlier: Vec<&frasil_space::keygraph::Unreached> = self
+                    .earlier_facts
+                    .as_deref()
+                    .filter(|_| rooted)
+                    .map_or(&[][..], |stretches| stretches.states())
+                    .iter()
+                    .chain(kept.as_ref())
+                    .collect();
+                crate::healing::heals(
+                    &space,
+                    log,
+                    &graph,
+                    fence.as_ref(),
+                    sealing,
+                    granting,
+                    crate::healing::Past {
+                        earlier: &earlier,
+                        holds: &|state| self.holds_state(state),
+                    },
+                )
             };
             self.heals = called.heals;
             self.lacking = called.lacking;
             self.entitled = called.entitled;
             self.owed_with_history = called.unreached;
+            self.owed_before = called.before;
             let carried = body_key_carriers(
                 log,
                 &self.unit_reads,
@@ -10649,11 +10727,29 @@ impl Replica {
     /// derives every state of the view this device could give it (keys.md, "Deliveries", items 2 and 5, and the paragraph on a
     /// "with history" newcomer). A key received whole, and so provisional,
     /// is left out (keys.md, "Taking a key").
+    ///
+    /// After a checkpoint these include the states before it that no link
+    /// or merge leads to from the current state, as far as this device
+    /// holds that past or kept their keys: the member is entitled to every
+    /// state before the checkpoint (keys.md, 3.17 Keys after a checkpoint,
+    /// "Delivering states before the checkpoint").
     pub(crate) fn with_history_owed(&self) -> Vec<RotationSet> {
-        self.owed_with_history.cover(|state| {
-            self.state_key(state)
-                .is_some_and(|(_, provisional)| !provisional)
-        })
+        let mut owed = self
+            .owed_with_history
+            .cover(|state| self.holds_state(state));
+        for before in &self.owed_before {
+            owed.extend(before.cover(|state| self.holds_state(state)));
+        }
+        owed.sort();
+        owed.dedup();
+        owed
+    }
+
+    /// Whether this device holds a content state other than provisionally
+    /// (keys.md, 3.5 Taking a key).
+    fn holds_state(&self, state: &RotationSet) -> bool {
+        self.state_key(state)
+            .is_some_and(|(_, provisional)| !provisional)
     }
 
     /// Why the heal test fires, for each graph whose test fires at the
@@ -12540,6 +12636,15 @@ mod snapshot_stream_tests;
 
 #[cfg(all(test, feature = "adapter-loro"))]
 mod second_checkpoint_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test plan the deliveries of a view rooted at a checkpoint
+    /// without the states before it, as a replica that does not deliver
+    /// them does, to see what a member it admitted is later given.
+    pub(crate) static LEAVES_OUT_STATES_BEFORE_CHECKPOINT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 #[cfg(test)]
 thread_local! {

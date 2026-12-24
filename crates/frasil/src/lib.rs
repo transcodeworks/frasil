@@ -373,6 +373,8 @@ mod held_after_checkpoint_tests;
 mod hints;
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]
 mod history;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod history_after_checkpoint_tests;
 mod holding;
 #[cfg(all(test, feature = "iroh", feature = "adapter-loro"))]
 mod holding_member_tests;

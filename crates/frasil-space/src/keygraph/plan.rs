@@ -278,8 +278,6 @@ pub fn entitled_lacking<H: History>(
     timed_out: bool,
     merged_only: bool,
 ) -> Vec<(RotationSet, H::Device, bool)> {
-    let current = graph.current(kind);
-    let now = graph.receiving(kind);
     let mut keys: BTreeSet<RotationSet> = if merged_only {
         BTreeSet::new()
     } else {
@@ -298,10 +296,26 @@ pub fn entitled_lacking<H: History>(
                 .filter(|state| !merged_only || state.len() > 1),
         );
     }
+    entitled_lacking_among(graph, holdings, kind, timed_out, &keys)
+}
+
+/// [`entitled_lacking`] over the states `keys`: for a view rooted at a
+/// checkpoint, the states before it that a replica which holds that past
+/// delivers (keys.md, 3.17 Keys after a checkpoint, "Delivering states
+/// before the checkpoint").
+pub fn entitled_lacking_among<H: History>(
+    graph: &KeyGraph<'_, H>,
+    holdings: &Holdings<H::Device>,
+    kind: Kind,
+    timed_out: bool,
+    keys: &BTreeSet<RotationSet>,
+) -> Vec<(RotationSet, H::Device, bool)> {
+    let current = graph.current(kind);
+    let now = graph.receiving(kind);
     let mut out = BTreeSet::new();
     for m in now.keys() {
         let devices = graph.wrap_devices(m);
-        for k in &keys {
+        for k in keys {
             if Some(k) == current.as_ref() {
                 continue;
             }
@@ -357,7 +371,54 @@ impl Unreached {
         let Some(current) = graph.current(kind) else {
             return Self::default();
         };
-        let reached = holdings.reach_from([current]);
+        Self::beyond(graph, holdings, kind, &holdings.reach_from([current]))
+    }
+
+    /// Every state of one graph of a view whose rotations are all valid,
+    /// with the view's links and merges: what a member that holds no state
+    /// of the view would not derive. For the view of a stretch of the chain
+    /// in effect before its last checkpoint (roster.md, 3.15.5,
+    /// "Verdicts"), whose states are states before that checkpoint;
+    /// [`Self::beside`] then leaves out what the states after the stretch
+    /// lead to. A state with a void rotation is left out, as the key graph
+    /// of a checkpoint's world leaves it out: no delivery reaches it, and
+    /// the body keys of the space events sealed under it reach members
+    /// instead (roster.md, 3.9, "Body keys of states no delivery reaches").
+    /// One that a unit of the view names stays in: a unit sealed under it
+    /// stays readable (keys.md, 3.13 Deliveries, item 4), and no body key
+    /// of a unit is handed over.
+    pub fn whole<H: History>(
+        graph: &KeyGraph<'_, H>,
+        holdings: &Holdings<H::Device>,
+        kind: Kind,
+    ) -> Self {
+        let mut out = Self::beyond(graph, holdings, kind, &BTreeSet::new());
+        let named = unit_references(graph);
+        out.states.retain(|state| {
+            named.contains(state) || state.ids().iter().all(|id| graph.valid().contains(id))
+        });
+        out
+    }
+
+    /// These states with no link or merge among them: the rotations before
+    /// a checkpoint whose secrets a replica that forgot them keeps
+    /// (roster.md, 3.15.6, "What must be kept"), which holds no event that
+    /// links them.
+    pub fn unlinked(states: impl IntoIterator<Item = RotationSet>) -> Self {
+        Self {
+            states: states.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The states of one graph of a view that are not among `reached`,
+    /// which is closed under the view's links and merges.
+    fn beyond<H: History>(
+        graph: &KeyGraph<'_, H>,
+        holdings: &Holdings<H::Device>,
+        kind: Kind,
+        reached: &BTreeSet<RotationSet>,
+    ) -> Self {
         let mut states: BTreeSet<RotationSet> = graph
             .events()
             .iter()
@@ -414,6 +475,43 @@ impl Unreached {
     /// The states, in ascending order.
     pub fn states(&self) -> &BTreeSet<RotationSet> {
         &self.states
+    }
+
+    /// What is left of these states for a member that holds `held`, and
+    /// everything such a member derives once it holds what is left too,
+    /// `held` included: the states that `held` leads to by these links and
+    /// merges are left out. A link may lead out of the view the states are
+    /// of, as a checkpoint's link back does, so what is derived serves as
+    /// `held` for the stretch before.
+    #[must_use]
+    pub fn beside(&self, held: &BTreeSet<RotationSet>) -> (Self, BTreeSet<RotationSet>) {
+        let mut from: Vec<RotationSet> = held.iter().cloned().collect();
+        let derived = self.derive(&from);
+        let outside = |states: &BTreeSet<RotationSet>| -> BTreeSet<RotationSet> {
+            states
+                .iter()
+                .filter(|state| !derived.contains(*state))
+                .cloned()
+                .collect()
+        };
+        let left = Self {
+            states: outside(&self.states),
+            links: self
+                .links
+                .iter()
+                .filter(|(under, _)| !derived.contains(*under))
+                .map(|(under, reaches)| (under.clone(), outside(reaches)))
+                .collect(),
+            merged: self
+                .merged
+                .iter()
+                .filter(|(state, _)| !derived.contains(state))
+                .map(|(state, inputs)| (state.clone(), outside(inputs)))
+                .collect(),
+        };
+        from.extend(left.states.iter().cloned());
+        let derived = self.derive(&from);
+        (left, derived)
     }
 
     /// The states to wrap for such a member, among those `held` says the
