@@ -767,6 +767,9 @@ async fn a_device_of_the_leaving_person_holds_no_removal() {
     .unwrap();
     within(invitation.admitted()).await.unwrap();
     until(|| async { space.connected_members().contains(&phone.id()) }).await;
+    // What admitting the phone signed reaches it first, so the count below
+    // changes only if the refused leave signs something.
+    within(space.wait_durable(DEADLINE)).await.unwrap();
 
     let pending = space.pending_authored_changes().await;
     let started = Instant::now();
