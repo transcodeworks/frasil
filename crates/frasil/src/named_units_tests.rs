@@ -697,6 +697,93 @@ async fn an_older_grant_counts_where_a_later_roster_event_cites_its_unit() {
     assert_eq!(principals(&dave, scene.project).await, at_alice);
 }
 
+/// The stub of the named unit in Dave's base shows true once the unit
+/// reaches him, and the principal counts (keys.md, 3.4). Admitted to the
+/// team "with history", Dave places the unit in the stub's place: the
+/// stub leaves his base, he holds the unit as a member of the team does,
+/// and the principal still counts, after a restart too, with nothing more
+/// received.
+#[tokio::test]
+async fn a_named_stub_shown_true_is_released_when_the_device_joins_with_history() {
+    let scene = Scene::signed(Head::DeviceUnit, Signed::Earlier).await;
+    let head = scene.unit_head().await.unwrap();
+    let hal = device(7, &scene.clock).await;
+    grant(
+        &scene.alice,
+        &hal,
+        scene.team,
+        Level::Write,
+        HistoryMode::WithHistory,
+    )
+    .await;
+    let platform = Platform::memory().with_clock(scene.clock.clone() as Arc<dyn Clock>);
+    let (dave, sealed) =
+        Engine::create(platform.clone(), &[4; 32], AdapterRegistry::with_builtins())
+            .await
+            .unwrap();
+    dave.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    let admitting = grant(
+        &scene.alice,
+        &dave,
+        scene.project,
+        Level::Write,
+        HistoryMode::FromNowOn,
+    )
+    .await;
+    let snapshot = scene
+        .alice
+        .newcomer_snapshot(&scene.project, admitting)
+        .await
+        .unwrap();
+    dave.follow(scene.project).await;
+    dave.adopt_snapshot(scene.project, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    exchange(scene.project, &[&scene.alice, &scene.frank, &dave]).await;
+    let at_alice = principals(&scene.alice, scene.project).await;
+    assert_eq!(at_alice.len(), 1);
+    let _ = dave
+        .ingest(scene.team, signed_of(&scene.alice, scene.team, head).await)
+        .await;
+    assert_eq!(base_of(&dave, scene.team, head).await, (true, false));
+    assert!(!places(&dave, scene.team, head).await);
+    assert_eq!(principals(&dave, scene.project).await, at_alice);
+
+    grant(
+        &scene.alice,
+        &dave,
+        scene.team,
+        Level::Write,
+        HistoryMode::WithHistory,
+    )
+    .await;
+    carry(&scene.alice, &dave, scene.team).await;
+    carry(&scene.alice, &dave, scene.team).await;
+    assert!(places(&dave, scene.team, head).await);
+    assert_eq!(base_of(&dave, scene.team, head).await, (false, false));
+    assert!(!asks(&dave, scene.team, head).await);
+    exchange(scene.project, &[&scene.alice, &dave]).await;
+    let at_alice = principals(&scene.alice, scene.project).await;
+    assert_eq!(principals(&dave, scene.project).await, at_alice);
+    assert_eq!(
+        text(&dave, scene.team, &scene.team_doc).await,
+        text(&scene.frank, scene.team, &scene.team_doc).await
+    );
+
+    drop(dave);
+    let dave = Engine::open(
+        platform,
+        &sealed,
+        &[4; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    assert!(places(&dave, scene.team, head).await);
+    assert_eq!(base_of(&dave, scene.team, head).await, (false, false));
+    assert_eq!(principals(&dave, scene.project).await, at_alice);
+}
+
 /// A grant signed earlier names the unit that was the team's head. Erin is
 /// admitted to the team "from now on" after it, the project answers, and
 /// Erin starts the project from a snapshot Alice makes at the answer. The

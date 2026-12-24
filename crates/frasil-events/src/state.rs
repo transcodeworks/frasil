@@ -299,6 +299,8 @@ impl Log {
             kept: BTreeMap::new(),
             dropped: BTreeSet::new(),
             dropped_heights: BTreeMap::new(),
+            notes_beside_stubs: false,
+            beside_stubs: Vec::new(),
         };
         let count = reader.array_len().ok()?;
         let mut last: Option<(u64, EventId)> = None;

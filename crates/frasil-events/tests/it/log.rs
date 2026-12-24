@@ -358,6 +358,47 @@ fn stubs_stand_for_parents() {
     ancestry_agrees(&log, &[stubbed]);
 }
 
+/// Each event placed beside a stub of its own ID is noted, whichever call
+/// places it, once the log is asked to note them: on arrival, and once the
+/// parent it waited for arrives. An event with no stub, or one placed
+/// before the noting began, is not.
+#[test]
+fn events_placed_beside_their_own_stubs_are_noted() {
+    let founder = signer(1);
+    let writer = signer(2);
+    let mut log = Log::new(genesis(&founder)).unwrap();
+    let first = unit(&writer, log.id(), 1, None, &[log.id()]);
+    let second = unit(&writer, log.id(), 2, Some(first.id()), &[]);
+    let third = unit(&writer, log.id(), 3, Some(second.id()), &[]);
+    let stub = |event: &Event, height| Stub {
+        id: event.id(),
+        author: *writer.device_id(),
+        seq: event.seq(),
+        height,
+        kind: kind::UNIT,
+        cuts: frasil_events::Cuts::NONE,
+    };
+    log.add_stub(stub(&first, 1));
+    log.place(first.clone()).unwrap();
+    log.note_placed_beside_stubs();
+    assert!(
+        log.take_placed_beside_stubs().is_empty(),
+        "before the noting"
+    );
+    log.add_stub(stub(&third, 3));
+    assert_eq!(
+        log.place(third.clone()),
+        Ok(Placement::Pending(vec![second.id()]))
+    );
+    assert!(log.take_placed_beside_stubs().is_empty(), "pending");
+    assert_eq!(
+        log.place(second.clone()),
+        Ok(Placement::Placed(vec![second.id(), third.id()]))
+    );
+    assert_eq!(log.take_placed_beside_stubs(), vec![third.id()]);
+    assert!(log.take_placed_beside_stubs().is_empty(), "taken");
+}
+
 #[test]
 fn an_event_that_arrives_in_full_corrects_the_heights_on_its_stub() {
     let founder = signer(1);

@@ -249,6 +249,12 @@ pub struct Log {
     /// event it keeps of its kept checkpoint's past
     /// ([`Log::mark_dropped_at`]).
     pub(crate) dropped_heights: BTreeMap<EventId, u64>,
+    /// Whether the log notes each event placed beside a stub of its own ID
+    /// ([`Log::note_placed_beside_stubs`]).
+    pub(crate) notes_beside_stubs: bool,
+    /// The events placed beside a stub of their own ID since the last
+    /// [`Log::take_placed_beside_stubs`], in the order placed.
+    pub(crate) beside_stubs: Vec<EventId>,
 }
 
 /// The outcome of an ML-DSA-65 half checked under the keys that hash to its
@@ -361,6 +367,8 @@ impl Log {
             kept: BTreeMap::new(),
             dropped: BTreeSet::new(),
             dropped_heights: BTreeMap::new(),
+            notes_beside_stubs: false,
+            beside_stubs: Vec::new(),
         };
         log.insert(genesis);
         Ok(log)
@@ -639,6 +647,23 @@ impl Log {
     /// [`confirm_stub`](Log::confirm_stub) or the event itself.
     pub fn add_stub_unconfirmed(&mut self, stub: Stub) -> Vec<EventId> {
         self.add_entry(stub, false, None)
+    }
+
+    /// Notes from now on each event the log places while it holds a stub of
+    /// the same ID, whichever call places it: as it arrives, once its
+    /// parents arrive, from a witness, by a `Path`, on a stub or a dropped
+    /// parent. A replica whose base decides units reads them with
+    /// [`take_placed_beside_stubs`](Log::take_placed_beside_stubs), and
+    /// checks each one before it is judged (units.md, 3.9 "A base").
+    pub fn note_placed_beside_stubs(&mut self) {
+        self.notes_beside_stubs = true;
+    }
+
+    /// The events placed beside a stub of their own ID since the last call,
+    /// in the order placed, once [`Log::note_placed_beside_stubs`] was
+    /// called. One taken back since may be among them, placed or not.
+    pub fn take_placed_beside_stubs(&mut self) -> Vec<EventId> {
+        std::mem::take(&mut self.beside_stubs)
     }
 
     /// Holds a stub in place of a unit the log places, as if only the stub
@@ -1751,6 +1776,9 @@ impl Log {
             .unwrap_or_default();
         if children.is_empty() {
             self.heads.insert(id);
+        }
+        if self.notes_beside_stubs && self.stubs.contains_key(&id) {
+            self.beside_stubs.push(id);
         }
         // Held in full, it no longer rests on a provisional stub.
         if self

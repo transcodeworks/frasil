@@ -553,14 +553,16 @@ async fn a_carried_log_received_whole_misses_no_snapshot() {
 }
 
 /// A carried log that names by a stub a unit the device never received
-/// whole is missing what that unit held: the device reads no note there,
-/// and signs nothing that would rest on it.
+/// whole: admitted to the team with history, the device places the unit as
+/// it arrives, in the stub's place (units.md, 3.9 "A base", "Entitled to
+/// the past"). After a restart it reads the note, misses no snapshot, and
+/// compacts and makes snapshots as a member that held the log throughout.
 #[tokio::test]
-async fn a_carried_log_whose_unit_is_not_held_misses_it() {
+async fn a_carried_log_whose_unit_is_not_held_takes_it_with_history() {
     for team_first in [true, false] {
         assert_eq!(
             carried_team(team_first, true).await,
-            (Err("refused: Missing".to_owned()), true, false, false),
+            (Ok("team more".to_owned()), false, true, true),
             "team first: {team_first}"
         );
     }
