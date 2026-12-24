@@ -637,10 +637,14 @@ async fn a_second_grant_naming_a_removal_over_a_grant_that_does_not_count_holds_
         .read(&team, |r| r.grant_current().unwrap().ids()[0])
         .await
         .unwrap();
-    carol
-        .grant_space(project, team, Level::Write)
-        .await
-        .unwrap();
+    // Carol holds the team's grant of the project by now, so her client
+    // would refuse this grant as closing a cycle (roster.md, 3.3). An
+    // earlier version signs it, and with its notice and space wrap: the
+    // histories this rule is for.
+    crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(true));
+    let granted = carol.grant_space(project, team, Level::Write).await;
+    crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(false));
+    granted.unwrap();
     exchange(&[(team, &admins), (project, &admins)]).await;
     let lost = bob.device_id().0;
     for d in admins {
