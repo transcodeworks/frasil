@@ -7181,8 +7181,16 @@ impl Engine {
     /// grant key and seals it a space wrap; where it does not, as a grant of
     /// an unhosted space never does, it seals nothing to that space.
     ///
-    /// A space whose current grant rotation is a break is refused, as by
-    /// [`sign_roster`](Self::sign_roster), unless the grant does not count.
+    /// The space is granted "with history", or "from now on" where the
+    /// grant counts and the granted space's current grant rotation is a
+    /// break, as after it admitted a member "from now on": this space then
+    /// changes its key with the grant, and the granted space's devices read
+    /// it from the grant on and nothing from before. None of them can open
+    /// this space's genesis then, one admitted to the granted space with
+    /// history included: each starts from a space snapshot that it asks a
+    /// member of this space for (admission.md, 3.11 The newcomer's
+    /// snapshot, "A newcomer through a granted space"), and reads nothing
+    /// here until it has one.
     ///
     /// # Errors
     ///
@@ -7201,12 +7209,27 @@ impl Engine {
         granted: EventId,
         level: Level,
     ) -> Result<EventId> {
-        let change = Change::grant(
+        let mut change = Change::grant(
             MemberRef::space(granted.0),
             level.min(Level::Write),
             frasil_space::HistoryMode::WithHistory,
             frasil_space::Via::None,
         );
+        // A space whose current grant rotation is a break is granted "from
+        // now on" where the grant counts: its notice says so, and stands
+        // only in an event with `break` (keys.md, 3.4 Notices and space
+        // principals). One that does not count carries no notice.
+        let from_now_on = {
+            let state = self.lock().await;
+            self.notice_of(&state, &granted)
+                .is_ok_and(|(notice, _)| notice.from_now_on)
+                && !proposed_grants(&state.replicas, space, std::slice::from_ref(&change))
+                    .uncounted
+                    .contains(&granted)
+        };
+        if from_now_on {
+            change.history = Some(frasil_space::HistoryMode::FromNowOn);
+        }
         self.sign_roster(space, vec![change]).await
     }
 

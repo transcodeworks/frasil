@@ -3,6 +3,7 @@
 //! body): one of a member the roster holds, or one "with history" of a
 //! space whose current grant rotation is a break. Either would be judged
 //! not valid by every replica and would still carry the wraps of a grant.
+//! A space at a break is granted "from now on".
 //!
 //! Names: Alice administers the `project` and the `team`. Bob writes in
 //! the team, and Carol is admitted to it "from now on", or administers it
@@ -209,6 +210,55 @@ async fn a_space_at_a_break_is_not_granted_with_history() {
         alice.events(&project).await.len(),
         events,
         "nothing is signed"
+    );
+}
+
+/// `grant_space` grants it "from now on": the grant is valid, the project
+/// changes its key with it, and the team's devices hold the new state and
+/// not the one before.
+#[tokio::test]
+async fn a_space_at_a_break_is_granted_from_now_on() {
+    let scene = Scene::new().await;
+    let (alice, bob, carol) = (&scene.alice, &scene.bob, &scene.carol);
+    let (project, team) = (scene.project, scene.team);
+    member(alice, team, carol, HistoryMode::FromNowOn).await;
+    let before = current(alice, project).await;
+    let grant = alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    assert!(
+        alice
+            .read(&project, |r| r.status(&grant).is_some_and(|s| s.is_valid()))
+            .await
+            .unwrap(),
+        "the grant is valid"
+    );
+    assert_eq!(spaces_in_roster(alice, project).await, 1);
+    assert_eq!(
+        alice
+            .read(&project, |r| r.principals().len())
+            .await
+            .unwrap(),
+        1,
+        "the team's principal is in force"
+    );
+    let after = current(alice, project).await;
+    assert_eq!(after, vec![grant], "the grant changed the project's key");
+    for reader in [bob, carol] {
+        for _ in 0..2 {
+            carry(alice, reader, team).await;
+            carry(alice, reader, project).await;
+        }
+        assert!(holds(reader, project, &after).await);
+        assert!(!holds(reader, project, &before).await);
+    }
+    assert!(
+        alice
+            .read(&project, |r| r.heals().is_empty())
+            .await
+            .unwrap(),
+        "no heal is due"
     );
 }
 
