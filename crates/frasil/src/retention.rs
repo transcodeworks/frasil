@@ -579,6 +579,7 @@ pub struct BlobCacheUsage {
 fn any_own_beside_log(replica: &Replica, mut found: impl FnMut(&Locator) -> bool) -> bool {
     replica.awaited_snapshot().is_some_and(&mut found)
         || replica.adopted_snapshot().is_some_and(&mut found)
+        || replica.fresh_snapshots().iter().any(&mut found)
         || replica.pending_stream_objects().any(&mut found)
         || replica
             .checkpoint_facts()

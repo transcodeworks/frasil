@@ -63,6 +63,8 @@ impl Engine {
     /// state a compaction would sign under this device's name (units.md,
     /// "The space snapshot", "Using it"), or once the device no longer
     /// finds that snapshot ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)),
+    /// or while the document is behind its base
+    /// ([`Replica::behind_their_base`](crate::advanced::Replica::behind_their_base)),
     /// or while it lacks units of the stream that a snapshot unit it judged
     /// valid before and holds void now stood for, and some other device of
     /// the space has not yet answered that it lacks them too (units.md, 3.7
@@ -88,6 +90,11 @@ impl Engine {
         let runtime = replica
             .stream(&stream)
             .ok_or(Error::NotAllowed("the device holds no such stream"))?;
+        // Nor a document behind its base: its state lacks a unit the
+        // replica accepts (units.md, 3.8 Rebuilds).
+        if !runtime.behind_base().is_empty() {
+            return Err(Error::NotAllowed("the document is behind its base"));
+        }
         if replica.lacks_stood_for(&stream, &self.device_id()) {
             return Err(Error::NotAllowed(
                 "the device fetches units of the stream that a snapshot no longer stands for",

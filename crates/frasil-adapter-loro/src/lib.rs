@@ -219,6 +219,16 @@ impl Adapter for Loro {
         state.held()
     }
 
+    /// The accepted units whose operations the pinned Loro does not import
+    /// over a history-free base (section 3.5).
+    fn behind_base(&self, state: &State) -> BTreeSet<EventId> {
+        state.behind_base()
+    }
+
+    fn holds_all_of(&self, state: &State, earlier: &State, again: bool) -> bool {
+        state.holds_all_of(earlier, again)
+    }
+
     /// Compaction (section 3.5): the snapshot unit's content is empty, and
     /// Loro references no object.
     fn compact(&self, state: &State) -> Compaction {

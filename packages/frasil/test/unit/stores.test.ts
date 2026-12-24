@@ -193,6 +193,7 @@ describe("a device in memory", () => {
     ]);
     expect(await space.isDurable()).toBe(false);
     expect(await space.snapshotMissing()).toBe(false);
+    expect(await space.behindTheirBase()).toEqual([]);
     expect(await device.advanced.outbox(space)).toBeGreaterThan(0);
     await expect(device.space("00".repeat(32))).rejects.toMatchObject({
       code: "unknown_space",

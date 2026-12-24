@@ -168,6 +168,32 @@ pub trait Adapter {
         Vec::new()
     }
 
+    /// Accepted units whose content a state loaded from a history-free
+    /// export cannot take in: a concurrent branch wrote them before the
+    /// export's cut, on history the export dropped (units.md, section
+    /// 3.17, item 5). Their content waits until the stream loads a fresh
+    /// export that holds it (units.md, section 3.8). By default, none.
+    fn behind_base(&self, state: &Self::State) -> BTreeSet<EventId> {
+        let _ = state;
+        BTreeSet::new()
+    }
+
+    /// Whether `state`, built over a fresh history-free export, holds
+    /// everything `earlier` holds and the content of at least one unit of
+    /// [`behind_base`](Self::behind_base) of `earlier`: what a replica
+    /// checks before it takes the fresh export in place of the one it
+    /// stands on. Each other unit of `behind_base` of `earlier` is one of
+    /// `behind_base` of `state` still. With `again`, for an export the
+    /// replica took before and takes again as it opens, over the state
+    /// rebuilt without it: a unit `earlier` applied that `state` does not
+    /// hold may be one of `behind_base` of `state` instead, as the unit
+    /// was while that export was in use. By default, `false`: an adapter
+    /// that names units in `behind_base` says.
+    fn holds_all_of(&self, state: &Self::State, earlier: &Self::State, again: bool) -> bool {
+        let _ = (state, earlier, again);
+        false
+    }
+
     /// `compact(state) → (snapshot state, metadata)`. The state handed in is
     /// the one built over the base snapshot and the cover alone.
     fn compact(&self, state: &Self::State) -> Compaction;

@@ -143,6 +143,19 @@ impl Space {
         promise(async move { Ok(JsValue::from_bool(space.snapshot_missing().await)) })
     }
 
+    /// The documents of the space behind their base on this device
+    /// (units.md, 3.8 Rebuilds, "A document behind its base"): resolves to
+    /// an array of stream IDs, empty when none is.
+    #[wasm_bindgen(js_name = behindTheirBase)]
+    pub fn behind_their_base(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move {
+            Ok(array(space.behind_their_base().await, |stream| {
+                JsValue::from_str(&stream.to_string())
+            }))
+        })
+    }
+
     /// This device's level in the space (`"read"`, `"write"` or
     /// `"administer"`); `undefined` once it is no member.
     pub fn level(&self) -> Promise {

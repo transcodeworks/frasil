@@ -365,6 +365,118 @@ impl State {
         self.base.history_free
     }
 
+    /// The accepted units whose operations the pinned Loro does not import
+    /// over the history-free base the state stands on: a concurrent branch
+    /// wrote them before the export's cut, on history it dropped (units.md,
+    /// 3.17 The adapter interface, item 5); and the imported units whose
+    /// operations wait inside Loro on theirs, directly or through another
+    /// such unit. None of them shows until the stream loads a fresh export
+    /// (units.md, 3.8 Rebuilds, "A document behind its base"). A blob Loro
+    /// panicked in is not one: no export brings it in. Empty over a base
+    /// with history.
+    pub fn behind_base(&self) -> BTreeSet<EventId> {
+        if !self.base.history_free {
+            return BTreeSet::new();
+        }
+        let mut behind: BTreeSet<EventId> = {
+            let panicked = self.panicked.lock().unwrap_or_else(PoisonError::into_inner);
+            self.unimportable
+                .iter()
+                .filter(|id| !panicked.contains(*id))
+                .copied()
+                .collect()
+        };
+        if behind.is_empty() {
+            return behind;
+        }
+        let vv = self.doc.oplog_vv();
+        let pending: Vec<(EventId, &Written)> = self
+            .imported
+            .iter()
+            .filter_map(|id| {
+                let written = self.written(id)?;
+                (!self.complete(&vv, written)).then_some((*id, written))
+            })
+            .collect();
+        loop {
+            let before = behind.len();
+            for (id, written) in &pending {
+                if behind.contains(id) {
+                    continue;
+                }
+                let behind_holds = |op: &OpId| {
+                    self.ledger.get(&op.peer).is_some_and(|units| {
+                        units.values().any(|counted| {
+                            counted.span.contains(op.counter) && behind.contains(&counted.unit)
+                        })
+                    })
+                };
+                let mut deps = written.deps.clone();
+                if written.span.start > 0 {
+                    deps.push(OpId::new(written.peer, written.span.start - 1));
+                }
+                if deps.iter().any(|op| {
+                    vv.get(&op.peer).copied().unwrap_or(0) <= op.counter && behind_holds(op)
+                }) {
+                    behind.insert(*id);
+                }
+            }
+            if behind.len() == before {
+                return behind;
+            }
+        }
+    }
+
+    /// Whether this state, built over a fresh export, takes the place of
+    /// `earlier`: it holds every operation the main document of `earlier`
+    /// holds, and every operation of at least one unit of `earlier`'s
+    /// [`behind_base`](Self::behind_base); each other unit of that set is
+    /// behind this state's base too, so that none is counted as held
+    /// without its operations. It loses nothing `earlier` shows, and brings
+    /// in content it could not take.
+    ///
+    /// With `again`, for an export taken before and taken again at open,
+    /// where `earlier` is the state rebuilt without it: a unit `earlier`
+    /// imported whose operations this state does not hold may be behind
+    /// this state's base instead, as it was while the export was in use;
+    /// the operations of `earlier`'s own base are all held.
+    pub fn holds_all_of(&self, earlier: &State, again: bool) -> bool {
+        let vv = self.doc.oplog_vv();
+        let holds = |peer: &PeerId, end: Counter| vv.get(peer).copied().unwrap_or(0) >= end;
+        let behind = self.behind_base();
+        let brought = |id: &EventId| {
+            earlier
+                .written(id)
+                .is_some_and(|written| holds(&written.peer, written.span.end))
+        };
+        let behind_before = earlier.behind_base();
+        let kept = if again {
+            let before = earlier.doc.oplog_vv();
+            earlier
+                .base
+                .counters
+                .iter()
+                .all(|(peer, end)| holds(peer, *end))
+                && earlier.imported.iter().all(|id| {
+                    earlier
+                        .written(id)
+                        .is_none_or(|written| !earlier.complete(&before, written))
+                        || brought(id)
+                        || behind.contains(id)
+                })
+        } else {
+            earlier
+                .doc
+                .oplog_vv()
+                .iter()
+                .all(|(peer, end)| holds(peer, *end))
+        };
+        kept && behind_before
+            .iter()
+            .all(|id| brought(id) || behind.contains(id))
+            && behind_before.iter().any(brought)
+    }
+
     /// The counters the base snapshot holds per peer: those of its `main`
     /// and of the suggestions it holds.
     pub fn base_counters(&self) -> &BTreeMap<PeerId, Counter> {
@@ -1165,6 +1277,110 @@ mod tests {
             state.apply(&unit(8, 3, Some(7)), &Change::Edit(late)),
             Outcome::Applied
         );
+    }
+
+    /// The operations `doc` made since `before`, as `peer`'s edit of
+    /// counters `start..end`.
+    fn ops_since(doc: &LoroDoc, before: &loro::VersionVector, start: i32, end: i32) -> Written {
+        Written {
+            incarnation: 1,
+            blob: doc.export(ExportMode::updates(before)).unwrap(),
+            peer: doc.peer_id(),
+            span: Span::new(start, end),
+            deps: Vec::new(),
+        }
+    }
+
+    /// A state loaded from `state`'s history-free export.
+    fn history_free(state: &State) -> State {
+        let loaded = State::load(&state.export_history_free().unwrap()).unwrap();
+        assert!(loaded.is_history_free());
+        loaded
+    }
+
+    /// units.md, 3.17 The adapter interface, item 5: an edit written
+    /// beside a history-free export's cut is not imported over it, and the
+    /// state is behind its base; a fresh export that holds it holds all the
+    /// earlier state did, and an export that lacks it, or lacks an edit the
+    /// earlier state shows, does not.
+    #[test]
+    fn a_state_behind_its_base_names_the_edit_and_takes_only_a_fresh_export_that_holds_it() {
+        // Peer 1 writes `one`; peer 3, from there, writes `gus `; peer 1,
+        // without it, writes ` two`.
+        let alice = LoroDoc::new();
+        alice.set_peer_id(1).unwrap();
+        alice.get_text("t").insert(0, "one").unwrap();
+        alice.commit();
+        let one = ops_since(&alice, &Default::default(), 0, 3);
+        let gus = LoroDoc::new();
+        gus.set_peer_id(3).unwrap();
+        gus.import(&one.blob).unwrap();
+        let at_one = gus.oplog_vv();
+        gus.get_text("t").insert(0, "gus ").unwrap();
+        gus.commit();
+        let gus = ops_since(&gus, &at_one, 0, 4);
+        let at_one = alice.oplog_vv();
+        alice.get_text("t").insert(3, " two").unwrap();
+        alice.commit();
+        let two = ops_since(&alice, &at_one, 3, 7);
+
+        let mut sender = State::new();
+        sender.apply(&context(1), &Change::Edit(one.clone()));
+        sender.apply(&context(2), &Change::Edit(two.clone()));
+        let mut short = history_free(&sender);
+        assert_eq!(
+            short.apply(&context(3), &Change::Edit(gus.clone())),
+            Outcome::Applied
+        );
+        assert_eq!(short.doc().get_text("t").to_string(), "one two");
+        assert_eq!(short.behind_base(), BTreeSet::from([[3; 32]]));
+        // Over a base with history it is imported, and nothing is behind.
+        let mut whole = State::new();
+        for (id, written) in [(1, &one), (2, &two), (3, &gus)] {
+            whole.apply(&context(id), &Change::Edit(written.clone()));
+        }
+        assert!(whole.behind_base().is_empty());
+        assert_eq!(whole.doc().get_text("t").to_string(), "gus one two");
+
+        let fresh = history_free(&whole);
+        assert!(fresh.holds_all_of(&short, false));
+        assert!(fresh.behind_base().is_empty());
+        // The export the short state stands on lacks Gus's edit.
+        assert!(!history_free(&sender).holds_all_of(&short, false));
+        // An edit the short state shows, which the fresh export lacks.
+        let bob = LoroDoc::new();
+        bob.set_peer_id(4).unwrap();
+        bob.import(&one.blob).unwrap();
+        bob.import(&two.blob).unwrap();
+        let at_two = bob.oplog_vv();
+        bob.get_text("t").insert(7, " bob").unwrap();
+        bob.commit();
+        let bob = ops_since(&bob, &at_two, 0, 4);
+        assert_eq!(
+            short.apply(&context(4), &Change::Edit(bob.clone())),
+            Outcome::Applied
+        );
+        assert_eq!(short.doc().get_text("t").to_string(), "one two bob");
+        assert!(!fresh.holds_all_of(&short, false));
+        assert!(!fresh.holds_all_of(&short, true));
+        // Peer 1, holding Gus's edit, writes ` three`: an export cut after
+        // it cannot take in peer 4's edit, written beside that cut. It
+        // takes the earlier state's place only as an export taken again at
+        // open, with that edit behind it.
+        alice.import(&gus.blob).unwrap();
+        let at_gus = alice.oplog_vv();
+        alice.get_text("t").insert(11, " three").unwrap();
+        alice.commit();
+        let mut three = ops_since(&alice, &at_gus, 7, 13);
+        three.deps = vec![OpId::new(3, 3)];
+        whole.apply(&context(5), &Change::Edit(three.clone()));
+        short.apply(&context(5), &Change::Edit(three));
+        assert_eq!(short.behind_base(), BTreeSet::from([[3; 32], [5; 32]]));
+        let mut again = history_free(&whole);
+        again.apply(&context(4), &Change::Edit(bob));
+        assert_eq!(again.behind_base(), BTreeSet::from([[4; 32]]));
+        assert!(again.holds_all_of(&short, true));
+        assert!(!again.holds_all_of(&short, false));
     }
 
     #[test]

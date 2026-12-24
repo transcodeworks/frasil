@@ -408,7 +408,7 @@ impl Engine {
             }
             // Before the new space is made.
             Self::check_view_current(&state, &parent)?;
-            refuses_to_move(replica)?;
+            refuses_to_move(replica, &stream)?;
             // The new space grants P: a grant no client signs is refused
             // here, with no space made (roster.md, 3.3 Grants of spaces and
             // effective membership).
@@ -684,7 +684,7 @@ impl Engine {
         let me = self.device_id();
         let (original, type_, history_free, metadata) = {
             let replica = state.replicas.get(&from).ok_or(Error::UnknownSpace)?;
-            refuses_to_move(replica)?;
+            refuses_to_move(replica, &stream)?;
             if replica.moved(&stream).is_some() {
                 return Err(Error::NotAllowed("the document has moved already"));
             }
@@ -841,12 +841,17 @@ impl Engine {
 
 /// A move seals the document's state under this device's name, as a
 /// compaction does, and ends the original: a replica that misses the space
-/// snapshot it started from moves nothing ([`Replica::snapshot_missing`]).
-fn refuses_to_move(replica: &Replica) -> Result<()> {
+/// snapshot it started from moves nothing ([`Replica::snapshot_missing`]),
+/// nor one whose document is behind its base
+/// ([`Replica::behind_their_base`]).
+fn refuses_to_move(replica: &Replica, stream: &StreamId) -> Result<()> {
     if replica.snapshot_missing() {
         return Err(Error::NotAllowed(
             "the space snapshot this replica started from is missing",
         ));
+    }
+    if replica.behind_their_base().contains(stream) {
+        return Err(Error::NotAllowed("the document is behind its base"));
     }
     Ok(())
 }

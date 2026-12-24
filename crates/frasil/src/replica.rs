@@ -711,6 +711,44 @@ impl Mark {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether a test's replicas ask for no fresh state of a document
+    /// behind its base and take none, as a client without that rule.
+    pub(crate) static WITHHOLD_FRESH_STATES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// A stream entry of a space snapshot kept as a fresh state of a document
+/// behind its base (units.md, 3.8 Rebuilds, "A document behind its base"),
+/// until it loads or is refused.
+#[derive(Debug, Clone, Copy)]
+struct FreshEntry {
+    /// The replica took it before and takes it again at open.
+    again: bool,
+    /// The replica held nothing of its object when it kept the entry: the
+    /// object goes with a refused entry. One it held before stays, as the
+    /// state the stream stands on, which an entry may name.
+    brought: bool,
+    /// The member that signed the snapshot it came in.
+    sender: [u8; 32],
+    /// The member's snapshot it came in, not stored yet, in
+    /// [`Replica::fresh_offers`].
+    offer: Option<u64>,
+}
+
+/// A member's space snapshot that fresh entries came in, not stored yet.
+#[derive(Debug, Clone)]
+pub(crate) struct FreshOffer {
+    /// The signed snapshot.
+    pub(crate) signed: Vec<u8>,
+    /// The member that signed it.
+    pub(crate) sender: [u8; 32],
+    /// It answered this replica's ask on a sync session: a member whose
+    /// answer loads nothing is not asked again while the device runs.
+    pub(crate) answer: bool,
+}
+
 /// One space's replica at this device.
 pub struct Replica {
     space: EventId,
@@ -805,7 +843,8 @@ pub struct Replica {
     /// is needed (units.md, "Objects").
     unlocated: BTreeMap<[u8; 32], HeldObject>,
     /// Objects forgotten because their bytes did not hash to their
-    /// locators, whose records the device deletes.
+    /// locators, or because they are fresh states of documents behind
+    /// their base that did not load, whose records the device deletes.
     forgotten_objects: Vec<(Locator, BTreeSet<u64>)>,
     /// Events dropped to keep within the limits on what the replica holds
     /// of events it cannot place, whose records the device deletes.
@@ -824,6 +863,29 @@ pub struct Replica {
     /// The locator of the adopted space snapshot the device stores, once
     /// it sealed it or found it again at open.
     adopted_snapshot: Option<Locator>,
+    /// The space snapshots, stored as the device's own objects, whose
+    /// stream entries it took as fresh history-free states of documents
+    /// behind their base (units.md, 3.8 Rebuilds, "A document behind
+    /// its base"), which it takes again at each open.
+    fresh_snapshots: Vec<Locator>,
+    /// The objects of the pending stream entries that are fresh states of
+    /// documents behind their base: each loads in place of the state it
+    /// stands on only as [`StreamRuntime::take_fresh_state`] allows.
+    fresh_entries: BTreeMap<Locator, FreshEntry>,
+    /// The members' space snapshots that fresh entries came in, not stored
+    /// yet: each is stored once one of its entries loads, and forgotten
+    /// once none of them is left to load.
+    fresh_offers: BTreeMap<u64, FreshOffer>,
+    /// The number the next of [`fresh_offers`](Self::fresh_offers) takes.
+    next_fresh_offer: u64,
+    /// The members' space snapshots of which an entry loaded, to store as
+    /// the device's own objects.
+    fresh_to_store: Vec<Vec<u8>>,
+    /// The members whose answer to this replica's ask for fresh states it
+    /// did not take while it runs: none of them is asked again until the
+    /// device opens again (units.md, 3.8 Rebuilds, "A document behind its
+    /// base").
+    fresh_refused: BTreeSet<[u8; 32]>,
     /// The newcomer's snapshot a welcome or an invite's drop names, until
     /// it is fetched and used (admission.md, "The newcomer's snapshot").
     awaited_snapshot: Option<Locator>,
@@ -1612,6 +1674,12 @@ impl Replica {
             pending_streams: Vec::new(),
             snapshot_to_keep: None,
             adopted_snapshot: None,
+            fresh_snapshots: Vec::new(),
+            fresh_entries: BTreeMap::new(),
+            fresh_offers: BTreeMap::new(),
+            next_fresh_offer: 0,
+            fresh_to_store: Vec::new(),
+            fresh_refused: BTreeSet::new(),
             awaited_snapshot: None,
             wants_snapshot: false,
             snapshot_missing: false,
@@ -4629,7 +4697,8 @@ impl Replica {
     }
 
     /// The objects the replica forgot because their bytes did not hash to
-    /// their locators, with the indices of the chunks the store held.
+    /// their locators, or because they were fresh states that did not
+    /// load, with the indices of the chunks the store held.
     pub(crate) fn take_forgotten_objects(&mut self) -> Vec<(Locator, BTreeSet<u64>)> {
         std::mem::take(&mut self.forgotten_objects)
     }
@@ -5291,6 +5360,177 @@ impl Replica {
         self.adopted_snapshot.as_ref()
     }
 
+    /// Notes a space snapshot this replica took fresh stream states from
+    /// and stores, which it takes them from again at each open.
+    pub(crate) fn add_fresh_snapshot(&mut self, locator: Locator) {
+        if !self.fresh_snapshots.contains(&locator) {
+            self.fresh_snapshots.push(locator);
+        }
+    }
+
+    /// The space snapshots this replica took fresh stream states from.
+    pub(crate) fn fresh_snapshots(&self) -> &[Locator] {
+        &self.fresh_snapshots
+    }
+
+    /// The documents whose state stands on a history-free export that
+    /// cannot take in a unit the replica accepts: a concurrent branch
+    /// wrote the unit before the export's cut (units.md, 3.17 The adapter
+    /// interface, item 5). The unit's content, and that of every unit
+    /// written over it, waits (`Pending`) until the document loads a fresh
+    /// history-free state that holds it (units.md, 3.8 Rebuilds, "A
+    /// document behind its base"). Meanwhile the device signs no state of
+    /// such a document: it neither compacts nor moves it, and makes no
+    /// space snapshot for a newcomer.
+    pub fn behind_their_base(&self) -> Vec<StreamId> {
+        self.streams
+            .iter()
+            .filter(|(_, runtime)| !runtime.behind_base().is_empty())
+            .map(|(stream, _)| *stream)
+            .collect()
+    }
+
+    /// The documents behind their base that this replica asks a member for
+    /// a fresh history-free state of (units.md, 3.8 Rebuilds, "A document
+    /// behind its base"): it started from a space snapshot, its base is in
+    /// use (the snapshot is attributed, its sender checked, and the view
+    /// grants this device), and it does not miss that snapshot. Empty
+    /// otherwise, as for a replica that holds the whole past, or one whose
+    /// base may still give way to another snapshot.
+    pub(crate) fn wants_fresh_states(&self, me: &DeviceId) -> Vec<StreamId> {
+        #[cfg(test)]
+        if WITHHOLD_FRESH_STATES.with(std::cell::Cell::get) {
+            return Vec::new();
+        }
+        if self.base.is_none()
+            || self.provisional_snapshot.is_some()
+            || self.snapshot_sender.is_some()
+            || self.snapshot_missing
+            || self.level_of(me).is_none()
+        {
+            return Vec::new();
+        }
+        self.behind_their_base()
+    }
+
+    /// Keeps, of a member's space snapshot, the stream entries that are
+    /// fresh states of the documents this replica asks for one of
+    /// ([`wants_fresh_states`](Self::wants_fresh_states)): each entry whose
+    /// cover, walked through the log, holds a unit the document cannot
+    /// take in now that it does not exclude. Each loads once its object and
+    /// key are held, as [`StreamRuntime::take_fresh_state`] allows; of
+    /// several for one document, each in turn, when it holds all the one
+    /// before it gave and more. `offer` is the member's snapshot, stored
+    /// once one of its entries loads; `None` for a snapshot the device
+    /// stored, whose entries are taken again at open. Returns how many it
+    /// kept.
+    pub(crate) fn keep_fresh_entries(
+        &mut self,
+        me: &DeviceId,
+        sender: &DeviceId,
+        entries: Vec<StreamEntry>,
+        offer: Option<FreshOffer>,
+    ) -> usize {
+        let wanted = self.wants_fresh_states(me);
+        let again = offer.is_none();
+        let number = self.next_fresh_offer;
+        let mut kept = 0;
+        for entry in entries {
+            if !wanted.contains(&entry.stream) || self.fresh_entries.contains_key(&entry.object) {
+                continue;
+            }
+            let Some(behind) = self.streams.get(&entry.stream).map(|r| r.behind_base()) else {
+                continue;
+            };
+            let cover = self.fresh_cover(&entry);
+            let excluded: BTreeSet<[u8; 32]> = entry.excluded.iter().map(|id| id.0).collect();
+            if !behind
+                .iter()
+                .any(|id| cover.contains(id) && !excluded.contains(id))
+            {
+                continue;
+            }
+            let brought = !again && self.object_stored(&entry.object).is_none();
+            self.fresh_entries.insert(
+                entry.object,
+                FreshEntry {
+                    again,
+                    brought,
+                    sender: sender.0,
+                    offer: (!again).then_some(number),
+                },
+            );
+            self.pending_streams.push(entry);
+            kept += 1;
+        }
+        if let Some(offer) = offer {
+            if kept > 0 {
+                self.fresh_offers.insert(number, offer);
+                self.next_fresh_offer += 1;
+            } else if offer.answer {
+                self.fresh_refused.insert(offer.sender);
+            }
+        }
+        kept
+    }
+
+    /// Whether this replica may ask a member for fresh states: no answer of
+    /// that member was refused while the device runs.
+    pub(crate) fn may_ask_fresh_states(&self, member: &[u8; 32]) -> bool {
+        !self.fresh_refused.contains(member)
+    }
+
+    /// Notes that a member's answer to an ask for fresh states was refused
+    /// before any of its entries was kept.
+    pub(crate) fn refuse_fresh_answer(&mut self, member: [u8; 32]) {
+        self.fresh_refused.insert(member);
+    }
+
+    /// The members' space snapshots of which an entry loaded, not stored
+    /// yet.
+    pub(crate) fn fresh_to_store(&self) -> &[Vec<u8>] {
+        &self.fresh_to_store
+    }
+
+    /// The snapshots [`fresh_to_store`](Self::fresh_to_store) named are
+    /// stored, at these locators.
+    pub(crate) fn fresh_stored(&mut self, locators: Vec<Locator>) {
+        self.fresh_to_store.clear();
+        for locator in locators {
+            self.add_fresh_snapshot(locator);
+        }
+    }
+
+    /// Whether the view grants a device, or the log holds an event of its
+    /// that the replica judges valid: it reached the space when it signed
+    /// it. A space snapshot the device stored from such a sender is taken
+    /// again at open after the sender left (units.md, 3.8 Rebuilds, "A
+    /// document behind its base").
+    pub(crate) fn reaches_or_reached(&self, device: &DeviceId) -> bool {
+        self.level_of(device).is_some()
+            || self.log.as_ref().is_some_and(|log| {
+                log.events().any(|event| {
+                    event.author() == device
+                        && self.status(&event.id()).is_some_and(|s| s.is_valid())
+                })
+            })
+    }
+
+    /// The units a stream entry's cover holds, as the log walks it from its
+    /// covers: a replica that holds units after its base holds some of them.
+    fn fresh_cover(&self, entry: &StreamEntry) -> BTreeSet<[u8; 32]> {
+        let mut cover: BTreeSet<[u8; 32]> = entry.covers.iter().map(|c| c.unit.0).collect();
+        if let Some(log) = self.log.as_ref() {
+            let of = |x: EventId| crate::compaction::stream_of(log, x);
+            cover.extend(
+                frasil_units::compaction::cover_set(log, of, &entry.covers, &entry.stream)
+                    .into_iter()
+                    .map(|x| x.0),
+            );
+        }
+        cover
+    }
+
     /// Keeps a space snapshot's stream entries, loaded once their objects
     /// and keys are held.
     pub(crate) fn keep_stream_entries(&mut self, entries: Vec<StreamEntry>) {
@@ -5716,6 +5956,40 @@ impl Replica {
             if !snapshot.history_free {
                 continue;
             }
+            // A fresh state of a document behind its base loads in place
+            // of the state it stands on, the units held after its cover
+            // handed over again, only when that loses nothing the document
+            // holds and brings in what it could not take (units.md, 3.8
+            // Rebuilds); otherwise it is dropped and the document stays as
+            // it was.
+            // The snapshot an answer's entry came in is stored once the
+            // entry loads; a refused entry's object goes, unless the
+            // replica held it before the entry came.
+            if let Some(fresh) = self.fresh_entries.remove(&entry.object) {
+                let cover = self.fresh_cover(&entry);
+                let excluded = entry.excluded.iter().map(|id| id.0).collect();
+                if let Some(runtime) = self.streams.get_mut(&entry.stream)
+                    && runtime.take_fresh_state(
+                        snapshot.state,
+                        cover,
+                        excluded,
+                        entry.supersedes.clone(),
+                        fresh.again,
+                    )
+                {
+                    self.bases.remove(&entry.stream);
+                    self.snapshot_streams.insert(entry.stream);
+                    self.fresh_refused.remove(&fresh.sender);
+                    if let Some(offer) = fresh.offer.and_then(|n| self.fresh_offers.remove(&n)) {
+                        self.fresh_to_store.push(offer.signed);
+                    }
+                } else if fresh.brought
+                    && let Some(stored) = self.forget_object(&entry.object)
+                {
+                    self.forgotten_objects.push((entry.object, stored));
+                }
+                continue;
+            }
             let Some(mut runtime) = registry.stream(&entry.opening.type_) else {
                 continue;
             };
@@ -5740,6 +6014,24 @@ impl Replica {
                 self.snapshot_streams.insert(entry.stream);
             }
         }
+        let pending: BTreeSet<Locator> = self.pending_streams.iter().map(|e| e.object).collect();
+        self.fresh_entries
+            .retain(|object, _| pending.contains(object));
+        // An offer none of whose entries is left loaded nothing: dropped,
+        // and a member whose answer it was is not asked again.
+        let open: BTreeSet<u64> = self
+            .fresh_entries
+            .values()
+            .filter_map(|e| e.offer)
+            .collect();
+        let refused = &mut self.fresh_refused;
+        self.fresh_offers.retain(|number, offer| {
+            let keep = open.contains(number);
+            if !keep && offer.answer {
+                refused.insert(offer.sender);
+            }
+            keep
+        });
     }
 
     /// Runs the order of verification and takes keys until none is new,
@@ -9747,6 +10039,8 @@ impl Replica {
         self.stubs_shown.clear();
         self.stubs_keyless.clear();
         self.pending_streams.clear();
+        self.fresh_entries.clear();
+        self.fresh_offers.clear();
         self.system_stream = None;
         for stream in std::mem::take(&mut self.snapshot_streams) {
             if let Some(runtime) = self.streams.get_mut(&stream) {
