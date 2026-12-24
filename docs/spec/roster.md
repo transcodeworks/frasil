@@ -997,6 +997,14 @@ decided, with `S` the roster at its place:
   its rank (`SelfChange` allows lowering only). An invite key, a person and
   a space never administer (`AdministerNotDevice`), so no path through
   another log carries a rank.
+- A client MUST NOT sign a grant of a member that the roster it holds has
+  in it: asked for one, it signs nothing and reports `AlreadyMember`. The
+  roster at the event's place is that roster, so every replica would judge
+  the grant `AlreadyMember` (step 2), and the event would still carry the
+  deliveries of a grant, a space wrap for a granted space among them
+  ([keys.md](keys.md), section 3.9). `S` does not change between an
+  event's changes, so an event that removes a member and grants it again
+  is void the same way: a re-grant follows the removal (section 3.5.2).
 - Step 4 applies to self-lowering events too.
 - In step 5 the rotations of a roster event's place are the genesis and the
   roster events valid there: roster resolution never waits on key events.
@@ -2525,7 +2533,8 @@ Besides [overview.md](overview.md)'s classes (section 5.5):
 - `UnknownSpace`, `GrantOfRestricted`, `GrantOfReserved`, `GrantCycle` and `GrantTooDeep` are
   verdicts on an edge of the grant graph, not on an event: they say the edge
   delivers nothing. A client also reports `GrantCycle` and `GrantTooDeep`
-  for a grant it refuses to sign (section 3.3).
+  for a grant it refuses to sign (section 3.3), and `AlreadyMember` for a
+  grant of a member its roster has in it (section 3.6).
 
 ### 3.18 Handing out keys while an event waits
 
