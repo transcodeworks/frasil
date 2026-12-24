@@ -2009,18 +2009,26 @@ current state, so it opens only at the devices that hold that state: the
 members inside it, at every level, and the devices of each space member
 that its space wraps reach.
 
-### 3.13 Granted rosters after the snapshot
+### 3.13 A granted space's roster at a device outside it
 
-A newcomer that is no member of a granted space cannot fetch that space's
-log. After its snapshot, it fetches the granted space's later events from
-the members that cite them in their refs, since every citing device
-supplies what it cites ([roster.md](roster.md)). A writer that cites, in a
-response, an event of a granted space whose body key some member of this
-space lacks also publishes, by section 3.12's rules, the body keys of that
-event and of the granted space's events it has not yet covered. Without
-them, such a member holds every unit written through that grant pending.
-The granted space's events can travel in this space's own log, in
-`frasil:granted` units ([units.md](units.md), 2.12).
+A device of this space that is no member of a space this space grants
+cannot fetch that space's log, however it was admitted. A newcomer
+admitted "from now on" starts from the log entry its snapshot carries for
+the granted space (section 3.11). Every such device takes the granted
+space's later events from the `frasil:granted` units it holds of this
+space's system stream: their events and the body keys of the granted
+space's space events. It builds or extends its replica of the granted
+space from them, and judges the granted space's roster from that replica as a member
+of it does ([units.md](units.md), 3.11 "Granted copies"; [roster.md](roster.md),
+3.11 "A granted space at a device outside it"). A member of the granted
+space takes from those units the signed events it lacks, and follows the
+granted space's own log for the rest.
+
+A writer that cites, in a response, an event of a granted space whose body
+key some member of this space lacks also publishes, by section 3.12's
+rules, the body keys of that event and of the granted space's events it
+has not yet covered. Without the body keys of the granted space's events,
+a device outside it holds every unit written through that grant pending.
 
 ### 3.14 Access requests
 
