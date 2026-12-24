@@ -2003,6 +2003,25 @@ event's sealed part and nothing of any state ([keys.md](keys.md), "The
 space event's body"; [units.md](units.md), "The seal"). A writer that
 cannot upload hands the keys over the member channel in the same form.
 
+**After a checkpoint.** A checkpoint does not end a top-up. With a
+checkpoint in effect, a writer reads the top-up sets of each stretch of
+the chain in effect before the last checkpoint, as the view that judges
+the stretch's events ([roster.md](roster.md), section 3.15.5,
+"Verdicts"). An event of a break's top-up set there whose body key no
+body-keys unit after the break in that stretch carries stays owed until a
+body-keys unit valid in a later stretch, or in the last checkpoint's
+world, carries it. The writer waits its rank delay and writes the unit as
+above, sealed under the current state, so the key opens where any
+top-up's does. Until it arrives, the event stays held at the member, and
+every event after it waits for it, a checkpoint over those events
+included ([roster.md](roster.md), section 3.15.2, "Step 8 at a replica
+that cannot open part of the past"). A writer that holds the body key of
+such an event does not forget the stretch until a valid body-keys unit
+carries it ([roster.md](roster.md), section 3.15.6). A writer that forgot
+the event before this rule, or a device below `write`, no longer holds
+its body key or writes none: if no writer holds it, the member is not
+given the key.
+
 **States no delivery reaches.** Every member is owed, the same way, the
 body key of each space event that [roster.md](roster.md), section 3.9
 ("Body keys of states no delivery reaches") names: one sealed under a

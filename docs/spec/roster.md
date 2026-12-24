@@ -1140,7 +1140,8 @@ cannot open one cannot judge it, nor what follows it.
   with the rotation keys it will hold, that event's body key, under the
   sender's signature ([admission.md](admission.md), [units.md](units.md)).
   A member that later opens a space event that such a member could not open
-  MUST send it that event's body key.
+  MUST send it that event's body key, before a checkpoint or after one
+  ([admission.md](admission.md), section 3.12, "After a checkpoint").
 - **Body keys of states no delivery reaches.** A space event sealed under a
   state with a rotation that is void, or late under the chain in effect (a
   rotation is sealed under itself), is sealed under a state that no
@@ -1697,7 +1698,14 @@ section 3.15.5 resolves it.
   after it (section 3.9), so a record that differs from that derivation
   proves nothing against the checkpoint: it is held, and judged again once
   the key arrives. A replica that opens every space event of the past
-  decides as without this rule.
+  decides as without this rule. A member admitted "from now on" that
+  holds a unit of its top-up set `Sealed` holds every event after it
+  ([admission.md](admission.md), section 3.12), and so derives the record
+  without the space events after that unit. No space event of the past is
+  `Sealed` there, so the checkpoint is `BadCheckpoint` at that replica
+  for now. That verdict is not final there: the replica judges the
+  checkpoint again once it receives the unit's body key, as it judges any
+  event again whose past it could not open.
 - **Why the twin comes before the record.** The record's `slot` entries
   (key 13) read the skeleton of the past: from the root without a
   predecessor, and from `p`'s cut with one (section 3.15.5, Skeleton). A
@@ -2006,7 +2014,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   `c`, stands for a unit of `c`'s past that it collected and holds only as
   a stub, and a checkpoint without `S` in its past may still take effect
   after `c` and make `S` late. Forgetting would drop the unit, which the
-  stream reads again once `S` is late. Such a checkpoint is one of these:
+  stream reads again once `S` is late. Nor does a device at `write` or
+  above forget while it holds the body key of an event of a stretch before
+  `c` that is still owed to a member admitted "from now on"
+  ([admission.md](admission.md), section 3.12, "After a checkpoint"): it
+  hands the key after its rank delay, and forgets once a valid body-keys
+  unit carries it. A checkpoint that the wait on `S` reads is one of these:
   1. one the replica holds that is not void as `BadCheckpoint` and neither
      precedes nor follows `S`;
   2. one it has not received, signed by a device other than its own that
