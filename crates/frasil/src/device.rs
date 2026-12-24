@@ -6619,7 +6619,12 @@ impl Engine {
     /// or one a change carries over from the member's own state;
     /// `GrantCycle` or `GrantTooDeep` ([`Error::Class`]) for a grant of a
     /// space that [`grant_space`](Self::grant_space) refuses;
-    /// [`Error::SyncBeforeWriting`]; the store's.
+    /// `AlreadyMember` ([`Error::Class`]) for a grant of a member the
+    /// roster holds, an event that also removes it included (roster.md,
+    /// 3.6 Authority at the place); [`Error::NotAllowed`] for a grant of a
+    /// space whose current grant rotation is a break, in an event without
+    /// `break` (keys.md, 3.4 Notices and space principals);
+    /// [`Error::SyncBeforeWriting`]; the store's. Nothing is signed then.
     pub async fn sign_roster(&self, space: EventId, changes: Vec<Change>) -> Result<EventId> {
         Ok(self.sign_roster_with(space, changes).await?.0)
     }
@@ -7002,6 +7007,16 @@ impl Engine {
             if proposed.uncounted.contains(&granted) && !signs_unchecked() {
                 continue;
             }
+            // A notice of a grant rotation that is a break stands only in an
+            // event with `break` (keys.md, 3.2 Checking a space event's
+            // body, the sealed part): in any other the body is void, and its
+            // space wrap is sealed all the same (keys.md, 3.4 Notices and
+            // space principals).
+            if notice.from_now_on && !is_break && !signs_unchecked() {
+                return Err(Error::NotAllowed(
+                    "the granted space's grant rotation is a break: grant it from now on",
+                ));
+            }
             principals.push(writer::SpacePrincipal {
                 space: granted,
                 rotation: notice.rotation,
@@ -7009,6 +7024,11 @@ impl Engine {
                 writes: change.level >= Some(Level::Write),
             });
             notices.push(notice);
+        }
+        // After the checks of what the device holds of a granted space,
+        // which say to sync first.
+        if !signs_unchecked() {
+            grants_newcomers(replica, &changes)?;
         }
         refs.sort_unstable_by_key(|a| (a.log.0, a.id.0));
         refs.dedup();
@@ -7161,10 +7181,22 @@ impl Engine {
     /// grant key and seals it a space wrap; where it does not, as a grant of
     /// an unhosted space never does, it seals nothing to that space.
     ///
+    /// The space is granted "with history", or "from now on" where the
+    /// grant counts and the granted space's current grant rotation is a
+    /// break, as after it admitted a member "from now on": this space then
+    /// changes its key with the grant, and the granted space's devices read
+    /// it from the grant on and nothing from before. None of them can open
+    /// this space's genesis then, one admitted to the granted space with
+    /// history included: each starts from a space snapshot that it asks a
+    /// member of this space for (admission.md, 3.11 The newcomer's
+    /// snapshot, "A newcomer through a granted space"), and reads nothing
+    /// here until it has one.
+    ///
     /// # Errors
     ///
     /// [`Error::NotAllowed`] unless this device administers this space and
-    /// propagates in the granted one; [`Error::SyncBeforeWriting`] while an
+    /// propagates in the granted one; `AlreadyMember` ([`Error::Class`])
+    /// for a space the roster holds; [`Error::SyncBeforeWriting`] while an
     /// event of the granted space that this space names is one this device
     /// does not hold or has not judged; `GrantCycle` or `GrantTooDeep`
     /// ([`Error::Class`]) for a grant that would, over every roster this
@@ -7177,12 +7209,27 @@ impl Engine {
         granted: EventId,
         level: Level,
     ) -> Result<EventId> {
-        let change = Change::grant(
+        let mut change = Change::grant(
             MemberRef::space(granted.0),
             level.min(Level::Write),
             frasil_space::HistoryMode::WithHistory,
             frasil_space::Via::None,
         );
+        // A space whose current grant rotation is a break is granted "from
+        // now on" where the grant counts: its notice says so, and stands
+        // only in an event with `break` (keys.md, 3.4 Notices and space
+        // principals). One that does not count carries no notice.
+        let from_now_on = {
+            let state = self.lock().await;
+            self.notice_of(&state, &granted)
+                .is_ok_and(|(notice, _)| notice.from_now_on)
+                && !proposed_grants(&state.replicas, space, std::slice::from_ref(&change))
+                    .uncounted
+                    .contains(&granted)
+        };
+        if from_now_on {
+            change.history = Some(frasil_space::HistoryMode::FromNowOn);
+        }
         self.sign_roster(space, vec![change]).await
     }
 
@@ -8924,6 +8971,23 @@ pub(crate) fn refuses_from_now_on(replica: &Replica, changes: &[Change]) -> Resu
     Ok(())
 }
 
+/// roster.md, 3.6 Authority at the place, step 2, checked before signing
+/// so that the device leaves no void event in the log: a grant names a
+/// member the roster does not hold. The roster at the event's place is the
+/// one this device holds, and it does not change between the event's
+/// changes, so every replica would judge such a grant `AlreadyMember`,
+/// beside a removal of the same member in the event too, and the wraps it
+/// carries would be sealed all the same.
+fn grants_newcomers(replica: &Replica, changes: &[Change]) -> Result<()> {
+    let roster = replica.roster();
+    if changes.iter().any(|change| {
+        change.op == Op::Grant && change.member.is_some_and(|member| roster.is_in(&member))
+    }) {
+        return Err(Error::Class("AlreadyMember"));
+    }
+    Ok(())
+}
+
 /// What the grants and removals of spaces among `changes`, signed in
 /// `space`, would do to the grant graph over every roster this device holds
 /// (roster.md, 3.3 Grants of spaces and effective membership).
@@ -8956,13 +9020,15 @@ fn proposed_grants(
 /// the grant that the new space could not sign: one that would, over every
 /// roster this device holds, pass the depth (roster.md, 3.3 Grants of
 /// spaces and effective membership). The new space grants nothing else and
-/// no space grants it, so its ID decides nothing here.
+/// no space grants it, so its ID decides nothing here. Returns whether the
+/// grant would count, and so carry a notice of `parent` (keys.md, 3.4
+/// Notices and space principals).
 #[cfg(feature = "ext-restricted-spaces")]
 pub(crate) fn new_space_may_grant(
     replicas: &BTreeMap<EventId, Replica>,
     kind: frasil_space::DescriptorKind,
     parent: EventId,
-) -> Result<()> {
+) -> Result<bool> {
     let unmade = EventId([0xff; 32]);
     let mut spaces: BTreeMap<EventId, frasil_space::graph::SpaceGrants> = replicas
         .iter()
@@ -8978,9 +9044,10 @@ pub(crate) fn new_space_may_grant(
     );
     let proposed =
         frasil_space::graph::propose(&spaces, unmade, &BTreeSet::from([parent]), &BTreeSet::new());
-    proposed
-        .refused
-        .map_or(Ok(()), |class| Err(Error::class(class)))
+    match proposed.refused {
+        Some(class) => Err(Error::class(class)),
+        None => Ok(!proposed.uncounted.contains(&parent)),
+    }
 }
 
 /// roster.md, 2.3 Changes: capability names that begin `frasil.` are

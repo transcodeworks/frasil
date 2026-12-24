@@ -358,6 +358,8 @@ mod grant_collapse_tests;
 mod grant_refusal_tests;
 mod granted;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod granted_again_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod granted_return_tests;
 #[cfg(feature = "ext-guests")]
 mod guests;

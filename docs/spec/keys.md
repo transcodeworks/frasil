@@ -615,8 +615,12 @@ current grant rotation, and seals a space wrap to the principal it admits,
 when the grant counts in its signer's view with the event's changes in
 place ([roster.md](roster.md), section 3.3). Where the grant would not
 count there, as a grant of an unhosted space never does, the event carries
-no notice for that space and seals nothing to it. Section 3.10 says which
-responses carry one.
+no notice for that space and seals nothing to it. Where the granted space's
+current grant rotation is a break, its notice sets key 4, which stands only
+in an event with `break` (section 3.2): a client signs a grant of that space
+that carries the notice only in an event with `break`, as a grant "from now
+on" is, since any other such event is void (`Malformed`) and its space wrap
+is sealed all the same. Section 3.10 says which responses carry one.
 
 **Space principals.** The pair (T, `R`) of a valid notice is a **space
 principal** of this space. Its devices are the devices of T that hold

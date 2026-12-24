@@ -45,9 +45,14 @@ fn others(s: &Scene) -> Vec<usize> {
 
 /// The verdict of `id` above at each of `at`.
 async fn classes(s: &Scene, at: &[usize], id: EventId) -> Vec<String> {
+    classes_in(s, at, s.above, id).await
+}
+
+/// The verdict of `id` in `space` at each of `at`.
+async fn classes_in(s: &Scene, at: &[usize], space: EventId, id: EventId) -> Vec<String> {
     let mut out = Vec::new();
     for &i in at {
-        out.push(class_of(s.at(i), s.above, id).await);
+        out.push(class_of(s.at(i), space, id).await);
     }
     out
 }
@@ -287,27 +292,44 @@ async fn a_voided_return_counts_no_more() {
     );
 }
 
-/// Alice removes Carol, an administrator, and Bob from the team; Carol,
-/// having seen neither, adds Bob again. Her grant is void, so it is no
-/// return: Bob's text above is refused, and he reads nothing new there.
+/// Alice removes Bob from the team, and then Carol, an administrator;
+/// Carol, having seen Bob's removal and not her own, adds Bob again. Her
+/// grant is void, as her removal attacks it (`RemovedConcurrently`), so it
+/// is no return: Bob's text above is refused, and he reads nothing new
+/// there.
 #[tokio::test]
 async fn a_return_by_a_removed_administrator_counts_for_nothing() {
     let s = scene(2, 2, NO_FORGETTING).await;
     let (alice, carol, bob) = (0, 1, 3);
     let rest = [0, 2, 4];
     s.remove(alice, bob).await;
+    carry(s.at(alice), s.at(carol), s.team).await;
     s.at(alice)
         .remove(s.team, MemberRef::device(s.at(carol).device_id()))
         .await
         .unwrap();
     s.exchange(&rest).await;
     s.upkeep_in(&rest, &rest, &s.spaces(), s.above, 6).await;
-    grant(s.at(carol), s.at(bob), s.team, Level::Write).await;
+    let again = s
+        .at(carol)
+        .grant_device(
+            s.team,
+            s.at(bob).public_keys().clone(),
+            Level::Write,
+            frasil_space::HistoryMode::WithHistory,
+            frasil_space::Via::Code,
+        )
+        .await
+        .unwrap();
     for i in rest {
         carry(s.at(carol), s.at(i), s.team).await;
     }
     s.exchange(&rest).await;
     s.upkeep_in(&rest, &rest, &s.spaces(), s.above, 4).await;
+    assert_eq!(
+        classes_in(&s, &rest, s.team, again).await,
+        ["RemovedConcurrently"; 3]
+    );
     for space in s.spaces() {
         carry(s.at(alice), s.at(bob), space).await;
         carry(s.at(carol), s.at(bob), space).await;

@@ -131,7 +131,9 @@ async fn a_device_refuses_to_close_a_cycle_of_three() {
 /// before it sees the other's grant, close a cycle: neither saw it, so
 /// both sign. Once each holds both grants, the grant by the space with the
 /// higher ID does not count at either, and the other does. A grant of it
-/// signed again is no new cycle, and is signed.
+/// asked for again closes no new cycle: it is refused only because the
+/// roster holds the space (`AlreadyMember`, roster.md, 3.6 Authority at
+/// the place), which the client checks after the grant graph.
 #[tokio::test]
 async fn two_administrators_beside_each_other_still_close_a_cycle() {
     for alice_grants_high in [true, false] {
@@ -174,10 +176,16 @@ async fn two_administrators_beside_each_other_still_close_a_cycle() {
                 "{name}: the lower space's grant counts"
             );
         }
-        // Both edges are in force: signing either grant again closes no
-        // cycle.
-        alice.grant_space(high, low, Level::Write).await.unwrap();
-        alice.grant_space(low, high, Level::Write).await.unwrap();
+        // Both edges are in force: either grant asked for again closes no
+        // cycle, and is refused as a grant of a member the roster holds.
+        for (x, y) in [(high, low), (low, high)] {
+            let signed = events(&alice, x).await;
+            assert_eq!(
+                alice.grant_space(x, y, Level::Write).await.err(),
+                Some(Error::Class("AlreadyMember"))
+            );
+            assert_eq!(events(&alice, x).await, signed, "nothing is signed");
+        }
     }
 }
 
@@ -458,19 +466,26 @@ async fn a_level_change_of_a_grant_that_does_not_count_seals_nothing() {
 }
 
 /// A grant of a space already in force is void at every replica
-/// (`AlreadyMember`, roster.md, 3.6 Authority at the place). Signed again
-/// for a grant that does not count, it seals nothing to the granted space
-/// and admits no principal there either.
+/// (`AlreadyMember`, roster.md, 3.6 Authority at the place), and would
+/// still carry the deliveries of a grant. Over a grant that does not
+/// count, the client refuses it as over any other: it signs nothing, and
+/// admits no principal there.
 #[tokio::test]
-async fn a_grant_signed_again_over_a_grant_that_does_not_count_seals_nothing() {
+async fn a_grant_signed_again_over_a_grant_that_does_not_count_is_refused() {
     let scene = Beside::new().await;
     let (high, low) = (scene.high, scene.low);
     let before = in_force(&scene.alice, high, low).await;
-    // A client that refuses such a grant outright signs nothing at all.
-    if let Ok(again) = scene.alice.grant_space(high, low, Level::Write).await {
-        assert_eq!(space_wraps(&scene.alice, high, again).await, 0);
-        assert_eq!(in_force(&scene.alice, high, low).await, before);
-    }
+    let signed = events(&scene.alice, high).await;
+    assert_eq!(
+        scene.alice.grant_space(high, low, Level::Write).await.err(),
+        Some(Error::Class("AlreadyMember"))
+    );
+    assert_eq!(
+        events(&scene.alice, high).await,
+        signed,
+        "nothing is signed"
+    );
+    assert_eq!(in_force(&scene.alice, high, low).await, before);
 }
 
 /// An edge to an unhosted space never counts (`GrantOfReserved`;

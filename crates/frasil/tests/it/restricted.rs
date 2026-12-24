@@ -548,6 +548,26 @@ async fn a_creator_that_never_administered_the_parent_steps_down_then_is_mirrore
     assert_eq!(alice.mirror_administrators(n).await.unwrap(), None);
 }
 
+/// N's creator steps down to `write`, and P then makes it an
+/// administrator. N already grants it directly, so a grant of it would be
+/// void (`AlreadyMember`, roster.md, 3.6 Authority at the place): no mirror
+/// is due, nothing is signed, and its direct `write` stays.
+#[tokio::test]
+async fn a_creator_made_an_administrator_of_the_parent_after_stepping_down_is_granted_nothing() {
+    let (clock, alice, bob, carol, p, n) = carved_by(3).await;
+    assert!(carol.step_down_in_carve_out(n).await.unwrap().is_some());
+    exchange(&[&alice, &bob, &carol], &[p, n]).await;
+    alice
+        .raise(p, MemberRef::device(carol.device_id()), 10)
+        .await
+        .unwrap();
+    let events = alice.events(&n).await.len();
+    clock.advance(3_600);
+    assert_eq!(alice.mirror_administrators(n).await.unwrap(), None);
+    assert_eq!(alice.events(&n).await.len(), events, "nothing is signed");
+    assert_eq!(in_n(&alice, n, &carol).await, (true, Some(Level::Write)));
+}
+
 #[cfg(feature = "ext-guests")]
 #[tokio::test]
 async fn a_carve_outs_guest_is_never_mirrored() {
@@ -637,4 +657,64 @@ async fn a_member_added_back_to_the_parent_writes_again_in_the_restricted_space(
     assert_ne!(class_at(&alice, f, out).await, "Valid");
     let shown = text(&alice.document(&f, &note.stream()).await.unwrap());
     assert!(shown.contains("BACK") && !shown.contains("OUT"), "{shown}");
+}
+
+/// P admitted Dora "from now on", so its current grant rotation is a
+/// break. N would grant P "with history" in an event with no `break`,
+/// where the notice of that rotation cannot stand (keys.md, 3.4 Notices
+/// and space principals): the carve-out is refused before any space is
+/// made, and the document stays in P.
+#[tokio::test]
+async fn a_carve_out_of_a_parent_at_a_break_is_refused_with_no_space_made() {
+    let clock = std::sync::Arc::new(frasil::advanced::platform::ManualClock::new(
+        1_000,
+        Some(1_800_000_000),
+    ));
+    let alice = device_on(1, &clock).await;
+    let bob = device_on(2, &clock).await;
+    let dora = device_on(4, &clock).await;
+    let p = alice.create_space().await.unwrap();
+    grant(&alice, p, &bob, Level::Administer).await;
+    bob.follow(p).await;
+    let doc = alice.new_document().unwrap();
+    alice
+        .edit_document(p, &doc, |d| {
+            d.get_text("body").insert(0, "hello").unwrap();
+        })
+        .await
+        .unwrap();
+    alice
+        .grant_device(
+            p,
+            dora.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    exchange(&[&alice, &bob], &[p]).await;
+    let spaces = bob.spaces().await;
+    assert!(matches!(
+        bob.create_carve_out(p, doc.stream()).await,
+        Err(frasil::Error::NotAllowed(_))
+    ));
+    assert_eq!(bob.spaces().await, spaces, "no space is made");
+    assert_eq!(
+        text(&bob.document(&p, &doc.stream()).await.unwrap()),
+        "hello"
+    );
+    // Once P's grant rotation is no break, as after a removal, it is made.
+    alice
+        .remove(p, MemberRef::device(dora.device_id()))
+        .await
+        .unwrap();
+    exchange(&[&alice, &bob], &[p]).await;
+    let n = bob.create_carve_out(p, doc.stream()).await.unwrap().space;
+    alice.follow(n).await;
+    exchange(&[&alice, &bob], &[p, n]).await;
+    assert_eq!(
+        in_n(&alice, n, &alice).await,
+        (true, Some(Level::Administer))
+    );
 }
