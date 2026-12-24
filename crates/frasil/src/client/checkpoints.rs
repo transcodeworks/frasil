@@ -924,8 +924,11 @@ impl Engine {
     /// votes, or one signed by a device that administers in the
     /// checkpoint's world, or was granted `administer` since, even if
     /// removed or lowered after, until a checkpoint with the snapshot unit
-    /// in its past takes effect (roster.md, 3.15.6). Returns how many
-    /// events it dropped.
+    /// in its past takes effect (roster.md, 3.15.6), nor while this
+    /// device, at `write` or above, holds the body key of an event of that
+    /// past that a member admitted "from now on" is still owed
+    /// (admission.md, 3.12 Top-ups, "After a checkpoint"). Returns how
+    /// many events it dropped.
     ///
     /// # Errors
     ///
@@ -966,6 +969,19 @@ impl Engine {
             .get(&space)
             .ok_or(Error::UnknownSpace)?
             .fetches_again_for_void(&self.device_id())
+        {
+            return Ok(0);
+        }
+        // Not while this device holds the body key of an event that a
+        // stretch before the checkpoint leaves owed to a member admitted
+        // "from now on", and may hand it: the key goes with the event, and
+        // if every writer forgot first the member would never be given it
+        // (admission.md, 3.12 Top-ups, "After a checkpoint").
+        if state
+            .replicas
+            .get(&space)
+            .ok_or(Error::UnknownSpace)?
+            .hands_top_up_before_checkpoint(&self.device_id())
         {
             return Ok(0);
         }

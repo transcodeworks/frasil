@@ -491,6 +491,8 @@ mod tasks;
 #[cfg(feature = "adapter-loro")]
 pub(crate) mod text;
 mod top_ups;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod top_ups_after_checkpoint_tests;
 #[cfg(all(
     test,
     feature = "adapter-loro",

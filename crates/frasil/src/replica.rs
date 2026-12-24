@@ -6593,6 +6593,7 @@ impl Replica {
                     options,
                     &mut None,
                     &|event| self.unit_reads.key_state(event),
+                    None,
                 );
                 fresh.leave_out_stubs(&self.unshown_base_stubs());
                 fresh.set_kept(
@@ -7504,9 +7505,17 @@ impl Replica {
                 }
             });
             let graph = history.key_graph();
+            // For each event, the body-keys units that carry its key.
+            let carried = body_key_carriers(
+                log,
+                &self.unit_reads,
+                &unit_keys,
+                self.system_stream.as_ref(),
+            );
             // With a chain in effect, what other spaces read of this one
             // comes from each stretch of it, those before its last
-            // checkpoint kept from the judgement that judged them.
+            // checkpoint kept from the judgement that judged them, with
+            // the top-ups they leave owed.
             let mut facts = match (&judgement, &whole) {
                 (Some(judgement), Some(whole)) => {
                     let reads = &self.unit_reads;
@@ -7519,6 +7528,7 @@ impl Replica {
                         options,
                         &mut self.earlier_facts,
                         &|event| reads.key_state(event),
+                        Some(&carried),
                     )
                 }
                 _ => {
@@ -7781,14 +7791,8 @@ impl Replica {
             self.entitled = called.entitled;
             self.owed_with_history = called.unreached;
             self.owed_before = called.before;
-            let carried = body_key_carriers(
-                log,
-                &self.unit_reads,
-                &unit_keys,
-                self.system_stream.as_ref(),
-            );
             let reads = &self.unit_reads;
-            let owed = crate::top_ups::owed(&space, log, &carried, |event| {
+            let mut owed = crate::top_ups::owed(&space, log, &carried, |event| {
                 let unit = reads.unit(event).ok()?;
                 Some(match &unit.body.reference {
                     KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
@@ -7796,6 +7800,23 @@ impl Replica {
                     }
                 })
             });
+            // A top-up a stretch before the last checkpoint leaves owed
+            // stays owed in its world, until a valid body-keys unit there
+            // carries the key (admission.md, 3.12 Top-ups, "After a
+            // checkpoint"). Those events precede the world's.
+            if let Some(earlier) = self
+                .earlier_facts
+                .as_deref()
+                .filter(|earlier| !earlier.top_ups().is_empty())
+            {
+                let handed = crate::top_ups::handed(&space, &carried);
+                let before = earlier
+                    .top_ups()
+                    .iter()
+                    .copied()
+                    .filter(|id| !handed.contains(id));
+                owed.ids = before.chain(owed.ids).collect();
+            }
             // The units' body keys: derived from the state, or handed over,
             // each checked against the seal's commitment. Read from the
             // event, since a kept reading lets its sealed bytes go once its
@@ -11426,6 +11447,22 @@ impl Replica {
     /// now on" are owed, at the last resolution (admission.md, "Top-ups").
     pub(crate) fn top_ups(&self) -> &[EventId] {
         &self.top_ups
+    }
+
+    /// Whether this device, at `write` or above, holds the body key of an
+    /// event that a stretch before the last checkpoint leaves owed and
+    /// that is owed still: it hands the key after its rank delay, and
+    /// forgetting the stretch first would drop the key (roster.md, 3.15.6,
+    /// "What may be forgotten"; admission.md, 3.12 Top-ups, "After a
+    /// checkpoint").
+    pub(crate) fn hands_top_up_before_checkpoint(&self, me: &DeviceId) -> bool {
+        self.level_of(me) >= Some(Level::Write)
+            && self.earlier_facts.as_deref().is_some_and(|earlier| {
+                earlier
+                    .top_ups()
+                    .iter()
+                    .any(|id| self.top_ups.contains(id) && self.body_key(id).is_some())
+            })
     }
 
     /// The space events whose body keys every member is owed, at the last

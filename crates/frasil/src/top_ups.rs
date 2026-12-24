@@ -18,6 +18,13 @@
 //! only while each follows every break: [`Frontier`] says so from its
 //! parents, and a unit it cannot place calls for a full resolution.
 //!
+//! A checkpoint does not end a top-up. With a checkpoint in effect, the
+//! replica reads the top-up sets of each stretch of the chain before it, as
+//! the view that judges the stretch's events: an event owed there stays
+//! owed until a valid body-keys unit of a later stretch, or of the last
+//! world, carries its key ([`handed`]; admission.md, 3.12 Top-ups, "After a
+//! checkpoint").
+//!
 //! Every member is owed, besides, the body keys of the space events sealed
 //! under a state that no delivery reaches: one with a rotation that is void,
 //! or late under the chain in effect ([`uncounted`]; roster.md, 3.9 Space
@@ -251,6 +258,20 @@ pub(crate) fn owed(
         ids: out,
         frontier: Some(frontier),
     }
+}
+
+/// The events whose body key a `frasil:body-keys` unit valid in `space`
+/// carries. `carried` names, for each event, the body-keys units that carry
+/// its key.
+pub(crate) fn handed(
+    space: &Space<'_>,
+    carried: &BTreeMap<EventId, Vec<EventId>>,
+) -> BTreeSet<EventId> {
+    carried
+        .iter()
+        .filter(|(_, units)| units.iter().any(|unit| space.is_valid(*unit)))
+        .map(|(id, _)| *id)
+        .collect()
 }
 
 /// Whether a verdict is final and not valid: void, or late under the chain
