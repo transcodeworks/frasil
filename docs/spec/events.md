@@ -344,8 +344,19 @@ verify_hybrid(event), in order:
   and never cited, and verified again when such keys arrive, in a record
   of any log the replica places or from any other source. It never says
   the event is forged.
-- **`BadSignature`** here is final: the author's one ML-DSA-65 key does not
-  verify the half.
+- **`BadSignature`** here is final for the signed copy checked: the
+  author's one ML-DSA-65 key does not verify its half.
+- **Another copy.** The ID leaves out the signature (section 2.5), so
+  another signed copy of the event may verify. It takes the place of a
+  held copy whose half failed, as the first copy the replica verified, and
+  the replica judges the event, and everything that rests on it or was
+  judged against its refusal, as a replica that received that copy first
+  judges them. A copy whose half fails takes no other copy's place, a copy
+  whose half verified is never replaced, and a copy whose half the replica
+  cannot check yet stays until it can. A replica does not hand on a copy
+  whose half failed: asked for it, it answers as for an event it does not
+  hold, and it does not name it among the heads it states
+  ([units.md](units.md), "Head statements").
 
 ### 3.4 Accepted in full, and what is cited
 
