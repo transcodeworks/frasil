@@ -51,13 +51,18 @@ async fn device(key: u8) -> Device {
 }
 
 /// A device stored in `storage`, whose checkpoint policy is manual and
-/// keeps everything.
+/// keeps everything, given at open so that a device opened again does not
+/// forget under the default policy first.
 async fn device_in(storage: Storage, key: u8) -> Device {
-    let device = Device::open_with(storage, &[key; 32], Options::new().loopback())
-        .await
-        .expect("a device");
-    device.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
-    device
+    Device::open_with(
+        storage,
+        &[key; 32],
+        Options::new()
+            .loopback()
+            .checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false)),
+    )
+    .await
+    .expect("a device")
 }
 
 /// An empty directory of this test run for one device.

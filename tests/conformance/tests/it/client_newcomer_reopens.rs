@@ -58,6 +58,22 @@ async fn open(at: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
     .unwrap()
 }
 
+/// [`open`], with a checkpoint policy that is manual and keeps everything,
+/// given at open so that a device opened again does not forget under the
+/// default policy first.
+async fn open_keeping(at: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
+    Device::open_with(
+        Storage::Directory(at.to_owned()),
+        &[key; 32],
+        Options::new()
+            .loopback()
+            .clock(clock.clone())
+            .checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false)),
+    )
+    .await
+    .unwrap()
+}
+
 fn wall() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -263,11 +279,11 @@ impl Joined {
         until(|| async { self.carols.is_durable().await }).await;
         let id: SpaceId = self.carols.id();
         self.carol.close().await.unwrap();
-        self.carol = open(&self.at_carol, 3, &self.clock).await;
-        if !self.checkpointed {
-            self.carol
-                .set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
-        }
+        self.carol = if self.checkpointed {
+            open(&self.at_carol, 3, &self.clock).await
+        } else {
+            open_keeping(&self.at_carol, 3, &self.clock).await
+        };
         assert!(self.carol.peers().is_empty(), "offline");
         self.carols = self.carol.space(id).await.unwrap();
     }
@@ -733,8 +749,7 @@ async fn restricted_spaces_from_now_on_read_after_opening_again_whatever_their_o
     }
     for turn in 1..=2 {
         carol.close().await.unwrap();
-        carol = open(&at_carol, 3, &clock).await;
-        carol.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+        carol = open_keeping(&at_carol, 3, &clock).await;
         assert!(carol.peers().is_empty(), "offline");
         for (_, id, note, expected, before) in &joined {
             let space = carol.space(*id).await.unwrap();
