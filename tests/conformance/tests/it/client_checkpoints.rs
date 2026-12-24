@@ -1295,3 +1295,53 @@ async fn a_256_slot_space_checkpoints_truncates_and_enrols() {
 async fn a_512_slot_space_checkpoints_truncates_and_enrols() {
     wide_checkpoint_truncates_and_enrols(512).await;
 }
+
+/// A device whose upload key a peer grants before its read credential
+/// offers its own events while the peer lacks the events they rest on.
+/// Another member stores those, the peer places the device's events and
+/// answers nothing for them; the device's read credential is granted
+/// only then. Its events become durable all the same (units.md, 3.13
+/// "Durable": offered again until a peer acknowledges them).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_a_peer_held_pending_before_it_granted_reading_becomes_durable() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let carol = device(3).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async { space.is_durable().await }).await;
+
+    // Alice writes and grants Carol away from the peer, and hands Carol
+    // the space herself.
+    space.pause_sync();
+    let note = space.create_document().unwrap();
+    append(&note, "0").await;
+    share(&alice, &space, &carol, Level::Write).await;
+
+    // The peer answers Carol's upload key and not yet her read credential.
+    let refusals = frasil_relay::testing::refuse_read_presents(id.0, "busy", usize::MAX);
+    carol.connect(&peer.origin).await.unwrap();
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, "0").await;
+    let carols_note = carols.document(note.id()).await.unwrap();
+    append(&carols_note, " c").await;
+    let edit = last_unit(&carol, &id).await;
+    // The peer holds her edit pending: it lacks what the edit rests on.
+    until(|| async { peer.peer.keeps(&id.0, &edit.0) }).await;
+    assert!(!peer.peer.holds(&id.0, &edit.0), "pending at the peer");
+    assert!(!carols.is_durable().await);
+
+    // Alice's events reach the peer, which places Carol's edit.
+    space.resume_sync();
+    until(|| async { peer.peer.holds(&id.0, &edit.0) }).await;
+    reads(&space, &note, "0 c").await;
+
+    // Carol's read credential is granted.
+    refusals.set_remaining(0);
+    until(|| async { carols.is_durable().await }).await;
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+}

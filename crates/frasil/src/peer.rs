@@ -4399,6 +4399,15 @@ impl Driver {
         let reads = |right: &Right| matches!(right, Right::Fetch | Right::CatchUp);
         if attached.started && !attached.rights.iter().any(reads) && rights.iter().any(reads) {
             attached.started = false;
+            // The outbox was offered with that first start too. The peer
+            // may have held some of it pending, answering nothing, and
+            // placed it once another connection stored what it rests on
+            // (peers.md, 3.2 "Pending"); the heads it sends now show those
+            // events as held, so the sync sends nothing of them. The
+            // outbox is offered again with the new start, and the peer
+            // acknowledges an identical retry (peers.md, 3.2 "An
+            // identical retry"; units.md, 3.13 "Durable").
+            attached.offered_outbox = false;
         }
         attached.rights.extend(rights.iter().copied());
         if caught_up {
