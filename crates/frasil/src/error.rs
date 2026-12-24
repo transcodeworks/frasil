@@ -63,8 +63,9 @@ pub enum Error {
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, or of a
     /// checkpoint in effect of a space it grants, and the space has not
-    /// rotated since: it writes nothing there until it has (keys.md,
-    /// "Cascades", "Before the cascade").
+    /// rotated since: it writes nothing there until it has. So too while a
+    /// space it grants has yet to answer such a change and this device
+    /// could make that answer (keys.md, "Cascades", "Before the cascade").
     RotationDue,
     /// An adapter refused the change before it was written.
     Adapter(String),
