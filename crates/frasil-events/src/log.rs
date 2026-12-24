@@ -429,6 +429,28 @@ impl Log {
         self.signature_state(id) == Some(SignatureState::Verified)
     }
 
+    /// Whether the ML-DSA-65 half of the copy of a placed event this log
+    /// holds failed under its author's keys: its state is
+    /// [`SignatureState::BadSignature`], or a check of that copy's half
+    /// remembered by [`verify_hybrid_remembered`](Self::verify_hybrid_remembered)
+    /// failed (events.md, 3.3 The ML-DSA-65 half).
+    pub fn half_refused(&self, id: EventId) -> bool {
+        let Some(node) = self.nodes.get(&id) else {
+            return false;
+        };
+        match node.signature {
+            SignatureState::BadSignature => true,
+            SignatureState::Verified => false,
+            SignatureState::NoHybridKey => {
+                let key = (
+                    id,
+                    frasil_crypto::primitives::sha256(&[node.event.signature()]),
+                );
+                self.verdicts.lock().get(&key).is_some_and(Result::is_err)
+            }
+        }
+    }
+
     /// `place(event, log)`, treating no parent as another log's. See
     /// [`place_checked`](Log::place_checked).
     ///

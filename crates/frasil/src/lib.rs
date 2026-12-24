@@ -353,6 +353,8 @@ mod erasing;
 mod error;
 mod fetch;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod forged_half_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod forgot_twice_tests;
 mod forgotten;
 mod frozen;

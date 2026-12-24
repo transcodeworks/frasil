@@ -1396,6 +1396,12 @@ impl SyncSession {
     }
 
     fn may_serve(&self, replica: &Replica, id: EventId) -> bool {
+        // A copy whose ML-DSA-65 half failed is not handed on: the other
+        // side takes the event from one that holds it as its author signed
+        // it (events.md, 3.3 The ML-DSA-65 half).
+        if replica.log().is_some_and(|log| log.half_refused(id)) {
+            return false;
+        }
         match self.serving {
             Serving::Everything => true,
             Serving::Nothing => false,
@@ -1412,10 +1418,14 @@ impl SyncSession {
 
     /// Whether this side may serve this event when the other asks for it
     /// by ID: what it may serve, and under catch-up also any parent of an
-    /// event it served on this session (peers.md, "Catch-up").
+    /// event it served on this session (peers.md, "Catch-up"), but never a
+    /// copy whose ML-DSA-65 half failed (events.md, 3.3 The ML-DSA-65
+    /// half).
     fn may_serve_by_id(&self, replica: &Replica, id: EventId) -> bool {
         self.may_serve(replica, id)
-            || (self.serving == Serving::CatchUp && self.served_parents.contains(&id))
+            || (self.serving == Serving::CatchUp
+                && self.served_parents.contains(&id)
+                && !replica.log().is_some_and(|log| log.half_refused(id)))
     }
 
     /// `Events` messages for these IDs, in canonical order with space

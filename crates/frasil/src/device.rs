@@ -117,7 +117,8 @@ pub(crate) struct UnitParts {
 /// What [`Engine::ingest`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ingested {
-    /// Events newly placed.
+    /// Events newly placed, and events whose held copy gave way to the
+    /// signed copy handed (events.md, 3.3 The ML-DSA-65 half).
     pub placed: Vec<EventId>,
     /// Parents the replica waits for: what to ask for next.
     pub wanted: Vec<EventId>,
@@ -4721,6 +4722,9 @@ impl Engine {
         // for this call, in case the events with them entitle it (units.md,
         // 3.9 "A base", "Entitled to the past").
         let mut based: Vec<Event> = Vec::new();
+        // Other signed copies of events the replica holds whose ML-DSA-65
+        // half it has not verified.
+        let mut copies: Vec<Event> = Vec::new();
         {
             let replica = state.replicas.get(&space).expect("checked");
             for (index, decoded) in decoded.into_iter().enumerate() {
@@ -4734,6 +4738,7 @@ impl Engine {
                     {
                         based.push(event)
                     }
+                    Ok(event) if held_unverified(replica, &event, space) => copies.push(event),
                     Ok(_) => {}
                     Err(class) => ingested.refused.push((index, class)),
                 }
@@ -4751,12 +4756,29 @@ impl Engine {
                 );
             }
         }
+        // A held copy whose half fails gives way to one whose half verifies
+        // under the author's keys (events.md, 2.5 and 3.3), as it does for
+        // a granted copy; a copy whose half fails takes no one's place.
+        let mut given_way: Vec<EventId> = Vec::new();
+        let mut unchecked: Vec<Event> = Vec::new();
+        if !copies.is_empty() {
+            let copies = Self::check_copied(&mut state, space, copies);
+            unchecked = held_unchecked(state.replicas.get(&space), &copies);
+            let replica = &state.replicas[&space];
+            for event in copies {
+                if takes_copied(replica, &event, space) {
+                    given_way.push(event.id());
+                    events.push(event);
+                }
+            }
+        }
         if events.is_empty() {
             ingested.wanted = state.replicas[&space].wanted();
             return Ok(ingested);
         }
         let new: Vec<EventId> = events.iter().map(Event::id).collect();
         let (mut placed, wanted) = self.place_taken(&mut state, space, events).await?;
+        placed.extend(given_way);
         ingested.placed = placed.clone();
         ingested.wanted = wanted;
         let mut dropped = self.settle_taken(&mut state, space, new, reading).await?;
@@ -4778,6 +4800,24 @@ impl Engine {
                 ingested.placed.extend(more);
                 ingested.wanted = wanted;
                 let reading = self.read_timeline(&mut state).await?;
+                dropped |= self.settle_taken(&mut state, space, new, reading).await?;
+            }
+        }
+        // What this call took may hold the keys of an author whose event
+        // the replica held unchecked: its held copy whose half fails under
+        // them gives way to the one handed.
+        if !unchecked.is_empty() {
+            let unchecked = Self::check_copied(&mut state, space, unchecked);
+            let replica = &state.replicas[&space];
+            let events: Vec<Event> = unchecked
+                .into_iter()
+                .filter(|event| takes_copied(replica, event, space))
+                .collect();
+            if !events.is_empty() {
+                let new: Vec<EventId> = events.iter().map(Event::id).collect();
+                self.place_taken(&mut state, space, events).await?;
+                placed.extend(new.iter().copied());
+                ingested.placed.extend(new.iter().copied());
                 dropped |= self.settle_taken(&mut state, space, new, reading).await?;
             }
         }
@@ -8761,6 +8801,21 @@ fn takes_copied(replica: &Replica, event: &Event, space: EventId) -> bool {
                         .event(event.id())
                         .is_some_and(|held| held.signature() != event.signature())
             })
+}
+
+/// Whether `event`, handed over for `space`, is another signed copy of an
+/// event the replica holds whose ML-DSA-65 half has not verified: one that
+/// failed, or that waits for its author's keys (events.md, 3.3 The
+/// ML-DSA-65 half).
+fn held_unverified(replica: &Replica, event: &Event, space: EventId) -> bool {
+    event.log_id() == space
+        && replica.log().is_some_and(|log| {
+            log.signature_state(event.id())
+                .is_some_and(|held| held != frasil_events::SignatureState::Verified)
+                && log
+                    .event(event.id())
+                    .is_some_and(|held| held.signature() != event.signature())
+        })
 }
 
 /// The events of a copy that the replica holds in another signed copy
