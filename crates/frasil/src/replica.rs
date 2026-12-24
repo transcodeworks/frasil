@@ -9805,6 +9805,28 @@ impl Replica {
                 new.add_stub(*stub);
             }
         }
+        // What the replica dropped before stays dropped, each event at the
+        // height it kept: it is of the past of an earlier kept checkpoint,
+        // which is of this one's, and the events kept of that past are
+        // placed on it (roster.md, 3.15.6, "What must be kept"). So is a
+        // checkpoint it dropped then and kept the envelope of, at the
+        // height it kept of it; its envelope is kept again below.
+        for id in log.dropped_ids() {
+            match log.dropped_height(id) {
+                Some(height) => new.mark_dropped_at(id, height),
+                None => new.mark_dropped(id),
+            };
+        }
+        for envelope in log.kept_envelopes() {
+            let id = envelope.id();
+            match self.checkpoints.dropped_origins.get(&id) {
+                Some(frasil_store::tables::DroppedOrigin::Held {
+                    height: Some(height),
+                    ..
+                }) => new.mark_dropped_at(id, *height),
+                _ => new.mark_dropped(id),
+            };
+        }
         // A dropped parent of a kept event keeps its height, and nothing
         // else (events.md, "Placement and order").
         let mut heights: BTreeMap<EventId, u64> = BTreeMap::new();
@@ -9868,7 +9890,7 @@ impl Replica {
                 .map(|(_, id)| *id),
         );
         for id in &reached {
-            if let Some(event) = log.event(*id)
+            if let Some(event) = log.event(*id).or_else(|| log.kept_envelope_of(*id))
                 && !kept.contains(id)
             {
                 let _ = new.keep_envelope(event.clone());
