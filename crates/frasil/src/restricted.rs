@@ -384,8 +384,10 @@ impl Engine {
     /// propagates, or when P is restricted; `GrantTooDeep`
     /// ([`Error::Class`]) when the new space's grant of P would, over every
     /// roster this device holds, make a chain of granted spaces longer than
-    /// 8 (roster.md, 3.3 Grants of spaces and effective membership): no
-    /// space is made; as [`Engine::move_stream`].
+    /// 8 (roster.md, 3.3 Grants of spaces and effective membership), and
+    /// [`Error::NotAllowed`] while P's current grant rotation is a break, as
+    /// after P admitted a member "from now on" (keys.md, 3.4 Notices and
+    /// space principals): no space is made; as [`Engine::move_stream`].
     pub async fn create_carve_out(&self, parent: EventId, stream: StreamId) -> Result<CarveOut> {
         let me = self.device_id();
         let administrators = {
@@ -410,7 +412,24 @@ impl Engine {
             // The new space grants P: a grant no client signs is refused
             // here, with no space made (roster.md, 3.3 Grants of spaces and
             // effective membership).
-            crate::device::new_space_may_grant(&state.replicas, DescriptorKind::CarveOut, parent)?;
+            let counts = crate::device::new_space_may_grant(
+                &state.replicas,
+                DescriptorKind::CarveOut,
+                parent,
+            )?;
+            // Nor one whose notice could not stand: N grants P "with
+            // history", in an event with no `break`, and a notice of a
+            // grant rotation that is a break stands only in an event with
+            // `break` (keys.md, 3.4 Notices and space principals).
+            if counts
+                && self
+                    .notice_of(&state, &parent)
+                    .is_ok_and(|(notice, _)| notice.from_now_on)
+            {
+                return Err(Error::NotAllowed(
+                    "the space's grant rotation is a break: a carve-out grants it with history",
+                ));
+            }
             replica
                 .devices()
                 .into_iter()
@@ -533,16 +552,23 @@ impl Engine {
         let Some((change, parent, trigger)) = due else {
             return Ok(None);
         };
-        self.sign_roster_citing(
-            space,
-            vec![change],
-            vec![Ref {
-                log: parent,
-                id: trigger,
-            }],
-        )
-        .await
-        .map(Some)
+        match self
+            .sign_roster_citing(
+                space,
+                vec![change],
+                vec![Ref {
+                    log: parent,
+                    id: trigger,
+                }],
+            )
+            .await
+        {
+            Ok(event) => Ok(Some(event)),
+            // N's roster took the device in since the mirror was found
+            // due, as by another candidate's mirror: nothing is owed.
+            Err(Error::Class("AlreadyMember")) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Grants a device that a roster this device holds names, such as a
@@ -885,18 +911,20 @@ fn administrator_mirror_due(
         .map(|(d, _)| d.0)
         .collect();
     let cited = replica.named_in(parent_id);
-    let direct_administer = |device: &[u8; 32]| {
+    // A device N's roster holds is granted nothing more: a grant of it is
+    // void (`AlreadyMember`, roster.md, 3.6 Authority at the place), and a
+    // client signs none.
+    let directly_in = |device: &[u8; 32]| {
         replica
             .roster()
-            .state(&MemberRef::device(DeviceId(*device)))
-            .is_some_and(|s| s.level == Level::Administer)
+            .is_in(&MemberRef::device(DeviceId(*device)))
     };
     let mut wanted: Vec<(Change, EventId)> = Vec::new();
     // A new administrator of P, with the keys of P's grant of it.
     for (member, member_state) in parent.roster().members_in() {
         if member.kind != MemberType::Device
             || member_state.level != Level::Administer
-            || direct_administer(&member.id)
+            || directly_in(&member.id)
         {
             continue;
         }

@@ -194,6 +194,10 @@ async fn run(ops: Vec<Op>, partial: bool) {
             }
             Op::Grant { device, history } => {
                 let other = &devices[device].engine;
+                // A grant of a member already in is void at every replica,
+                // and this client refuses it; an earlier version signs it.
+                // Signed so, its verdict is among those the cache refreshes.
+                crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(true));
                 let _ = devices[0]
                     .engine
                     .grant_device(
@@ -208,6 +212,7 @@ async fn run(ops: Vec<Op>, partial: bool) {
                         Via::Code,
                     )
                     .await;
+                crate::device::SIGN_UNCHECKED.with(|unchecked| unchecked.set(false));
             }
             Op::Remove { device } => {
                 let device = devices[device].engine.device_id();
