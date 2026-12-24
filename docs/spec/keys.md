@@ -626,6 +626,18 @@ is sealed all the same. Section 3.10 says which responses carry one.
 principal** of this space. Its devices are the devices of T that hold
 `g_R`.
 
+For upkeep, the devices a space principal stands for include those its
+own principals over counted grants stand for: the principals of the
+spaces T grants over a grant that counts ([roster.md](roster.md), section
+3.3), and of the spaces T granted and no longer does, that `R`'s state was sealed to (section 3.10, "What a state is sealed
+to"), and theirs in turn, to the depth that section allows, whether or not
+those devices are still in the spaces that grant them. They hold `g_R`
+through T's space wraps. Section 3.10 reads this set where it asks which
+devices a principal of T stands for, when this space's grant of T counts;
+over one that does not, a principal of T stands for its own devices only.
+The heal test (section 3.9) counts the devices of the principal's own
+roster only, and so does entitlement (section 3.7).
+
 - A valid notice admits its principal at its event, "from now on" when key
   4 is set and "with history" otherwise. A principal "from now on" is
   admitted only by an event with `break`.
@@ -1189,7 +1201,13 @@ While a collapse of C's grant state is awaited first, only the devices that
 section 3.12 names hold back ("Writing meanwhile"). A device holds back
 alike whether a principal in force or one out of force that X's current
 state is sealed to calls for it, and whether or not it can make the
-rotation itself.
+rotation itself, but for one case: when X's principals of C stand for
+every device the change cost X only through a space C grants in turn
+(section 3.4), devices that left a space further down the chain, and the
+change is no checkpoint of C, only a candidate for the response ("Who
+rotates") that can make it holds back. Any other device writes to X as
+before the change. A candidate makes the response after its own delay
+(section 3.11) at the latest.
 
 X has rotated after a checkpoint of C once a valid event of X that rotates
 names the checkpoint, or a later event of C's log that has it in its past,
