@@ -17,8 +17,11 @@ use frasil_base::collect::CollectMap;
 use frasil_crypto::device::{DeviceId, KeyRing};
 use frasil_events::{EventId, Log, Ref};
 use frasil_space::graph::{Reach, UnitReach, Verdicts, merge_written};
-use frasil_space::{GrantedSpace, GranteeRotation, Level, OtherLogs, PathsFor, Space};
+use frasil_space::keygraph::graph::KeyGraph;
+use frasil_space::keygraph::space::SpaceHistory;
+use frasil_space::{GrantedSpace, GranteeRotation, Level, MemberType, OtherLogs, PathsFor, Space};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The devices a grant of an opened space event names, valid or void
 /// (roster.md, "Strangers' events").
@@ -71,6 +74,11 @@ pub(crate) struct GrantedFacts {
     grants: Vec<(EventId, EventId)>,
     rotations: BTreeMap<EventId, GranteeRotation>,
     holders: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    /// For each valid rotation, the devices beyond `holders` that a
+    /// principal of it stands for in upkeep ([`HeldThrough`]).
+    through: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    /// The spaces `through` reads, each with its distance in counted grants.
+    below: BTreeMap<EventId, usize>,
     propagating: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
     writers: BTreeSet<[u8; 32]>,
     /// Those of `writers` that reach it through some path that is not
@@ -175,15 +183,39 @@ fn keys_and_named(space: &Space<'_>) -> (KeyRing, BTreeSet<DeviceId>) {
 }
 
 /// A resolved space's rotations that commit to a grant key, valid or void,
-/// with the grant holders of each and the propagating devices of each
-/// valid one. In a checkpoint's world the genesis takes no part.
-type Rotations = (
-    BTreeMap<EventId, GranteeRotation>,
-    BTreeMap<EventId, BTreeSet<[u8; 32]>>,
-    BTreeMap<EventId, BTreeSet<[u8; 32]>>,
-);
+/// with the grant holders of each, the propagating devices of each valid
+/// one, and what a principal of each valid one stands for beyond its grant
+/// holders. In a checkpoint's world the genesis takes no part.
+struct Rotations {
+    rotations: BTreeMap<EventId, GranteeRotation>,
+    holders: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    propagating: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    through: HeldThrough,
+}
 
-fn rotations_of(space: &Space<'_>, genesis: EventId) -> Rotations {
+/// For upkeep, the devices a principal of each valid rotation of a space
+/// stands for beyond the rotation's grant holders: those of the space
+/// principals over counted grants that the rotation's state was sealed to,
+/// as the granted spaces' own facts give them, to the depth the grant
+/// graph allows (keys.md, 3.4 Notices and space principals; 3.10 Cascades,
+/// "What a state is sealed to"). The heal test and the key graph count the
+/// grant holders only.
+#[derive(Default)]
+struct HeldThrough {
+    /// By rotation, those devices; none for a rotation that has none.
+    devices: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    /// The spaces whose principals they were read from, each with its
+    /// distance in counted grants, 1 for a space this one grants.
+    spaces: BTreeMap<EventId, usize>,
+}
+
+/// `graph` is the key graph of `space`'s view and valid set, when the
+/// caller has made it; else one is made when the roster grants a space.
+fn rotations_of(
+    space: &Space<'_>,
+    genesis: EventId,
+    graph: Option<&KeyGraph<'_, SpaceHistory<'_, '_>>>,
+) -> Rotations {
     let mut rotations = BTreeMap::new();
     let mut holders = BTreeMap::new();
     let mut propagating = BTreeMap::new();
@@ -207,7 +239,109 @@ fn rotations_of(space: &Space<'_>, genesis: EventId) -> Rotations {
             holders.insert(id, reached);
         }
     }
-    (rotations, holders, propagating)
+    let through = held_through(space, &rotations, &holders, graph);
+    Rotations {
+        rotations,
+        holders,
+        propagating,
+        through,
+    }
+}
+
+/// The [`HeldThrough`] of a resolved space. Only grants of the roster in
+/// force that count, and grants the roster no longer holds, are followed
+/// (roster.md, 3.3 Grants of spaces and effective membership), and through
+/// each, what the granted space's facts
+/// give: its own [`GrantedSpace::grant_holders_through`], so one level is
+/// read per space and each space's are found once. A granted space whose
+/// own chain reads this space is not followed, and one whose chain would
+/// pass [`frasil_space::graph::MAX_GRANT_DEPTH`] spaces gives its grant
+/// holders only.
+fn held_through(
+    space: &Space<'_>,
+    rotations: &BTreeMap<EventId, GranteeRotation>,
+    holders: &BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    graph: Option<&KeyGraph<'_, SpaceHistory<'_, '_>>>,
+) -> HeldThrough {
+    let me = space.log().id();
+    let mut out = HeldThrough::default();
+    let mut counted: BTreeMap<EventId, (&dyn GrantedSpace, bool)> = BTreeMap::new();
+    let mut uncounted: Option<BTreeSet<EventId>> = None;
+    // A space no longer granted is followed as well: a state sealed to a
+    // principal of it is still open to the devices that principal stood
+    // for (keys.md, 3.4 Notices and space principals).
+    for (member, standing) in space.roster().iter() {
+        if member.kind != MemberType::Space {
+            continue;
+        }
+        let id = EventId(member.id);
+        if id == me {
+            continue;
+        }
+        if matches!(standing, frasil_space::state::Standing::In(_))
+            && uncounted
+                .get_or_insert_with(|| space.uncounted_grants(space.valid_roster()))
+                .contains(&id)
+        {
+            continue;
+        }
+        let Some(granted) = space.options().others.space(&id) else {
+            continue;
+        };
+        let below = granted.spaces_held_through();
+        if below.contains_key(&me) {
+            continue;
+        }
+        let farthest = below.values().copied().max().unwrap_or(0);
+        let deep = farthest + 2 <= frasil_space::graph::MAX_GRANT_DEPTH;
+        out.spaces.entry(id).or_insert(1);
+        if deep {
+            for (further, distance) in below {
+                let at = out.spaces.entry(further).or_insert(distance + 1);
+                *at = (*at).max(distance + 1);
+            }
+        }
+        counted.insert(id, (granted, deep));
+    }
+    if counted.is_empty() {
+        return out;
+    }
+    let valid = rotations
+        .iter()
+        .filter(|(_, rotation)| rotation.valid)
+        .map(|(id, _)| *id);
+    let sealed = match graph {
+        Some(graph) => graph.sealed_to_each(valid),
+        None => SpaceHistory::new(space).key_graph().sealed_to_each(valid),
+    };
+    let mut read: BTreeMap<(EventId, EventId), Rc<BTreeSet<[u8; 32]>>> = BTreeMap::new();
+    for (id, sealed) in sealed {
+        let own = holders.get(&id);
+        let mut more = BTreeSet::new();
+        for (granted, principals) in sealed {
+            let Some((view, deep)) = counted.get(&granted) else {
+                continue;
+            };
+            for rotation in principals {
+                let devices = read.entry((granted, rotation)).or_insert_with(|| {
+                    Rc::new(if *deep {
+                        view.grant_holders_through(rotation)
+                    } else {
+                        view.grant_holders(rotation)
+                    })
+                });
+                more.extend(
+                    devices
+                        .iter()
+                        .filter(|d| own.is_none_or(|own| !own.contains(*d))),
+                );
+            }
+        }
+        if !more.is_empty() {
+            out.devices.insert(id, more);
+        }
+    }
+    out
 }
 
 /// The devices whose path ends a resolved space reads: those of its
@@ -275,6 +409,8 @@ pub(crate) struct Stretches {
     keys: KeyRing,
     rotations: BTreeMap<EventId, GranteeRotation>,
     holders: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    through: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    below: BTreeMap<EventId, usize>,
     propagating: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
     writers: BTreeSet<[u8; 32]>,
     unwaiting: BTreeSet<[u8; 32]>,
@@ -347,20 +483,37 @@ impl Stretches {
         self.unjudged.extend(unjudged);
         self.view.extend(space.view().iter().copied());
         self.spaces.extend(spaces_named(space));
-        let (rotations, holders, propagating) = rotations_of(space, genesis);
+        let Rotations {
+            rotations,
+            holders,
+            propagating,
+            through,
+        } = rotations_of(space, genesis, None);
         for (id, rotation) in rotations {
             if let std::collections::btree_map::Entry::Vacant(entry) = self.rotations.entry(id) {
                 entry.insert(rotation);
                 if let Some(holders) = holders.get(&id) {
                     self.holders.insert(id, holders.clone());
                 }
+                if let Some(devices) = through.devices.get(&id) {
+                    self.through.insert(id, devices.clone());
+                }
                 if let Some(propagating) = propagating.get(&id) {
                     self.propagating.insert(id, propagating.clone());
                 }
             }
         }
+        join_below(&mut self.below, &through.spaces);
         self.writers.extend(writers);
         self.unwaiting.extend(space.unwaiting_writers());
+    }
+}
+
+/// Adds the spaces of `more` to `below`, each at the larger distance.
+fn join_below(below: &mut BTreeMap<EventId, usize>, more: &BTreeMap<EventId, usize>) {
+    for (space, distance) in more {
+        let at = below.entry(*space).or_insert(*distance);
+        *at = (*at).max(*distance);
     }
 }
 
@@ -372,8 +525,13 @@ fn join_ends(ends: &mut Vec<Ref>, more: Vec<Ref>) {
 }
 
 impl GrantedFacts {
-    /// The facts of a resolved space.
-    pub fn of(space: &Space<'_>, log: &Log) -> Self {
+    /// The facts of a resolved space. `graph` is the key graph of its view
+    /// and valid set, when the caller has made it.
+    pub fn of(
+        space: &Space<'_>,
+        log: &Log,
+        graph: Option<&KeyGraph<'_, SpaceHistory<'_, '_>>>,
+    ) -> Self {
         let effective = GrantedSpace::effective(space, 0, &[]);
         let writers = space.propagating_writers();
         let unwaiting = space.unwaiting_writers();
@@ -391,7 +549,12 @@ impl GrantedFacts {
             }
         }
         let (keys, named) = keys_and_named(space);
-        let (rotations, holders, propagating) = rotations_of(space, log.id());
+        let Rotations {
+            rotations,
+            holders,
+            propagating,
+            through,
+        } = rotations_of(space, log.id(), graph);
         let ends = ends_of(space, &effective, &writers);
         Self {
             space: log.id(),
@@ -410,6 +573,8 @@ impl GrantedFacts {
             grants: space.space_grants(),
             rotations,
             holders,
+            through: through.devices,
+            below: through.spaces,
             propagating,
             writers,
             unwaiting,
@@ -450,11 +615,15 @@ impl GrantedFacts {
                 if let Some(holders) = earlier.holders.get(id) {
                     self.holders.insert(*id, holders.clone());
                 }
+                if let Some(devices) = earlier.through.get(id) {
+                    self.through.insert(*id, devices.clone());
+                }
                 if let Some(propagating) = earlier.propagating.get(id) {
                     self.propagating.insert(*id, propagating.clone());
                 }
             }
         }
+        join_below(&mut self.below, &earlier.below);
         self.writers.extend(earlier.writers.iter().copied());
         self.unwaiting.extend(earlier.unwaiting.iter().copied());
         for (device, written) in &earlier.written {
@@ -481,11 +650,18 @@ impl GrantedFacts {
     }
 
     /// Leaves as holders of each rotation of `reached` only the devices its
-    /// grant key reached, where the roster at its place holds more.
+    /// grant key reached, where the roster at its place holds more, and so
+    /// too of those a principal of it stands for in upkeep.
     pub fn reached_only(&mut self, reached: &BTreeMap<EventId, BTreeSet<[u8; 32]>>) {
         for (id, devices) in reached {
             if let Some(holders) = self.holders.get_mut(id) {
                 holders.retain(|device| devices.contains(device));
+            }
+            if let Some(through) = self.through.get_mut(id) {
+                through.retain(|device| devices.contains(device));
+                if through.is_empty() {
+                    self.through.remove(id);
+                }
             }
         }
     }
@@ -730,6 +906,14 @@ impl GrantedSpace for GrantedView<'_> {
         self.facts.grant_holders(rotation)
     }
 
+    fn grant_holders_through(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
+        self.facts.grant_holders_through(rotation)
+    }
+
+    fn spaces_held_through(&self) -> BTreeMap<EventId, usize> {
+        self.facts.below.clone()
+    }
+
     fn propagating_writers(&self) -> BTreeSet<[u8; 32]> {
         self.facts.writers.clone()
     }
@@ -770,6 +954,8 @@ impl GrantedFacts {
             && self.grants == other.grants
             && self.rotations == other.rotations
             && self.holders == other.holders
+            && self.through == other.through
+            && self.below == other.below
             && self.propagating == other.propagating
             && self.writers == other.writers
             && self.unwaiting == other.unwaiting
@@ -840,8 +1026,28 @@ impl GrantedFacts {
             .map(|holders| holders.contains(device))
     }
 
+    /// The devices of this space that hold the rotation's grant seed: what
+    /// the heal test and the key graph count for a principal of it.
     pub(crate) fn grant_holders(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
         self.holders.get(&rotation).cloned().unwrap_or_default()
+    }
+
+    /// What a principal of the rotation stands for in upkeep:
+    /// [`Self::grant_holders`] and the devices of the principals over
+    /// counted grants its state was sealed to (keys.md, 3.4 Notices and
+    /// space principals).
+    pub(crate) fn grant_holders_through(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
+        let mut out = self.grant_holders(rotation);
+        if let Some(through) = self.through.get(&rotation) {
+            out.extend(through.iter().copied());
+        }
+        out
+    }
+
+    /// Those of [`Self::grant_holders_through`] that are not among
+    /// [`Self::grant_holders`].
+    pub(crate) fn held_through(&self, rotation: EventId) -> Option<&BTreeSet<[u8; 32]>> {
+        self.through.get(&rotation)
     }
 
     fn ends(&self, device: &[u8; 32]) -> Vec<Ref> {

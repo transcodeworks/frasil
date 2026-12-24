@@ -320,6 +320,60 @@ impl<'h, H: History> KeyGraph<'h, H> {
         out
     }
 
+    /// [`Self::sealed_to`] for the state of each single rotation of
+    /// `rotations`, by rotation. The roster events, the events that notice
+    /// or rotate, and the principals at each one's place are found once for
+    /// them all.
+    pub fn sealed_to_each(
+        &self,
+        rotations: impl IntoIterator<Item = EventId>,
+    ) -> BTreeMap<EventId, BTreeMap<EventId, BTreeSet<EventId>>> {
+        let roster_events = self.valid_roster(&self.valid);
+        let noticing: Vec<EventId> = self
+            .valid
+            .iter()
+            .copied()
+            .filter(|&e| {
+                let facts = self.facts(e);
+                !facts.notices.is_empty() || facts.role == Role::Key
+            })
+            .collect();
+        let mut at: BTreeMap<EventId, Rc<BTreeSet<Principal>>> = BTreeMap::new();
+        let mut principals_at = |e: EventId| -> Rc<BTreeSet<Principal>> {
+            Rc::clone(at.entry(e).or_insert_with(|| {
+                let place: BTreeSet<EventId> = roster_events
+                    .iter()
+                    .copied()
+                    .filter(|&p| self.le(p, e))
+                    .collect();
+                Rc::new(
+                    self.roster_at(&place)
+                        .keys()
+                        .filter_map(|m| match m {
+                            Member::Principal(p) => Some(*p),
+                            Member::Roster(_) => None,
+                        })
+                        .collect(),
+                )
+            }))
+        };
+        let mut out = BTreeMap::new();
+        for rotation in rotations {
+            let mut reached: BTreeSet<Principal> = (*principals_at(rotation)).clone();
+            for &e in &noticing {
+                if self.le(rotation, e) {
+                    reached.extend(principals_at(e).iter().copied());
+                }
+            }
+            let mut by_space: BTreeMap<EventId, BTreeSet<EventId>> = BTreeMap::new();
+            for p in reached {
+                by_space.entry(p.space).or_default().insert(p.rotation);
+            }
+            out.insert(rotation, by_space);
+        }
+        out
+    }
+
     /// Whether a principal is in force given the events of its space that
     /// events name in their sealed refs: its rotation has in its past, or
     /// is, every one of them that is a valid rotation there. A named event

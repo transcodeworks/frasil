@@ -953,15 +953,20 @@ pub(crate) fn resolve_world<'a>(
 /// it, and the events outside all of them held and void (roster.md,
 /// 3.15.5, "Verdicts"). `earlier` is what the stretches gave under
 /// `judgement.earlier_key`, made again when the judgement judged them.
+/// `graph` is the key graph of `world`'s view and valid set.
 pub(crate) fn granted_facts(
     judgement: &Judgement,
     world: &Space<'_>,
+    graph: &frasil_space::keygraph::graph::KeyGraph<
+        '_,
+        frasil_space::keygraph::space::SpaceHistory<'_, '_>,
+    >,
     plain: &Space<'_>,
     log: &Log,
     options: Options<'_>,
     earlier: &mut Option<Arc<crate::granted::Stretches>>,
 ) -> crate::granted::GrantedFacts {
-    let mut facts = crate::granted::GrantedFacts::of(world, log);
+    let mut facts = crate::granted::GrantedFacts::of(world, log, Some(graph));
     if judgement.earlier_key.is_empty() {
         *earlier = None;
     } else if let Some(stretches) = &judgement.earlier {

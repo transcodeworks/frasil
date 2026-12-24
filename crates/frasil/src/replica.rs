@@ -5572,7 +5572,7 @@ impl Replica {
                 if let Some(kept) = &self.facts
                     && (judged.is_none() || waited)
                 {
-                    let mut fresh = crate::granted::GrantedFacts::of(&space, log);
+                    let mut fresh = crate::granted::GrantedFacts::of(&space, log, None);
                     fresh.leave_out_stubs(&self.unshown_base_stubs());
                     fresh.set_reads_forgotten(kept.reads_forgotten());
                     fresh.set_kept(self.checkpoints.kept_id);
@@ -5804,7 +5804,7 @@ impl Replica {
             // chain judged again.
             if let Some(kept) = &self.facts {
                 let mut fresh = crate::checkpoints::granted_facts(
-                    &judgement, world, plain, log, options, &mut None,
+                    &judgement, world, &graph, plain, log, options, &mut None,
                 );
                 fresh.leave_out_stubs(&self.unshown_base_stubs());
                 fresh.set_kept(
@@ -6689,6 +6689,17 @@ impl Replica {
             self.effective = space.effective_at(space.valid_roster(), 0, &[]);
             self.uncounted_grants = space.uncounted_grants(space.valid_roster());
             self.refuses_my_keys = space.refuses_keys_of(&me.device.0);
+            // Each unit's key reference, which the key graph reads as the
+            // state it is sealed under (keys.md, "Deliveries").
+            let reads = &self.unit_reads;
+            let history = SpaceHistory::with_units(&space, |event| {
+                match &reads.unit(event).ok()?.body.reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
+                        Some(state.clone())
+                    }
+                }
+            });
+            let graph = history.key_graph();
             // With a chain in effect, what other spaces read of this one
             // comes from each stretch of it, those before its last
             // checkpoint kept from the judgement that judged them.
@@ -6696,6 +6707,7 @@ impl Replica {
                 (Some(judgement), Some(whole)) => crate::checkpoints::granted_facts(
                     judgement,
                     &space,
+                    &graph,
                     whole,
                     log,
                     options,
@@ -6703,7 +6715,7 @@ impl Replica {
                 ),
                 _ => {
                     self.earlier_facts = None;
-                    crate::granted::GrantedFacts::of(&space, log)
+                    crate::granted::GrantedFacts::of(&space, log, Some(&graph))
                 }
             };
             self.named_spaces = [Some(&space), whole.as_ref()]
@@ -6827,17 +6839,6 @@ impl Replica {
                 self.answers_named
                     .extend(world.named.iter().map(|r| (r.log, r.id)));
             }
-            // Each unit's key reference, which the key graph reads as the
-            // state it is sealed under (keys.md, "Deliveries").
-            let reads = &self.unit_reads;
-            let history = SpaceHistory::with_units(&space, |event| {
-                match &reads.unit(event).ok()?.body.reference {
-                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => {
-                        Some(state.clone())
-                    }
-                }
-            });
-            let graph = history.key_graph();
             let view_current = graph.current(Kind::Content);
             // An event that follows a checkpoint is judged in its world and
             // sealed under a state of it (roster.md, 3.15.5, else
