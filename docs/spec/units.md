@@ -1293,8 +1293,9 @@ judges only events after it, and space events, which it holds in full.
 - **Where it stops.** A newcomer never asks for an event a base stub stands
   for, nor for anything in its past, except as "Named elsewhere" and
   "Entitled to the past" say. A unit a base stub names that reaches it
-  anyway is not placed: it stays decided, as its stub, while the device is
-  not entitled to the space's past (below). A unit a base
+  anyway, asked for or not, is checked against the stub as it arrives
+  ("Provisional") and is not placed: it stays decided, as its stub, while
+  the device is not entitled to the space's past (below). A unit a base
   stub names that the replica placed before it took the base, as a device
   that asks for a snapshot only once it holds the space's log
   ([admission.md](admission.md), 3.11 The newcomer's snapshot), gives way
@@ -1309,11 +1310,16 @@ judges only events after it, and space events, which it holds in full.
   contradicts it: a unit a base stub names whose author, `seq`, kind or
   cuts differ from the stub's, or a stub of the same event, differing from it,
   that a carrier named in `Missing` holds (section 3.14, step 4). The newcomer
-  checks each, and reports a mismatch as `BadStub` against the snapshot's
-  sender. It keeps its base: it holds no past below the base from which to
-  compute a height, so nothing placed on a base stub is placed again, until
-  the stub's unit takes its place ("Entitled to the past"). It MAY ask another member for a space snapshot and start from that one
-  instead.
+  checks each as it arrives, whether or not it asked for it, and however
+  it then holds the unit: left out, placed, or witnessed (section 3.15). A
+  unit that matches shows the stub true ("Named elsewhere"), and a mismatch
+  is reported as `BadStub` against the snapshot's sender. A granted copy
+  hands over no unit (section 3.11, "Taking a copy"), so none is checked
+  from one. It keeps its base: it holds no past below the base
+  from which to compute a height, so nothing placed on a base stub is
+  placed again, until the stub's unit takes its place ("Entitled to the
+  past"). It MAY ask another member for a space snapshot and start from
+  that one instead.
 - **Of units only.** A base stub stands for a unit (section 2.10). A signed
   event of another kind whose ID a base stub names shows the stub false,
   whenever it arrives: the newcomer reports the stub as `BadStub` against
@@ -1460,12 +1466,12 @@ judges only events after it, and space events, which it holds in full.
   that events it holds name, but none that something it holds
   contradicted (section 3.10, "Stubs of the sender's own base"). Every lie
   is under its signature, a passed-on lie under the passing sender's too,
-  and a lie of an author, `seq`, kind or cuts is found once the newcomer
-  holds the event, and ends at a device entitled to the space's past once
-  the unit takes the stub's place ("Entitled to the past"). An event of
-  another kind named as a unit counts as one only until the newcomer
-  holds it ("Of units only"), and a stub of the base admits no principal
-  before its unit shows it true ("Named elsewhere").
+  and a lie of an author, `seq`, kind or cuts is found once the event
+  reaches the newcomer, asked for or not, and ends at a device entitled to
+  the space's past once the unit takes the stub's place ("Entitled to the
+  past"). An event of another kind named as a unit counts as one only
+  until the newcomer holds it ("Of units only"), and a stub of the base
+  admits no principal before its unit shows it true ("Named elsewhere").
 
 ### 3.10 The space snapshot
 
