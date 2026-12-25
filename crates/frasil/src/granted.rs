@@ -433,9 +433,26 @@ pub(crate) struct Stretches {
     /// Neither the last world nor the whole view need name them: a late
     /// event can void in the whole view a grant that stood in a stretch.
     spaces: BTreeSet<EventId>,
+    /// The content states of each stretch, the last first, with their
+    /// links and merges ([`crate::healing::stretch_states`]): the states
+    /// before the last checkpoint that this replica delivers to a member
+    /// entitled to them (keys.md, 3.17 Keys after a checkpoint,
+    /// "Delivering states before the checkpoint").
+    states: Vec<frasil_space::keygraph::Unreached>,
 }
 
 impl Stretches {
+    /// The content states of each stretch, the last first.
+    pub fn states(&self) -> &[frasil_space::keygraph::Unreached] {
+        &self.states
+    }
+
+    /// Adds the content states of the stretch [`Self::add_earlier`] just
+    /// added.
+    pub fn add_states(&mut self, states: frasil_space::keygraph::Unreached) {
+        self.states.push(states);
+    }
+
     /// The spaces the stretches' rosters name, in or out.
     pub fn spaces(&self) -> impl Iterator<Item = EventId> + '_ {
         self.spaces.iter().copied()
