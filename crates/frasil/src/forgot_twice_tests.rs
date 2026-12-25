@@ -450,3 +450,4 @@ async fn a_device_that_forgot_once_writes() {
 
 mod reopened;
 mod reopened_proposes;
+mod vote_after_own_checkpoint;
