@@ -137,7 +137,8 @@ pub(crate) struct Owed {
     pub rotation: EventId,
     /// Whether the change is a list's revocation.
     pub list: bool,
-    /// The devices X lost by the change.
+    /// The devices X lost by the change: none for a revocation by a
+    /// list that no valid event of X's view names.
     pub lost: Vec<[u8; 32]>,
     /// Whether the response rotates.
     pub rotates: bool,
@@ -766,7 +767,21 @@ impl Engine {
             });
         }
         // Revocations by the lists of persons the space grants, after the
-        // list state its events last named: the space reached the device.
+        // list state its events last named: the space reached the device,
+        // and lost it by the revocation (keys.md, 3.10 Cascades, "Which
+        // spaces rotate").
+        //
+        // A revocation by a list that no valid event of the view names is
+        // owed too. The view cannot tell that the space reached the device, so
+        // the response counts no device lost and holds back no writing; it
+        // rotates and names the list's heads all the same. The view
+        // after a checkpoint holds no event before it (roster.md, 3.15.5
+        // The world after a checkpoint), so a response made before it is
+        // not among its events, and the heal test counts the checkpoint's
+        // delivery for the revoked device (keys.md, 3.9 Healing). A heal
+        // names nothing of the list, so its own delivery would be counted
+        // for that device in turn; the response is what ends the test
+        // (roster.md, 3.15.8, "Granted spaces and lists across logs").
         for (member, membership) in replica.roster().members_in() {
             if member.kind != MemberType::Person {
                 continue;
@@ -775,10 +790,12 @@ impl Engine {
                 continue;
             };
             let log = EventId(member.id);
-            let named = replica.named_in(&log);
-            if named.is_empty() {
-                continue;
-            }
+            // What the view's valid events name: an event that is not
+            // valid names nothing, so it neither shows that the space
+            // reached a device nor answers a revocation (roster.md, 3.11
+            // Checks across logs, "Responses").
+            let named = replica.named_by_valid(&log);
+            let reached = !named.is_empty();
             let merged = list.merge();
             for id in list.canonical() {
                 let Some(body) = list.body(id) else {
@@ -795,7 +812,11 @@ impl Engine {
                     granted: log,
                     rotation: id,
                     list: true,
-                    lost: vec![body.device.0],
+                    lost: if reached {
+                        vec![body.device.0]
+                    } else {
+                        Vec::new()
+                    },
                     rotates: true,
                     breaks: false,
                     checkpoint: false,
@@ -1166,13 +1187,31 @@ impl Engine {
                 position += candidates.iter().filter(|d| direct.contains(*d)).count() as u64;
             }
             // The trigger's first sight: its event record's, in the granted
-            // space's log or the person's list.
-            let key = (space, o.rotation.0.to_vec());
-            let first = other
-                .and_then(|c| c.first_sight(&o.rotation).copied())
-                .or_else(|| state.list_sights.get(&o.rotation).copied())
-                .or_else(|| state.heal_sights.get(&key).copied())
-                .unwrap_or(now);
+            // space's log or the person's list. A revocation by a list the
+            // view does not name is first seen when the view first calls
+            // for its response, under the checkpoint in effect: the
+            // revocation's own record may be far older than that view, and
+            // every candidate's delay from it long past (keys.md, 3.11 The
+            // rank and the delay).
+            let unnamed = o.list && o.lost.is_empty();
+            let key = if unnamed {
+                let mut trigger = o.rotation.0.to_vec();
+                if let Some(root) = replica.checkpoint_facts().chain.last() {
+                    trigger.extend_from_slice(&root.0);
+                }
+                (space, trigger)
+            } else {
+                (space, o.rotation.0.to_vec())
+            };
+            let first = if unnamed {
+                state.heal_sights.get(&key).copied().unwrap_or(now)
+            } else {
+                other
+                    .and_then(|c| c.first_sight(&o.rotation).copied())
+                    .or_else(|| state.list_sights.get(&o.rotation).copied())
+                    .or_else(|| state.heal_sights.get(&key).copied())
+                    .unwrap_or(now)
+            };
             sights.push((key, first));
             if rank::due(&first, &now, position, rotation_step()) {
                 due.push(o.clone());
