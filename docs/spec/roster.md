@@ -2389,7 +2389,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   over what the replica holds of `Y`: from `Y`'s kept checkpoint on, when it
   forgot `Y`'s earlier events. An end in another log that a checkpoint's
   past did not answer is answered after it, as any end is; a response's
-  refs to events the replica forgot count as resolved.
+  refs to events the replica forgot count as resolved. A device list's
+  revocation is answered again after a checkpoint while no event of the
+  checkpoint's world names that list, whether or not its past answered
+  it, and that response holds back no writing ([keys.md](keys.md),
+  section 3.10, "Lists the view does not name").
   - **Each stretch as it was judged.** With a chain in effect in `Y`, a
     space that grants `Y` reads each stretch of it as section 3.15.5's
     verdicts judge its events: the past of `Y`'s first checkpoint in

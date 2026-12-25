@@ -1221,6 +1221,29 @@ before the checkpoint, the checkpoint is unanswered and the response
 rotates. A key event that only delivers answers no checkpoint, though its
 notice for the checkpoint is valid, and neither does a unit.
 
+**Lists the view does not name.** A replica reads from X's view whether X
+reached a person's device: a list's revocation costs X the device while a
+valid event of the view names an event of that list in its sealed refs,
+and none names the revocation or a later event of the list that has it in
+its past. While no valid event of X's view names any event of the list,
+as after a checkpoint of X, whose view holds no event before it
+([roster.md](roster.md), section 3.15.5), each valid revocation the
+replica holds in that list is still owed a response, by the candidates
+of any revocation ("Who rotates"): a key event that rotates and whose
+sealed refs name the list's heads. A candidate's delay counts from the
+first time its view calls for that response (section 3.11), not from the
+revocation, which may be far older than the view. X counts no device
+lost by such a revocation, so it holds back no writing ("Before the
+cascade"). The response is what ends the heal test there: a delivery
+whose past in the view holds no response to the revocation is counted
+for the revoked device (section 3.9), and a heal, which names nothing of
+the list, would leave its own delivery counted for it too. Once the
+response is in the view, the view names the list, and a later revocation
+holds back writing as any change that cost X a device does. A checkpoint
+of X that takes effect while a person among its members has a list that
+holds a valid revocation is thus followed by a response, whether or not
+the checkpoint's past answered the revocation.
+
 C may itself have yet to answer a change: it owes a response for which it
 lost a device, it awaits a collapse of a space it grants (section 3.12, "A
 grant state under a grant"), or it waits in turn on a space it grants, as
@@ -1293,6 +1316,12 @@ delay(d)      = min(position(d), rotation_rank_cap) × rotation_step
   restart. Neither is earlier than the sight it stands for, so its wait
   only lengthens, and writers that start together still deliver one after
   another.
+- A revocation by a list the view does not name (section 3.10, "Lists
+  the view does not name") is first seen when the device's view first
+  calls for its response: after a checkpoint, no earlier than the device
+  finds that checkpoint in effect, and again after each later one. No
+  record keeps that sight at rest: after a restart, the device counts from
+  the first time it finds the response owed, so its wait only lengthens.
 - A leave request ([admission.md](admission.md), 3.17 Leave requests) is
   first seen when an administering device takes it. A device need not
   keep that sight at rest: after a restart, it counts from its next taking
@@ -1619,7 +1648,11 @@ wrap, for every space principal in force there whose notice its record
 keeps, the principals its world will have: never for a device or an
 invite key that counts as outside, such as a revoked or forked device or
 an invite key whose claim was raced or made. So the checkpoint heals: no
-holder outside its past's inside derives its state.
+holder outside its past's inside derives its state. A replica cannot read
+from the checkpoint's world which revocations of a person's list the
+checkpoint's author held, so section 3.9 counts that delivery for a device
+the list revoked all the same, until a response in the world names the
+revocation (section 3.10, "Lists the view does not name").
 
 **Its world.** Once it is in effect, its world (roster.md, section 3.15.5)
 is the key graph's too:
@@ -1650,7 +1683,8 @@ is the key graph's too:
   claimed invite key is a record entry but not inside, and the
   checkpoint's delivery never reaches it; every device that delivery
   reaches is inside, so the heal test after it fires exactly where a
-  holder outside derives a state of the world.
+  holder outside derives a state of the world, and for a device a
+  person's list revoked until a response names that revocation (above).
 - **Seals.** Every event after the checkpoint is sealed under a state of
   its world, else `StaleSeal` (roster.md, section 3.15.5), so every space
   event a replica judges there opens under keys checked against rotations
