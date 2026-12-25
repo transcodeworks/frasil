@@ -767,6 +767,14 @@ pub(crate) mod hooks {
     pub(crate) static HAND_OVER_AFTER_CLOSE: Mutex<BTreeSet<DeviceId>> =
         Mutex::new(BTreeSet::new());
 
+    /// Devices that, once they signed a space's grant over a nearby
+    /// connection, send the Result only after the connection closed, as a
+    /// host does whose newcomer's snapshot takes longer to make than the
+    /// newcomer waits after its Cancel: the send would find the connection
+    /// closed, with the Cancel read.
+    pub(crate) static GRANT_RESULT_AFTER_CLOSE: Mutex<BTreeSet<DeviceId>> =
+        Mutex::new(BTreeSet::new());
+
     /// Devices that close a member connection, where they would close it
     /// with `done`, with `malformed` instead, as for a failure of the other
     /// side's.
