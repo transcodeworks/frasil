@@ -1199,7 +1199,11 @@ seal opening, as [units.md](units.md) says), in order:
 - **Step 0 holds only `u`** and the events after it. Nothing else waits for
   it, and it is never a response. A replica fetches what a ref cites, from
   its author first. A stranger that cites events nobody holds freezes only
-  its own chain.
+  its own chain. At a device that is no member of a space this space
+  grants, a ref into that space resolves once the device holds the named
+  event in its replica of that space, taken from `frasil:granted` units
+  with the body keys that let it read that space's roster
+  ([units.md](units.md), 3.11 "Granted copies").
 - **Step 4** applies to removals and to demotions to `read`, of a person or
   a space member as of a device: a member's writes concurrent with the end
   of its write are refused, so backdating gains nothing. A unit after a
@@ -1442,6 +1446,15 @@ them, with the body keys of section 3.9. A list event the sender holds
 with no copy in that past is carried, so that the list verifies, and not
 named: it places nothing until a copy after the base carries it, as at
 every member.
+
+**A granted space at a device outside it.** A device that reaches this
+space and is no member of a space `Y` it grants holds `Y`'s events in a
+replica of `Y`, from its snapshot and from `frasil:granted` units of this
+space ([units.md](units.md), 3.11 "Granted copies"). It judges `Y` by
+`Y`'s rules over the events it holds of `Y`, and this space against that,
+as a member of both does: the paths through `Y`, the space principals of
+`Y` in force ([keys.md](keys.md), 3.4), and the refs into `Y`. What it
+does not hold of `Y`, it judges as a member does that has not received it.
 
 ### 3.12 Anchors, storage events and strangers' events
 

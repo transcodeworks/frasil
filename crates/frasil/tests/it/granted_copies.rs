@@ -1,11 +1,11 @@
 //! Granted copies at a replica (units.md, 2.12 and 3.11, "Granted
 //! copies"): a `frasil:granted` unit of the system stream is kept valid by
 //! every member, and its content is read by its checks. A well-formed copy
-//! changes nothing else at a member; content that fails the checks is
-//! refused, as `UnsupportedVersion` when a later version's key is in it and
-//! as `Malformed` otherwise; and a system type a replica does not implement
-//! stays valid with its content refused (`WrongStream`), as section 2.7
-//! says.
+//! of a space the roster does not grant changes nothing else at a member;
+//! content that fails the checks is refused, as `UnsupportedVersion` when a
+//! later version's key is in it and as `Malformed` otherwise; and a system
+//! type a replica does not implement stays valid with its content refused
+//! (`WrongStream`), as section 2.7 says.
 
 use frasil::advanced::platform::ManualClock;
 use frasil::advanced::{AdapterRegistry, ContentOutcome, Engine, Platform};
@@ -81,9 +81,10 @@ async fn verdict(device: &Engine, space: EventId, unit: EventId) -> (bool, Optio
 }
 
 #[tokio::test]
-async fn a_space_keeps_a_granted_copy_and_does_nothing_with_it() {
+async fn a_space_keeps_a_copy_of_a_space_it_does_not_grant_and_takes_nothing_from_it() {
     let (d, space) = members().await;
-    // Another space, of Alice alone, whose events the copy carries.
+    // Another space, of Alice alone, which the space does not grant, whose
+    // events the copy carries.
     let other = d[0].create_space().await.unwrap();
     let genesis = d[0]
         .events(&other)

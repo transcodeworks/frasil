@@ -735,95 +735,122 @@ impl Engine {
             {
                 continue;
             }
-            let events: Vec<frasil_events::Event> = entry
-                .events
-                .iter()
-                .filter_map(|signed| crate::intake::read_event(signed).ok())
-                .filter(|event| event.log_id() == granted)
-                .collect();
-            let cited: BTreeSet<EventId> = events
-                .iter()
-                .flat_map(|e| e.parents().iter().copied())
-                .collect();
-            let mut heads: Vec<EventId> = events
-                .iter()
-                .map(frasil_events::Event::id)
-                .filter(|id| !cited.contains(id))
-                .collect();
-            heads.sort_unstable();
-            heads.truncate(frasil_units::limits::MAX_HEADS);
-            // A log along the grant path of a space kept in memory only is
-            // kept in memory only too: it is part of what the device holds
-            // of that space (ext-guests.md, "Nothing at rest").
-            #[cfg(feature = "ext-guests")]
-            if state.vault.is_memory_only(&adopted.space.0) && !state.vault.has_log(&granted.0) {
-                state.vault.keep_in_memory(&granted.0).await?;
-            }
-            let mut replica = crate::replica::Replica::new(granted);
-            #[cfg(feature = "partial-replicas")]
-            if self.is_partial() {
-                replica.make_partial();
-            }
-            replica.set_chunks_at_rest(!state.vault.is_memory_only(&granted.0));
-            replica.set_base(heads.clone(), entry.stubs.clone());
-            let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
-            replica.place(events);
-            replica.keep_bodies(&entry.body_keys);
-            // The stubs the base kept: none an event of the entry belies
-            // (units.md, 3.9 "A base"). Stored below.
-            let base_stubs: Vec<Vec<u8>> = entry
-                .stubs
-                .iter()
-                .filter(|stub| replica.base_stubs(&stub.id))
-                .map(|stub| stub.to_value().encode())
-                .collect();
-            let _ = replica.take_base_voided();
-            if let Some(checking) = &under {
-                let at_rest = checking.at_rest() && !state.vault.is_memory_only(&granted.0);
-                if at_rest {
-                    let mut batch = Batch::default();
-                    state
-                        .vault
-                        .add_log(&mut batch, &granted.0, LogKind::Checking)?;
-                    state.vault.commit(batch).await?;
-                }
-                state
-                    .checking
-                    .insert(granted, checking.carried(adopted.space, at_rest));
-                if let Some(of) = state.checking.get_mut(&adopted.space) {
-                    of.adopt(granted);
-                }
-            }
-            state.replicas.insert(granted, replica);
-            state.outboxes.entry(granted).or_default();
-            let mut batch = Batch::default();
-            if !state.vault.has_log(&granted.0) {
-                state
-                    .vault
-                    .add_log(&mut batch, &granted.0, LogKind::Space)?;
-            }
-            if !heads.is_empty() {
-                let log_state = crate::device::log_state(&state.vault, &granted.0).await?;
-                state.vault.put(
-                    &mut batch,
-                    &granted.0,
-                    Table::State,
-                    &[],
-                    &TableValue::State(LogState {
-                        erasing: None,
-                        base_heads: Some(heads.iter().map(|id| id.0).collect()),
-                        base_stubs: Some(base_stubs),
-                        ..log_state
-                    }),
-                )?;
-            }
-            for (id, key) in &entry.body_keys {
-                put_body_key(&state.vault, &mut batch, &granted, id, key, adopted.sender)?;
-            }
-            state.vault.commit(batch).await?;
+            let ids = self
+                .carry_log(state, adopted.space, adopted.sender, entry, under.as_ref())
+                .await?;
             Box::pin(self.settle_one(state, granted, ids, reading)).await?;
         }
         Ok(())
+    }
+
+    /// Follows a log along the grant path of `of` that the device does not
+    /// hold, from one log entry handed by `sender`: the replica starts from
+    /// a base whose heads are those of the entry's events of that log and
+    /// whose stubs are the entry's, places the events and keeps the body
+    /// keys, each stored with `sender` as the hand that gave it (units.md,
+    /// 3.9 "A base"; admission.md, "The newcomer's snapshot"). Under
+    /// `under`, the log is followed under that check. Returns the events
+    /// to settle the new replica with, which the caller does.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn carry_log(
+        &self,
+        state: &mut crate::device::State,
+        of: EventId,
+        sender: [u8; 32],
+        entry: LogEntry,
+        under: Option<&crate::received::Checking>,
+    ) -> Result<Vec<EventId>> {
+        let granted = entry.space;
+        let events: Vec<frasil_events::Event> = entry
+            .events
+            .iter()
+            .filter_map(|signed| crate::intake::read_event(signed).ok())
+            .filter(|event| event.log_id() == granted)
+            .collect();
+        let cited: BTreeSet<EventId> = events
+            .iter()
+            .flat_map(|e| e.parents().iter().copied())
+            .collect();
+        let mut heads: Vec<EventId> = events
+            .iter()
+            .map(frasil_events::Event::id)
+            .filter(|id| !cited.contains(id))
+            .collect();
+        heads.sort_unstable();
+        heads.truncate(frasil_units::limits::MAX_HEADS);
+        // A log along the grant path of a space kept in memory only is
+        // kept in memory only too: it is part of what the device holds
+        // of that space (ext-guests.md, "Nothing at rest").
+        #[cfg(feature = "ext-guests")]
+        if state.vault.is_memory_only(&of.0) && !state.vault.has_log(&granted.0) {
+            state.vault.keep_in_memory(&granted.0).await?;
+        }
+        let mut replica = crate::replica::Replica::new(granted);
+        #[cfg(feature = "partial-replicas")]
+        if self.is_partial() {
+            replica.make_partial();
+        }
+        replica.set_chunks_at_rest(!state.vault.is_memory_only(&granted.0));
+        replica.set_base(heads.clone(), entry.stubs.clone());
+        let ids: Vec<EventId> = events.iter().map(frasil_events::Event::id).collect();
+        replica.place(events);
+        replica.keep_bodies(&entry.body_keys);
+        // The stubs the base kept: none an event of the entry belies
+        // (units.md, 3.9 "A base"). Stored below.
+        let base_stubs: Vec<Vec<u8>> = entry
+            .stubs
+            .iter()
+            .filter(|stub| replica.base_stubs(&stub.id))
+            .map(|stub| stub.to_value().encode())
+            .collect();
+        let _ = replica.take_base_voided();
+        if let Some(checking) = under {
+            let at_rest = checking.at_rest() && !state.vault.is_memory_only(&granted.0);
+            if at_rest {
+                let mut batch = Batch::default();
+                state
+                    .vault
+                    .add_log(&mut batch, &granted.0, LogKind::Checking)?;
+                state.vault.commit(batch).await?;
+            }
+            state
+                .checking
+                .insert(granted, checking.carried(of, at_rest));
+            if let Some(checking) = state.checking.get_mut(&of) {
+                checking.adopt(granted);
+            }
+        }
+        state.replicas.insert(granted, replica);
+        state.outboxes.entry(granted).or_default();
+        let mut batch = Batch::default();
+        if !state.vault.has_log(&granted.0) {
+            state
+                .vault
+                .add_log(&mut batch, &granted.0, LogKind::Space)?;
+        }
+        if !heads.is_empty() {
+            let log_state = crate::device::log_state(&state.vault, &granted.0).await?;
+            state.vault.put(
+                &mut batch,
+                &granted.0,
+                Table::State,
+                &[],
+                &TableValue::State(LogState {
+                    erasing: None,
+                    base_heads: Some(heads.iter().map(|id| id.0).collect()),
+                    base_stubs: Some(base_stubs),
+                    ..log_state
+                }),
+            )?;
+        }
+        for (id, key) in &entry.body_keys {
+            put_body_key(&state.vault, &mut batch, &granted, id, key, sender)?;
+        }
+        state.vault.commit(batch).await?;
+        Ok(ids)
     }
 
     /// [`Engine::adopt_snapshot`], on the device's state, for a space it

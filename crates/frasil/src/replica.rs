@@ -38,7 +38,7 @@ use frasil_base::ErrorClass;
 use frasil_base::collect::CollectMap;
 use frasil_base::errors::{Class, Sort};
 use frasil_base::time::Reading;
-use frasil_crypto::device::{DeviceId, KeyRing, KeySource};
+use frasil_crypto::device::{DeviceId, HybridKeys, KeyRing, KeySource};
 use frasil_events::{Event, EventId, Log, Placement, VerifiedEvent, kind};
 use frasil_keys::KeyName;
 use frasil_keys::RotationSet;
@@ -621,6 +621,8 @@ pub(crate) struct Refreshed {
     pub states: Vec<RotationSet>,
     /// Events whose verdict changed, or that are new.
     pub changed: Vec<EventId>,
+    /// Granted copies read, for the device to take.
+    pub copies: Vec<ReadCopy>,
 }
 
 impl Refreshed {
@@ -633,7 +635,18 @@ impl Refreshed {
         self.taken.extend(later.taken);
         self.states.extend(later.states);
         self.changed.extend(later.changed);
+        self.copies.extend(later.copies);
     }
+}
+
+/// A `frasil:granted` unit's content, read for the device to take what it
+/// carries (units.md, 3.11 "Granted copies").
+#[derive(Debug)]
+pub(crate) struct ReadCopy {
+    /// The author of the unit that carries it.
+    pub author: DeviceId,
+    /// The copy.
+    pub copy: frasil_units::granted::GrantedCopy,
 }
 
 /// A unit handed to a stream.
@@ -703,6 +716,11 @@ pub struct Replica {
     /// commitment, so each is read once; an entry goes when its unit is no
     /// longer in the view, so there are never more than its units.
     copies_read: BTreeMap<EventId, Option<&'static str>>,
+    /// The `frasil:granted` units whose copy was handed to the device to
+    /// take, each with whether its unit was valid then: a copy is handed
+    /// once, and once more when its unit turns valid (units.md, 3.11,
+    /// "Granted copies"). In memory only; an entry goes with its unit.
+    copies_handed: BTreeMap<EventId, bool>,
     /// Valid units whose author's capabilities the replica did not find at
     /// their place (units.md, 3.17 "Capability checks"): content that waits
     /// (`Pending`) or is refused (`CapabilityRefused`), judged again at
@@ -1519,6 +1537,7 @@ impl Replica {
             handed: BTreeMap::new(),
             refused_content: BTreeMap::new(),
             copies_read: BTreeMap::new(),
+            copies_handed: BTreeMap::new(),
             unreached: BTreeMap::new(),
             contradicted_base: BTreeSet::new(),
             first_sight: BTreeMap::new(),
@@ -3879,6 +3898,25 @@ impl Replica {
         &self.contradicted_base
     }
 
+    /// Reads the granted copies again, as if none had been handed: what a
+    /// refresh as the device opens read of them is not taken then, so the
+    /// next refresh that resolves the view in full hands them again, and
+    /// the device takes them (units.md, 3.11 "Granted copies").
+    pub(crate) fn read_copies_again(&mut self) {
+        self.copies_handed.clear();
+    }
+
+    /// Checks the ML-DSA-65 half of the copy of `id` the log holds under
+    /// `keys` (events.md, 3.3 The ML-DSA-65 half): a half that fails lets
+    /// another signed copy of the event take its place when placed, as a
+    /// replica keeps the first copy whose signature it verified (events.md,
+    /// 2.5).
+    pub(crate) fn verify_held_hybrid(&mut self, id: EventId, keys: &HybridKeys) {
+        if let Some(log) = &mut self.log {
+            let _ = log.verify_hybrid(id, Some(keys));
+        }
+    }
+
     /// Starts from a base: its heads and stubs (units.md, "A base").
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         self.wants_snapshot = false;
@@ -5300,6 +5338,7 @@ impl Replica {
             refreshed.taken.extend(more.taken);
             refreshed.states.extend(more.states);
             refreshed.changed.extend(more.changed);
+            refreshed.copies.extend(more.copies);
             // The stubs of snapshot units found valid in this pass place
             // what waited for them.
             again = !self.add_carried_stubs().is_empty();
@@ -6389,6 +6428,18 @@ impl Replica {
             if !new_copies.is_empty() && refreshed.list_events.is_empty() {
                 refreshed.list_events = new_copies;
             }
+            // Granted copies, from every `frasil:granted` unit of the
+            // system stream this device opens, whatever its verdict
+            // (units.md, 3.11 "Granted copies").
+            refreshed.copies.extend(take_granted_copies(
+                log,
+                &self.unit_reads,
+                &unit_keys,
+                self.system_stream.as_ref(),
+                &mut self.copies_read,
+                &mut self.copies_handed,
+                valid,
+            ));
             let parts = &self.visible_parts;
             let mut taken = take_keys(
                 resolved.as_ref().ok(),
@@ -9069,6 +9120,13 @@ impl Replica {
     #[cfg(all(test, feature = "adapter-loro"))]
     pub(crate) fn judged(&self) -> usize {
         self.judged
+    }
+
+    /// The granted copies handed to the device, each with whether its unit
+    /// was valid then, for tests.
+    #[cfg(all(test, feature = "adapter-loro"))]
+    pub(crate) fn copies_handed(&self) -> &BTreeMap<EventId, bool> {
+        &self.copies_handed
     }
 
     /// Counts a judgement against the other logs, for tests.
@@ -11772,6 +11830,74 @@ fn take_list_copies(
             out.extend(events.iter().map(Event::signed));
         }
     }
+    out
+}
+
+/// The copies `frasil:granted` units of the system stream carry (units.md,
+/// 3.11 "Granted copies"), from every such unit this device opens, whatever
+/// its verdict: each copy is handed once, and once more when its unit turns
+/// valid, as `handed` records. A copy's content is read once each time,
+/// and the class of content its checks refuse is kept in `read` as
+/// [`Replica::hand_units`] keeps it; refused content hands nothing.
+fn take_granted_copies(
+    log: &Log,
+    reads: &UnitReads,
+    keys: &impl UnitKeys,
+    system: Option<&StreamId>,
+    read: &mut BTreeMap<EventId, Option<&'static str>>,
+    handed: &mut BTreeMap<EventId, bool>,
+    valid: impl Fn(EventId) -> bool,
+) -> Vec<ReadCopy> {
+    let Some(system) = system else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for event in log.events() {
+        if event.kind() != kind::UNIT {
+            continue;
+        }
+        let id = event.id();
+        let is_valid = valid(id);
+        if let Some(was) = handed.get(&id) {
+            seen.insert(id);
+            if *was || !is_valid {
+                continue;
+            }
+        }
+        let Ok(unit) = reads.unit(event) else {
+            continue;
+        };
+        if unit.body.stream != *system {
+            continue;
+        }
+        let Ok(inner) = reads.open(&unit, keys, Some(system)) else {
+            continue;
+        };
+        if inner.type_ != frasil_units::types::GRANTED {
+            continue;
+        }
+        seen.insert(id);
+        if read.get(&id).is_some_and(Option::is_some) {
+            handed.insert(id, true);
+            continue;
+        }
+        match frasil_units::granted::read_granted_copy(&inner.content) {
+            Ok(copy) => {
+                read.insert(id, None);
+                handed.insert(id, is_valid);
+                out.push(ReadCopy {
+                    author: *event.author(),
+                    copy,
+                });
+            }
+            Err(class) => {
+                read.insert(id, Some(class.name()));
+                handed.insert(id, true);
+            }
+        }
+    }
+    handed.retain(|id, _| seen.contains(id));
     out
 }
 

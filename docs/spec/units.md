@@ -1476,9 +1476,60 @@ events it carries. Content that fails them is refused, as
 `UnsupportedVersion` when it holds a key a later version defines and as
 `Malformed` otherwise, and the unit stays valid, as every unit whose
 content is refused does (section 3.2, step 17). The content is bound to
-the unit's ID by its seal's commitment, so a replica reads it once. A
+the unit's ID by its seal's commitment, so it reads the same each time. A
 replica that does not implement the type treats it as section 2.7 says:
 its unit stays valid, and its content is refused (`WrongStream`).
+
+**Taking a copy.** A device takes from a copy what verifies by itself:
+the events of key 1 and the body keys of key 3, read from every
+`frasil:granted` unit it keeps and opens, whatever the unit's verdict. An
+event carries its own signature, and a body key is checked against its
+event's commitment ([keys.md](keys.md), 2.6), so neither rests on the
+copy's author. It takes nothing from keys 2 and 4 to 9, nor from parts. It
+reads a copy when it first opens its unit, and once more if the unit turns
+valid after that. In order:
+
+1. **Which copies.** It takes from a copy only while this space's roster,
+   or the roster of a space on this space's grant path whose replica the
+   device holds, names the copy's space, in or out, at most eight grants
+   deep. Any other copy is kept as a unit, and nothing is taken from it.
+2. **Not under a check.** While the device follows this space, or the
+   copy's space, only to check a welcome ([admission.md](admission.md),
+   3.10 Welcomes, "Taking a welcome"), it takes nothing from the copy; it
+   takes from it once the check ends with the space kept.
+3. **Each event alone.** Each event of key 1 is decoded as section 2.12
+   says ("The carried events") and dropped alone if it fails, and a unit
+   of key 1 is dropped. Where the device holds its author's keys, its
+   ML-DSA-65 half is checked too ([events.md](events.md), 3.3), and one
+   whose half fails is dropped. An event the device holds in another
+   signed copy whose half fails gives way to one whose half verifies
+   ([events.md](events.md), 2.5).
+4. **A member of the copy's space**, one that reaches it in the view its
+   replica of that space resolves, takes each event it lacks as it takes
+   one a peer hands over, and nothing else.
+5. **A device that is no member of the copy's space and holds no replica
+   of it** starts one from the copy when key 1 holds that space's genesis,
+   as from a log entry of a space snapshot ([admission.md](admission.md),
+   "The newcomer's snapshot"), with no stubs, keeping the body keys that
+   match the commitments of the copy's space events. Otherwise it keeps
+   nothing.
+6. **A device that is no member of the copy's space and holds a replica of
+   it** places the events it lacks, and keeps the body keys it lacks of
+   events the replica holds, each checked against its event's commitment.
+7. **Waiting.** An event whose parent is neither held nor stubbed waits
+   within the bound [events.md](events.md) sets for unplaced events (3.2),
+   and a stranger's event is kept or dropped as
+   [roster.md](roster.md) says (3.12, "Strangers' events"), as for any
+   event a peer hands over.
+8. **Then it judges** the copy's space again, once for the copies it took
+   together, and every space that reads that space after it, before it
+   signs anything in them.
+
+A body key taken from a copy is kept with the copy's author as the device
+that handed it, as one from a space snapshot is kept with its sender
+([at-rest.md](at-rest.md)). Nothing records which copies were taken: a
+device that opens again may take each copy again, which changes nothing
+it holds.
 
 **The system stream** is compacted like any stream, by `frasil:system`
 snapshot units (section 2.12).
