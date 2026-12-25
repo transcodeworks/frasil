@@ -1376,7 +1376,19 @@ async fn erin_asks(scene: &Scene, erin: &Engine) -> EventId {
     erin.adopt_snapshot(scene.team, &snapshot.signed, snapshot.parts())
         .await
         .unwrap();
-    exchange(scene.team, &[&scene.alice, &scene.frank, erin]).await;
+    // Erin takes what the members hold of the team but the unit behind her
+    // base, which a sync session does not send her unasked: the unit, as
+    // it arrives, would show her stub true (units.md, 3.9 "A base",
+    // "Provisional").
+    for from in [&scene.alice, &scene.frank] {
+        let signed = from
+            .events(&scene.team)
+            .await
+            .into_iter()
+            .filter(|signed| frasil_events::decode(signed).is_ok_and(|e| e.id() != head))
+            .collect();
+        erin.ingest(scene.team, signed).await.unwrap();
+    }
     // The team alone names nothing of its base: Erin asks for nothing.
     assert!(!asks(erin, scene.team, head).await);
     let answer = scene.answer().await;

@@ -540,7 +540,8 @@ async fn a_released_device_judges_as_a_member_with_history_from_the_start() {
 
 /// A stub of Dave's base whose `seq` differs from its unit's, and one that
 /// matches. Before he is entitled, the units reach him and neither is
-/// placed. Entitled to the team's past, Dave asks for both, and places
+/// placed; each is checked against its stub, and the one that lied is
+/// reported against its sender at once. Entitled to the team's past, Dave asks for both, and places
 /// both as they arrive: a unit's ID is the hash of the signed event, so the
 /// unit is the event the stub stood for whatever the stub said. Both stubs
 /// leave his base, the one that lied is reported against its sender, and
@@ -566,7 +567,7 @@ async fn a_unit_that_differs_from_its_stub_takes_its_place_all_the_same() {
     take_into_base(&dave, team, stubs).await;
     carry(&alice, &dave, team).await;
     for unit in [honest, lied] {
-        assert_eq!(base_of(&dave, team, unit).await, (true, false));
+        assert_eq!(base_of(&dave, team, unit).await, (true, unit == lied));
         assert!(!places(&dave, team, unit).await);
         assert!(!asks(&dave, team, unit).await);
     }
@@ -2306,4 +2307,47 @@ async fn a_partial_replica_entitled_no_more_places_no_unit_it_witnessed_behind_a
         text(&bob, team, &scene.note).await,
         Ok("team second".to_owned())
     );
+}
+
+/// A partial replica holds a stub of its base for a unit outside its
+/// streams, with a false `seq` or as Alice holds it. The unit reaches it
+/// unasked, or asked for once the device is entitled to the team's past,
+/// when it is witnessed: either way it is checked against the stub. The
+/// false stub is reported against its sender and the true one is shown
+/// true, and the base keeps the stub.
+#[cfg(feature = "partial-replicas")]
+#[tokio::test]
+async fn a_partial_replica_checks_a_unit_outside_its_streams_against_its_stub() {
+    for (entitled, lie) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
+        let clock = clock();
+        let alice = device(1, &clock).await;
+        let dave = device(5, &clock).await;
+        dave.hold_streams_only();
+        let team = alice.create_space().await.unwrap();
+        let other = alice.new_document().unwrap();
+        let unit = write(&alice, team, &other, "other").await;
+        carry_events(&alice, &dave, team, |event| event.kind() != kind::UNIT).await;
+        let mut stub = entry_stub_of(&alice, team, unit).await;
+        stub.seq += lie;
+        take_into_base(&dave, team, vec![stub]).await;
+        if entitled {
+            grant(&alice, &dave, team, HistoryMode::WithHistory).await;
+            carry_events(&alice, &dave, team, |event| event.kind() != kind::UNIT).await;
+        }
+        assert_eq!(asks(&dave, team, unit).await, entitled);
+        carry(&alice, &dave, team).await;
+        let (witnessed, shown) = dave
+            .read(&team, |r| {
+                (
+                    r.log().is_some_and(|log| log.witnessed(unit).is_some()),
+                    !r.unshown_base_stubs().contains(&unit),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(witnessed, entitled);
+        assert_eq!(base_of(&dave, team, unit).await, (true, lie == 1));
+        assert_eq!(shown, lie == 0);
+        assert!(!places(&dave, team, unit).await);
+    }
 }

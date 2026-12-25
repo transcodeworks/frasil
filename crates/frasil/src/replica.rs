@@ -3142,6 +3142,13 @@ impl Replica {
             if event.log_id() != self.space {
                 continue;
             }
+            // A unit a stub of the base names is checked against the stub
+            // as it arrives, however the replica then holds it: placed,
+            // kept as its stub, or witnessed (units.md, 3.9 "A base",
+            // "Provisional").
+            if event.kind() == kind::UNIT {
+                self.check_base_stub(&event);
+            }
             // A partial replica places its frame and its streams, and
             // witnesses any other event (units.md, "Partial replicas").
             let in_frame = match self.in_frame(&event) {
@@ -3173,9 +3180,9 @@ impl Replica {
                 self.void_base_stub(event.id());
             }
             // A unit in the past of the base is decided: the replica keeps
-            // its stub, and checks the stub against the unit's author, `seq`,
-            // kind and cuts; a mismatch is the snapshot sender's `BadStub`
-            // (units.md, "A base"; "The space snapshot"). A device entitled
+            // its stub, which it checked against the unit's author, `seq`,
+            // kind and cuts above; a mismatch is the snapshot sender's
+            // `BadStub` (units.md, "A base"; "The space snapshot"). A device entitled
             // to the space's past places the unit as any unit, whether or
             // not it matches its stub: its ID is the hash of the signed
             // event, so it is the event the stub stood for. The stub leaves
@@ -3185,21 +3192,7 @@ impl Replica {
             // its past: placed, it would be held, and every event after it
             // with it (units.md, 3.9 "A base", "Entitled to the past";
             // roster.md, 3.9 Space events a replica cannot open).
-            if event.kind() == kind::UNIT
-                && let Some(stub) = self
-                    .base
-                    .as_ref()
-                    .and_then(|base| base.stubs.get(&event.id()))
-            {
-                let differs = stub_differs(stub, &event);
-                if differs {
-                    self.contradicted_base.insert(event.id());
-                    self.appendable = None;
-                } else if self.stubs_shown.insert(event.id()) {
-                    // The unit shows the stub true: a notice's principal
-                    // counts it from now on (keys.md, 3.4).
-                    self.appendable = None;
-                }
+            if event.kind() == kind::UNIT && self.base_stubs(&event.id()) {
                 let released = self.entitled_to_past && !self.before_kept_checkpoint(&event.id());
                 // Nor while it still lacks a key for a unit in its past.
                 let keyless = match self.stubs_keyless.get(&event.id()) {
@@ -3885,6 +3878,14 @@ impl Replica {
         to: EventId,
         path: Vec<Event>,
     ) -> Vec<EventId> {
+        // A unit of the path that a stub of the base names is checked
+        // against the stub as any unit that arrives is (units.md, 3.9 "A
+        // base", "Provisional").
+        for event in &path {
+            if event.kind() == kind::UNIT && event.log_id() == self.space {
+                self.check_base_stub(event);
+            }
+        }
         let mut placed = self
             .log
             .as_mut()
@@ -4425,12 +4426,42 @@ impl Replica {
                 .is_none_or(|(unit, key, then)| self.holds_new_key_for(unit, key, *then))
     }
 
+    /// Checks `event`, a unit of this space, against the stub of its base
+    /// that names it, if one does: a stub whose author, `seq`, kind or cuts
+    /// differ from the unit's is reported as the snapshot sender's
+    /// `BadStub` ([`Self::contradicted_base`]), and one that matches is
+    /// shown true, so a notice's principal counts it from then on (keys.md,
+    /// 3.4). The base keeps the stub either way, and nothing is placed
+    /// (units.md, 3.9 "A base", "Provisional"). Returns whether the check
+    /// changed what the replica holds of its base, so the space must be
+    /// judged again.
+    pub(crate) fn check_base_stub(&mut self, event: &Event) -> bool {
+        let Some(stub) = self
+            .base
+            .as_ref()
+            .and_then(|base| base.stubs.get(&event.id()))
+        else {
+            return false;
+        };
+        let changed = if stub_differs(stub, event) {
+            self.contradicted_base.insert(event.id())
+        } else {
+            self.stubs_shown.insert(event.id())
+        };
+        if changed {
+            self.appendable = None;
+        }
+        changed
+    }
+
     /// Whether a stub of the base stands for a unit whose event the
     /// replica does not hold in full, did not forget and, at a partial
     /// replica, does not hold as a witness: a witnessed unit is here, and
     /// is placed from the witness once the replica opens its stream
-    /// (units.md, 3.15 Partial replicas).
-    fn stub_unheld(&self, id: &EventId) -> bool {
+    /// (units.md, 3.15 Partial replicas). Such a unit that reaches the
+    /// replica is checked against the stub, asked for or not
+    /// ([`Self::check_base_stub`]).
+    pub(crate) fn stub_unheld(&self, id: &EventId) -> bool {
         self.base
             .as_ref()
             .and_then(|base| base.stubs.get(id))

@@ -4725,11 +4725,21 @@ impl Engine {
         // Other signed copies of events the replica holds whose ML-DSA-65
         // half it has not verified.
         let mut copies: Vec<Event> = Vec::new();
+        // Units a stub of the base stands for that the replica does not
+        // take, asked for or not: each is checked against its stub as it
+        // arrives (units.md, 3.9 "A base", "Provisional").
+        let mut checked: Vec<Event> = Vec::new();
         {
             let replica = state.replicas.get(&space).expect("checked");
             for (index, decoded) in decoded.into_iter().enumerate() {
                 match decoded {
                     Ok(event) if takes_event(replica, &event, space) => events.push(event),
+                    Ok(event) if checks_against_base(replica, &event, space) => {
+                        if !replica.entitled_to_past() {
+                            based.push(event.clone());
+                        }
+                        checked.push(event);
+                    }
                     Ok(event)
                         if event.kind() == kind::UNIT
                             && event.log_id() == space
@@ -4756,6 +4766,13 @@ impl Engine {
                 );
             }
         }
+        let mut shown_or_belied = false;
+        if !checked.is_empty() {
+            let replica = state.replicas.get_mut(&space).expect("checked");
+            for event in &checked {
+                shown_or_belied |= replica.check_base_stub(event);
+            }
+        }
         // A held copy whose half fails gives way to one whose half verifies
         // under the author's keys (events.md, 2.5 and 3.3), as it does for
         // a granted copy; a copy whose half fails takes no one's place.
@@ -4773,6 +4790,12 @@ impl Engine {
             }
         }
         if events.is_empty() {
+            // A stub shown true or belied changes the principals a notice
+            // counts (keys.md, 3.4): the space is judged again.
+            if shown_or_belied {
+                self.settle_taken(&mut state, space, Vec::new(), reading)
+                    .await?;
+            }
             ingested.wanted = state.replicas[&space].wanted();
             return Ok(ingested);
         }
@@ -8786,6 +8809,15 @@ fn takes_event(replica: &Replica, event: &Event, space: EventId) -> bool {
         || event.kind() != kind::UNIT && replica.base_stub_belied(event.id())
         || event.kind() == kind::UNIT && replica.asks_for(&event.id()))
         && event.log_id() == space
+}
+
+/// Whether `event`, handed over for `space` and not taken
+/// ([`takes_event`]), is a unit that a stub of the replica's base stands
+/// for and that the replica does not hold in full: it is checked against
+/// the stub as it arrives, whether or not the replica asked for it, and
+/// not placed (units.md, 3.9 "A base", "Where it stops", "Provisional").
+fn checks_against_base(replica: &Replica, event: &Event, space: EventId) -> bool {
+    event.kind() == kind::UNIT && event.log_id() == space && replica.stub_unheld(&event.id())
 }
 
 /// Whether a replica takes `event` from a granted copy: as
