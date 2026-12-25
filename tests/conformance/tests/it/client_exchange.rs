@@ -355,8 +355,10 @@ async fn a_newcomer_stops_when_the_approver_cannot_finish() {
         .await
         .unwrap();
     // The approver gives up once the snapshot is not taken within a minute.
+    // That minute starts after the exchange, which takes its own time on a
+    // slow runner, so the test allows three.
     let admitted = tokio::time::timeout(
-        Duration::from_secs(90),
+        Duration::from_secs(180),
         space.admit_with(
             joining.text(),
             Level::Write,

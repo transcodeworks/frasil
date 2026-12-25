@@ -12,6 +12,13 @@ fail-fast = false
 filter = 'test(=checkpoint_model::replicas_that_forget_agree) | test(=checkpoint_model::the_write_rule_weighs_the_lowerings_a_walk_finds) | test(=shards::tests::a_crash_at_any_write_loses_no_acknowledged_batch)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 
+# The mutual-grant tests settle rosters that grant each other over many
+# rounds; they take a minute on a workstation and several on a hosted
+# Windows runner, and are stopped after twenty.
+[[profile.default.overrides]]
+filter = 'package(frasil) & test(/^mutual_grant_tests::/)'
+slow-timeout = { period = "120s", terminate-after = 10 }
+
 # Tests that open sockets on loopback (the iroh binding, the client's
 # connections, the scenarios against a running peer) now and then miss a
 # deadline on a busy hosted runner; one that passes on a second or third

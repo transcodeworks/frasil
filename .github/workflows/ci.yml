@@ -187,7 +187,7 @@ jobs:
         features: [default features, every feature]
     name: test (${{ matrix.features }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       # Toolchains the build does not use take a third of the runner's disk.
       - name: Free the runner's disk
