@@ -18,7 +18,10 @@ updates:
       day: monday
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 3
+    # A major update comes alone, one per directory, and stays open until
+    # it is taken by hand; the limit leaves room for the grouped updates
+    # beside them.
+    open-pull-requests-limit: 10
     commit-message:
       prefix: chore
       include: scope
@@ -44,6 +47,7 @@ updates:
           - x25519-dalek
           - curve25519-dalek
           - ml-dsa
+          - slh-dsa
           - subtle
           - zeroize
           - getrandom
@@ -61,6 +65,17 @@ updates:
       # 1); a newer pre-release is not wanted, and the stable one is moved
       # to by hand.
       - dependency-name: voprf
+      # Pinned in the root Cargo.toml, which the workspace's lockfile and
+      # the two fuzz lockfiles all read: an update made for one directory
+      # leaves the other lockfiles behind, so a new major is moved to by
+      # hand, in the three at once. openraft's is also a port of the peer's
+      # cluster module.
+      - dependency-name: hpke
+        update-types:
+          - version-update:semver-major
+      - dependency-name: openraft
+        update-types:
+          - version-update:semver-major
       # The Loro adapter walks a document's bytes as the pinned Loro's
       # decoder does (docs/webassembly.md), so a new Loro is reviewed by
       # hand, with the advisories deny.toml ignores through it.
@@ -116,6 +131,11 @@ updates:
       # Node.js's types follow the Node.js that CI and the contributing
       # guide use (24).
       - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+      # solid-js 2 changes `from`, which the ./solid binding is written
+      # against; the binding supports 1.x until it is ported by hand.
+      - dependency-name: solid-js
         update-types:
           - version-update:semver-major
 
