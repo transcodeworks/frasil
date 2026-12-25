@@ -561,7 +561,13 @@ the rule leaves open, and who can send a Cancel.
 at step 15 and sent the Result. I reads it there on a nearby connection,
 where it reads on until J closes the connection (section 3.7), and
 through an exchange mailbox when the peer refuses the Result as
-`cancelled` (section 3.6, step 9). For a device joiner of a space, I then
+`cancelled` (section 3.6, step 9). When J joins a space on a nearby
+connection, the Cancel can also reach I after I has signed the grant and
+before I sends the Result, and J, which waits only a few seconds after
+its Cancel, can close the connection before I sends it: an I that has
+read such a Cancel sends no Result, and ends the exchange as for a
+Cancel after the Result, not with the connection's close. For a device
+joiner of a space, I then
 signs a roster event that removes the device, but only when the device's
 state in force is still the one that step 15's grant gives, and I's log
 shows that the device took nothing of that grant: steps 3 and 5 of "A
@@ -2560,8 +2566,9 @@ rule), and nothing sealed after it is wrapped for them.
 - **A Cancel in flight.** Reading while the person compares (section
   3.2) stops an approver from signing for a joiner whose person has
   answered no, except when J's Cancel reaches I only after I's last look.
-  I has then signed the grant or the `add` and sent the Result, which J,
-  having forgotten the request, never accepts. I removes a device joiner
+  I has then signed the grant or the `add` and sent the Result, or, for
+  a joiner of a space on a nearby connection, read the Cancel before it
+  sent one; J, having forgotten the request, accepts none. I removes a device joiner
   of a space that took nothing of the grant, as section 3.2, "A Cancel
   after the Result", says; otherwise the device stays in the roster, or
   in the person's list, and holds nothing of the space or the person, and
