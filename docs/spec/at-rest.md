@@ -874,8 +874,13 @@ record as missing.
   it; the record object's parts in `object` records; and, as peers answer
   `Missing` for parents it fetches, a `dropped` record of origin 2 for
   each, so that after a restart it places the events that cite them as
-  before and never fetches them again. Its list holdings follow the lists'
-  own rule below.
+  before and never fetches them again. It puts an `event` record in
+  state 6 for each envelope the snapshot hands it. A device that opens a
+  space's log keeps, of the envelopes in state 6, those its kept
+  checkpoint's cuts reach, once it holds that checkpoint
+  ([roster.md](roster.md), section 3.15.6, "Starting from a checkpoint");
+  the record of one it does not keep may remain. Its list holdings follow
+  the lists' own rule below.
 - **Lists after a list checkpoint.** A device that holds a person's list
   from a list checkpoint on keeps in that list's log: `state` key 7, the
   kept list checkpoint; the kept checkpoint and every list event after it,
