@@ -334,6 +334,8 @@ mod client;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod collected_trust_tests;
 mod compaction;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod concurrent_cut_tests;
 #[cfg(all(test, feature = "ext-invite-links"))]
 mod crossed_key_changes_tests;
 mod declined_elsewhere;

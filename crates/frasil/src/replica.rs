@@ -717,6 +717,11 @@ thread_local! {
     /// behind its base and take none, as a client without that rule.
     pub(crate) static WITHHOLD_FRESH_STATES: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Whether a test's replicas cite the events they would pass over
+    /// beside a checkpoint concurrent with the one they follow, as a
+    /// client without that rule ([`Replica::passes_over`]).
+    pub(crate) static CITES_WHAT_IT_PASSES_OVER: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// A stream entry of a space snapshot kept as a fresh state of a document
@@ -4817,9 +4822,7 @@ impl Replica {
         };
         let citable = self.citable_view(log).0;
         let avoided = self.checkpoints.facts.avoided();
-        crate::skeleton::skeleton_heads(log, &citable, |id| {
-            crate::checkpoints::reaches_avoided(log, &avoided, &[id]).is_none()
-        })
+        crate::skeleton::skeleton_heads(log, &citable, |id| self.clear(log, &avoided, id))
     }
 
     /// Sets the system stream from a signed source before the genesis
@@ -6535,7 +6538,9 @@ impl Replica {
                     match (&self.walked, self.walk()) {
                         (None, None) => {}
                         (Some(walked), Some(fresh))
-                            if walked.avoid == fresh.avoid && walked.space == fresh.space =>
+                            if walked.avoid == fresh.avoid
+                                && walked.concurrent == fresh.concurrent
+                                && walked.space == fresh.space =>
                         {
                             let cites =
                                 |kept| crate::checkpoints::avoiding(log, kept, &fresh.space, None);
@@ -12398,19 +12403,64 @@ impl Replica {
         }
     }
 
+    /// Whether the device cites neither `id` nor, through it, what it
+    /// follows: an event that follows a checkpoint concurrent with the one
+    /// the device follows and that is not valid, or is an anchor or of an
+    /// ignorable kind (roster.md, 3.15.7, "Following"). Such an event
+    /// changes nothing in the space, and citing it would hand that
+    /// checkpoint down to the device's own events (events.md, 3.11 Cuts).
+    /// A valid unit, space event or storage event that follows one is
+    /// cited as any other, since what members wrote on it rests on it.
+    pub(crate) fn passes_over(&self, log: &Log, id: EventId) -> bool {
+        let beside = self.passed_over_beside();
+        !beside.is_empty()
+            && crate::checkpoints::reaches_avoided(log, beside, &[id]).is_some()
+            && !(self.statuses.get(&id).is_some_and(Status::is_valid)
+                && log.event(id).is_some_and(|event| {
+                    event.kind() != kind::ANCHOR && !kind::is_ignorable(event.kind())
+                }))
+    }
+
+    /// The checkpoints concurrent with the one this device follows, beside
+    /// which it passes over events ([`Self::passes_over`]).
+    fn passed_over_beside(&self) -> &BTreeSet<EventId> {
+        #[cfg(test)]
+        if CITES_WHAT_IT_PASSES_OVER.with(std::cell::Cell::get) {
+            static NONE: BTreeSet<EventId> = BTreeSet::new();
+            return &NONE;
+        }
+        &self.checkpoints.facts.concurrent
+    }
+
+    /// Whether `id` is an event the device may cite in the place of a head:
+    /// it reaches no checkpoint of `avoided`, and the device does not pass
+    /// over it ([`Self::passes_over`]).
+    fn clear(&self, log: &Log, avoided: &BTreeSet<EventId>, id: EventId) -> bool {
+        crate::checkpoints::reaches_avoided(log, avoided, &[id]).is_none()
+            && !self.passes_over(log, id)
+    }
+
     /// The walk down from the citable heads that avoids the checkpoints
-    /// the device builds on no event of, when there are any
+    /// the device builds on no event of, and passes over the events of
+    /// [`Self::passes_over`], when there are any
     /// ([`crate::checkpoints::clear_below`]).
     fn walk(&self) -> Option<crate::checkpoints::Walked> {
         let log = self.log.as_ref()?;
         let (citable, heads) = self.citable.as_ref()?;
         let avoid = self.checkpoints.facts.avoided();
-        if avoid.is_empty() {
+        let concurrent = self.passed_over_beside().clone();
+        if avoid.is_empty() && concurrent.is_empty() {
             return None;
         }
-        let space = crate::checkpoints::clear_space(log, &avoid, &space_events(log, citable));
-        let kept = crate::checkpoints::clear_below(log, &avoid, heads.iter().copied(), &space);
-        Some(crate::checkpoints::Walked { avoid, space, kept })
+        let clear = |id| self.clear(log, &avoid, id);
+        let space = crate::checkpoints::clear_space(log, clear, &space_events(log, citable));
+        let kept = crate::checkpoints::clear_below(log, clear, heads.iter().copied(), &space);
+        Some(crate::checkpoints::Walked {
+            avoid,
+            concurrent,
+            space,
+            kept,
+        })
     }
 
     /// What a device cites as parents: the heads of the view of events
@@ -12434,9 +12484,12 @@ impl Replica {
         // of: one that drops it as an administrator, whose record it has not
         // agreed with, or, as an administrator, whose cut a peer it reaches
         // does not hold yet (roster.md, 3.15.7 "Following" and "Voting",
-        // section 4). It cites what came before instead.
+        // section 4); nor an event it passes over beside a checkpoint
+        // concurrent with the one it follows ([`Self::passes_over`]). It
+        // cites what came before instead.
         let avoided = self.checkpoints.facts.avoided();
-        let parents = if avoided.is_empty() {
+        let concurrent = self.passed_over_beside();
+        let parents = if avoided.is_empty() && concurrent.is_empty() {
             for id in &space_events {
                 if !space_events
                     .iter()
@@ -12448,14 +12501,18 @@ impl Replica {
             parents.extend(prev);
             parents.into_iter().collect()
         } else {
-            let space = crate::checkpoints::clear_space(log, &avoided, &space_events);
+            let clear = |id| self.clear(log, &avoided, id);
+            let space = crate::checkpoints::clear_space(log, clear, &space_events);
             let kept = match &self.walked {
-                Some(walked) if current && walked.avoid == avoided && walked.space == space => {
+                Some(walked)
+                    if current
+                        && walked.avoid == avoided
+                        && walked.concurrent == *concurrent
+                        && walked.space == space =>
+                {
                     Cow::Borrowed(&walked.kept)
                 }
-                _ => Cow::Owned(crate::checkpoints::clear_below(
-                    log, &avoided, parents, &space,
-                )),
+                _ => Cow::Owned(crate::checkpoints::clear_below(log, clear, parents, &space)),
             };
             crate::checkpoints::avoiding(log, &kept, &space, prev)
         };
