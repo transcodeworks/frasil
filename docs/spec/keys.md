@@ -1667,7 +1667,23 @@ client delivers or links:
   is entitled to those its past entitled it to, by section 3.7 over that
   past, which only a replica that holds that past can tell, and only such
   a replica delivers them; a replica that forgot counts it as entitled to
-  none;
+  none. That past is read stretch by stretch, each as the view that judges
+  its events ([roster.md](roster.md), section 3.15.5, "Verdicts"). For
+  good, the member is entitled to a state when it was in the roster of
+  the state's place there (rule 1), or a valid "with history" grant of it
+  follows the state's rotations in that stretch, or a valid "with history"
+  grant of it stands in a later stretch, which every state of an earlier
+  stretch precedes (rule 3). A state that only a "with history" grant
+  concurrent with its rotation gave it, in force when that stretch ended
+  (rule 3, "in force"), it is entitled to while its entry in the record of
+  each checkpoint since is in force: no valid event after that checkpoint
+  removed it or granted it again. So what a member of the record is
+  entitled to is what the same history entitles it to with no checkpoint.
+  A member that the record does not hold, removed before the checkpoint
+  and admitted again after it, is entitled to states before it only by a
+  "with history" grant after it, until a later checkpoint takes effect
+  whose record holds it: the stretch of its first time in is then part of
+  its past, and entitles it as above;
 - a space principal is entitled to no state before the checkpoint when
   the record gives its space a floor, whatever notice admits it after the
   checkpoint: some device of that space was admitted "from now on" and
@@ -1685,8 +1701,21 @@ section 3.13, to the devices of a member that a "with history" grant or
 notice after the checkpoint entitles to them: the granter of a "with
 history" grant at once, and any writer under item 2. A granted space is
 given them as section 3.13 delivers to a space principal, by space wrap
-and not with its notice. A member of the record is given none of them:
-the entitlement above from its past is not counted. The replica counts,
+and not with its notice. A replica that holds the past delivers them
+under item 2 to a member of the record too, as far as that past entitles
+it: to each of its devices that derives a state neither from the
+deliveries, links and merges of the view nor from those of the stretches
+before the checkpoint, each stretch's deliveries counted for the devices
+they were made for, as a view's are for what a device lacks. A device
+that its person added after the checkpoint is so owed what the person's
+other devices hold, and a member that never received a state it was
+entitled to is owed it still, however many checkpoints took effect
+since. A device that received them is owed nothing: a checkpoint by
+itself calls for no delivery, except to a member that its record holds
+and the record before it did not, whose devices are then owed the states
+of its first time in that they lack. A delivery of such a state in a stretch
+counts, in the stretches after it and in the view, for the devices it
+was made for. The replica counts,
 in each
 stretch of the chain in effect before the last checkpoint, read as the
 view that judges the stretch's events ([roster.md](roster.md), section
@@ -1712,6 +1741,12 @@ links its states: it delivers each rotation before the checkpoint whose
 content key it still holds, those "What is kept" keeps and the genesis's,
 other than one the current state leads to: one wrap each. A replica that
 holds some stretches and forgot what came before them counts both ways.
+To a member of the record, a replica that forgot the past delivers
+nothing of it: the record says neither which states before the checkpoint
+its members were entitled to nor which of their devices hold them. Where
+every replica of the space forgot, a device that a person of the record
+adds after the checkpoint derives no state before it beyond those the
+links from the current state reach.
 
 **Top-ups before the checkpoint.** The body keys owed to a member admitted
 "from now on" are no state, and the checkpoint does not end them: one
@@ -1892,13 +1927,13 @@ Those of section 3.4 are a notice's own, and change no verdict.
   it.
 - `checkpoint_worlds`: the key graph rooted at a checkpoint (section 3.17),
   seven histories: a heal after it; a "with history" grant after it
-  entitled to states before it, a "from now on" one and a record member
-  not; a raced invite key outside in the world, with no heal due when the
-  checkpoint did not wrap for it and the heal test firing when it did; a
-  granted space whose recorded principal is inside at the root, with a
-  floor (a "with history" notice after it not entitled to earlier states)
-  and without (entitled); and a late rotation whose wrap counts for
-  nothing.
+  entitled to states before it, a "from now on" one not, nor a record
+  member at a replica that holds no past; a raced invite key outside in
+  the world, with no heal due when the checkpoint did not wrap for it and
+  the heal test firing when it did; a granted space whose recorded
+  principal is inside at the root, with a floor (a "with history" notice
+  after it not entitled to earlier states) and without (entitled); and a
+  late rotation whose wrap counts for nothing.
 - `taking_keys`: four bundles checked slot by slot, with the slots kept and
   dropped; a seal mismatch under a derived and under a provisional key; four
   trial-decryption decisions; the caps on deliveries and wraps, at the cap
