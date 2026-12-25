@@ -139,9 +139,7 @@ export interface Version {
 
 /** One step of a text change in a review. */
 export type TextStep =
-  | { readonly retain: number }
-  | { readonly insert: string }
-  | { readonly delete: number };
+  { readonly retain: number } | { readonly insert: string } | { readonly delete: number };
 
 /** What a suggestion changes: one entry per container or cell. */
 export type ReviewChange =
@@ -726,8 +724,7 @@ export type RowParser<T> = StandardSchemaV1<Row, T> | ((row: Row) => T);
 
 /** A raw change, as the module gives it. */
 type RawRecordChange =
-  | { kind: "rows"; table: string; keys: Uint8Array[]; origin: Origin }
-  | { kind: "all" };
+  { kind: "rows"; table: string; keys: Uint8Array[]; origin: Origin } | { kind: "all" };
 
 /** A listener of a shared feed. */
 interface Listener<T> {
