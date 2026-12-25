@@ -553,12 +553,29 @@ where
         .map_err(Error::class)?;
     // The member ticket travels beside the welcome, in its frame.
     let ticket = ticket.encode().map_err(Error::class)?;
-    send_frame(&mut sender, result, Some(ticket)).await?;
+    // The Result is sent as the first step of the hand-over, which runs
+    // beside the read for the newcomer's Cancel: a newcomer whose person
+    // answered no once the grant was signed waits a few seconds for this
+    // device to close the connection and then closes it, which it may do
+    // before the Result is sent, as while the snapshot is made. Its
+    // Cancel, read by then, ends the exchange as one read after the
+    // Result does, not the send that finds the connection closed.
+    #[cfg(test)]
+    if crate::member::hooks::has(
+        &crate::member::hooks::GRANT_RESULT_AFTER_CLOSE,
+        &device.device_id(),
+    ) {
+        let _ = connection.closed().await;
+    }
+    let handing = async {
+        send_frame(&mut sender, result, Some(ticket)).await?;
+        hand_over(device, connection, space, snapshot).await
+    };
     handed_over(
         device,
         || connection.close(Close::Done),
         &mut incoming,
-        hand_over(device, connection, space, snapshot),
+        handing,
         space,
         &granted,
         admitting,
@@ -567,13 +584,14 @@ where
     Ok(admitting)
 }
 
-/// After the Result: hands the space over by `handing` while it reads on
-/// until the newcomer closes the connection, which it does once it has
-/// read everything. A newcomer whose person answered no after the grant
-/// was signed sends a Cancel instead, read while the space is handed over
-/// and after: it took nothing of the grant, which is removed when this
-/// device's log shows so (admission.md, 3.2 The approver, "A Cancel after
-/// the Result"). `close` closes the connection when the exchange ends
+/// Once the grant is signed: sends the Result and hands the space over by
+/// `handing` while it reads on until the newcomer closes the connection,
+/// which it does once it has read everything. A newcomer whose person
+/// answered no after the grant was signed sends a Cancel instead, read
+/// before the Result is sent, while the space is handed over and after:
+/// it took nothing of the grant, which is removed when this device's log
+/// shows so (admission.md, 3.2 The approver, "A Cancel after the
+/// Result"). `close` closes the connection when the exchange ends
 /// otherwise than by the newcomer's close. `handing` is dropped before
 /// the removal is signed: a hand-over that waits for the engine's lock
 /// would otherwise hold the lock's next turn, and the removal would wait
@@ -1576,6 +1594,63 @@ mod tests {
                 .unwrap(),
             "the grant is removed"
         );
+    }
+
+    /// The newcomer's person answers no once the grant is signed, and the
+    /// newcomer, which waits a few seconds after its Cancel for the host
+    /// to close the connection, closes it before the host sent the
+    /// Result, as when the newcomer's snapshot takes that long to make
+    /// (`GRANT_RESULT_AFTER_CLOSE` stands that in). The Cancel the host
+    /// read by then ends the exchange as one read after the Result does:
+    /// the grant, of which the newcomer took nothing, is removed, and the
+    /// host ends with `Mismatch`, not with the failure of a send on the
+    /// closed connection (admission.md, 3.2 The approver, "A Cancel after
+    /// the Result").
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_no_read_before_the_result_is_sent_removes_the_grant() {
+        use crate::member::hooks;
+        const WITHIN: Duration = Duration::from_secs(60);
+        let host = device(93).await;
+        let newcomer = device(94).await;
+        hooks::add(&hooks::GRANT_RESULT_AFTER_CLOSE, host.engine().device_id());
+        let space = host.create_space().await.unwrap();
+        let id = space.id().event();
+        let invitation = space
+            .invite(Level::Write, "Host", |_, _| async { true })
+            .await
+            .unwrap();
+        let engine = host.engine().clone();
+        let member = MemberRef::device(newcomer.engine().device_id());
+        let granted = move || {
+            let engine = engine.clone();
+            async move {
+                engine
+                    .read(&id, |replica| replica.roster().is_in(&member))
+                    .await
+                    .unwrap()
+            }
+        };
+        let waiting = granted.clone();
+        let declined = tokio::time::timeout(
+            WITHIN,
+            newcomer.join(invitation.text(), "Newcomer", move |_, _| async move {
+                while !waiting().await {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                false
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(declined.err(), Some(Error::Class("Mismatch")));
+        let hosted = tokio::time::timeout(WITHIN, invitation.admitted())
+            .await
+            .unwrap();
+        assert_eq!(hosted, Err(Error::Class("Mismatch")));
+        assert!(!granted().await, "the grant is removed");
+        assert!(newcomer.spaces().await.is_empty());
+        host.close().await.unwrap();
+        newcomer.close().await.unwrap();
     }
 
     /// The same for the `add` of a person's new device.
