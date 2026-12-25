@@ -91,6 +91,15 @@ or refused, the capabilities its author held there, who wrote it, with the
 names the roster gave them then, and what voided it. Documents, tables and their history read the same before and
 after forgetting, and after a restart.
 
+A device a member adds after a checkpoint, such as a person's new phone,
+is handed the keys from before the checkpoint by the upkeep of a device
+that kept that past, and then reads what the member's other devices read.
+A device that forgot hands over none of them, so where every device of the
+space forgot, the new device gets no key from before the last "from now
+on" admission that preceded the checkpoint. Where members add devices to a
+space that ever admitted someone "from now on", keep one device of a
+member that can write with `forget` off.
+
 A newcomer that starts from a checkpoint holds none of that past. It reads
 each document and table as the state the sender signed at the checkpoint,
 holds no unit from before it, and its history shows no author for those

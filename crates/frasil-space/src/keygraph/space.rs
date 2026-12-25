@@ -36,7 +36,14 @@ pub struct SpaceHistory<'s, 'a> {
     /// Where each event stands against the checkpoint, when the space is a
     /// checkpoint's world.
     rooted: Option<Sides>,
+    /// What the stretches before that checkpoint tell, at a replica that
+    /// holds them ([`Self::with_past`]).
+    past: Option<&'s SpacePast>,
 }
+
+/// What the stretches before a checkpoint tell of a space's states
+/// ([`super::Past`]), by device and member as a space names them.
+pub type SpacePast = super::Past<[u8; 32], MemberRef>;
 
 impl core::fmt::Debug for SpaceHistory<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -164,7 +171,18 @@ impl<'s, 'a> SpaceHistory<'s, 'a> {
             facts,
             admitted,
             rooted,
+            past: None,
         }
+    }
+
+    /// This history, for a checkpoint's world, with what the stretches
+    /// before the checkpoint tell: a member of the record is then entitled
+    /// to the states before it that this past entitled it to (keys.md,
+    /// "Keys after a checkpoint", "States before the checkpoint").
+    #[must_use]
+    pub fn with_past(mut self, past: Option<&'s SpacePast>) -> Self {
+        self.past = past;
+        self
     }
 
     /// Where the events stand against the checkpoint the key graph is
@@ -437,6 +455,15 @@ impl History for SpaceHistory<'_, '_> {
 
     fn admits(&self, event: EventId, notice: &NoticeFacts) -> bool {
         self.admitted.contains(&(event, *notice))
+    }
+
+    fn entitled_in_past(
+        &self,
+        member: &MemberRef,
+        state: &frasil_keys::RotationSet,
+    ) -> Option<super::Standing> {
+        self.rooted.as_ref()?;
+        self.past?.standing(member, state)
     }
 
     fn world_root(&self) -> Option<EventId> {

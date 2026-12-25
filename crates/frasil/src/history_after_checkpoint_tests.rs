@@ -7,6 +7,10 @@
 //! state a break cut off is wrapped as it is in a view with no checkpoint
 //! (keys.md, 3.13 Deliveries, items 2 and 5).
 //!
+//! A member of the checkpoint's record is entitled to the states before it
+//! that its past entitled it to, and a replica that holds that past hands
+//! it those it never received (`record_member_tests` covers the rest).
+//!
 //! Names: Alice administers the space, and is its only administrator
 //! unless a scene says otherwise. Frank is a member "with history" from
 //! the start, whose reading is the reference. Hal is a fresh device that
@@ -543,14 +547,15 @@ async fn a_member_admitted_without_them_is_mended_by_upkeep() {
     outcome.assert_reads_all();
 }
 
-/// A limit: a member admitted "with history" by a granter that left out
-/// the states before the checkpoint, and that then passed another
-/// checkpoint, is not mended. It is now a member of that checkpoint's
-/// record, and a record member is entitled here to no state before the
-/// checkpoint (keys.md, 3.17, "States before the checkpoint"), so no
-/// replica delivers them. It reads nothing of the document.
+/// A member admitted "with history" by a granter that left out the states
+/// before the checkpoint, and that then passed another checkpoint, is
+/// mended too. It is now a member of that checkpoint's record, and its
+/// past, the "with history" grant in the stretch before, entitled it to
+/// every state before that grant (keys.md, 3.17, "States before the
+/// checkpoint"); no delivery of that stretch reached it, so a replica that
+/// holds that past hands them over.
 #[tokio::test]
-async fn a_member_admitted_without_them_that_passed_another_checkpoint_stays_unmended() {
+async fn a_member_admitted_without_them_that_passed_another_checkpoint_is_mended() {
     let outcome = scene(
         Plain,
         &[
@@ -569,14 +574,8 @@ async fn a_member_admitted_without_them_that_passed_another_checkpoint_stays_unm
     )
     .await;
     leave_out(false);
-    assert!(
-        outcome
-            .franks
-            .as_deref()
-            .is_some_and(|t| t.ends_with(" end"))
-    );
-    assert_eq!(outcome.kept_up, None);
-    assert_eq!(outcome.reopened, None);
+    assert_eq!(outcome.owed, 0, "nothing is handed over with the grant");
+    outcome.assert_reads_all();
 }
 
 /// A merge of two concurrent breaks before the checkpoint: the gate lets
