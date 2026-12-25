@@ -448,6 +448,7 @@ async fn a_device_that_forgot_once_writes() {
     }
 }
 
+mod handed_envelopes;
 mod reopened;
 mod reopened_proposes;
 mod vote_after_own_checkpoint;

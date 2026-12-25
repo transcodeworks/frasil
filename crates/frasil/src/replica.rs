@@ -3281,6 +3281,7 @@ impl Replica {
         placed.extend(self.place_on_own_stubs());
         let placed = self.check_base_stubs(placed, &mut opening);
         self.limit_pending();
+        self.take_handed();
         (placed, self.wanted())
     }
 
@@ -8422,6 +8423,7 @@ impl Replica {
             held.record_reads.len(),
             usize::from(held.later_descriptor),
             held.envelopes.len(),
+            held.handed.len(),
             held.restored_dropped.len(),
             held.dropped_origins.len(),
         ] {
@@ -10856,6 +10858,7 @@ impl Replica {
     /// its record reads with the record key restored beside it.
     pub(crate) fn start_from_kept(&mut self, checkpoint: EventId) {
         self.checkpoints.kept_id = Some(checkpoint);
+        self.take_handed();
     }
 
     pub(crate) fn start_from_checkpoint(
@@ -10864,17 +10867,65 @@ impl Replica {
         record_key: [u8; 32],
         envelopes: Vec<Event>,
     ) {
+        // A replica that started from another checkpoint, and has not
+        // forgotten since, kept envelopes by that checkpoint's cuts: it
+        // holds them aside again, and keeps those this checkpoint's cuts
+        // reach ([`Self::take_handed`]). What a log that forgot keeps, it
+        // held itself.
+        if self.checkpoints.kept_id != Some(checkpoint)
+            && !self.forgot_some()
+            && let Some(log) = self.log.as_mut()
+        {
+            let kept: Vec<EventId> = log.kept_envelopes().map(Event::id).collect();
+            for id in kept {
+                if let Some(event) = log.drop_kept_envelope(id) {
+                    self.checkpoints.handed.insert(id, event);
+                }
+            }
+        }
         self.checkpoints.kept_id = Some(checkpoint);
         self.checkpoints
             .object_keys
             .insert(checkpoint, Zeroizing::new(record_key));
-        match &mut self.log {
-            Some(log) => {
-                for event in envelopes {
-                    let _ = log.keep_envelope(event);
-                }
+        self.checkpoints
+            .handed
+            .extend(envelopes.into_iter().map(|event| (event.id(), event)));
+        self.take_handed();
+    }
+
+    /// Keeps, of the envelopes a space snapshot handed over or the store
+    /// kept, those the cuts of the checkpoint the replica starts from or
+    /// forgot under reach, once it holds that checkpoint, and lets go of the
+    /// others: the envelopes a replica that forgot under that checkpoint
+    /// keeps (roster.md, 3.15.6, "Starting from a checkpoint"). Until then,
+    /// and while it lacks the envelope of a checkpoint those cuts reach,
+    /// which it fetches, it holds them aside, and the cuts check counts none
+    /// of them.
+    pub(crate) fn take_handed(&mut self) {
+        if self.checkpoints.handed.is_empty() {
+            return;
+        }
+        let (Some(c), Some(log)) = (self.checkpoints.kept_id, self.log.as_mut()) else {
+            return;
+        };
+        let Some(checkpoint) = log
+            .event(c)
+            .or_else(|| log.pending_event(c))
+            .or_else(|| log.witnessed(c))
+        else {
+            return;
+        };
+        let held = frasil_events::cuts::WithKept {
+            held: &*log,
+            kept: &self.checkpoints.handed,
+        };
+        let Ok(reached) = frasil_events::cuts::reach(&held, checkpoint.cuts()) else {
+            return;
+        };
+        for (id, event) in std::mem::take(&mut self.checkpoints.handed) {
+            if reached.contains(&id) {
+                let _ = log.keep_envelope(event);
             }
-            None => self.checkpoints.envelopes.extend(envelopes),
         }
     }
 
@@ -10936,7 +10987,10 @@ impl Replica {
                             }),
                     })
                     .collect(),
-                log.kept_envelopes().map(Event::signed).collect(),
+                log.kept_envelopes()
+                    .chain(self.checkpoints.handed.values())
+                    .map(Event::signed)
+                    .collect(),
             ),
             // Before the genesis is placed: what waits to be taken.
             None => (
@@ -10944,6 +10998,7 @@ impl Replica {
                 self.checkpoints
                     .envelopes
                     .iter()
+                    .chain(self.checkpoints.handed.values())
                     .map(Event::signed)
                     .collect(),
             ),
@@ -11004,14 +11059,6 @@ impl Replica {
         {
             self.checkpoints.kept_id = Some(EventId(*c));
         }
-        match &mut self.log {
-            Some(log) => {
-                for event in envelopes {
-                    let _ = log.keep_envelope(event);
-                }
-            }
-            None => self.checkpoints.envelopes.extend(envelopes),
-        }
         for dropped in &restored.dropped {
             self.checkpoints
                 .dropped_origins
@@ -11020,6 +11067,14 @@ impl Replica {
         self.checkpoints
             .restored_dropped
             .extend(restored.dropped.into_iter().map(|d| EventId(d.id)));
+        // The envelopes the store keeps are held aside until the log holds
+        // its kept checkpoint, whose cuts tell which of them it keeps
+        // ([`Self::take_handed`]): all of them, for a log that forgot, and
+        // of those a snapshot handed, the ones that checkpoint reaches.
+        self.checkpoints
+            .handed
+            .extend(envelopes.into_iter().map(|event| (event.id(), event)));
+        self.take_handed();
         // A checkpoint this device dropped and keeps the envelope of is a
         // dropped parent of the events it keeps of that past, which are
         // placed on it (roster.md, 3.15.6, "What must be kept"). A store
@@ -11101,6 +11156,7 @@ impl Replica {
     ) {
         self.checkpoints.kept_id = Some(checkpoint);
         self.checkpoints.recorded = recorded;
+        self.take_handed();
     }
 
     /// The space principals in force: each granted space, its grantee
