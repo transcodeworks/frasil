@@ -213,7 +213,7 @@ jobs:
       - name: Fetch the pinned Wycheproof files
         run: node scripts/fetch-wycheproof.mjs
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@0.9.151
       # The peer builds every extension in, so the protocol crates' tests
@@ -265,7 +265,7 @@ jobs:
       - name: Fetch the pinned Wycheproof files
         run: node scripts/fetch-wycheproof.mjs
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@0.9.151
       - name: Test, every feature
