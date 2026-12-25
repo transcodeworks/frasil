@@ -629,8 +629,8 @@ fn found(
                     // checkpoint and of nothing else, and no longer holds
                     // the body that would tell: the parent is a
                     // checkpoint, and nobody is asked. A newcomer counts
-                    // the envelopes its space snapshot handed it the same
-                    // way.
+                    // those it keeps of the envelopes its space snapshot
+                    // handed it the same way.
                     Some(event) => {
                         found.insert(parent);
                         found.extend(event.cuts().iter().copied());

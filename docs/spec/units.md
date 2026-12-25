@@ -1483,9 +1483,12 @@ granted space that admitted it from now on start from a space snapshot.
   enrolments its skeleton cut's slot entries name, which carry the
   pseudonyms' keys ([peers.md](peers.md), "Skeleton cuts"). The body keys, lists and fork evidence below are then those of
   the events that follow it, and the lists of the persons its record and
-  those events name. It takes the checkpoint as its kept checkpoint once it
-  is in effect in what it holds after it, and until then holds the space
-  as pending ([roster.md](roster.md), section 3.15.6).
+  those events name. Of the envelopes of key 14, it keeps those the
+  checkpoint's cuts reach once it holds the checkpoint, and no other, and
+  counts none of them before. It takes the checkpoint as its kept
+  checkpoint once it is in effect in what it holds after it, and until
+  then holds the space as pending ([roster.md](roster.md), section
+  3.15.6).
 - **The base and its stubs.** `base` is the sender's heads. `stubs` holds a
   stub of every unit in the past of the base that the newcomer will not hold
   in full and that is a parent of an event it will hold: a space event, a

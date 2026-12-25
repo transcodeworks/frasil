@@ -599,6 +599,12 @@ pub(crate) struct Held {
     /// Checkpoint envelopes a snapshot handed over before the genesis is
     /// placed.
     pub envelopes: Vec<Event>,
+    /// The envelopes a space snapshot handed over (units.md, "The space
+    /// snapshot", key 14), or the store kept, held uncounted until the
+    /// replica holds its kept checkpoint: it then keeps those that
+    /// checkpoint's cuts reach and no other (roster.md, 3.15.6, "Starting
+    /// from a checkpoint"; [`crate::replica::Replica::take_handed`]).
+    pub handed: BTreeMap<EventId, Event>,
     /// The IDs of dropped events read at load, taken once the log's events
     /// are placed ([`crate::replica::Replica::take_restored_dropped`]).
     pub restored_dropped: Vec<EventId>,
@@ -708,7 +714,11 @@ pub(crate) fn start_fetches(log: &Log, held: &Held) -> Vec<EventId> {
     let section = frasil_units::snapshot::SnapshotCheckpoint {
         checkpoint: c,
         record_key: **record_key,
-        cut_chain: log.kept_envelopes().map(Event::signed).collect(),
+        cut_chain: log
+            .kept_envelopes()
+            .chain(held.handed.values())
+            .map(Event::signed)
+            .collect(),
     };
     let checkpoint = log.event(c);
     let cut = checkpoint
@@ -716,7 +726,10 @@ pub(crate) fn start_fetches(log: &Log, held: &Held) -> Vec<EventId> {
         .and_then(|twin| log.event(twin));
     section
         .fetches_through(&log.id(), checkpoint, cut, |id| {
-            log.contains(*id) || log.kept_envelope_of(*id).is_some() || log.is_dropped(*id)
+            log.contains(*id)
+                || log.kept_envelope_of(*id).is_some()
+                || held.handed.contains_key(id)
+                || log.is_dropped(*id)
         })
         .unwrap_or_default()
 }
