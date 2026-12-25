@@ -387,6 +387,24 @@ pub trait GrantedSpace {
         BTreeSet::new()
     }
 
+    /// For upkeep, the devices a principal of this rotation stands for:
+    /// [`Self::grant_holders`], with those of the space principals over
+    /// counted grants that the rotation's state was sealed to, to the depth
+    /// the grant graph allows, whether or not they are still in the space
+    /// that principal names (keys.md, 3.4 Notices and space principals).
+    /// The heal test and the key graph read [`Self::grant_holders`] only.
+    fn grant_holders_through(&self, rotation: EventId) -> BTreeSet<[u8; 32]> {
+        self.grant_holders(rotation)
+    }
+
+    /// The spaces whose principals [`Self::grant_holders_through`] reads
+    /// beyond [`Self::grant_holders`], each with its distance from this
+    /// space in counted grants, 1 for a space it grants: what bounds the
+    /// chain those holders come through.
+    fn spaces_held_through(&self) -> BTreeMap<EventId, usize> {
+        BTreeMap::new()
+    }
+
     /// The devices that propagate in it now, at its merged roster.
     fn propagating(&self) -> BTreeSet<[u8; 32]> {
         self.effective(0, &[])

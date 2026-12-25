@@ -73,6 +73,15 @@
 //! Until X has rotated after a change that cost it a device, or after a
 //! checkpoint of C in effect, this device writes no unit to X.
 //!
+//! - **Further down the chain.** A principal of C stands for the devices
+//!   of the principals over counted grants that C's state was sealed to,
+//!   down the chain, as well as C's own (keys.md, 3.4 Notices and space
+//!   principals): a device that left a space C grants in turn still holds
+//!   C's grant seed, so X has lost it once C rotates. When every device
+//!   the change cost X is such a device, and the change is no checkpoint
+//!   of C, only a device that can make X's response holds back; any other
+//!   writes on. The heal test counts C's own devices only.
+//!
 //! - **The wait below.** C may itself owe a rotation: a response, a
 //!   collapse it awaits, or one it waits on in a space it grants in turn.
 //!   While the devices C has yet to exclude are devices that X's principal
@@ -142,6 +151,12 @@ pub(crate) struct Owed {
     /// does not count: it rotates, names C's grant rotation, and seals
     /// nothing to C (keys.md, 3.10 Cascades, "Grants that do not count").
     pub retires: bool,
+    /// Whether X lost every device of `lost` only through a principal of
+    /// a space C grants in turn, which C's state was sealed to: a device
+    /// that left a space further down the chain. Such a change holds back
+    /// only the devices that can make the response (keys.md, 3.10
+    /// Cascades, "Before the cascade").
+    pub below: bool,
     /// X's grant of C, at most `write`.
     pub level: Level,
 }
@@ -152,6 +167,13 @@ impl Owed {
     /// a device by it, or it is a checkpoint of C in effect.
     fn holds_writing(&self) -> bool {
         !self.lost.is_empty() || self.checkpoint
+    }
+
+    /// Whether the change holds back only a device that can make the
+    /// response: X lost only devices further down the chain, and it
+    /// answers no checkpoint.
+    fn binds_candidates_only(&self) -> bool {
+        self.below && !self.checkpoint
     }
 }
 
@@ -196,6 +218,10 @@ struct SealedTo {
     /// For each principal in force, the devices it stands for that X no
     /// longer reaches.
     lost_by_rotation: BTreeMap<EventId, BTreeSet<[u8; 32]>>,
+    /// The devices that the principals of `sealed` stand for only through
+    /// a principal of a space C grants in turn, which C's state was sealed
+    /// to: none of those rotations' grant holders.
+    through: BTreeSet<[u8; 32]>,
 }
 
 impl SealedTo {
@@ -209,6 +235,13 @@ impl SealedTo {
         self.lost_by_rotation.iter().any(|(r, lost)| {
             r != rotation && lost.iter().any(|d| kept.is_none_or(|k| !k.contains(d)))
         })
+    }
+
+    /// Whether every device the change cost X is one the principals stand
+    /// for only through a space C grants in turn.
+    fn below(&self) -> bool {
+        let lost = self.lost();
+        !lost.is_empty() && lost.is_subset(&self.through)
     }
 
     /// The devices the change cost X.
@@ -229,6 +262,11 @@ impl SealedTo {
 /// delivery that put the earlier principal out of force, or left it in
 /// force, wrapped nothing away from it (keys.md, 3.10 Cascades, "What a
 /// state is sealed to").
+///
+/// Over a grant that counts, a principal stands for the devices the
+/// principals over counted grants that `granted`'s state was sealed to
+/// stand for, down the chain; over one that does not, for `granted`'s own
+/// grant holders only (keys.md, 3.4 Notices and space principals).
 fn lost_through(
     replica: &crate::replica::Replica,
     other: &crate::replica::Replica,
@@ -245,15 +283,31 @@ fn lost_through(
     sealed.extend(in_force.iter().copied());
     sealed.sort_unstable();
     sealed.dedup();
+    let deep = replica.counts_grant(&granted);
     let holders = |rotations: &mut dyn Iterator<Item = &EventId>| {
         let mut out: BTreeSet<[u8; 32]> = BTreeSet::new();
         if let Some(facts) = other.facts() {
             for r in rotations {
-                out.extend(facts.grant_holders(*r));
+                if deep {
+                    out.extend(facts.grant_holders_through(*r));
+                } else {
+                    out.extend(facts.grant_holders(*r));
+                }
             }
         }
         out
     };
+    let mut through: BTreeSet<[u8; 32]> = BTreeSet::new();
+    if deep && let Some(facts) = other.facts() {
+        for r in &sealed {
+            through.extend(facts.held_through(*r).into_iter().flatten());
+        }
+        for r in &sealed {
+            for device in facts.grant_holders(*r) {
+                through.remove(&device);
+            }
+        }
+    }
     let held_in_force = holders(&mut in_force.iter());
     let lost_by_rotation = in_force
         .iter()
@@ -278,6 +332,7 @@ fn lost_through(
             .copied()
             .collect(),
         lost_by_rotation,
+        through,
         in_force,
         sealed,
     }
@@ -601,6 +656,7 @@ impl Engine {
                     breaks: false,
                     checkpoint: false,
                     retires: true,
+                    below: false,
                     level: membership.level.min(Level::Write),
                 });
                 continue;
@@ -701,6 +757,7 @@ impl Engine {
                 // its responses rotate (ext-restricted-spaces.md, "Keys of a
                 // restricted space").
                 rotates: !lost.is_empty() || breaks || heals || !Self::draws_grant(replica),
+                below: sealed.below(),
                 lost: lost.into_iter().collect(),
                 breaks,
                 checkpoint,
@@ -743,6 +800,7 @@ impl Engine {
                     breaks: false,
                     checkpoint: false,
                     retires: false,
+                    below: false,
                     level: membership.level.min(Level::Write),
                 });
             }
@@ -752,8 +810,10 @@ impl Engine {
 
     /// The grant state of `space` this device collapses, if any: one of
     /// several rotations, while the device writes and propagates there,
-    /// may sign there, draws grant keys there, and could respond in a space
-    /// that grants this one, whose notice names a single grant rotation;
+    /// may sign there a key event that the write rule does not refuse
+    /// (roster.md, 3.10 The write rule), draws grant keys there, and could
+    /// respond in a space that grants this one, whose notice names a single
+    /// grant rotation;
     /// and only when the rotation it would sign has every rotation of the
     /// state in its past and follows no checkpoint that waits for votes,
     /// after which it would not count until the vote (keys.md, 3.12
@@ -831,13 +891,16 @@ impl Engine {
     /// principal of its current grant rotation in force here stands for,
     /// holds back only a device that could make that rotation below: it
     /// does so after its own delay at the latest, and any other device
-    /// writes on (keys.md, 3.10 Cascades, "Before the cascade").
+    /// writes on (keys.md, 3.10 Cascades, "Before the cascade"). So does a
+    /// response owed only for devices that left a space further down the
+    /// chain: it holds back a candidate for it alone.
     pub(crate) fn cascade_waits(&self, state: &State, space: &EventId) -> bool {
-        self.owed(state, space).iter().any(Owed::holds_writing)
-            || self
-                .awaited_below(state, space, &mut vec![*space])
-                .keys()
-                .any(|granted| self.can_answer(state, granted, &mut vec![*space]))
+        self.owed(state, space).iter().any(|o| {
+            o.holds_writing() && (!o.binds_candidates_only() || self.can_respond(state, space, o))
+        }) || self
+            .awaited_below(state, space, &mut vec![*space])
+            .keys()
+            .any(|granted| self.can_answer(state, granted, &mut vec![*space]))
             || checkpoint_awaits_collapse(state, space)
             || collapses_awaited(state, space).iter().any(|granted| {
                 // A grant state of one rotation that no notice can name

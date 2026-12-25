@@ -6,10 +6,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 
 # The seeded checkpoint model checks and the peer's crash test, which fsyncs
-# at every write it crashes at, run for minutes on a hosted runner; they are
-# stopped after twenty.
+# at every write it crashes at, run for minutes on a hosted runner, and the
+# chain of four spaces in every order of their IDs for a minute or more;
+# they are stopped after twenty.
 [[profile.default.overrides]]
-filter = 'test(=checkpoint_model::replicas_that_forget_agree) | test(=checkpoint_model::the_write_rule_weighs_the_lowerings_a_walk_finds) | test(=shards::tests::a_crash_at_any_write_loses_no_acknowledged_batch)'
+filter = 'test(=checkpoint_model::replicas_that_forget_agree) | test(=checkpoint_model::the_write_rule_weighs_the_lowerings_a_walk_finds) | test(=shards::tests::a_crash_at_any_write_loses_no_acknowledged_batch) | test(=waits_further_below::three_levels_rotate_bottom_up_once_each)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 
 # The mutual-grant tests settle rosters that grant each other over many
