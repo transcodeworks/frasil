@@ -1380,6 +1380,10 @@ async fn a_checkpointed_space_judged_refresh_by_refresh_matches_one_judged_at_on
     let doc = alice.new_document().unwrap();
     write(&alice, space, &doc, "a").await;
     carry(&alice, &bob, space).await;
+    // Bob enrols in his slot before the first checkpoint, whose record
+    // then names his pseudonym, as the second's does.
+    let _ = bob.enrol(&space).await.unwrap();
+    sync(&alice, &bob, space).await;
     alice.propose_checkpoint(space).await.unwrap();
     sync(&alice, &bob, space).await;
     bob.acknowledge_checkpoint(space).await.unwrap();
