@@ -93,6 +93,15 @@ updates:
       - dependency-name: rustls
         versions:
           - ">=0.23.48"
+      # iroh 1.6 adds a relay protocol version and 1.7 changes the default
+      # key exchange, so a later minor changes what two peers negotiate; it
+      # is moved to by hand, with tests of old and new peers meeting.
+      - dependency-name: iroh
+        versions:
+          - ">=1.5.0"
+      - dependency-name: iroh-relay
+        versions:
+          - ">=1.5.0"
       # Applications that ship UniFFI bindings over frasil load this version
       # in the same process (Cargo.toml, section 8).
       - dependency-name: uniffi
