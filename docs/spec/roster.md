@@ -2074,7 +2074,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   event that cites it is placed on it, at the height kept for it, and is
   one the replica may cite, as is what follows it; its rotation's secrets,
   where kept, open what is sealed under it; and the cuts check reads what
-  its envelope declares.
+  its envelope declares and counts the parent as the checkpoint it is,
+  without opening it, since a replica that forgot keeps the envelope of a
+  checkpoint and of nothing else: those its kept checkpoint's cuts reach.
 - **Envelopes it fetches.** An event's cuts check orders the checkpoints
   its parents are and declare. Each is at or before `c`, and kept as an
   envelope; or in the causal past of a parent it holds and not in `c`'s
@@ -2108,7 +2110,8 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   the world that it fetches and that a peer answers `Missing` for, since
   the peer truncated it ([peers.md](peers.md), "Truncation"), counts as a
   dropped parent; one it is served contributes the cuts its envelope
-  declares, as any parent does. One whose record it holds as
+  declares, as any parent does. A parent it keeps only as an envelope the
+  snapshot handed it counts as a dropped checkpoint does, above. One whose record it holds as
   `ExtensionRequired` (section 2.8, step 3) it never starts from: it tells
   the application that the space needs a version it lacks, and judges
   nothing of the space.
