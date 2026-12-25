@@ -48,6 +48,28 @@ pub(crate) fn withholding_grace() -> u64 {
         .unwrap_or(300)
 }
 
+/// The heads a statement lists: the log's, with a head whose copy this
+/// device does not hand on (events.md, 3.3 The ML-DSA-65 half) replaced by
+/// the parents it holds. A statement proves its device held what it lists,
+/// and its author answers for each head when asked for it by ID (units.md,
+/// 3.13 "Head statements").
+fn stated_heads(log: &frasil_events::Log) -> Vec<EventId> {
+    let mut heads = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut open = log.heads();
+    while let Some(id) = open.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if !log.half_refused(id) {
+            heads.insert(id);
+        } else if let Some(event) = log.event(id) {
+            open.extend(event.parents().iter().copied().filter(|p| log.contains(*p)));
+        }
+    }
+    heads.into_iter().collect()
+}
+
 impl Engine {
     /// Asks a peer again for the head statements' heads it answered
     /// `Missing` for at least `withholding_grace` ago, of those the device
@@ -93,7 +115,7 @@ impl Engine {
         let device = self.signer().signatory();
         self.read(space, |replica| {
             let log = replica.log()?;
-            let mut heads = log.heads();
+            let mut heads = stated_heads(log);
             heads.sort_unstable();
             heads.truncate(MAX_HEADS);
             if heads.is_empty() {
