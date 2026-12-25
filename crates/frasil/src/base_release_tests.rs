@@ -8,8 +8,10 @@
 
 use crate::advanced::{AdapterRegistry, Clock, Engine, ManualClock, Platform};
 use crate::checkpoints::CheckpointPolicy;
+use crate::snapshots::NewcomerSnapshot;
 use frasil_events::{EventId, kind};
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
+use frasil_units::snapshot::SpaceSnapshot;
 use frasil_units::stream::Opening;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -862,14 +864,57 @@ async fn a_unit_the_device_holds_no_key_for_keeps_its_stub() {
     );
 }
 
+/// `unit`, which `from` holds, reaches `device` as a unit it asks for
+/// behind a stub of its base does, and is compared with the stub (units.md,
+/// 3.9 "A base", "Named elsewhere", "Provisional").
+async fn reaches(from: &Engine, device: &Engine, space: EventId, unit: EventId) {
+    let event = from
+        .read(&space, |r| r.log().unwrap().event(unit).unwrap().clone())
+        .await
+        .unwrap();
+    let mut state = device.lock().await;
+    state.replicas.get_mut(&space).unwrap().place(vec![event]);
+    let reading = device.read_timeline(&mut state).await.unwrap();
+    device
+        .settle(&mut state, space, Vec::new(), reading)
+        .await
+        .unwrap();
+}
+
+/// `made`, with the stub of `id` among its stubs given a false author, and
+/// signed again by `by`: a sender that lies about the unit.
+fn belie(by: &Engine, space: EventId, made: NewcomerSnapshot, id: EventId) -> NewcomerSnapshot {
+    let mut snapshot = SpaceSnapshot::read(&made.signed, &space, &())
+        .expect("a snapshot")
+        .into_unverified();
+    let stub = snapshot
+        .stubs
+        .iter_mut()
+        .find(|stub| stub.id == id)
+        .expect("a stub of the unit");
+    stub.author = frasil_crypto::device::DeviceId([3; 32]);
+    NewcomerSnapshot {
+        signed: snapshot.sign(by.signer()).expect("signed"),
+        objects: made.objects,
+    }
+}
+
 /// Frank writes the team's note's first unit while Alice admits Dana "from
 /// now on", so it is sealed under the state before that break, and Dana's
 /// base stubs it. Alice's next units, sealed after the break, are the only
 /// events that name it. Dana admits Bob "from now on", and Bob starts from
-/// her snapshot: his base stubs the note's second unit and not the first,
-/// which Dana does not hold in full. Dana removes him and admits him again
-/// "with history"; she holds no state from before her own admission, so
-/// Bob holds a key for the second unit and not for the first.
+/// her snapshot: his base stubs the note's second unit, which Dana holds in
+/// full, and the first, which she holds only as a stub of her own base and
+/// passes on as she holds it (units.md, 3.10 "Stubs of the sender's own
+/// base"). Dana removes him and admits him again "with history"; she holds
+/// no state from before her own admission, so Bob holds a key for the
+/// second unit and not for the first.
+///
+/// Belied, Alice's snapshot tells Dana a false author for the first unit,
+/// which then reaches Dana as a unit asked for behind a stub of her base
+/// does and contradicts the stub, so Dana's snapshot carries no stub of it
+/// (units.md, 3.10): Bob's base stubs the second unit alone, and the first
+/// is a unit of the past behind that stub, which no stub names.
 struct BehindAStub {
     clock: Arc<ManualClock>,
     alice: Engine,
@@ -880,25 +925,38 @@ struct BehindAStub {
     note: Opening,
     first: EventId,
     second: EventId,
+    /// Whether Bob's base stubs the first unit too: the scene is not
+    /// belied.
+    first_stubbed: bool,
+}
+
+/// How the units reach Bob once he is entitled to the team's past.
+#[derive(Clone, Copy)]
+enum Arrival {
+    /// On a sync session.
+    OnASession,
+    /// One intake at a time: the second unit and the rest of its past,
+    /// then the sibling, then the first unit.
+    FirstLast,
+    /// One intake at a time: every unit but the second, then the second.
+    FirstFirst,
 }
 
 impl BehindAStub {
-    /// The scene, and Bob's device. With `early`, the units of the past
-    /// behind the second unit's stub reach Bob while he is a member "from
-    /// now on", and the first is placed and held unopened, as it is at any
-    /// device that holds no key for it; otherwise they reach him only once
-    /// he is entitled to the team's past.
+    /// The scene, and Bob's device. With `early`, the units of the second
+    /// unit's past reach Bob while he is a member "from now on"; otherwise
+    /// they reach him only once he is entitled to the team's past.
     async fn new(early: bool) -> (Self, Engine) {
-        let (scene, bob, _) = Self::with(early, false).await;
+        let (scene, bob, _) = Self::with(early, false, false).await;
         (scene, bob)
     }
 
-    /// The scene, Bob's device and, with `sibling`, one more unit: Gus, a
-    /// member "with history" who holds the first unit and nothing later,
-    /// writes it at the end, so that it names the first unit as a parent,
-    /// no stub names it, and it lies outside the past behind the second
-    /// unit. Alice and Frank hold it; Bob does not.
-    async fn with(early: bool, sibling: bool) -> (Self, Engine, Option<EventId>) {
+    /// The scene, belied or not, Bob's device and, with `sibling`, one more
+    /// unit: Gus, a member "with history" who holds the first unit and
+    /// nothing later, writes it at the end, so that it names the first unit
+    /// as a parent, no stub names it, and it lies outside the past behind
+    /// the second unit. Alice and Frank hold it; Bob does not.
+    async fn with(early: bool, sibling: bool, belied: bool) -> (Self, Engine, Option<EventId>) {
         let clock = clock();
         let alice = device(1, &clock).await;
         let frank = device(6, &clock).await;
@@ -929,7 +987,10 @@ impl BehindAStub {
             .await
             .unwrap();
         carry(&frank, &alice, team).await;
-        let snapshot = alice.newcomer_snapshot(&team, admitting).await.unwrap();
+        let mut snapshot = alice.newcomer_snapshot(&team, admitting).await.unwrap();
+        if belied {
+            snapshot = belie(&alice, team, snapshot, first);
+        }
         let second = write(&alice, team, &note, " two").await;
         dana.follow(team).await;
         dana.adopt_snapshot(team, &snapshot.signed, snapshot.parts())
@@ -938,7 +999,10 @@ impl BehindAStub {
         carry(&alice, &dana, team).await;
         dana.enrol(&team).await.unwrap();
         exchange(team, &[&alice, &frank, &dana]).await;
-        assert_eq!(base_of(&dana, team, first).await, (true, false));
+        if belied {
+            reaches(&alice, &dana, team, first).await;
+        }
+        assert_eq!(base_of(&dana, team, first).await, (true, belied));
         // The units of the past behind the second unit: no space event
         // names any of them.
         let events: BTreeMap<EventId, frasil_events::Event> = alice
@@ -971,9 +1035,11 @@ impl BehindAStub {
             .await;
             objects(from, &bob, team).await;
         }
-        assert_eq!(base_of(&bob, team, first).await, (false, false));
+        assert_eq!(base_of(&bob, team, first).await, (!belied, false));
         assert_eq!(base_of(&bob, team, second).await, (true, false));
-        assert_eq!(places(&bob, team, first).await, early);
+        // A unit a stub of his base names is not placed while he is not
+        // entitled to the team's past; one behind the stubs is.
+        assert_eq!(places(&bob, team, first).await, early && belied);
         assert_eq!(
             text(&bob, team, &note).await,
             Ok("one two three".to_owned())
@@ -1006,35 +1072,51 @@ impl BehindAStub {
             note,
             first,
             second,
+            first_stubbed: !belied,
         };
         (scene, bob, sibling)
     }
 
-    /// Bob is entitled to the team's past, and decides as before he was:
-    /// the second unit keeps its stub and is not placed, nor asked for;
-    /// the first is placed and held unopened, as at any device that holds
-    /// no key for it, and nothing waits for it; his level is write and he
-    /// reads the note.
+    /// Bob is entitled to the team's past, and decides as he can without a
+    /// key for the first unit: neither unit is asked for, nothing waits,
+    /// his level is write and he reads the note. With both stubs, the
+    /// second unit, which rests on the first unit's stub, has taken its
+    /// stub's place and is valid, and the first keeps its stub and is not
+    /// placed. Belied, the second unit keeps its stub and is not placed,
+    /// and the first is placed and held unopened, as at any device that
+    /// holds no key for it.
     async fn decided(&self, bob: &Engine) {
         let (team, first, second) = (self.team, self.first, self.second);
         assert!(bob.read(&team, |r| r.entitled_to_past()).await.unwrap());
-        assert_eq!(base_of(bob, team, second).await, (true, false));
-        assert!(!places(bob, team, second).await);
-        assert!(places(bob, team, first).await);
-        assert_eq!(class(bob, team, first).await, "Sealed");
+        if self.first_stubbed {
+            assert_eq!(base_of(bob, team, first).await, (true, false));
+            assert!(!places(bob, team, first).await);
+            assert_eq!(class(bob, team, first).await, "absent");
+            assert_eq!(base_of(bob, team, second).await, (false, false));
+            assert!(places(bob, team, second).await);
+            assert_eq!(class(bob, team, second).await, "Valid");
+        } else {
+            assert_eq!(base_of(bob, team, second).await, (true, false));
+            assert!(!places(bob, team, second).await);
+            assert!(places(bob, team, first).await);
+            assert_eq!(class(bob, team, first).await, "Sealed");
+        }
         for unit in [first, second] {
             assert!(!asks(bob, team, unit).await);
         }
-        let (pending, wanted) = bob
+        let (pending, wanted, waiting) = bob
             .read(&team, |r| {
+                let log = r.log();
                 (
-                    r.log().is_some_and(|log| log.is_pending(second)),
+                    log.is_some_and(|log| log.is_pending(second)),
                     r.wanted().contains(&first),
+                    log.map_or(0, frasil_events::Log::pending_count),
                 )
             })
             .await
             .unwrap();
         assert!(!pending && !wanted, "nothing waits for the first unit");
+        assert_eq!(waiting, 0, "nothing waits");
         assert_eq!(
             bob.read(&team, |r| r.level_of(&bob.device_id()))
                 .await
@@ -1049,20 +1131,40 @@ impl BehindAStub {
         );
     }
 
-    /// Bob takes the team's events, asking for what he lacks at most once
-    /// on a session, and decides as before; his own unit is valid at
-    /// Frank's; opened again, he holds the same. Alice then delivers the
-    /// earlier state: he places the units, the second in its stub's place,
-    /// and decides as Frank does, after a restart too.
+    /// Alice delivers to Bob the state he lacks, and he takes the team's
+    /// events but its units.
+    async fn deliver(&self, bob: &Engine) {
+        let mut delivered = None;
+        for _ in 0..8 {
+            self.clock.advance(20);
+            delivered = delivered.or(self.alice.maintain(self.team).await.unwrap().delivery);
+        }
+        assert!(delivered.is_some(), "Alice delivers the state he lacks");
+        carry_events(&self.alice, bob, self.team, |event| {
+            event.kind() != kind::UNIT
+        })
+        .await;
+    }
+
+    /// Bob takes the team's events, asking for each unit he lacks at most
+    /// once on a session, and decides as before; his own unit is valid at
+    /// Frank's; opened again, he asks once more and holds the same. Alice
+    /// then delivers the earlier state: he asks again for the unit he
+    /// lacked a key for and places it, each unit in its stub's place, and
+    /// decides as Frank does, after a restart too.
     async fn run(self, bob: Engine) {
         let team = self.team;
         let (first, second) = (self.first, self.second);
         carry_events(&self.alice, &bob, team, |event| event.kind() != kind::UNIT).await;
         assert!(bob.read(&team, |r| r.entitled_to_past()).await.unwrap());
         assert!(asks(&bob, team, second).await);
+        assert_eq!(asks(&bob, team, first).await, self.first_stubbed);
         let sent = sync_session(team, &bob, &self.alice).await;
         for unit in [first, second] {
             assert!(wants_of(&sent, unit) <= 1, "asked at most once");
+            if self.first_stubbed {
+                assert_eq!(wants_of(&sent, unit), 1, "each stub's unit is asked for");
+            }
         }
         for _ in 0..2 {
             carry(&self.alice, &bob, team).await;
@@ -1082,24 +1184,26 @@ impl BehindAStub {
         for unit in [first, second] {
             assert!(wants_of(&sent, unit) <= 1, "asked at most once");
         }
+        if self.first_stubbed {
+            assert_eq!(wants_of(&sent, first), 1, "asked once more, opened again");
+            assert_eq!(wants_of(&sent, second), 0, "held");
+        }
         self.decided(&bob).await;
 
-        let mut delivered = None;
-        for _ in 0..8 {
-            self.clock.advance(20);
-            delivered = delivered.or(self.alice.maintain(team).await.unwrap().delivery);
+        self.deliver(&bob).await;
+        let lacked = if self.first_stubbed { first } else { second };
+        assert!(asks(&bob, team, lacked).await, "asked again with the key");
+        if self.first_stubbed {
+            assert!(!asks(&bob, team, second).await);
         }
-        assert!(delivered.is_some(), "Alice delivers the state he lacks");
-        carry_events(&self.alice, &bob, team, |event| event.kind() != kind::UNIT).await;
-        assert!(asks(&bob, team, second).await, "asked again with the key");
         for _ in 0..3 {
             carry(&self.alice, &bob, team).await;
         }
         for unit in [first, second] {
             assert!(places(&bob, team, unit).await);
             assert_eq!(class(&bob, team, unit).await, "Valid");
+            assert_eq!(base_of(&bob, team, unit).await, (false, false));
         }
-        assert_eq!(base_of(&bob, team, second).await, (false, false));
         exchange(team, &[&self.alice, &self.frank, &bob]).await;
         assert_eq!(
             derived(&bob, &self.frank, team, &self.note).await,
@@ -1114,56 +1218,147 @@ impl BehindAStub {
     }
 }
 
-/// The units of the past behind the second unit's stub reach Bob only once
-/// he is entitled: the first, which he holds no key for, is placed and held
-/// unopened, and the second, which waits for it, keeps its stub and is not
-/// placed. Bob keeps his level and writes, after a restart too, and
-/// releases the stub once he holds the key ([`BehindAStub`]).
+/// The units reach Bob only once he is entitled, and he asks for both. The
+/// first, which he holds no key for, keeps its stub and is not kept; the
+/// second, which he holds a key for and which rests on the first unit's
+/// stub, takes its stub's place. Bob keeps his level and writes, after a
+/// restart too, and releases the first unit's stub once he holds the key
+/// ([`BehindAStub`]).
 #[tokio::test]
-async fn a_unit_behind_a_stub_the_device_holds_no_key_for_keeps_the_stub() {
+async fn a_unit_on_a_stub_the_device_holds_no_key_for_takes_its_stubs_place() {
     let (scene, bob) = BehindAStub::new(false).await;
     scene.run(bob).await;
 }
 
-/// The first unit reached Bob before he was entitled, and is placed and
-/// held unopened: the second unit, which would rest on it, keeps its stub
-/// and is not placed ([`BehindAStub`]).
+/// Both units reached Bob before he was entitled, and neither was placed:
+/// each stayed decided, as its stub. Entitled, he asks for both all the
+/// same, and decides as when they reach him only then ([`BehindAStub`]).
 #[tokio::test]
-async fn a_unit_whose_past_the_device_cannot_open_keeps_its_stub() {
+async fn units_that_reached_the_device_before_it_was_entitled_are_asked_for_again() {
     let (scene, bob) = BehindAStub::new(true).await;
     scene.run(bob).await;
 }
 
-/// The first unit, which Bob holds no key for, has a second child that no
-/// stub names and that lies outside the past behind the second unit: the
-/// first unit is placed for that child, as at a replica without a base,
-/// while the second unit waits for it. The second unit is checked again
-/// once its past is placed, keeps its stub and is not kept, on a session
-/// and when the units arrive one intake at a time; Bob writes and reads as
-/// before, after a restart too. Once Alice delivers the earlier state, he
-/// places the second unit and decides as Frank does ([`BehindAStub`]).
+/// The first unit, which Bob holds no key for, has a second child, the
+/// sibling, that no stub names. The sibling and the second unit are each
+/// placed on the first unit's stub as they arrive, and wait for nothing:
+/// the second takes its stub's place, and the sibling is held unopened, as
+/// at any device that holds no key for it. The first unit keeps its stub
+/// and is not kept, on a session and when the units arrive one intake at a
+/// time; Bob writes and reads as before, after a restart too. Once Alice
+/// delivers the earlier state, he places the first unit and decides as
+/// Frank does ([`BehindAStub`]).
 #[tokio::test]
-async fn a_unit_whose_past_is_placed_for_another_event_keeps_its_stub() {
-    for on_a_session in [true, false] {
-        let (scene, bob, sibling) = BehindAStub::with(false, true).await;
+async fn units_on_a_stub_the_device_holds_no_key_for_are_placed_on_it() {
+    for arrival in [Arrival::OnASession, Arrival::FirstLast] {
+        let (scene, bob, sibling) = BehindAStub::with(false, true, false).await;
         let sibling = sibling.expect("the sibling");
         let (team, first, second) = (scene.team, scene.first, scene.second);
         carry_events(&scene.alice, &bob, team, |event| event.kind() != kind::UNIT).await;
-        assert!(asks(&bob, team, second).await);
-        if on_a_session {
+        assert!(asks(&bob, team, first).await && asks(&bob, team, second).await);
+        let waits = |id: EventId| bob.read(&team, move |r| r.is_pending(&id));
+        if let Arrival::OnASession = arrival {
             let sent = sync_session(team, &bob, &scene.alice).await;
+            assert_eq!(wants_of(&sent, first), 1);
             assert_eq!(wants_of(&sent, second), 1);
         } else {
             // The second unit and its past but the first unit, then the
-            // sibling, then the first unit, which both wait for.
+            // sibling, then the first unit, which neither waits for.
             carry_events(&scene.alice, &bob, team, |event| {
                 event.kind() == kind::UNIT && event.id() != first && event.id() != sibling
             })
             .await;
+            assert!(places(&bob, team, second).await && !waits(second).await.unwrap());
             carry_events(&scene.alice, &bob, team, |event| event.id() == sibling).await;
-            let waits = |id: EventId| bob.read(&team, move |r| r.is_pending(&id));
-            assert!(waits(second).await.unwrap() && waits(sibling).await.unwrap());
+            assert!(places(&bob, team, sibling).await && !waits(sibling).await.unwrap());
             carry_events(&scene.alice, &bob, team, |event| event.id() == first).await;
+        }
+        for _ in 0..2 {
+            carry(&scene.alice, &bob, team).await;
+        }
+        assert!(places(&bob, team, sibling).await);
+        assert_eq!(class(&bob, team, sibling).await, "Sealed");
+        scene.decided(&bob).await;
+        let written = write(&bob, team, &scene.note, " bob").await;
+        exchange(team, &[&scene.alice, &scene.frank, &bob]).await;
+        assert_eq!(class(&scene.frank, team, written).await, "Valid");
+        let sent = sync_session(team, &bob, &scene.frank).await;
+        for unit in [first, second] {
+            assert_eq!(wants_of(&sent, unit), 0, "not asked again without a key");
+        }
+        drop(bob);
+        let (bob, _) = device_on(&scene.platform, BOB, Some(&scene.sealed)).await;
+        let sent = sync_session(team, &bob, &scene.alice).await;
+        assert_eq!(wants_of(&sent, first), 1, "asked once more, opened again");
+        assert_eq!(wants_of(&sent, second), 0, "held");
+        scene.decided(&bob).await;
+
+        scene.deliver(&bob).await;
+        assert!(asks(&bob, team, first).await, "asked again with the key");
+        for _ in 0..3 {
+            carry(&scene.alice, &bob, team).await;
+        }
+        exchange(team, &[&scene.alice, &scene.frank, &bob]).await;
+        for unit in [first, second, sibling] {
+            assert!(places(&bob, team, unit).await);
+            assert_eq!(class(&bob, team, unit).await, "Valid");
+        }
+        assert_eq!(base_of(&bob, team, first).await, (false, false));
+        let (events, order, roster, _) = derived(&bob, &scene.frank, team, &scene.note).await;
+        let frank = derived(&scene.frank, &scene.frank, team, &scene.note).await;
+        assert_eq!((events, order, roster), (frank.0, frank.1, frank.2));
+    }
+}
+
+/// Belied: Bob's base stubs the second unit alone, as at a device whose
+/// sender held its stub of the first unit contradicted, and the first unit,
+/// which he holds no key for, is a unit of the past behind that stub. It
+/// has a second child, the sibling, that no stub names and that lies
+/// outside the past behind the second unit: the first unit is placed for
+/// that child, as at a replica without a base, and held unopened. The
+/// second unit is checked whenever it is placed: on a session, once its
+/// past arrives after it, and as it arrives after its past; it keeps its
+/// stub and is not kept. Bob writes and reads as before, after a restart
+/// too. Once Alice delivers the earlier state, he places the second unit
+/// and decides as Frank does ([`BehindAStub`]).
+#[tokio::test]
+async fn a_unit_whose_past_is_placed_for_another_event_keeps_its_stub() {
+    for arrival in [Arrival::OnASession, Arrival::FirstLast, Arrival::FirstFirst] {
+        let (scene, bob, sibling) = BehindAStub::with(false, true, true).await;
+        let sibling = sibling.expect("the sibling");
+        let (team, first, second) = (scene.team, scene.first, scene.second);
+        carry_events(&scene.alice, &bob, team, |event| event.kind() != kind::UNIT).await;
+        assert!(asks(&bob, team, second).await);
+        assert!(!asks(&bob, team, first).await, "no stub names it");
+        let waits = |id: EventId| bob.read(&team, move |r| r.is_pending(&id));
+        let rest = |event: &frasil_events::Event| {
+            event.kind() == kind::UNIT && event.id() != first && event.id() != sibling
+        };
+        match arrival {
+            Arrival::OnASession => {
+                let sent = sync_session(team, &bob, &scene.alice).await;
+                assert_eq!(wants_of(&sent, second), 1);
+            }
+            Arrival::FirstLast => {
+                // The second unit and its past but the first unit, then
+                // the sibling, then the first unit, which both wait for.
+                carry_events(&scene.alice, &bob, team, rest).await;
+                carry_events(&scene.alice, &bob, team, |event| event.id() == sibling).await;
+                assert!(waits(second).await.unwrap() && waits(sibling).await.unwrap());
+                carry_events(&scene.alice, &bob, team, |event| event.id() == first).await;
+            }
+            Arrival::FirstFirst => {
+                // Every unit but the second, the first and the sibling
+                // placed and held unopened, then the second, checked as it
+                // arrives.
+                carry_events(&scene.alice, &bob, team, |event| {
+                    event.kind() == kind::UNIT && event.id() != second
+                })
+                .await;
+                assert!(places(&bob, team, first).await && places(&bob, team, sibling).await);
+                carry_events(&scene.alice, &bob, team, |event| event.id() == second).await;
+                assert!(!places(&bob, team, second).await && !waits(second).await.unwrap());
+            }
         }
         for _ in 0..2 {
             carry(&scene.alice, &bob, team).await;
@@ -1182,12 +1377,7 @@ async fn a_unit_whose_past_is_placed_for_another_event_keeps_its_stub() {
         assert!(wants_of(&sent, second) <= 1, "asked at most once");
         scene.decided(&bob).await;
 
-        let mut delivered = None;
-        for _ in 0..8 {
-            scene.clock.advance(20);
-            delivered = delivered.or(scene.alice.maintain(team).await.unwrap().delivery);
-        }
-        assert!(delivered.is_some(), "Alice delivers the state he lacks");
+        scene.deliver(&bob).await;
         for _ in 0..3 {
             carry(&scene.alice, &bob, team).await;
         }

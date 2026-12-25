@@ -6,7 +6,8 @@
 //!
 //! - **the base and its stubs:** the sender's heads, and a stub of every
 //!   unit the newcomer will not hold in full that an event it will hold
-//!   names as a parent;
+//!   names as a parent, as the sender holds it in full or as a stub of its
+//!   own base;
 //! - **body keys** of every space event the sender opened that the newcomer
 //!   cannot open with the keys it will hold, its admitting event's past;
 //! - **documents:** a stream entry per stream, naming a history-free
@@ -142,6 +143,9 @@ impl Engine {
                 .filter(|e| e.kind() == kind::UNIT)
                 .and_then(|e| Unit::from_event(e.clone()).ok())
         };
+        // A unit this device holds only as a stub of its own base, which
+        // its snapshot carries as it holds it.
+        let passed_on = |id: EventId| replica.base_stub_to_pass_on(&id);
         // Stubs: every unit an event names as a parent, and every unit of
         // the base; the newcomer holds no unit from before its base.
         let mut stubbed: BTreeSet<EventId> = BTreeSet::new();
@@ -151,14 +155,20 @@ impl Engine {
                     .parents()
                     .iter()
                     .copied()
-                    .filter(|p| unit(*p).is_some()),
+                    .filter(|p| unit(*p).is_some() || passed_on(*p).is_some()),
             );
         }
-        stubbed.extend(base.iter().copied().filter(|h| unit(*h).is_some()));
+        stubbed.extend(
+            base.iter()
+                .copied()
+                .filter(|h| unit(*h).is_some() || passed_on(*h).is_some()),
+        );
         let stubs: Vec<Stub> = stubbed
             .into_iter()
             .filter_map(|id| {
-                let event = log.event(id)?;
+                let Some(event) = log.event(id) else {
+                    return passed_on(id).copied();
+                };
                 Some(Stub {
                     id,
                     author: *event.author(),
