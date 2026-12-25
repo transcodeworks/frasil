@@ -514,6 +514,25 @@ impl Unreached {
         (left, derived)
     }
 
+    /// These states less those `keep` refuses, with every link and merge:
+    /// what is owed of them to a member entitled to only some, which
+    /// derives the rest that its states lead to all the same.
+    #[must_use]
+    pub fn only(&self, keep: impl Fn(&RotationSet) -> bool) -> Self {
+        Self {
+            states: self.states.iter().filter(|s| keep(s)).cloned().collect(),
+            links: self.links.clone(),
+            merged: self.merged.clone(),
+        }
+    }
+
+    /// Everything a member that holds `held` derives by these links and
+    /// merges, `held` included.
+    pub fn lead(&self, held: &BTreeSet<RotationSet>) -> BTreeSet<RotationSet> {
+        let from: Vec<RotationSet> = held.iter().cloned().collect();
+        self.derive(&from)
+    }
+
     /// The states to wrap for such a member, among those `held` says the
     /// wrapper holds, in ascending order: with them and the current state,
     /// the member derives every held state of [`Self::states`]. A state

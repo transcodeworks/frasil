@@ -125,6 +125,20 @@ pub struct Membership {
     pub grants: Vec<EventId>,
 }
 
+/// How a past before a checkpoint entitled a member to one of its states
+/// (keys.md, "Keys after a checkpoint").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Standing {
+    /// For good: the member was in the roster of the state's place, or
+    /// holds a valid "with history" grant that the state's rotations
+    /// precede.
+    ForGood,
+    /// Only through a "with history" grant concurrent with the state's
+    /// rotation, in force when the past ended: while the member stays in
+    /// with what each record since gives it.
+    WhileIn,
+}
+
 /// A view of one space, as the key graph reads it.
 pub trait History {
     /// A device, as the view names it.
@@ -220,6 +234,16 @@ pub trait History {
     /// checkpoint, and a state with a rotation it does not hold is a state
     /// before the checkpoint. `None` by default.
     fn world_root(&self) -> Option<EventId> {
+        None
+    }
+
+    /// In a checkpoint's world, what the past this replica holds entitled a
+    /// member of the roster to, of a state before the checkpoint (keys.md,
+    /// "Keys after a checkpoint", "States before the checkpoint"): `None`
+    /// when it entitled the member to nothing there, or the replica does
+    /// not hold that past. By default none.
+    fn entitled_in_past(&self, member: &Self::Member, state: &RotationSet) -> Option<Standing> {
+        let _ = (member, state);
         None
     }
 

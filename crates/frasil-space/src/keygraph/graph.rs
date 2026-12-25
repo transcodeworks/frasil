@@ -50,7 +50,7 @@ pub struct KeyGraph<'h, H: History> {
     floors: OnceCell<BTreeMap<Principal, Vec<EventId>>>,
 }
 
-type EntitledKey<M> = (BTreeSet<EventId>, Member<M>, RotationSet, Kind);
+type EntitledKey<M> = (BTreeSet<EventId>, Member<M>, RotationSet, Kind, bool);
 type RosterCache<M> = BTreeMap<BTreeSet<EventId>, Rc<Roster<M>>>;
 
 impl<H: History> core::fmt::Debug for KeyGraph<'_, H> {
@@ -585,7 +585,35 @@ impl<'h, H: History> KeyGraph<'h, H> {
         state: &RotationSet,
         kind: Kind,
     ) -> bool {
-        let key = (valid.clone(), member.clone(), state.clone(), kind);
+        self.entitled_as(valid, member, state, kind, true)
+    }
+
+    /// Whether `member` is entitled to `state` whatever happens to its
+    /// membership later: [`Self::entitled`] without the part of rule 3 that
+    /// holds only while a grant is in force, a "with history" grant
+    /// concurrent with the state's rotation, and without the rule of an
+    /// extension. What a later view may rely on once this one is the past
+    /// of a checkpoint (keys.md, "Keys after a checkpoint").
+    pub fn entitled_for_good(
+        &self,
+        member: &Member<H::Member>,
+        state: &RotationSet,
+        kind: Kind,
+    ) -> bool {
+        self.entitled_as(&self.valid.clone(), member, state, kind, false)
+    }
+
+    /// [`Self::entitled_in`]; with `in_force` unset, as
+    /// [`Self::entitled_for_good`] reads it.
+    fn entitled_as(
+        &self,
+        valid: &BTreeSet<EventId>,
+        member: &Member<H::Member>,
+        state: &RotationSet,
+        kind: Kind,
+        in_force: bool,
+    ) -> bool {
+        let key = (valid.clone(), member.clone(), state.clone(), kind, in_force);
         if let Some(&hit) = self.entitled.borrow().get(&key) {
             return hit;
         }
@@ -594,13 +622,16 @@ impl<'h, H: History> KeyGraph<'h, H> {
         if self.history.world_root().is_some()
             && state.ids().iter().any(|r| !self.events.contains(r))
         {
-            let out = state.ids().iter().all(|&r| {
-                if self.events.contains(&r) {
-                    self.entitled_in(valid, member, &RotationSet::single(r), kind)
-                } else {
-                    self.entitled_before(valid, member, kind)
-                }
-            });
+            let before = state.ids().iter().all(|r| !self.events.contains(r));
+            let out = (before && self.entitled_before(valid, member, state, kind, in_force))
+                || state.ids().iter().all(|&r| {
+                    let single = RotationSet::single(r);
+                    if self.events.contains(&r) {
+                        self.entitled_as(valid, member, &single, kind, in_force)
+                    } else {
+                        self.entitled_before(valid, member, &single, kind, in_force)
+                    }
+                });
             self.entitled.borrow_mut().insert(key, out);
             return out;
         }
@@ -611,23 +642,23 @@ impl<'h, H: History> KeyGraph<'h, H> {
         // ext-invite-links.md, rule 4: the claimant of a valid successor is
         // entitled to every state its invite key is entitled to.
         #[cfg(feature = "ext-invite-links")]
-        if !out {
+        if !out && in_force {
             out = crate::ext_invite_links::claimant_entitled(self, valid, member, state, kind);
         }
         if !out && state.len() > 1 {
             out = state
                 .ids()
                 .iter()
-                .all(|&r| self.entitled_in(valid, member, &RotationSet::single(r), kind));
+                .all(|&r| self.entitled_as(valid, member, &RotationSet::single(r), kind, in_force));
         } else if !out {
             let r = state.ids()[0];
             let now = self.members_in(valid, kind);
-            let in_force: &[EventId] = now.get(member).map_or(&[], |s| s.grants.as_slice());
+            let grants: &[EventId] = now.get(member).map_or(&[], |s| s.grants.as_slice());
             out = self.valid_roster(valid).into_iter().any(|x| {
                 (self.grants_with_history(x, member, kind)
                     || self.succeeds_with_history(valid, x, member, kind))
                     && !self.le(x, r)
-                    && (self.history.precedes(r, x) || in_force.contains(&x))
+                    && (self.history.precedes(r, x) || (in_force && grants.contains(&x)))
             });
         }
         if out && let Member::Principal(p) = member {
@@ -640,18 +671,24 @@ impl<'h, H: History> KeyGraph<'h, H> {
         out
     }
 
-    /// keys.md, "Keys after a checkpoint": whether `member` is entitled to a
-    /// rotation before the checkpoint the view is rooted at, at a replica
-    /// that holds only its world. A valid "with history" grant after the
-    /// checkpoint entitles its member; so does a valid "with history"
-    /// notice, unless the record gives its space a floor. A member of the
-    /// record alone is entitled to none here: only a replica that holds the
-    /// past can tell, and only such a replica delivers them.
+    /// keys.md, "Keys after a checkpoint": whether `member` is entitled to
+    /// `state`, a state before the checkpoint the view is rooted at. A
+    /// valid "with history" grant after the checkpoint entitles its member
+    /// to every such state; so does a valid "with history" notice, unless
+    /// the record gives its space a floor. A member of the record is
+    /// entitled to those its past entitled it to, by "Entitlement and the
+    /// link gate" over that past ([`History::entitled_in_past`]): only a
+    /// replica that holds that past can tell, and one that does not counts
+    /// it as entitled to none. What the past gave it only while a grant
+    /// was in force, it keeps while its entry in the record is in force.
+    /// With `in_force` unset, only what holds for good.
     fn entitled_before(
         &self,
         valid: &BTreeSet<EventId>,
         member: &Member<H::Member>,
+        state: &RotationSet,
         kind: Kind,
+        in_force: bool,
     ) -> bool {
         if let Member::Principal(p) = member
             && self.history.record_floor(p.space)
@@ -659,9 +696,32 @@ impl<'h, H: History> KeyGraph<'h, H> {
             return false;
         }
         let root = self.history.genesis();
-        self.valid_roster(valid)
+        if self
+            .valid_roster(valid)
             .into_iter()
             .any(|x| x != root && self.grants_with_history(x, member, kind))
+        {
+            return true;
+        }
+        // The content graph alone: the grant graph of a past is not kept.
+        let Member::Roster(m) = member else {
+            return false;
+        };
+        let in_record = self.roster_at(&BTreeSet::from([root])).contains_key(member);
+        if kind != Kind::Content || !in_record {
+            return false;
+        }
+        match self.history.entitled_in_past(m, state) {
+            Some(super::view::Standing::ForGood) => true,
+            Some(super::view::Standing::WhileIn) => {
+                in_force
+                    && self
+                        .members_in(valid, kind)
+                        .get(member)
+                        .is_some_and(|s| s.grants.contains(&root))
+            }
+            None => false,
+        }
     }
 
     /// Whether event `x` grants `member` "with history": a grant of a

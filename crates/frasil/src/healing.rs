@@ -69,9 +69,9 @@ use frasil_keys::body::Delivery;
 use frasil_keys::{KeyName, RotationSet};
 use frasil_space::change::Op;
 use frasil_space::keygraph::{
-    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, Roster, SpaceHistory, Unreached,
-    check_notice, entitled_lacking, entitled_lacking_among, heal_candidates, heal_due,
-    outside_derives,
+    Artifact, Heal, Holdings, KeyGraph, Kind, Member, Principal, Roster, SpaceHistory, SpacePast,
+    StretchPast, Unreached, check_notice, entitled_lacking, entitled_lacking_among,
+    heal_candidates, heal_due, outside_derives,
 };
 use frasil_space::{Level, MemberRef, MemberType, Space};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,6 +150,11 @@ pub(crate) struct Past<'a> {
     /// replica that forgot a past, the rotations of it whose secrets it
     /// kept, with no link among them ([`Unreached::unlinked`]).
     pub earlier: &'a [&'a Unreached],
+    /// What those stretches tell of who was entitled to their states and
+    /// which devices their deliveries reached, the first stretch first
+    /// ([`stretch_states`]): one entry for each stretch of `earlier`, none
+    /// for the rotations of a past the replica forgot.
+    pub told: Option<&'a SpacePast>,
     /// Whether the device holds a content state other than provisionally
     /// (keys.md, 3.5 Taking a key).
     pub holds: &'a dyn Fn(&RotationSet) -> bool,
@@ -265,7 +270,11 @@ pub(crate) fn heals(
     granting: Option<&RotationSet>,
     past: Past<'_>,
 ) -> Called {
-    let Past { earlier, holds } = past;
+    let Past {
+        earlier,
+        told,
+        holds,
+    } = past;
     let heal = artifacts(space, log, graph, Count::Heal, None);
     let fenced = fence.map(|fence| artifacts(space, log, graph, Count::Heal, Some(fence)));
     let avoiding = matches!(fence, Some(Fence::Avoiding(_)));
@@ -341,7 +350,12 @@ pub(crate) fn heals(
                     .iter()
                     .flat_map(|stretch| stretch.cover(holds))
                     .collect();
-                entitled = lacking_entitled(space, graph, &reached, &before);
+                let past = Past {
+                    earlier,
+                    told,
+                    holds,
+                };
+                entitled = lacking_entitled(space, graph, &reached, &before, &past);
             }
             continue;
         };
@@ -367,18 +381,29 @@ pub(crate) fn heals(
 /// Every content state of a stretch of the chain in effect before its last
 /// checkpoint whose rotations are all valid, resolved in the view that
 /// judges its events, with its links and merges ([`Unreached::whole`]):
-/// what [`heals`] takes as `earlier`. `unit_state` reads a unit's key
-/// reference.
+/// what [`heals`] takes as `earlier`; and what the stretch tells of who
+/// was entitled to them and which devices its deliveries reached, what
+/// [`heals`] takes as `told`. `unit_state` reads a unit's key reference.
+/// `told` is what the stretches before this one tell: the stretch's own
+/// deliveries of their states are counted as its world counts them.
 pub(crate) fn stretch_states(
     space: &Space<'_>,
     log: &Log,
     unit_state: &dyn Fn(&frasil_events::Event) -> Option<RotationSet>,
-) -> Unreached {
-    let history = SpaceHistory::with_units(space, unit_state);
+    told: &SpacePast,
+) -> (Unreached, StretchPast<[u8; 32], MemberRef>) {
+    let history = SpaceHistory::with_units(space, unit_state).with_past(Some(told));
     let graph = history.key_graph();
     let found = artifacts(space, log, &graph, Count::Heal, None);
     let holdings = Holdings::new(&graph, &found, Kind::Content);
-    Unreached::whole(&graph, &holdings, Kind::Content)
+    let states = Unreached::whole(&graph, &holdings, Kind::Content);
+    // Which devices its deliveries reached, each delivery counted for the
+    // devices it was made for: a device its person added since holds none
+    // of them.
+    let reached = artifacts(space, log, &graph, Count::Lack, None);
+    let reached = Holdings::new(&graph, &reached, Kind::Content);
+    let tells = StretchPast::of(&graph, &reached, &states);
+    (states, tells)
 }
 
 /// "Deliveries", item 2, for the content graph: each state other than the
@@ -393,32 +418,41 @@ pub(crate) fn stretch_states(
 /// state per merge input and per break, not one per rotation.
 ///
 /// `before` holds the states before the checkpoint the view is rooted at
-/// that this device delivers: those of them a member is entitled to, as
-/// one granted "with history" after the checkpoint is, and lacks, are owed
-/// the same way (keys.md, 3.17 Keys after a checkpoint, "Delivering states
-/// before the checkpoint").
+/// that this device delivers to a space principal entitled to them. `past`
+/// is what the replica holds of that time: the states before the checkpoint
+/// that a member of the roster is entitled to and that a device of it
+/// derives neither in the view nor in that past are owed the same way
+/// ([`lacking_before`]; keys.md, 3.17 Keys after a checkpoint, "Delivering
+/// states before the checkpoint").
 fn lacking_entitled(
     space: &Space<'_>,
     graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
     holdings: &Holdings<[u8; 32]>,
     before: &BTreeSet<RotationSet>,
+    past: &Past<'_>,
 ) -> Vec<Lacking> {
     let inside = graph.inside(Kind::Content);
     let mut recipients: BTreeMap<RotationSet, BTreeSet<[u8; 32]>> = BTreeMap::new();
     let mut owed: BTreeMap<[u8; 32], BTreeSet<RotationSet>> = BTreeMap::new();
     let mut lacks = entitled_lacking(graph, holdings, Kind::Content, false, false);
+    // A principal is served as before: the view's holdings alone say what
+    // its devices lack.
+    let mut for_principals = lacks.clone();
     if !before.is_empty() {
-        lacks.extend(entitled_lacking_among(
+        for_principals.extend(entitled_lacking_among(
             graph,
             holdings,
             Kind::Content,
             false,
             before,
         ));
-        lacks.sort();
-        lacks.dedup();
+        for_principals.sort();
+        for_principals.dedup();
     }
-    let principals = principals_lacking(space, graph, holdings, &inside, &lacks);
+    let principals = principals_lacking(space, graph, holdings, &inside, &for_principals);
+    lacks.extend(lacking_before(graph, holdings, &inside, past));
+    lacks.sort();
+    lacks.dedup();
     for (state, device, pending) in lacks {
         if pending || !inside.contains(&device) {
             continue;
@@ -492,6 +526,65 @@ fn lacking_entitled(
             }
         })
         .collect()
+}
+
+/// The states before the checkpoint the view is rooted at that are owed to
+/// the inside devices of the roster's members: for each device, of each
+/// stretch before the checkpoint, the last first, the states its member is
+/// entitled to that the device does not derive, from what the view gives
+/// it, from what the stretches' own deliveries gave it, and from the links
+/// and merges that lead on from there; less those a link under another
+/// owed state leads to, and those this device holds no key of. A member
+/// granted "with history" after the checkpoint is entitled to all of them,
+/// a member of the record to those its past entitled it to (keys.md, 3.17
+/// Keys after a checkpoint, "States before the checkpoint").
+fn lacking_before(
+    graph: &KeyGraph<'_, SpaceHistory<'_, '_>>,
+    holdings: &Holdings<[u8; 32]>,
+    inside: &BTreeSet<[u8; 32]>,
+    past: &Past<'_>,
+) -> Vec<(RotationSet, [u8; 32], bool)> {
+    let Past {
+        earlier,
+        told,
+        holds,
+    } = past;
+    let mut out = Vec::new();
+    if earlier.is_empty() {
+        return out;
+    }
+    let stretches = told.map_or(0, SpacePast::len);
+    for member in graph.receiving(Kind::Content).keys() {
+        if !matches!(member, Member::Roster(_)) {
+            continue;
+        }
+        for device in graph.wrap_devices(member) {
+            if !inside.contains(&device) {
+                continue;
+            }
+            let mut derived = holdings.reach(std::iter::once(&device));
+            for (i, stretch) in earlier.iter().enumerate() {
+                // `earlier` holds the last stretch first, `told` the first
+                // stretch first; what follows the stretches in `earlier`
+                // is a past the replica forgot, of which nothing is told.
+                let held = (i < stretches)
+                    .then(|| told.and_then(|told| told.held(stretches - 1 - i, &device)))
+                    .flatten();
+                derived.extend(held.into_iter().flatten().cloned());
+                let (left, _) = stretch.beside(&derived);
+                let cover = left
+                    .only(|state| graph.entitled(member, state, Kind::Content))
+                    .cover(|state| holds(state));
+                derived.extend(cover.iter().cloned());
+                derived = stretch.lead(&derived);
+                for state in cover {
+                    let pending = graph.restored_pending(member, &state, Kind::Content, false);
+                    out.push((state, device, pending));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// "Deliveries", item 2, for the space principals in force: each principal

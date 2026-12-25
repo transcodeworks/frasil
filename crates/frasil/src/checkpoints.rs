@@ -965,12 +965,12 @@ pub(crate) fn resolve_world<'a>(
 /// stretch of its chain in effect as the view that judges its events gives
 /// it, and the events outside all of them held and void (roster.md,
 /// 3.15.5, "Verdicts"). `earlier` is what the stretches gave under
-/// `judgement.earlier_key`, made again when the judgement judged them.
-/// `graph` is the key graph of `world`'s view and valid set.
-/// `unit_state` reads a unit's key reference, for the content states of
-/// each stretch ([`crate::healing::stretch_states`]). With `carried`, which
-/// names for each event the body-keys units that carry its key, the
-/// stretches also give the top-ups they leave owed
+/// `judgement.earlier_key`, made again when the judgement judged them
+/// ([`refresh_earlier`]). `graph` is the key graph of `world`'s view and
+/// valid set. `unit_state` reads a unit's key reference, for the content
+/// states of each stretch ([`crate::healing::stretch_states`]). With
+/// `carried`, which names for each event the body-keys units that carry its
+/// key, the stretches also give the top-ups they leave owed
 /// ([`crate::granted::Stretches::top_ups`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn granted_facts(
@@ -987,7 +987,25 @@ pub(crate) fn granted_facts(
     unit_state: &dyn Fn(&frasil_events::Event) -> Option<frasil_keys::RotationSet>,
     carried: Option<&BTreeMap<EventId, Vec<EventId>>>,
 ) -> crate::granted::GrantedFacts {
-    let mut facts = crate::granted::GrantedFacts::of(world, log, Some(graph));
+    refresh_earlier(judgement, plain, log, options, earlier, unit_state, carried);
+    joined_facts(world, graph, plain, log, earlier.as_deref())
+}
+
+/// What the stretches of the chain in effect before its last checkpoint
+/// give under `judgement.earlier_key` ([`crate::granted::Stretches`]):
+/// made again into `earlier` when the judgement judged them, none when the
+/// chain has no earlier stretch, and kept otherwise. `unit_state` reads a
+/// unit's key reference; with `carried`, the stretches also give the
+/// top-ups they leave owed.
+pub(crate) fn refresh_earlier(
+    judgement: &Judgement,
+    plain: &Space<'_>,
+    log: &Log,
+    options: Options<'_>,
+    earlier: &mut Option<Arc<crate::granted::Stretches>>,
+    unit_state: &dyn Fn(&frasil_events::Event) -> Option<frasil_keys::RotationSet>,
+    carried: Option<&BTreeMap<EventId, Vec<EventId>>>,
+) {
     if judgement.earlier_key.is_empty() {
         *earlier = None;
     } else if let Some(stretches) = &judgement.earlier {
@@ -1001,7 +1019,22 @@ pub(crate) fn granted_facts(
             carried,
         )));
     }
-    if let Some(stretches) = earlier.as_deref() {
+}
+
+/// [`granted_facts`] once `earlier` is made: `world` with the stretches
+/// joined and the events outside all of them held and void.
+pub(crate) fn joined_facts(
+    world: &Space<'_>,
+    graph: &frasil_space::keygraph::graph::KeyGraph<
+        '_,
+        frasil_space::keygraph::space::SpaceHistory<'_, '_>,
+    >,
+    plain: &Space<'_>,
+    log: &Log,
+    earlier: Option<&crate::granted::Stretches>,
+) -> crate::granted::GrantedFacts {
+    let mut facts = crate::granted::GrantedFacts::of(world, log, Some(graph));
+    if let Some(stretches) = earlier {
         facts.join_earlier(stretches, world);
     }
     facts.hold_rest(plain.view());
@@ -1029,6 +1062,7 @@ fn stretches_facts(
     // key a body-keys unit of a later stretch hands.
     let mut top_ups: Vec<Vec<EventId>> = Vec::new();
     let mut handed: BTreeSet<EventId> = BTreeSet::new();
+    let mut resolved = Vec::new();
     for stretch in stretches.iter().rev() {
         let space = match stretch {
             frasil_space::Earlier::Past { view, presets } => Space::resolve_checkpointed_as(
@@ -1046,7 +1080,6 @@ fn stretches_facts(
         };
         if let Some(space) = space {
             out.add_earlier(&space, log.id());
-            out.add_states(crate::healing::stretch_states(&space, log, unit_state));
             if let Some(carried) = carried {
                 let owed = crate::top_ups::owed(&space, log, carried, |event| {
                     unit_state(event).map(|state| state.ids().to_vec())
@@ -1059,9 +1092,22 @@ fn stretches_facts(
                 );
                 handed.extend(crate::top_ups::handed(&space, carried));
             }
+            resolved.push(space);
         }
     }
     out.set_top_ups(top_ups.into_iter().rev().flatten().collect());
+    // The content states, from the first stretch on: each stretch counts
+    // its own deliveries of earlier states by what the stretches before it
+    // tell.
+    let mut told = frasil_space::keygraph::SpacePast::default();
+    let mut states = Vec::new();
+    for space in resolved.iter().rev() {
+        let (found, tells) = crate::healing::stretch_states(space, log, unit_state, &told);
+        states.push(found);
+        told.push(tells);
+    }
+    states.reverse();
+    out.set_states(states, told);
     out
 }
 

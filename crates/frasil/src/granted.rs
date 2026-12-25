@@ -445,6 +445,12 @@ pub(crate) struct Stretches {
     /// body-keys unit there carries it (admission.md, 3.12 Top-ups, "After
     /// a checkpoint"). The first stretch's first, each in canonical order.
     top_ups: Vec<EventId>,
+    /// What each stretch tells of who was entitled to its states and which
+    /// devices its deliveries reached, the first stretch first: what a
+    /// member of the last checkpoint's record is entitled to of them, and
+    /// lacks (keys.md, 3.17 Keys after a checkpoint, "States before the
+    /// checkpoint").
+    told: frasil_space::keygraph::SpacePast,
 }
 
 impl Stretches {
@@ -463,10 +469,21 @@ impl Stretches {
         &self.states
     }
 
-    /// Adds the content states of the stretch [`Self::add_earlier`] just
-    /// added.
-    pub fn add_states(&mut self, states: frasil_space::keygraph::Unreached) {
-        self.states.push(states);
+    /// What each stretch tells of its content states, the first stretch
+    /// first.
+    pub fn told(&self) -> &frasil_space::keygraph::SpacePast {
+        &self.told
+    }
+
+    /// Sets the content states of the stretches added, the last first, and
+    /// what each tells of them, the first stretch first.
+    pub fn set_states(
+        &mut self,
+        states: Vec<frasil_space::keygraph::Unreached>,
+        told: frasil_space::keygraph::SpacePast,
+    ) {
+        self.states = states;
+        self.told = told;
     }
 
     /// The spaces the stretches' rosters name, in or out.

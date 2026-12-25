@@ -14,6 +14,8 @@
 //!   gate ([`KeyGraph`]).
 //! - [`holdings`]: what devices derive, and the heal test ("Healing").
 //! - [`plan`](mod@plan): the deliveries a view calls for ("Deliveries").
+//! - [`past`]: what the stretches before a checkpoint tell of their states
+//!   ("Keys after a checkpoint").
 //! - [`cascade`](mod@cascade): which spaces rotate after a change, and the
 //!   candidates ("Cascades").
 //! - [`rank`]: the rank and its delay, and the restored member's gap keys
@@ -32,6 +34,7 @@ pub mod cascade;
 pub mod graph;
 pub mod holdings;
 pub mod notices;
+pub mod past;
 pub mod plan;
 pub mod rank;
 pub mod space;
@@ -46,13 +49,14 @@ pub use cascade::{Cascade, ChangeKind, cascade, cascade_candidates};
 pub use graph::{KeyGraph, Member, Principal, Roster};
 pub use holdings::{Artifact, Heal, Holdings, heal_candidates, heal_due, outside_derives};
 pub use notices::{GrantedNotices, check_notice};
+pub use past::{Past, StretchPast};
 pub use plan::{
     OwnDelivery, Plan, PlannedLink, PlannedWrap, Unreached, Why, checkpoint_delivery,
     entitled_lacking, entitled_lacking_among, own_delivery, plan, record_principals,
 };
 pub use rank::{GapKeyDecision, Rank, delay, gap_keys, rank_order, rank_value};
-pub use space::SpaceHistory;
+pub use space::{SpaceHistory, SpacePast};
 pub use take::{
     KeySource, Slot, Taken, key_source, seal_mismatch, take_slots, tries, tries_rooted,
 };
-pub use view::{EventFacts, Grant, History, Membership, NoticeFacts, Role, Rotation};
+pub use view::{EventFacts, Grant, History, Membership, NoticeFacts, Role, Rotation, Standing};

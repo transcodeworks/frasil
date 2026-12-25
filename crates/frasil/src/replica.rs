@@ -7495,6 +7495,45 @@ impl Replica {
             self.effective = space.effective_at(space.valid_roster(), 0, &[]);
             self.uncounted_grants = space.uncounted_grants(space.valid_roster());
             self.refuses_my_keys = space.refuses_keys_of(&me.device.0);
+            // For each event, the body-keys units that carry its key.
+            let carried = body_key_carriers(
+                log,
+                &self.unit_reads,
+                &unit_keys,
+                self.system_stream.as_ref(),
+            );
+            // With a chain in effect, each stretch of it before its last
+            // checkpoint, kept from the judgement that judged them, with
+            // the top-ups they leave owed.
+            match (&judgement, &whole) {
+                (Some(judgement), Some(whole)) => {
+                    let reads = &self.unit_reads;
+                    crate::checkpoints::refresh_earlier(
+                        judgement,
+                        whole,
+                        log,
+                        options,
+                        &mut self.earlier_facts,
+                        &|event| reads.key_state(event),
+                        Some(&carried),
+                    );
+                }
+                _ => self.earlier_facts = None,
+            }
+            // The states before the checkpoint the view is rooted at,
+            // which only a replica that holds that past delivers.
+            #[cfg(test)]
+            let rooted = space.world().is_some()
+                && !LEAVES_OUT_STATES_BEFORE_CHECKPOINT.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let rooted = space.world().is_some();
+            // What that past tells of who was entitled to them: a member
+            // of the record is entitled to those its past entitled it to
+            // (keys.md, 3.17 Keys after a checkpoint).
+            let earlier_facts = self.earlier_facts.clone().filter(|_| rooted);
+            let told = earlier_facts
+                .as_deref()
+                .map(crate::granted::Stretches::told);
             // Each unit's key reference, which the key graph reads as the
             // state it is sealed under (keys.md, "Deliveries").
             let reads = &self.unit_reads;
@@ -7504,38 +7543,20 @@ impl Replica {
                         Some(state.clone())
                     }
                 }
-            });
+            })
+            .with_past(told);
             let graph = history.key_graph();
-            // For each event, the body-keys units that carry its key.
-            let carried = body_key_carriers(
-                log,
-                &self.unit_reads,
-                &unit_keys,
-                self.system_stream.as_ref(),
-            );
             // With a chain in effect, what other spaces read of this one
-            // comes from each stretch of it, those before its last
-            // checkpoint kept from the judgement that judged them, with
-            // the top-ups they leave owed.
+            // comes from each stretch of it.
             let mut facts = match (&judgement, &whole) {
-                (Some(judgement), Some(whole)) => {
-                    let reads = &self.unit_reads;
-                    crate::checkpoints::granted_facts(
-                        judgement,
-                        &space,
-                        &graph,
-                        whole,
-                        log,
-                        options,
-                        &mut self.earlier_facts,
-                        &|event| reads.key_state(event),
-                        Some(&carried),
-                    )
-                }
-                _ => {
-                    self.earlier_facts = None;
-                    crate::granted::GrantedFacts::of(&space, log, Some(&graph))
-                }
+                (Some(_), Some(whole)) => crate::checkpoints::joined_facts(
+                    &space,
+                    &graph,
+                    whole,
+                    log,
+                    self.earlier_facts.as_deref(),
+                ),
+                _ => crate::granted::GrantedFacts::of(&space, log, Some(&graph)),
             };
             self.named_spaces = [Some(&space), whole.as_ref()]
                 .into_iter()
@@ -7737,19 +7758,13 @@ impl Replica {
                     .grant_current
                     .as_ref()
                     .filter(|_| self.grant_current != view_grant);
-                // The states before the checkpoint the view is rooted at,
-                // which only a replica that holds that past delivers: each
-                // earlier stretch of the chain, and, of a past it forgot,
-                // the rotations whose secrets it keeps because they still
-                // open what it reads (roster.md, 3.15.6, "What must be
-                // kept"), with no event that links them. Those are the
-                // rotations it dropped, and the genesis, which it keeps and
-                // which precedes every checkpoint.
-                #[cfg(test)]
-                let rooted = space.world().is_some()
-                    && !LEAVES_OUT_STATES_BEFORE_CHECKPOINT.with(std::cell::Cell::get);
-                #[cfg(not(test))]
-                let rooted = space.world().is_some();
+                // The states before the checkpoint the view is rooted at:
+                // each earlier stretch of the chain, and, of a past it
+                // forgot, the rotations whose secrets it keeps because
+                // they still open what it reads (roster.md, 3.15.6, "What
+                // must be kept"), with no event that links them. Those are
+                // the rotations it dropped, and the genesis, which it keeps
+                // and which precedes every checkpoint.
                 let kept = (rooted && self.forgot_some()).then(|| {
                     let dropped = |id: &EventId| {
                         matches!(
@@ -7766,10 +7781,8 @@ impl Replica {
                             .map(|(id, _)| RotationSet::single(*id)),
                     )
                 });
-                let earlier: Vec<&frasil_space::keygraph::Unreached> = self
-                    .earlier_facts
+                let earlier: Vec<&frasil_space::keygraph::Unreached> = earlier_facts
                     .as_deref()
-                    .filter(|_| rooted)
                     .map_or(&[][..], |stretches| stretches.states())
                     .iter()
                     .chain(kept.as_ref())
@@ -7783,6 +7796,7 @@ impl Replica {
                     granting,
                     crate::healing::Past {
                         earlier: &earlier,
+                        told,
                         holds: &|state| self.holds_state(state),
                     },
                 )
