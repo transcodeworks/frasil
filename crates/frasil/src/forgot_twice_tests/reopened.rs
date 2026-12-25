@@ -16,7 +16,7 @@ use frasil_store::Table;
 
 impl Scene {
     /// Alice's device is opened again from its store.
-    async fn alice_reopens(&mut self) {
+    pub(super) async fn alice_reopens(&mut self) {
         let (platform, sealed) = &self.alices;
         let alice = Engine::open(
             platform.clone(),

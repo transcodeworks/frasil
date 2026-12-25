@@ -7570,10 +7570,13 @@ impl Replica {
         true
     }
 
-    /// Whether a unit is one of the kept checkpoint's past that this
-    /// replica, having forgotten that past, keeps with its verdict: its
-    /// place is gone with the past, so what reads its author's standing
-    /// reads it at the root of the world, whose record carries it.
+    /// Whether an event is one of the kept checkpoint's past that this
+    /// replica, having forgotten that past, keeps with its verdict: a unit,
+    /// a root, an enrolment, a release or a restore (roster.md, 3.15.6,
+    /// "What must be kept"). Its place is gone with the past: what reads a
+    /// unit's author's standing reads it at the root of the world, whose
+    /// record carries it, and what reads the skeleton cuts counts it in the
+    /// kept checkpoint's past, which the log no longer orders it in.
     pub(crate) fn kept_frozen(&self, log: &Log, id: &EventId) -> bool {
         let Some(c) = self
             .checkpoints

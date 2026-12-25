@@ -344,7 +344,49 @@ impl Engine {
             cut_past.extend(log.past(*head));
             cut_past.insert(*head);
         }
-        let (epoch, slots) = frasil_peers::cut::PeerCuts::new(log, None).slots_for(&cut_past);
+        // The cuts as the judgement reads them: a replica that forgot reads
+        // them as a peer that truncated under its kept checkpoint's cut,
+        // which it trusts and judges nothing before (roster.md, 3.15.8,
+        // "Twins and the skeleton"). What it kept of that checkpoint's past
+        // is in the past of every event after it, the roots and enrolments
+        // the kept cut's slots name among it, though the log no longer
+        // orders them before the cut.
+        let kept_cut = replica
+            .kept_checkpoint()
+            .and_then(|kept| log.event(kept.checkpoint))
+            .and_then(frasil_peers::skeleton::named_twin)
+            .filter(|&cut| log.event(cut).is_some());
+        let (epoch, slots) = match kept_cut {
+            Some(cut) => {
+                let held: BTreeSet<EventId> = log.canonical().into_iter().collect();
+                let kept_past: Vec<EventId> = held
+                    .iter()
+                    .copied()
+                    .filter(|id| replica.kept_frozen(log, id))
+                    .collect();
+                if cut_past.contains(&cut) {
+                    cut_past.extend(kept_past.iter().copied());
+                }
+                // The kept cut is trusted as valid, not as in effect: a
+                // peer, and a replica that kept everything, count the new
+                // cut's epoch from it only where every slot it waits for
+                // has voted in the new cut's past (peers.md, "In effect at
+                // the peer").
+                let voted = frasil_peers::cut::PeerCuts::truncated(log, log, cut_past.clone(), cut)
+                    .with_kept_past(kept_past.iter().copied())
+                    .tally(cut)
+                    .is_some_and(|tally| tally.in_effect());
+                if !voted {
+                    return Err(Error::NotAllowed(
+                        "the last checkpoint's cut is not in effect yet: an administrator's pseudonym has not voted for it",
+                    ));
+                }
+                frasil_peers::cut::PeerCuts::truncated(log, log, held, cut)
+                    .with_kept_past(kept_past)
+            }
+            None => frasil_peers::cut::PeerCuts::new(log, None),
+        }
+        .slots_for(&cut_past);
         // The cut counts its epoch from the last cut in effect in its past:
         // one whose checkpoint's predecessor's cut is not in effect there
         // yet would be `CutPending`, and the checkpoint `BadTwin`

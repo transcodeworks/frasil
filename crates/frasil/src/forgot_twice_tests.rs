@@ -17,6 +17,8 @@ use frasil_units::stream::Opening;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod proposes;
+
 /// `to` takes the events of `space` that `from` holds, other than those it
 /// forgot, and the objects it lacks: a device never asks for what it
 /// forgot (roster.md, 3.15.6, "What a replica forgot").
@@ -447,3 +449,4 @@ async fn a_device_that_forgot_once_writes() {
 }
 
 mod reopened;
+mod reopened_proposes;
