@@ -119,7 +119,19 @@ pub(crate) struct Me {
     /// member: its device ID and X-Wing seed, whose wraps it opens too
     /// (identity.md, "Recovery", step 2).
     pub recovering: Option<(DeviceId, Secret)>,
+    /// The person this device is a device of, if any.
+    pub person: Option<[u8; 32]>,
 }
+
+/// A unit the device holds no key for: its ID, its key reference, and the
+/// keys the device held for it when it found so ([`Replica::keys_for`]).
+type Keyless = (EventId, Vec<u8>, KeysFor);
+
+/// The keys a device holds for one unit ([`Replica::keys_for`]): the
+/// content key its reference names, 0 when it holds none, 1 when it holds
+/// one received whole that it could not check, 2 when it derived it; and
+/// how many body keys of the unit it holds, opened, derived or handed over.
+type KeysFor = (u8, usize);
 
 /// An invite key a claimant holds while it claims: its device ID, the
 /// X-Wing seed its wraps open with, and the invite entry.
@@ -871,6 +883,24 @@ pub struct Replica {
     /// them since it opened: a notice's principal counts these, and no
     /// other stub of the base (keys.md, 3.4 Notices and space principals).
     stubs_shown: BTreeSet<EventId>,
+    /// The units a stub of the base stands for that the replica did not
+    /// place because its device, entitled to the space's past, held no key
+    /// that opens them or a unit in their past: each with the unit it
+    /// lacks a key for, that unit's key reference, and the keys the device
+    /// held for that unit then ([`Self::keys_for`]). Asked for again once
+    /// the device holds a key for that unit that it did not hold then
+    /// (units.md, 3.9 "A base", "Entitled to the past").
+    stubs_keyless: BTreeMap<EventId, Keyless>,
+    /// Whether the merged view, as the last refresh resolved it, gives
+    /// this device a grant in force "with history", of the device itself
+    /// or of its person: its base then decides nothing for it, and the
+    /// units its stubs stand for are placed as they arrive (units.md, 3.9
+    /// "A base", "Entitled to the past").
+    entitled_to_past: bool,
+    /// The base stubs whose units were placed since the last call to
+    /// [`Replica::take_base_released`]: the device then stores the base
+    /// without them, in the commit that stores the units.
+    base_released: BTreeSet<EventId>,
     /// How many times a refresh resolved the view in full, rather than
     /// from a kept resolution, for tests.
     #[cfg(test)]
@@ -1597,6 +1627,9 @@ impl Replica {
             base_voided: BTreeSet::new(),
             stubs_named: BTreeSet::new(),
             stubs_shown: BTreeSet::new(),
+            stubs_keyless: BTreeMap::new(),
+            entitled_to_past: false,
+            base_released: BTreeSet::new(),
             #[cfg(test)]
             full_resolutions: 0,
             #[cfg(test)]
@@ -2983,6 +3016,9 @@ impl Replica {
     /// replica now waits for.
     pub fn place(&mut self, events: Vec<Event>) -> (Vec<EventId>, Vec<EventId>) {
         let mut placed = Vec::new();
+        // The placed events this call found to open, with every unit placed
+        // in their past: each is read once however many units rest on it.
+        let mut opening = BTreeSet::new();
         for event in events {
             if event.is_genesis() {
                 if event.id() != self.space || self.log.is_some() {
@@ -2991,6 +3027,10 @@ impl Replica {
                 let id = event.id();
                 match Log::new(event) {
                     Ok(mut log) => {
+                        // Every unit placed beside its stub is checked
+                        // against the base before it is judged
+                        // ([`Self::check_base_stubs`]).
+                        log.note_placed_beside_stubs();
                         if let Some(base) = &self.base {
                             for stub in base.stubs.values() {
                                 log.add_stub(stub.event_stub());
@@ -3067,14 +3107,24 @@ impl Replica {
             // A unit in the past of the base is decided: the replica keeps
             // its stub, and checks the stub against the unit's author, `seq`,
             // kind and cuts; a mismatch is the snapshot sender's `BadStub`
-            // (units.md, "A base"; "The space snapshot").
+            // (units.md, "A base"; "The space snapshot"). A device entitled
+            // to the space's past places the unit as any unit, whether or
+            // not it matches its stub: its ID is the hash of the signed
+            // event, so it is the event the stub stood for. The stub leaves
+            // the base once the unit is placed. A unit before the kept
+            // checkpoint stays decided, as its stub, and so does a unit
+            // that the device holds no key for, or that has such a unit in
+            // its past: placed, it would be held, and every event after it
+            // with it (units.md, 3.9 "A base", "Entitled to the past";
+            // roster.md, 3.9 Space events a replica cannot open).
             if event.kind() == kind::UNIT
                 && let Some(stub) = self
                     .base
                     .as_ref()
                     .and_then(|base| base.stubs.get(&event.id()))
             {
-                if stub_differs(stub, &event) {
+                let differs = stub_differs(stub, &event);
+                if differs {
                     self.contradicted_base.insert(event.id());
                     self.appendable = None;
                 } else if self.stubs_shown.insert(event.id()) {
@@ -3082,12 +3132,29 @@ impl Replica {
                     // counts it from now on (keys.md, 3.4).
                     self.appendable = None;
                 }
-                // Kept in memory while the base may still give way to
-                // another snapshot, which then places it.
-                if self.base_unchecked || self.snapshot_sender.is_some() {
-                    self.stood_in.insert(event.id(), event);
+                let released = self.entitled_to_past && !self.before_kept_checkpoint(&event.id());
+                // Nor while it still lacks a key for a unit in its past.
+                let keyless = match self.stubs_keyless.get(&event.id()) {
+                    _ if !released => None,
+                    Some((unit, key, _))
+                        if *unit != event.id() && !self.holds_key_for(unit, key) =>
+                    {
+                        Some((*unit, key.clone(), self.keys_for(unit, key)))
+                    }
+                    _ => self.lacks_key_within(&event, &mut opening),
+                };
+                if !released || keyless.is_some() {
+                    if let Some(keyless) = keyless {
+                        self.stubs_keyless.insert(event.id(), keyless);
+                    }
+                    // Kept in memory while the base may still give way to
+                    // another snapshot, which then places it.
+                    if self.base_unchecked || self.snapshot_sender.is_some() {
+                        self.stood_in.insert(event.id(), event);
+                    }
+                    continue;
                 }
-                continue;
+                self.stubs_keyless.remove(&event.id());
             }
             // A unit of the past this replica forgot, which it no longer
             // holds, is decided: it is not placed, stored or judged again,
@@ -3144,6 +3211,7 @@ impl Replica {
         }
         placed.extend(self.place_witnessed_held());
         placed.extend(self.place_on_own_stubs());
+        let placed = self.check_base_stubs(placed, &mut opening);
         self.limit_pending();
         (placed, self.wanted())
     }
@@ -3240,7 +3308,8 @@ impl Replica {
         self.appendable = None;
         self.citable = None;
         self.walked = None;
-        self.place_witnessed_held()
+        let placed = self.place_witnessed_held();
+        self.check_base_stubs(placed, &mut BTreeSet::new())
     }
 
     /// Discards the stubs of a base (units.md, "A base") from the log as
@@ -3611,6 +3680,7 @@ impl Replica {
         }
         self.witnessed_held.extend(held);
         placed.extend(self.place_witnessed_held());
+        let placed = self.check_base_stubs(placed, &mut BTreeSet::new());
         if !placed.is_empty() {
             self.appendable = None;
             self.citable = None;
@@ -3752,7 +3822,7 @@ impl Replica {
             .and_then(|log| log.add_path(from, to, path).ok().flatten())
             .unwrap_or_default();
         placed.extend(self.place_witnessed_held());
-        placed
+        self.check_base_stubs(placed, &mut BTreeSet::new())
     }
 
     /// The `Path`s a partial replica asks for: for each unit pending on an
@@ -3937,6 +4007,10 @@ impl Replica {
 
     /// Starts from a base: its heads and stubs (units.md, "A base").
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
+        // What the log placed before is checked against the base it was
+        // placed under: a unit it holds already is not placed beside a stub
+        // of the new base.
+        self.check_base_stubs(Vec::new(), &mut BTreeSet::new());
         self.wants_snapshot = false;
         self.snapshot_missing = false;
         self.base_unchecked = false;
@@ -4004,6 +4078,179 @@ impl Replica {
         std::mem::take(&mut self.base_voided)
     }
 
+    /// Whether the merged view gives this device, or its person, a grant
+    /// in force "with history" (units.md, 3.9 "A base", "Entitled to the
+    /// past"). A grant that waits, a member removed and a grant "from now
+    /// on" give none; concurrent states are "with history" only if each
+    /// is (roster.md, "The roster at a place").
+    fn sees_entitled_to_past(&self, me: &Me) -> bool {
+        if self.level_of(&me.device).is_none() {
+            return false;
+        }
+        [
+            Some(MemberRef::device(me.device)),
+            me.person.map(MemberRef::person),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|member| {
+            self.roster
+                .state(&member)
+                .is_some_and(|state| state.history == frasil_space::HistoryMode::WithHistory)
+        })
+    }
+
+    /// Whether the device is entitled to the space's past in the view the
+    /// last refresh resolved: a stub of its base then gives way to its
+    /// unit as the unit is placed ([`Self::release_base_stubs`]).
+    pub(crate) fn entitled_to_past(&self) -> bool {
+        self.entitled_to_past
+    }
+
+    /// Stands the stub in again for each unit of `placed` that a stub of
+    /// the base stands for and that must not take the stub's place: a
+    /// unit that waited for its past is placed by the log once that past
+    /// arrives, and the device may by then be entitled no more, or a unit
+    /// of that past may have been placed that it holds no key for, which
+    /// is placed as at a replica without a base. The unit is checked as one
+    /// that arrives is ([`Self::place`]): kept back, it is not kept, its
+    /// record is deleted, and what was placed on it stays placed, on the
+    /// stub. Returns the units kept back (units.md, 3.9 "A base",
+    /// "Entitled to the past").
+    fn keep_back_base_stubs(
+        &mut self,
+        placed: &[EventId],
+        opening: &mut BTreeSet<EventId>,
+    ) -> BTreeSet<EventId> {
+        let mut kept_back = BTreeSet::new();
+        let placed: Vec<Event> = match (&self.base, &self.log) {
+            (Some(base), Some(log)) => placed
+                .iter()
+                .filter(|id| {
+                    base.stubs
+                        .get(*id)
+                        .is_some_and(|stub| stub.kind == kind::UNIT)
+                })
+                .filter_map(|id| log.event(*id).cloned())
+                .collect(),
+            _ => return kept_back,
+        };
+        for unit in placed {
+            let id = unit.id();
+            let released = self.entitled_to_past && !self.before_kept_checkpoint(&id);
+            let keyless = if released {
+                self.lacks_key_within(&unit, opening)
+            } else {
+                None
+            };
+            if released && keyless.is_none() {
+                continue;
+            }
+            let (Some(base), Some(log)) = (&self.base, &mut self.log) else {
+                break;
+            };
+            let Some(stub) = base.stubs.get(&id) else {
+                continue;
+            };
+            if log.stand_in(stub.event_stub()).is_none() {
+                continue;
+            }
+            self.statuses.remove(&id);
+            self.dropped_pending.push(id);
+            if let Some(keyless) = keyless {
+                self.stubs_keyless.insert(id, keyless);
+            }
+            self.appendable = None;
+            self.citable = None;
+            self.walked = None;
+            kept_back.insert(id);
+        }
+        kept_back
+    }
+
+    /// Checks against the stubs of the base every unit the log placed
+    /// beside its stub since the last check, whichever call placed it: as
+    /// it arrived, once its past arrived, from a witness at a partial
+    /// replica, by a `Path`, on a carried stub or a dropped parent. The log
+    /// notes each one as it places it ([`Log::take_placed_beside_stubs`]),
+    /// so the check needs no caller to say what it placed. A unit keeps its
+    /// stub unless the device is entitled to the space's past and holds a
+    /// key that opens it and each unit placed in its past
+    /// ([`Self::keep_back_base_stubs`]), and takes the stub's place
+    /// otherwise ([`Self::release_base_stubs`]). It runs before each
+    /// judgement ([`Self::refresh_once`]), so no unit is judged beside its
+    /// stub unchecked, and at the end of each call that returns what it
+    /// placed, so that `placed`, returned without the units kept back,
+    /// names only what the log holds (units.md, 3.9 "A base", "Entitled to
+    /// the past").
+    fn check_base_stubs(
+        &mut self,
+        mut placed: Vec<EventId>,
+        opening: &mut BTreeSet<EventId>,
+    ) -> Vec<EventId> {
+        let mut kept_back = BTreeSet::new();
+        // A unit stood in again takes back what rests on it, and places
+        // again what lacks nothing: another unit among those is checked in
+        // turn.
+        while let Some(log) = self.log.as_mut() {
+            let beside = log.take_placed_beside_stubs();
+            if beside.is_empty() || self.base.is_none() {
+                break;
+            }
+            kept_back.extend(self.keep_back_base_stubs(&beside, opening));
+        }
+        if !kept_back.is_empty() {
+            placed.retain(|id| !kept_back.contains(id));
+        }
+        self.release_base_stubs();
+        placed
+    }
+
+    /// Drops from the base each stub whose unit is now placed, at a device
+    /// entitled to the space's past: the unit takes the stub's place, and
+    /// the log keeps the unit alone, as a replica that never held the stub
+    /// does (units.md, 3.9 "A base", "Entitled to the past"). So does a
+    /// stub something contradicted, a unit that differs from it or another
+    /// signer's stub: the unit settles what the event is, and the stub
+    /// stays reported ([`Self::contradicted_base`]).
+    fn release_base_stubs(&mut self) {
+        if !self.entitled_to_past {
+            return;
+        }
+        let (Some(base), Some(log)) = (&mut self.base, &mut self.log) else {
+            return;
+        };
+        let released: Vec<EventId> = base
+            .stubs
+            .values()
+            .filter(|stub| log.event(stub.id).is_some())
+            .map(|stub| stub.id)
+            .collect();
+        if released.is_empty() {
+            return;
+        }
+        for id in &released {
+            base.stubs.remove(id);
+            self.stubs_shown.remove(id);
+            self.stubs_named.remove(id);
+            self.stubs_keyless.remove(id);
+            self.stood_in.remove(id);
+        }
+        log.retract_stubs(released.iter().copied());
+        self.base_released.extend(released);
+        // A view on the units in place of their stubs: nothing kept of the
+        // last resolution applies.
+        self.appendable = None;
+        self.citable = None;
+        self.walked = None;
+    }
+
+    /// The base stubs released since the last call: the device then stores
+    /// its base's stubs again, without them.
+    pub(crate) fn take_base_released(&mut self) -> BTreeSet<EventId> {
+        std::mem::take(&mut self.base_released)
+    }
+
     /// The stubs of this replica's base that a notice's principal does not
     /// count: those whose unit the replica has not seen since it opened,
     /// and those a signed source contradicted (keys.md, 3.4 Notices and
@@ -4039,28 +4286,196 @@ impl Replica {
     /// the replica asks for (units.md, 3.9 "A base", "Named elsewhere"):
     /// stubs of units, whose event it does not hold in full and did not
     /// forget, whose unit it has not seen, and that no signed source
-    /// contradicted.
+    /// contradicted. At a device entitled to the space's past, every stub
+    /// of a unit it does not hold in full and did not forget, seen or not,
+    /// contradicted or not ("Entitled to the past").
     pub fn stubs_asked(&self) -> Vec<EventId> {
-        self.stubs_named
+        let mut asked: Vec<EventId> = self
+            .stubs_named
             .iter()
             .filter(|id| self.asks_for(id))
             .copied()
-            .collect()
+            .collect();
+        // At a device entitled to the space's past, every unit a stub of
+        // the base stands for (units.md, 3.9 "A base", "Entitled to the
+        // past").
+        if self.entitled_to_past
+            && let Some(base) = &self.base
+        {
+            asked.extend(
+                base.stubs
+                    .keys()
+                    .filter(|id| !self.stubs_named.contains(id) && self.asks_released(id)),
+            );
+        }
+        asked
     }
 
     /// Whether the replica asks for this event although a stub of its base
     /// stands for it ([`Self::stubs_asked`]).
     pub(crate) fn asks_for(&self, id: &EventId) -> bool {
-        self.stubs_named.contains(id)
+        self.asks_released(id)
+            || self.stubs_named.contains(id)
+                && self.stub_unheld(id)
+                && !self.stubs_shown.contains(id)
+                && !self.contradicted_base.contains(id)
+    }
+
+    /// Whether the replica asks for a unit a stub of its base stands for
+    /// because the device is entitled to the space's past: one it does not
+    /// hold in full and did not forget. A unit seen before, while the
+    /// device was not entitled, was not kept, and is asked for again; so
+    /// is one whose stub something contradicted, which the unit settles.
+    /// A unit that reached the device while it held no key for it, or for
+    /// a unit in its past, is asked for again only once the device holds a
+    /// key for that unit that it did not hold then, and a unit before the
+    /// kept checkpoint is not asked for.
+    fn asks_released(&self, id: &EventId) -> bool {
+        self.entitled_to_past
+            && self.stub_unheld(id)
+            && !self.before_kept_checkpoint(id)
             && self
-                .base
-                .as_ref()
-                .and_then(|base| base.stubs.get(id))
-                .is_some_and(|stub| stub.kind == kind::UNIT)
+                .stubs_keyless
+                .get(id)
+                .is_none_or(|(unit, key, then)| self.holds_new_key_for(unit, key, *then))
+    }
+
+    /// Whether a stub of the base stands for a unit whose event the
+    /// replica does not hold in full, did not forget and, at a partial
+    /// replica, does not hold as a witness: a witnessed unit is here, and
+    /// is placed from the witness once the replica opens its stream
+    /// (units.md, 3.15 Partial replicas).
+    fn stub_unheld(&self, id: &EventId) -> bool {
+        self.base
+            .as_ref()
+            .and_then(|base| base.stubs.get(id))
+            .is_some_and(|stub| stub.kind == kind::UNIT)
             && self.held_kind(*id).is_none()
-            && !self.log.as_ref().is_some_and(|log| log.is_dropped(*id))
-            && !self.stubs_shown.contains(id)
-            && !self.contradicted_base.contains(id)
+            && !self
+                .log
+                .as_ref()
+                .is_some_and(|log| log.is_dropped(*id) || log.witnessed(*id).is_some())
+    }
+
+    /// Whether the unit a stub of the base stands for lies before the
+    /// checkpoint this replica keeps (roster.md, 3.15.6): the replica
+    /// forgot that past, or started after it, and asks for nothing of it.
+    /// Read from the stub as [`Self::placed_in_forgotten_past`] reads a
+    /// unit's envelope: the kept checkpoint's record places the author at
+    /// that `seq`, and every checkpoint the cuts declare is one the kept
+    /// checkpoint's cuts reach. The log's own order cannot tell it, where
+    /// the replica holds none of the events that cite the unit.
+    fn before_kept_checkpoint(&self, id: &EventId) -> bool {
+        let (Some(log), Some(kept)) = (self.log.as_ref(), self.kept_checkpoint_id()) else {
+            return false;
+        };
+        let Some(stub) = self.base.as_ref().and_then(|base| base.stubs.get(id)) else {
+            return false;
+        };
+        let Some(record) = self.checkpoints.records.get(&kept) else {
+            return false;
+        };
+        record.places(&stub.author, stub.seq)
+            && log
+                .cuts_reach(kept)
+                .is_ok_and(|reached| stub.cuts.iter().all(|cut| reached.contains(cut)))
+    }
+
+    /// Whether the device holds a key that opens the sealed part of unit
+    /// `id`, whose key reference is `key`: the content key of the state it
+    /// names, or in a restricted space the key of its own state and its
+    /// parent's (ext-restricted-spaces.md, 2.2), or the unit's body key
+    /// handed over.
+    fn holds_key_for(&self, id: &EventId, key: &[u8]) -> bool {
+        self.object_key(key).is_some() || self.body_key(id).is_some()
+    }
+
+    /// The keys the device holds for unit `id`, whose key reference is
+    /// `key` ([`Self::holds_key_for`]): which content key of the state the
+    /// reference names, and how many body keys of the unit.
+    fn keys_for(&self, id: &EventId, key: &[u8]) -> KeysFor {
+        let state = match self.object_key(key) {
+            None => 0,
+            Some((_, true)) => 1,
+            Some((_, false)) => 2,
+        };
+        let bodies = self.bodies.get(id).map_or(0, Vec::len)
+            + usize::from(self.opened_bodies.contains_key(id))
+            + usize::from(self.top_up_keys.contains_key(id));
+        (state, bodies)
+    }
+
+    /// Whether the device holds a key for unit `id` that it did not hold
+    /// when it held `then`: a content key of the state where it held none,
+    /// one it derived where it held one received whole, or one more body
+    /// key of the unit.
+    fn holds_new_key_for(&self, id: &EventId, key: &[u8], then: KeysFor) -> bool {
+        let (state, bodies) = self.keys_for(id, key);
+        state > then.0 || bodies > then.1
+    }
+
+    /// A unit's key reference, when no key the device holds opens the
+    /// unit's seal, so that the unit, placed, would be held (keys.md, 3.15
+    /// Reading a unit's key reference; units.md, 3.2 A unit, at a member,
+    /// steps 12 and 13): it holds no key of the state the reference names,
+    /// or a provisional one under which the seal does not open, and no
+    /// body key handed over that the seal commits to. `None` for a unit
+    /// that does not read, or that a key the device holds refuses for
+    /// good, which is judged as it stands.
+    fn lacks_key_of(&self, event: &Event) -> Option<Vec<u8>> {
+        let unit = Unit::from_event(event.clone()).ok()?;
+        let system = self.system_stream.as_ref();
+        let sealed = |opened: Result<frasil_units::Inner, UnitError>| {
+            opened.is_err_and(|class| class.shared() == Some(ErrorClass::Sealed))
+        };
+        let under_state = self
+            .object_key(&unit.body.key)
+            .is_none_or(|(key, provisional)| sealed(unit.open_with(&key, provisional, system)));
+        let handed = self.bodies.get(&event.id()).map_or(&[][..], Vec::as_slice);
+        (under_state && sealed(unit.open_handed(handed, system))).then_some(unit.body.key)
+    }
+
+    /// The unit the device holds no key for, with its key reference: the
+    /// unit `event` itself, or a unit placed in its past. Only events not
+    /// judged valid are walked, since an event with such a unit in its past
+    /// is held (roster.md, 3.9 Space events a replica cannot open). Nor are
+    /// the placed events of `opening`, which an earlier walk of the same
+    /// call to [`Self::place`] found to have no such unit; a walk that finds
+    /// none adds the placed events it read.
+    fn lacks_key_within(&self, event: &Event, opening: &mut BTreeSet<EventId>) -> Option<Keyless> {
+        if let Some(key) = self.lacks_key_of(event) {
+            let keys = self.keys_for(&event.id(), &key);
+            return Some((event.id(), key, keys));
+        }
+        let log = self.log.as_ref()?;
+        let mut seen = BTreeSet::new();
+        let mut walked = Vec::new();
+        let mut next: Vec<EventId> = event.parents().to_vec();
+        while let Some(id) = next.pop() {
+            if opening.contains(&id)
+                || !seen.insert(id)
+                || matches!(self.statuses.get(&id), Some(Status::Valid(_)))
+            {
+                continue;
+            }
+            let Some(parent) = log.event(id) else {
+                continue;
+            };
+            if parent.kind() == kind::UNIT
+                && let Some(key) = self.lacks_key_of(parent)
+            {
+                let keys = self.keys_for(&id, &key);
+                return Some((id, key, keys));
+            }
+            walked.push(id);
+            next.extend(parent.parents().iter().copied());
+        }
+        // Each is placed, so nothing more enters its past in this call.
+        opening.extend(walked);
+        if log.contains(event.id()) {
+            opening.insert(event.id());
+        }
+        None
     }
 
     /// Counts the snapshot's list events at its base.
@@ -5365,6 +5780,7 @@ impl Replica {
         }
         self.keys_unstored.extend(refreshed.taken.iter().copied());
         self.note_never_placed(me);
+        self.entitled_to_past = self.sees_entitled_to_past(me);
         #[cfg(debug_assertions)]
         if check_refreshes()
             && let Err(difference) = self.check_from_scratch(&me.device, held)
@@ -5895,6 +6311,10 @@ impl Replica {
         held: &Others<'_>,
     ) -> Refreshed {
         let mut refreshed = Refreshed::default();
+        // Every unit placed beside its stub since the last check, by any
+        // call, is checked before anything is judged (units.md, 3.9 "A
+        // base", "Entitled to the past").
+        self.check_base_stubs(Vec::new(), &mut BTreeSet::new());
         self.gather_records();
         let Some(log) = self.log.as_ref() else {
             return refreshed;
@@ -9309,6 +9729,7 @@ impl Replica {
         self.contradicted_base.clear();
         self.stubs_named.clear();
         self.stubs_shown.clear();
+        self.stubs_keyless.clear();
         self.pending_streams.clear();
         self.system_stream = None;
         for stream in std::mem::take(&mut self.snapshot_streams) {
@@ -10069,6 +10490,8 @@ impl Replica {
             self.first_sight.remove(id);
             self.opened_bodies.remove(id);
         }
+        // What it placed again was checked as the old log placed it.
+        new.note_placed_beside_stubs();
         self.log = Some(new);
         // A log made anew: its placed events are counted from the start.
         *lock(&self.feature_units) = FeatureUnits::default();
@@ -10164,7 +10587,7 @@ impl Replica {
             }
             placed.extend(log.drop_parent(*id));
         }
-        placed
+        self.check_base_stubs(placed, &mut BTreeSet::new())
     }
 
     /// What the log's `state` record keeps of its checkpoints beside key 7
@@ -10353,7 +10776,7 @@ impl Replica {
         for id in ids {
             placed.extend(log.release_dropped(id));
         }
-        placed
+        self.check_base_stubs(placed, &mut BTreeSet::new())
     }
 
     /// Takes, at load, a log whose past before `checkpoint` this device
@@ -11059,6 +11482,17 @@ impl Replica {
         match &self.log {
             Some(log) => {
                 let mut wanted = log.wanted();
+                // Nothing that only a unit a stub of the base stands for
+                // waits for, at a device not entitled to the space's past.
+                let behind = self.pending_behind_base_stubs(log);
+                if !behind.is_empty() {
+                    let needed: BTreeSet<EventId> = log
+                        .pending()
+                        .filter(|event| !behind.contains(&event.id()))
+                        .flat_map(|event| event.parents().iter().copied())
+                        .collect();
+                    wanted.retain(|id| needed.contains(id));
+                }
                 // An event known only through a stub its unit's judgement
                 // may take back.
                 wanted.extend(log.provisional_stubs());
@@ -11108,6 +11542,55 @@ impl Replica {
                 wanted
             }
             None => vec![self.space],
+        }
+    }
+
+    /// At a device not entitled to the space's past, the pending events
+    /// that only units a stub of the base stands for wait for: each such
+    /// unit that waits for its past, and each pending event of that past
+    /// that no other pending event waits for. The device asks for nothing
+    /// they wait for (units.md, 3.9 "A base", "Entitled to the past").
+    fn pending_behind_base_stubs(&self, log: &Log) -> BTreeSet<EventId> {
+        let mut behind = BTreeSet::new();
+        let Some(base) = self.base.as_ref().filter(|_| !self.entitled_to_past) else {
+            return behind;
+        };
+        let stubbed = |id: &EventId| {
+            base.stubs
+                .get(id)
+                .is_some_and(|stub| stub.kind == kind::UNIT)
+        };
+        let mut next: Vec<EventId> = log
+            .pending()
+            .map(Event::id)
+            .filter(|id| stubbed(id))
+            .collect();
+        behind.extend(next.iter().copied());
+        while let Some(id) = next.pop() {
+            for parent in log
+                .pending_event(id)
+                .map(Event::parents)
+                .unwrap_or_default()
+            {
+                if log.is_pending(*parent) && behind.insert(*parent) {
+                    next.push(*parent);
+                }
+            }
+        }
+        // An event another pending event waits for is not only in that past.
+        loop {
+            let waited: Vec<EventId> = log
+                .pending()
+                .filter(|event| !behind.contains(&event.id()))
+                .flat_map(|event| event.parents().iter().copied())
+                .filter(|parent| behind.contains(parent) && !stubbed(parent))
+                .collect();
+            if waited.is_empty() {
+                return behind;
+            }
+            for id in waited {
+                behind.remove(&id);
+            }
         }
     }
 

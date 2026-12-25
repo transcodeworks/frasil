@@ -1219,8 +1219,10 @@ judges only events after it, and space events, which it holds in full.
   of this space from before its base would have it ask for that unit's
   parents, back past the base.
 - **Where it stops.** A newcomer never asks for an event a base stub stands
-  for, nor for anything in its past, except as "Named elsewhere" says. A
-  unit a base stub names that reaches it anyway is not placed: it stays decided, as its stub. A unit a base
+  for, nor for anything in its past, except as "Named elsewhere" and
+  "Entitled to the past" say. A unit a base stub names that reaches it
+  anyway is not placed: it stays decided, as its stub, while the device is
+  not entitled to the space's past (below). A unit a base
   stub names that the replica placed before it took the base, as a device
   that asks for a snapshot only once it holds the space's log
   ([admission.md](admission.md), 3.11 The newcomer's snapshot), gives way
@@ -1237,8 +1239,8 @@ judges only events after it, and space events, which it holds in full.
   that a carrier named in `Missing` holds (section 3.14, step 4). The newcomer
   checks each, and reports a mismatch as `BadStub` against the snapshot's
   sender. It keeps its base: it holds no past below the base from which to
-  compute a height, so nothing placed on a base stub is placed again. It
-  MAY ask another member for a space snapshot and start from that one
+  compute a height, so nothing placed on a base stub is placed again, until
+  the stub's unit takes its place ("Entitled to the past"). It MAY ask another member for a space snapshot and start from that one
   instead.
 - **Of units only.** A base stub stands for a unit (section 2.10). A signed
   event of another kind whose ID a base stub names shows the stub false,
@@ -1256,7 +1258,8 @@ judges only events after it, and space events, which it holds in full.
   as at any intake; while it follows the snapshot's space only to check a
   welcome ([admission.md](admission.md), section 3.10), it takes none.
   Until the newcomer holds the event, the stub stands: it asks for an event
-  a base stub stands for only as "Named elsewhere" says.
+  a base stub stands for only as "Named elsewhere" and "Entitled to the
+  past" say.
 - **Named elsewhere.** An event of another log the device holds may name,
   in its sealed refs, an event that a stub of this base stands for: a grant
   of this space names its newest space events ([roster.md](roster.md),
@@ -1268,7 +1271,8 @@ judges only events after it, and space events, which it holds in full.
   not forget, whose unit it has not seen, and that nothing contradicted. It
   asks by ID in `Want`, on the sync sessions of this space it holds, with
   members and peers alike (section 3.14, step 3), once per session. A unit
-  that arrives for it is not placed: it is checked against the stub as
+  that arrives for it is not placed, unless the device is entitled to the
+  space's past (below): it is checked against the stub as
   "Provisional" says, a match shows the stub true, and a mismatch is
   reported there and holds the principal out of force. An event of another
   kind takes the stub's place ("Of units only"). The ask for an event ends
@@ -1283,6 +1287,94 @@ judges only events after it, and space events, which it holds in full.
   it ([transport.md](transport.md), section 3.2), and asks nothing: of this
   space's log it holds what its snapshots carry, so a principal whose grant
   names a unit of this space stays out of force there.
+- **Entitled to the past.** The device is **entitled to the space's past**
+  while the merged view gives a grant in force "with history" to the device
+  itself or to its person ([roster.md](roster.md)): a grant that waits for
+  its verdict, a member removed, and a grant "from now on" entitle nothing,
+  and concurrent states are "with history" only where each is. A device
+  that reaches the space only through a granted space is not entitled here.
+  While it is entitled, its base no longer stops it:
+  - It asks for each unit a stub of its base stands for that it does not
+    hold in full and did not forget ([roster.md](roster.md), section
+    3.15.6), as "Named elsewhere" asks: a unit it saw and did not keep
+    before it was entitled included, and one whose stub something
+    contradicted ("Provisional"). It asks for no unit before its kept
+    checkpoint ([roster.md](roster.md), section 3.15.6), whether it forgot
+    that past or started after it: a stub is before the kept checkpoint when
+    that checkpoint's record places the stub's author at the stub's `seq`
+    and the kept checkpoint's cuts reach every checkpoint the stub's cuts
+    declare. A unit before the kept checkpoint that reaches the device
+    anyway is not placed, and stays decided, as its stub.
+  - A unit that arrives for such a stub is placed only where the device
+    holds a key that opens it: the content key its key reference names
+    ([keys.md](keys.md), section 3.15; in a restricted space, the key of its
+    own state and its parent's,
+    [ext-restricted-spaces.md](ext-restricted-spaces.md), section 2.2), or
+    the unit's body key handed over, and only where it holds such a key for
+    each unit placed in its past. A key the device could not check, a
+    state's key received whole or a body key handed over, counts only where
+    the seal opens under it (section 3.2, steps 12 and 13). A unit placed
+    without such a key would be held unopened, and every event after it
+    with it ([roster.md](roster.md), section 3.9), so the device would
+    decide less than its base lets it. Until the device holds a key that
+    opens the unit it lacks one for, the unit the stub stands for is not
+    placed and stays decided, as its stub; the device does not keep it,
+    asks for it no more, and asks for it again once it holds a key for the
+    unit it lacked one for that it did not hold before: the content key that
+    unit's reference names where it held none, one it derived where it held
+    one received whole, or one more body key of that unit. A key for any
+    other event is none. That it lacked one is not stored: a device opened
+    again asks once more.
+  - The device checks this whenever the unit is placed, not only when it
+    arrives, and before it judges the unit, however the unit comes to be
+    placed: a unit that waited for a parent is checked again once its
+    parents are placed, whether they arrived, were witnessed, came in a
+    `Path` or were dropped, and a unit a partial replica witnessed (below)
+    is checked when the replica places it from the witness. If the device
+    is then entitled no more, or a unit was placed in its past meanwhile
+    that the device holds no key for, the unit is not placed and not kept,
+    and stays decided, as its stub.
+  - The past behind such a unit, which no stub names, follows as the unit's
+    missing parents ([events.md](events.md), section 3.2), and each event of
+    it is placed as at a replica without a base: a unit of that past that
+    the device holds no key for is placed and held unopened, and the unit
+    the stub stands for keeps its stub by the rules above.
+  - A partial replica (section 3.15) witnesses a unit of a stream it does
+    not hold before it looks at the stub. A witnessed unit is held: the
+    replica asks for it no more. When the replica opens the stream, it
+    places the unit from the witness as section 3.15 says, asks for the
+    parents the unit waits for, on the sessions it holds as their `Heads`
+    arrive, and the unit, checked by the rules above as it is placed, then
+    takes the stub's place or keeps its stub; a unit kept back is no longer
+    held as a witness.
+  - A unit that arrives for such a stub and is not kept back by the rules
+    above is placed as any unit, once each of
+    its parents is placed or has a stub. Its ID is the hash of the signed
+    event, so it is the event the stub stood for, whatever the stub or
+    another signer's stub said of it: one whose author, `seq`, kind or cuts
+    differ from the stub's is placed too, and the stub stays reported as
+    `BadStub` against the snapshot's sender. A unit that arrived in the
+    same intake as the events that entitle the device is placed once they
+    are judged.
+  - Once the unit is placed it **takes the stub's place**: the stub leaves
+    the base, the log holds the unit alone, as a replica that never held
+    the stub does, and the replica computes again the heights of the events
+    it placed on the stub. The unit is judged by the write rule as at any
+    member, and what rests on it is judged again.
+  - Nothing else releases a stub: not the admission by itself, nor time,
+    nor a message, nor another stub. A stub whose unit has not arrived
+    stays, contradicted or not.
+  - The device stores the base without the stub in the commit that stores
+    the unit ([at-rest.md](at-rest.md), the `state` table), so that it holds
+    the same after a restart.
+  - A device that stops being entitled keeps the units it placed and the
+    stubs still in its base, and asks for nothing more: not for a unit a
+    stub stands for, nor for a parent that only such units waiting for
+    their past wait for, with the events of that past it holds that wait
+    with them. A device opened again holds no unit that waited so: an event
+    of that past it kept waits as at a replica without a base, and its
+    parents are asked for as any missing parent. Entitled again, it asks
+    for them again and releases those stubs the same way.
 - **What a lying sender achieves.** It can give units in the past of the
   base false heights, so shift the canonical order among the events the
   newcomer places on them, the space events included; false cuts, so
@@ -1292,7 +1384,9 @@ judges only events after it, and space events, which it holds in full.
   an event it does not hold in full, other than a unit of the past of the
   base, nor forge an event or a signature, nor reach any other replica.
   Every lie is under its signature, and a lie of an author, `seq`, kind or
-  cuts is found once the newcomer holds the event. An event of another
+  cuts is found once the newcomer holds the event, and ends at a device
+  entitled to the space's past once the unit takes the stub's place
+  ("Entitled to the past"). An event of another
   kind named as a unit counts as one only until the newcomer holds it ("Of
   units only"), and a stub of the base admits no principal before its unit
   shows it true ("Named elsewhere").

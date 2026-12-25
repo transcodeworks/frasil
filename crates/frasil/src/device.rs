@@ -2056,6 +2056,7 @@ impl Engine {
             #[cfg(feature = "ext-invite-links")]
             invites: state.invites.me(),
             recovering: state.recovering.as_ref().and_then(|r| r.opener()),
+            person: state.person,
         }
     }
 
@@ -3989,9 +3990,11 @@ impl Engine {
         // "Before the genesis").
         let record_fetch = replica.fetch_to_record();
         let discarded = replica.take_base_discarded();
-        // A base stub an event showed false leaves the record too
-        // (units.md, 3.9 "A base").
-        let voided = replica.take_base_voided();
+        // A base stub an event showed false leaves the record too, and so
+        // does one whose unit took its place, in the commit that stores
+        // the unit (units.md, 3.9 "A base").
+        let mut voided = replica.take_base_voided();
+        voided.extend(replica.take_base_released());
         if discarded || record_fetch || !voided.is_empty() {
             let kept = log_state(vault, &space.0).await?;
             let without = if discarded {
@@ -4697,14 +4700,39 @@ impl Engine {
         let reading = self.read_timeline(&mut state).await?;
         let mut ingested = Ingested::default();
         let mut events: Vec<Event> = Vec::new();
+        // Units a stub of the base stands for, which the replica does not
+        // take while the device is not entitled to the space's past: kept
+        // for this call, in case the events with them entitle it (units.md,
+        // 3.9 "A base", "Entitled to the past").
+        let mut based: Vec<Event> = Vec::new();
         {
             let replica = state.replicas.get(&space).expect("checked");
             for (index, decoded) in decoded.into_iter().enumerate() {
                 match decoded {
                     Ok(event) if takes_event(replica, &event, space) => events.push(event),
+                    Ok(event)
+                        if event.kind() == kind::UNIT
+                            && event.log_id() == space
+                            && !replica.entitled_to_past()
+                            && replica.base_stubs(&event.id()) =>
+                    {
+                        based.push(event)
+                    }
                     Ok(_) => {}
                     Err(class) => ingested.refused.push((index, class)),
                 }
+            }
+            // So is one taken for a stub named elsewhere, which is checked
+            // against the stub and not placed.
+            if !replica.entitled_to_past() {
+                based.extend(
+                    events
+                        .iter()
+                        .filter(|event| {
+                            event.kind() == kind::UNIT && replica.base_stubs(&event.id())
+                        })
+                        .cloned(),
+                );
             }
         }
         if events.is_empty() {
@@ -4715,9 +4743,29 @@ impl Engine {
         let (mut placed, wanted) = self.place_taken(&mut state, space, events).await?;
         ingested.placed = placed.clone();
         ingested.wanted = wanted;
-        if self.settle_taken(&mut state, space, new, reading).await?
-            && let Some(log) = state.replicas.get(&space).and_then(Replica::log)
+        let mut dropped = self.settle_taken(&mut state, space, new, reading).await?;
+        // The events that came with them entitled the device to the
+        // space's past: those units are placed now (units.md, 3.9 "A
+        // base", "Entitled to the past").
+        if !based.is_empty()
+            && let Some(replica) = state.replicas.get(&space)
+            && replica.entitled_to_past()
         {
+            let again: Vec<Event> = based
+                .into_iter()
+                .filter(|event| replica.asks_for(&event.id()))
+                .collect();
+            if !again.is_empty() {
+                let new: Vec<EventId> = again.iter().map(Event::id).collect();
+                let (more, wanted) = self.place_taken(&mut state, space, again).await?;
+                placed.extend(more.iter().copied());
+                ingested.placed.extend(more);
+                ingested.wanted = wanted;
+                let reading = self.read_timeline(&mut state).await?;
+                dropped |= self.settle_taken(&mut state, space, new, reading).await?;
+            }
+        }
+        if dropped && let Some(log) = state.replicas.get(&space).and_then(Replica::log) {
             placed.retain(|id| log.contains(*id));
             ingested.placed.retain(|id| log.contains(*id));
         }
@@ -5474,8 +5522,16 @@ impl Engine {
             // event that arrives asks for: it asks as the session starts
             // (units.md, 3.7 Collecting, "A snapshot that turns void").
             // Nor does any ask for the events behind stubs of its base that
-            // other logs name (units.md, 3.9 "A base", "Named elsewhere").
-            if heads && (replica.fetches_again() || !replica.stubs_asked().is_empty()) {
+            // other logs name (units.md, 3.9 "A base", "Named elsewhere"),
+            // nor for the parents of a unit a partial replica witnessed
+            // before it opened its stream, which may lie behind a stub of
+            // its base (units.md, 3.9 "A base", "Entitled to the past";
+            // 3.15 Partial replicas).
+            if heads
+                && (replica.fetches_again()
+                    || !replica.stubs_asked().is_empty()
+                    || replica.fetches_by_id())
+            {
                 actions.extend(session.ask_wanted(replica));
             }
             // The state these `Heads` show is judged against what the
