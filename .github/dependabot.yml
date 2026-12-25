@@ -78,8 +78,21 @@ updates:
           - version-update:semver-major
       # The Loro adapter walks a document's bytes as the pinned Loro's
       # decoder does (docs/webassembly.md), so a new Loro is reviewed by
-      # hand, with the advisories deny.toml ignores through it.
+      # hand, with the advisories deny.toml ignores through it. Its own
+      # crates are pinned beside it and move with it.
       - dependency-name: loro
+      - dependency-name: loro-internal
+      - dependency-name: loro-common
+      - dependency-name: loro-kv-store
+      - dependency-name: loro-delta
+      - dependency-name: loro_fractional_index
+      # rustls 0.23.48 deprecates the ring provider's constructor, which
+      # the TLS setup calls, and ring is the only provider this workspace
+      # builds (Cargo.toml); a later release is moved to by
+      # hand, with that setup.
+      - dependency-name: rustls
+        versions:
+          - ">=0.23.48"
       # Applications that ship UniFFI bindings over frasil load this version
       # in the same process (Cargo.toml, section 8).
       - dependency-name: uniffi
