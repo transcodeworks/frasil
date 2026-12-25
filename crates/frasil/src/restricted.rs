@@ -21,7 +21,9 @@
 //!   snapshot and ends the original stream with a move unit. A unit of the
 //!   original stream in the past of no accepted move unit is a late write:
 //!   its author alone re-applies it in the new stream, once, in a unit of
-//!   its own whose `copied_from` names the late write.
+//!   its own whose `copied_from` names the late write. That unit, refused
+//!   or late, is re-submitted as any other, and while its author holds it
+//!   the late write is not re-applied again.
 //! - **Carve-outs** ("Creating a carve-out", "Carve-out administration and
 //!   the guest"): [`Engine::create_carve_out`] makes a space N that grants
 //!   P, administered by P's administrator devices, and moves one document
@@ -54,6 +56,16 @@ use frasil_units::snapshot::StreamSnapshot;
 use frasil_units::stream::{Opening, StreamId};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+thread_local! {
+    /// Whether a test's device re-applies a late write that a unit it
+    /// holds re-applies already: what leaves two units of one author whose
+    /// `copied_from` names one late write, as a client that counted only
+    /// valid units did.
+    pub(crate) static REAPPLY_BESIDE_COPIES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// What [`Engine::create_carve_out`] made.
 #[derive(Debug, Clone)]
 pub struct CarveOut {
@@ -79,8 +91,8 @@ pub(crate) struct RestrictedPart {
     /// The valid move units of each moved stream whose record reads, in
     /// canonical order.
     pub moves: BTreeMap<StreamId, Vec<(EventId, MoveRecord)>>,
-    /// The late writes valid units of this space re-apply:
-    /// `(original space, late write)`.
+    /// The late writes units of this space re-apply, whatever their
+    /// verdict: `(original space, late write)`.
     pub copied: BTreeSet<(EventId, EventId)>,
     /// The devices a valid roster event of this space ever granted
     /// `administer`, the founder included: what a carve-out of it reads to
@@ -197,7 +209,10 @@ impl Replica {
         late_writes(&units, &moves, |a, b| log.precedes(*a, *b))
     }
 
-    /// Whether a valid unit of this space re-applies a late write.
+    /// Whether a unit of this space this replica holds re-applies a late
+    /// write: one whose `copied_from` names it, whatever its verdict
+    /// ("Re-applying a late write"). Its author then does not re-apply it
+    /// again.
     pub(crate) fn reapplied(&self, original: &EventId, late: &EventId) -> bool {
         self.restricted.copied.contains(&(*original, *late))
     }
@@ -788,7 +803,9 @@ impl Engine {
     /// Re-applies this device's own late writes of the space's moved
     /// streams ("Moved documents", "Re-applying a late write"): each one
     /// whose new space this device reaches at `write`, unless a unit of the
-    /// new stream already re-applies it. No device re-applies another's
+    /// new stream already re-applies it, whatever that unit's verdict: a
+    /// copy refused or late is re-submitted instead
+    /// ([`Engine::resubmit_late_units`]). No device re-applies another's
     /// late write, so each shows once in the new stream. Returns the units
     /// written.
     ///
@@ -1027,8 +1044,12 @@ fn reapplications_due(
             .filter(|(_, level)| *level >= Level::Write)
             .map(|(device, _)| device)
             .collect();
+        #[cfg(test)]
+        let beside = REAPPLY_BESIDE_COPIES.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let beside = false;
         for late in replica.late_writes(stream) {
-            if target.reapplied(&space, &late) {
+            if target.reapplied(&space, &late) && !beside {
                 continue;
             }
             let Some(author) = log.event(late).map(|e| *e.author()) else {

@@ -368,37 +368,3 @@ async fn an_edit_late_in_a_restricted_space_returns_after_opening_again() {
     assert_eq!(class(&alice, f, again[0]).await, "Valid");
     assert_eq!(text(&alice, f, &doc).await, "ab");
 }
-
-/// Bob re-applies his late write in the restricted space while Alice
-/// checkpoints it, so his copy is late. It is not sent again: he
-/// re-applies the late write anew, whichever of the two his upkeep tries
-/// first, and the text shows once at every member.
-#[tokio::test]
-async fn a_copy_late_in_a_restricted_space_is_reapplied_anew_and_shows_once() {
-    let (alice, bob, carol, p, s) = spaces(Kind::Restricted).await;
-    let note = alice.new_document().unwrap();
-    write(&alice, p, &note, "Draft").await;
-    carry(&alice, &bob, p).await;
-    write(&bob, p, &note, " two").await;
-    let moved = alice.move_stream(p, note.stream(), s).await.unwrap();
-    sync(&alice, &bob, &[p, s]).await;
-    checkpoint(&alice, s).await;
-    let copy = bob.reapply_late_writes(p).await.unwrap();
-    assert_eq!(copy.len(), 1, "Bob re-applies his late write");
-    carry(&alice, &bob, s).await;
-    assert_eq!(class(&bob, s, copy[0]).await, "Late");
-
-    assert!(
-        bob.resubmit_late_units(s).await.unwrap().is_empty(),
-        "the late copy is not sent again"
-    );
-    assert_eq!(bob.reapply_late_writes(p).await.unwrap().len(), 1);
-    assert!(bob.resubmit_late_units(s).await.unwrap().is_empty());
-    assert!(bob.reapply_late_writes(p).await.unwrap().is_empty());
-    sync(&alice, &bob, &[p, s]).await;
-    carry(&alice, &carol, p).await;
-    carry(&alice, &carol, s).await;
-    for at in [&alice, &bob, &carol] {
-        assert_eq!(text(at, s, &moved).await, "Draft two");
-    }
-}

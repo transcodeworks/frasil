@@ -8847,8 +8847,6 @@ impl Replica {
                 id,
                 stream: unit.body.stream,
                 type_: inner.type_.clone(),
-                #[cfg(feature = "ext-restricted-spaces")]
-                copied_from: inner.copied_from.map(|c| (c.space, c.event)),
                 opening: inner.opening.clone(),
                 snapshot,
                 adapter_type: inner
@@ -8891,11 +8889,11 @@ impl Replica {
             self.restricted.clear_units();
         }
         for opened in units {
+            // The late write it re-applies, whatever its verdict: refused
+            // or late, it is re-submitted, never re-applied anew.
             #[cfg(feature = "ext-restricted-spaces")]
-            if opened.valid
-                && let Some(late) = opened.copied_from
-            {
-                self.restricted.copied.insert(late);
+            if let Some(late) = opened.inner.copied_from {
+                self.restricted.copied.insert((late.space, late.event));
             }
             if let Some(opening) = &opened.opening {
                 self.openings
@@ -10445,10 +10443,11 @@ impl Replica {
     /// canonical order, each with its stream and the sealed part of the
     /// unit that re-submits it (roster.md, 3.15.1 and 3.15.7; units.md,
     /// 3.11, "Re-submission"). A unit already re-submitted, by a unit of
-    /// this device whose `resubmits` names it or that carries the same
-    /// `copied_from`, is left out, as is a snapshot unit and one this
-    /// replica cannot open. `parent` is the replica of a restricted
-    /// space's parent, whose keys its units open with.
+    /// this device whose `resubmits` names it, is left out, as is a
+    /// snapshot unit, one this replica cannot open, and one that carries
+    /// `copied_from` while a later unit of this device carries the same.
+    /// `parent` is the replica of a restricted space's parent, whose keys
+    /// its units open with.
     pub(crate) fn late_units_to_resubmit(
         &self,
         me: &DeviceId,
@@ -10571,10 +10570,12 @@ impl Replica {
 
     /// The re-submissions of `order`, this device's own units: each opened
     /// and given `resubmits`, but those an own unit for which `counts`
-    /// holds re-submitted already, and those another unit of `order`
-    /// re-submitted, which goes again in their place. In a restricted
-    /// space a unit that carries `copied_from` is left out: its author
-    /// re-applies the late write anew there while no valid unit does.
+    /// holds re-submitted already, those another unit of `order`
+    /// re-submitted, which goes again in their place, and a unit that
+    /// carries `copied_from` while a later unit of this device carries the
+    /// same: that one re-applied the late write anew, and re-sent beside
+    /// it the late write would apply twice. The last of them goes again as
+    /// any unit (units.md, 3.11, "Re-submission").
     fn units_to_resubmit(
         &self,
         me: &DeviceId,
@@ -10596,7 +10597,6 @@ impl Replica {
         };
         // What this device re-submitted already.
         let mut resubmitted: BTreeSet<EventId> = BTreeSet::new();
-        let mut copied: BTreeSet<(EventId, EventId)> = BTreeSet::new();
         for id in log.chain(me) {
             if !counts(id) {
                 continue;
@@ -10615,9 +10615,13 @@ impl Replica {
                     }
                     named = open(earlier).and_then(|(_, inner)| inner.resubmits);
                 }
-                copied.extend(inner.copied_from.iter().map(|c| (c.space, c.event)));
             }
         }
+        // The late writes this device's units re-apply, each with the last
+        // unit of its chain that does, read only when a unit to re-submit
+        // carries `copied_from`.
+        let mut copies: BTreeMap<(EventId, EventId), EventId> = BTreeMap::new();
+        let mut copies_read = false;
         let mut again = Vec::new();
         for id in order {
             if resubmitted.contains(&id) {
@@ -10626,20 +10630,21 @@ impl Replica {
             let Some((unit, inner)) = open(id) else {
                 continue;
             };
-            if inner
-                .copied_from
-                .as_ref()
-                .is_some_and(|c| copied.contains(&(c.space, c.event)))
-            {
-                continue;
-            }
-            // A copy in a restricted space is re-applied anew, not sent
-            // again: sent again, it would hold its author back from
-            // re-applying the late write while its own operations, which
-            // repeat a unit it does not name, are refused.
-            #[cfg(feature = "ext-restricted-spaces")]
-            if inner.copied_from.is_some() && self.restricted.parent.is_some() {
-                continue;
+            if let Some(copied) = inner.copied_from {
+                if !copies_read {
+                    copies_read = true;
+                    for own in log.chain(me) {
+                        if let Some(c) = open(own).and_then(|(_, inner)| inner.copied_from) {
+                            copies.insert((c.space, c.event), own);
+                        }
+                    }
+                }
+                if copies
+                    .get(&(copied.space, copied.event))
+                    .is_some_and(|&last| last != id)
+                {
+                    continue;
+                }
             }
             let snapshot = unit.is_snapshot();
             if let Some(sealed) = frasil_units::late::resubmission(&inner, id, snapshot) {
@@ -12380,9 +12385,6 @@ struct OpenedUnit {
     stream: StreamId,
     /// The unit's own type: a move unit's is `frasil:move`.
     type_: String,
-    /// The late write a unit re-applies (sealed key 4).
-    #[cfg(feature = "ext-restricted-spaces")]
-    copied_from: Option<(EventId, EventId)>,
     adapter_type: String,
     opening: Option<frasil_units::stream::Opening>,
     /// A snapshot unit's declaration, `excluded` and parents.

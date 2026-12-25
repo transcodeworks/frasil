@@ -15,7 +15,9 @@
 //! - **Late writes**: units of the original stream, move units aside, in
 //!   the past of no accepted move unit ([`late_writes`]); their author alone
 //!   re-applies each in the new stream ([`reapplier`]), once, with
-//!   `copied_from` (sealed key 4) naming it ([`reapplied`]).
+//!   `copied_from` (sealed key 4) naming it ([`reapplied`]), and never
+//!   while it holds such a unit, whatever that unit's verdict
+//!   ([`reapplication_landed`]).
 
 use crate::UnitError;
 use crate::body::KeyReference;
@@ -267,7 +269,10 @@ pub fn reapplied(
 }
 
 /// Whether the author does not re-apply `late`: it holds a unit of the new
-/// stream whose `copied_from` names that late write.
+/// stream whose `copied_from` names that late write, whatever that unit's
+/// verdict. Refused or late, that unit is re-submitted (units.md, 2.5), and
+/// its re-submission, which carries no `copied_from`, repeats its
+/// operations.
 pub fn reapplication_landed<'i>(
     new_stream_units: impl IntoIterator<Item = &'i Inner>,
     original_space: &EventId,
