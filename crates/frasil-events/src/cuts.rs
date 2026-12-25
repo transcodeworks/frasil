@@ -625,7 +625,17 @@ fn found(
                     continue;
                 }
                 match held.kept_envelope(parent) {
-                    Some(event) => event,
+                    // A replica that forgot keeps the envelope of a
+                    // checkpoint and of nothing else, and no longer holds
+                    // the body that would tell: the parent is a
+                    // checkpoint, and nobody is asked. A newcomer counts
+                    // the envelopes its space snapshot handed it the same
+                    // way.
+                    Some(event) => {
+                        found.insert(parent);
+                        found.extend(event.cuts().iter().copied());
+                        continue;
+                    }
                     // A dropped parent is in the kept checkpoint's past:
                     // it contributes nothing the other parents do not
                     // reach, and is never waited for.
@@ -1150,6 +1160,79 @@ mod tests {
         assert!(!forgot.is_dropped(before.id()));
         let back = Log::decode_state(&forgot.encode_state()).unwrap();
         assert_eq!(back.dropped_ids().collect::<Vec<_>>(), [c1.id()]);
+    }
+
+    /// A replica that forgot no longer holds the body of a checkpoint it
+    /// keeps the envelope of, so what tells it which space events are
+    /// checkpoints cannot open it. An event whose `prev` is that checkpoint
+    /// is checked all the same: a kept envelope is a checkpoint's, and the
+    /// check does not ask.
+    #[test]
+    fn a_parent_kept_as_an_envelope_is_a_checkpoint_without_being_opened() {
+        let mut b = Builder::new();
+        let c1 = b.add(kind::SPACE, &[], &[]);
+        // Another author's checkpoint, which reaches c1.
+        let c2 = {
+            let other = Signer::from_seeds(&[2; 32], &[102; 32], None);
+            let envelope = Envelope {
+                kind: kind::SPACE,
+                log: Some(b.log.id()),
+                ed: *other.identity_key(),
+                kc: *other.kc(),
+                seq: 1,
+                prev: None,
+                parents: vec![c1.id()],
+                cuts: vec![c1.id()],
+                body: b"c2".to_vec(),
+                scheme: Scheme::Hybrid,
+            };
+            let event = crate::decode(&envelope.sign(&other)).unwrap();
+            assert!(matches!(
+                b.log.place(event.clone()).unwrap(),
+                Placement::Placed(_)
+            ));
+            event
+        };
+        // The first author's next event follows c1, its `prev`, and c2.
+        let vote = b.add(kind::ANCHOR, &[c2.id()], &[c2.id()]);
+        let opened = |held: &Log| {
+            let held = held.clone();
+            move |event: &Event| held.event(event.id()).map(|_| event.id() != held.id())
+        };
+        assert_eq!(b.log.check_cuts(&opened(&b.log), &vote), CutsCheck::Correct);
+        // A replica that forgot under c2: c1 is dropped, its envelope kept.
+        let mut forgot = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(forgot.keep_envelope(c1.clone()).unwrap());
+        assert!(forgot.mark_dropped_at(c1.id(), 1));
+        assert!(matches!(
+            forgot.place(c2.clone()).unwrap(),
+            Placement::Placed(_)
+        ));
+        assert!(matches!(
+            forgot.place(vote.clone()).unwrap(),
+            Placement::Placed(_)
+        ));
+        let checkpoints = opened(&forgot);
+        assert_eq!(checkpoints(&c1), None, "c1 is not held, so not opened");
+        assert_eq!(forgot.check_cuts(&checkpoints, &vote), CutsCheck::Correct);
+        assert_eq!(
+            forgot.cuts_for(&checkpoints, &[c1.id(), c2.id()]),
+            Ok(vec![c2.id()])
+        );
+        // The kept checkpoint is declared where nothing above it is cited,
+        // as at a replica that holds it.
+        assert_eq!(forgot.cuts_for(&checkpoints, &[c1.id()]), Ok(vec![c1.id()]));
+        assert_eq!(
+            b.log.cuts_for(&opened(&b.log), &[c1.id()]),
+            Ok(vec![c1.id()])
+        );
+        // Cuts that leave c2 out are void there too, not held.
+        let wrong = {
+            let mut envelope = vote.fields().clone();
+            envelope.cuts = vec![c1.id()];
+            crate::decode(&envelope.sign(&b.signer)).unwrap()
+        };
+        assert_eq!(forgot.check_cuts(&checkpoints, &wrong), CutsCheck::Bad);
     }
 
     /// A newcomer keeps the envelope a space snapshot hands it of a

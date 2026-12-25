@@ -535,6 +535,88 @@ async fn a_device_opened_under_the_default_policy_forgets_by_itself() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Has `by`, an administrator, propose a checkpoint once the cut of the
+/// last one in effect has its pseudonyms' votes, which each device's
+/// upkeep casts by itself. Returns it once it is in effect at `by`.
+async fn checkpoint_by(by: &Space) -> CheckpointId {
+    let c = within(async {
+        loop {
+            if let Ok(c) = by.propose_checkpoint().await {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    until(|| async { in_effect(by).await == Some(c) }).await;
+    c
+}
+
+/// Carol proposes the second checkpoint and signs nothing more before she
+/// votes for Alice's third, so her vote's `prev` is her own checkpoint.
+/// She forgets under the third, which drops her checkpoint and keeps its
+/// envelope: she still judges her vote (roster.md, 3.15.6, "Dropped
+/// parents"), and proposes the fourth, which takes effect at both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_administrator_whose_vote_follows_its_own_checkpoint_forgets_and_proposes() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let carol = device(3).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    let note = space.create_document().unwrap();
+    append(&note, "0").await;
+    share(&alice, &space, &carol, Level::Administer).await;
+    alice.connect(&peer.origin).await.unwrap();
+    carol.connect(&peer.origin).await.unwrap();
+    let carols = carol.space(space.id()).await.unwrap();
+    reads(&carols, &note, "0").await;
+    until(|| async { space.is_durable().await && carols.is_durable().await }).await;
+
+    let c1 = checkpoint_by(&space).await;
+    until(|| async { in_effect(&carols).await == Some(c1) }).await;
+    let c2 = checkpoint_by(&carols).await;
+    until(|| async { in_effect(&space).await == Some(c2) }).await;
+    let c3 = checkpoint_by(&space).await;
+    until(|| async { in_effect(&carols).await == Some(c3) }).await;
+
+    // Carol's vote for the third follows her second checkpoint directly.
+    let me = carol.engine().device_id();
+    let votes = carol
+        .engine()
+        .events(&id)
+        .await
+        .iter()
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .filter(|event| *event.author() == me && event.prev() == Some(EventId(*c2.as_bytes())))
+        .count();
+    assert_eq!(votes, 1, "Carol's next event after her checkpoint");
+
+    assert!(forget(&carol, &carols).await > 0);
+    assert!(carols.checkpoints().await.unwrap().forgot);
+    let held = carol
+        .engine()
+        .read(&id, |replica| {
+            let log = replica.log().expect("a log");
+            log.canonical()
+                .into_iter()
+                .filter(|event| !replica.accepted(event))
+                .count()
+        })
+        .await
+        .unwrap();
+    assert_eq!(held, 0, "Carol judges every event she keeps");
+
+    let c4 = checkpoint_by(&carols).await;
+    until(|| async { in_effect(&space).await == Some(c4) }).await;
+    append(&note, " z").await;
+    reads(&carols, &note, "0 z").await;
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_that_forgot_keeps_syncing() {
     let peer = spawn_loopback().await.unwrap();
