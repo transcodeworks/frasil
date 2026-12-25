@@ -1713,6 +1713,13 @@ content key it still holds, those "What is kept" keeps and the genesis's,
 other than one the current state leads to: one wrap each. A replica that
 holds some stretches and forgot what came before them counts both ways.
 
+**Top-ups before the checkpoint.** The body keys owed to a member admitted
+"from now on" are no state, and the checkpoint does not end them: one
+owed in a stretch before the checkpoint stays owed after it, until a
+valid body-keys unit after the checkpoint carries it: one written
+concurrently with the checkpoint is late and does not count
+([admission.md](admission.md), section 3.12, "After a checkpoint").
+
 **What is kept.** Keys are kept apart from events ([at-rest.md](at-rest.md)).
 A replica that forgets the events before a checkpoint keeps the content
 keys of the states its retained units, objects and names are sealed

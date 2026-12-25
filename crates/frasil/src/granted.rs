@@ -439,9 +439,25 @@ pub(crate) struct Stretches {
     /// entitled to them (keys.md, 3.17 Keys after a checkpoint,
     /// "Delivering states before the checkpoint").
     states: Vec<frasil_space::keygraph::Unreached>,
+    /// The events of a break's top-up set in a stretch whose body key no
+    /// body-keys unit after the break in that stretch carries, nor one
+    /// valid in a later stretch: owed in the last world until a valid
+    /// body-keys unit there carries it (admission.md, 3.12 Top-ups, "After
+    /// a checkpoint"). The first stretch's first, each in canonical order.
+    top_ups: Vec<EventId>,
 }
 
 impl Stretches {
+    /// The top-ups the stretches leave owed.
+    pub fn top_ups(&self) -> &[EventId] {
+        &self.top_ups
+    }
+
+    /// Sets the top-ups the stretches leave owed.
+    pub fn set_top_ups(&mut self, owed: Vec<EventId>) {
+        self.top_ups = owed;
+    }
+
     /// The content states of each stretch, the last first.
     pub fn states(&self) -> &[frasil_space::keygraph::Unreached] {
         &self.states
