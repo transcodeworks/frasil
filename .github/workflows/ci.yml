@@ -152,7 +152,7 @@ jobs:
           toolchain: ${{ steps.rust.outputs.version }}
           components: rustfmt, clippy
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
@@ -204,7 +204,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust.outputs.version }}
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: test-${{ matrix.features == 'default features' && 'default' || 'every' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -259,7 +259,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust.outputs.version }}
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch the pinned Wycheproof files
@@ -338,7 +338,7 @@ jobs:
           toolchain: ${{ steps.rust.outputs.version }}
           targets: ${{ matrix.targets }}
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: mobile-${{ matrix.name }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -371,7 +371,7 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy, each feature combination
@@ -401,7 +401,7 @@ jobs:
           toolchain: ${{ steps.rust.outputs.version }}
           components: rustfmt, clippy
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           workspaces: |
             fuzz -> target
@@ -438,7 +438,7 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Setup Node.js
@@ -477,7 +477,7 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The pnpm version comes from `packageManager` in package.json.
