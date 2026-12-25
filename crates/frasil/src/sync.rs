@@ -147,6 +147,10 @@ pub struct SyncSession {
     stated_missing: bool,
     /// Events this side has sent on this session, or knows the other holds.
     known: BTreeSet<EventId>,
+    /// Whether the other side holds every event this side holds, with the
+    /// heads it was found for: the other side's named and acknowledged
+    /// heads, and this side's.
+    holds_all: Option<(Vec<EventId>, Vec<EventId>, bool)>,
     /// Under catch-up, the parents of the events this side has served on
     /// this session, which it serves by ID (peers.md, "Catch-up").
     served_parents: BTreeSet<EventId>,
@@ -283,6 +287,7 @@ impl SyncSession {
             refused: BTreeSet::new(),
             snapshot: SnapshotAsk::NotAsked,
             snapshot_answered: false,
+            holds_all: None,
             their_streams: None,
             withheld: None,
             acknowledges: true,
@@ -854,6 +859,26 @@ impl SyncSession {
         self.theirs
             .as_ref()
             .is_some_and(|heads| heads.iter().all(|id| replica.holds(*id)))
+    }
+
+    /// The heads the other side's last `Heads` named, if any.
+    pub(crate) fn their_heads(&self) -> Option<&[EventId]> {
+        self.theirs.as_deref()
+    }
+
+    /// Whether the other side holds every event this side holds, as last
+    /// found for these heads of the other side and of this side.
+    pub(crate) fn holds_all_found(&self, theirs: &[EventId], ours: &[EventId]) -> Option<bool> {
+        self.holds_all
+            .as_ref()
+            .filter(|(t, o, _)| t == theirs && o == ours)
+            .map(|(_, _, held)| *held)
+    }
+
+    /// Notes whether the other side holds every event this side holds, for
+    /// these heads.
+    pub(crate) fn found_holds_all(&mut self, theirs: Vec<EventId>, ours: Vec<EventId>, held: bool) {
+        self.holds_all = Some((theirs, ours, held));
     }
 
     /// The `Heads` this side opens with: its heads and its vector.

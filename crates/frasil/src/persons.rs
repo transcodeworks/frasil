@@ -1083,21 +1083,26 @@ impl Engine {
         EventId,
         std::collections::BTreeMap<DeviceId, writer::WrapOf>,
     )> {
-        let (level, missing) = self
+        let (level, missing, behind) = self
             .read(&space, |replica| {
                 (
                     replica.level_of(&keys.device_id()),
                     replica.snapshot_missing(),
+                    !replica.behind_their_base().is_empty(),
                 )
             })
             .await?;
         let level = level.ok_or(Error::NotAllowed("requester is not a member"))?;
         // The delivery goes with a snapshot of the space, which a replica
-        // that misses the one it started from cannot make whole.
+        // that misses the one it started from cannot make whole, nor one
+        // with a document behind its base.
         if missing {
             return Err(Error::NotAllowed(
                 "the space snapshot this replica started from is missing",
             ));
+        }
+        if behind {
+            return Err(Error::NotAllowed("a document is behind its base"));
         }
         self.deliver_checked(
             space,

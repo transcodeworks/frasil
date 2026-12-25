@@ -549,7 +549,20 @@ it opens the device or later, by giving the object provider below.
 - Frasil's own objects, the space snapshot and the stream snapshot objects
   it names ([units.md](units.md), sections 2.9 and 2.11), are read by
   Frasil and never by the application: a device stores them sealed under
-  either policy. Every other object of the space follows the policy.
+  either policy. Every other object of the space follows the policy. A
+  space snapshot whose stream entry a document behind its base loaded as
+  a fresh history-free state is one too, as are the stream snapshot
+  objects it loaded: the device stores the snapshot sealed under the
+  space's state once the entry loads ([units.md](units.md), 3.8 Rebuilds,
+  "A document behind its base"). It keeps neither a member's snapshot of
+  which no entry loaded nor the object of an entry that did not load,
+  unless it held that object before the entry came. At
+  each open, a document behind its base once the adopted snapshot's
+  states load takes again such an entry: from a space snapshot the log
+  stores whole that no unit names, not taken at the base the `state`
+  record keeps, whose sender the view grants or granted when it signed
+  an event the replica holds valid, with the checks of its cover and of
+  how it loads that section states.
 - At open, a replica that started from a space snapshot takes the stream
   entries again from the snapshot it adopted, since only they name how
   each stream's history-free state loads ([units.md](units.md), "The

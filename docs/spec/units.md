@@ -1131,6 +1131,78 @@ stream's state from an accepted set of units.
 - **A member that started from a snapshot**, on a refusal inside its
   snapshot's cover or a merge that reaches before its base, asks a member
   for a fresh history-free snapshot.
+- **A document behind its base.** A stream whose state stands on a
+  history-free state that cannot take in a unit the replica accepts
+  (section 3.17, item 5) is **behind its base**. The unit's content is not
+  applied: it waits (`Pending`), and so does the content of every unit
+  whose own dependencies rest on it, until the stream takes a fresh
+  history-free state that holds it. The replica judges this from the
+  units and states it holds, at each open as at any other time; nothing
+  at rest records it.
+  - *Who asks whom.* A replica that started from a space snapshot whose
+    base is in use (section 3.13, "An acknowledgement from a base"), whose
+    view grants the device and that does not miss that snapshot
+    ([at-rest.md](at-rest.md), "Held objects"), sends a member at `write`
+    or above in its view, which it syncs with on a member connection, a
+    `SnapshotWant` naming the streams
+    behind their base, once within a sync session: as soon as that
+    member's `Heads`, or the heads it acknowledged, show it holding every
+    event the replica holds. It sends no other `SnapshotWant` on that
+    session ([admission.md](admission.md), 3.11 The newcomer's snapshot,
+    "How often"). A member whose answer it refused, or of which no entry
+    loaded, it does not ask again until the device opens again. A replica
+    that holds a stream's whole past, or whose base may still give way to
+    another snapshot, never asks this way.
+    `SnapshotWant` travels only on member connections, so a device that
+    reaches only always-on peers stays behind its base until it syncs with
+    a member.
+  - *What it takes.* It takes a `SnapshotOffer` only on a session it asked
+    on, from the member the connection identified, which signed it. Both
+    halves of the signature verify, and the view grants the sender `write`
+    or above. Of the snapshot it reads only the stream entries of the
+    streams behind their base, and of each only an entry whose cover,
+    walked through the log it holds, holds a unit the stream cannot take
+    in now that `excluded` does not list. It takes nothing else the snapshot carries: not its base,
+    stubs, body keys, lists, grant path, proofs or checkpoint.
+  - *How it loads.* Once the entry's object is held, the replica builds the
+    stream's state over it, as section 3.6 "Using" says, with every unit
+    of the stream it holds after the entry's cover handed over, and uses
+    it in place of the state the stream stands on only when it holds
+    everything the earlier state holds and the content of at least one
+    unit the stream could not take in, and cannot take in either each
+    other such unit whose content it does not hold
+    ([adapter-loro.md](adapter-loro.md), 3.5 Compaction and history-free
+    export). Otherwise it drops the entry, and its object unless it held
+    that object before the entry came, as when the entry names the state
+    the stream stands on; the stream stays as it was.
+    A stream that takes one can still be behind it, or fall behind it
+    again, as when another unit written before its cut arrives, and asks
+    again at a later session.
+  - *What it keeps.* Once an entry of a member's snapshot loads, it stores
+    that snapshot, sealed under the space's current state, as its own
+    object; it keeps no snapshot of which no entry loaded
+    ([at-rest.md](at-rest.md), "Held objects"). At each open, once the
+    states of the space snapshot it adopted are loaded, a stream behind its
+    base takes again an entry of such a snapshot: one the store holds whole
+    that no unit names, not taken at the replica's base, whose sender the
+    view grants or granted when it signed an event the replica holds
+    valid, read as the device's own object, with the checks of its cover
+    and of how it loads above, but for one: a unit the adopted state
+    takes in that the entry's state cannot, written beside the entry's
+    cut, does not keep the entry from loading, and is behind it as it
+    was before the replica closed. The units written since the entry was
+    taken wait on those it brought, so the stream is found behind the
+    adopted state with them; they are handed over after the entry's
+    cover. Of several, it takes each in turn that loads on those terms.
+  - *What it signs meanwhile.* While a stream is behind its base the
+    device signs no state of it: it does not compact it (section 3.5),
+    moves or carves out no such document
+    ([ext-restricted-spaces.md](ext-restricted-spaces.md)), makes no space
+    snapshot for a newcomer or a restored member and answers a
+    `SnapshotWant` with none, and refuses a grant "from now on" before
+    signing it. So while any one document is behind its base, the device
+    admits no one "from now on", makes no newcomer's snapshot and answers
+    no `SnapshotWant`, until it syncs with a member that is not behind.
 
 ### 3.9 Placing against stubs
 
@@ -2252,8 +2324,9 @@ stream:
 5. `export_history_free(state) → snapshot state`, or a refusal: the current
    state and what later merges need to apply units written after it, and
    nothing that shows earlier states. A unit that a concurrent branch wrote
-   before the export's cut cannot be applied on top of it; a member that
-   meets one asks for a fresh export (section 3.8). An adapter refuses an
+   before the export's cut cannot be applied on top of it: its content
+   waits, and a member that meets one asks for a fresh export (section
+   3.8, "A document behind its base"). An adapter refuses an
    export that its `load` would refuse, such as one past its limits, and
    the caller then writes no history-free state of that stream.
 
@@ -2488,6 +2561,11 @@ stands.
   a sender can withhold a unit from a newcomer but not show it other
   content. A peer sees that a body-keys unit was written, never for which
   units.
+- **A fresh state's sender.** A replica that takes a fresh history-free
+  state of a document behind its base (section 3.8) trusts its sender
+  that the state's operations are the content of the units its cover
+  names, which the replica cannot check for units it does not hold. It
+  takes such a state only from a member at `write` or above.
 - **A space snapshot's sender** can withhold or lie. Everything it hands is
   under its scheme-2 signature and checked against what the newcomer later
   holds; a newcomer whose only sender lies applies the lie provisionally.

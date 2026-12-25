@@ -71,6 +71,10 @@ impl NewcomerSnapshot {
     }
 }
 
+/// The refusal of a member's space snapshot whose second signature the
+/// device cannot check yet, for want of what it rests on.
+pub(crate) const NOT_YET_ATTRIBUTED: &str = "the snapshot is not yet attributed";
+
 impl Engine {
     /// The snapshot a newcomer admitted "from now on" by `admitting` starts
     /// from (admission.md, "The newcomer's snapshot"), at this device's
@@ -82,7 +86,9 @@ impl Engine {
     /// no current state, or when a document's adapter refuses its
     /// history-free export, as past the limits of what a replica loads, or
     /// while the replica misses the space snapshot it started from
-    /// ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)).
+    /// ([`Replica::snapshot_missing`](crate::advanced::Replica::snapshot_missing)),
+    /// or while a document is behind its base
+    /// ([`Replica::behind_their_base`](crate::advanced::Replica::behind_their_base)).
     pub async fn newcomer_snapshot(
         &self,
         space: &EventId,
@@ -130,6 +136,11 @@ impl Engine {
             return Err(Error::NotAllowed(
                 "the space snapshot this replica started from is missing",
             ));
+        }
+        // Nor a document behind its base, whose state lacks a unit the
+        // replica accepts (units.md, 3.8 Rebuilds).
+        if !replica.behind_their_base().is_empty() {
+            return Err(Error::NotAllowed("a document is behind its base"));
         }
         let log = replica.log().ok_or(Error::UnknownSpace)?;
         let system = replica
@@ -218,13 +229,17 @@ impl Engine {
             .encode();
             let object = seal_object(space, &key, &reference, &plaintext).map_err(Error::class)?;
             let stream_covers = covers(log, stream_of, &base, stream);
+            // A unit the state the stream stands on includes, as one a
+            // fresh history-free state brought in, is in the export too.
+            let in_base = runtime.base_cover();
             let excluded: Vec<EventId> = cover_set(log, stream_of, &stream_covers, stream)
                 .into_iter()
                 .filter(|id| {
-                    !matches!(
-                        replica.content_outcome(id),
-                        Some(crate::adapters::ContentOutcome::Applied)
-                    )
+                    !in_base.contains(&id.0)
+                        && !matches!(
+                            replica.content_outcome(id),
+                            Some(crate::adapters::ContentOutcome::Applied)
+                        )
                 })
                 .collect();
             // ext-file-versions.md, 3.3 The supersession set: past the
@@ -441,6 +456,182 @@ impl Engine {
             Box::pin(self.settle(&mut state, space, Vec::new(), reading)).await?;
         }
         self.keep_adopted_snapshot(&mut state, space).await
+    }
+
+    /// Takes, from a member's space snapshot, a fresh history-free state of
+    /// each document behind its base
+    /// ([`Replica::behind_their_base`](crate::advanced::Replica::behind_their_base)),
+    /// for a replica that started from a snapshot whose base is in use
+    /// (units.md, 3.8 Rebuilds, "A document behind its base").
+    /// The snapshot's signature verifies, both halves, and its sender is a
+    /// member at `write` or above in this device's view. Of what it
+    /// carries, only the stream entries of those documents are taken, and
+    /// of those only each whose cover holds a unit the document cannot
+    /// take in that it does not exclude; the base, stubs, body keys, lists
+    /// and grant path are left alone. An entry loads once its object is
+    /// held, and only when the state built over it, with the units held
+    /// after its cover, holds everything the document holds and the
+    /// content of such a unit; otherwise the document stays as it was and
+    /// the entry's object is dropped, unless the replica held it before.
+    /// Once one of its entries loads, the snapshot is stored as the
+    /// device's own object, and its entries are taken again at each open.
+    /// Returns how many entries it took.
+    ///
+    /// # Errors
+    ///
+    /// `Malformed`, `UnsupportedVersion`, `WrongSpace` or `BadSignature`;
+    /// [`Error::UnknownSpace`]; [`Error::NotAllowed`] for a snapshot whose
+    /// second signature the device cannot check yet, or whose sender the
+    /// view does not grant `write`; the store's.
+    pub async fn take_fresh_states(
+        &self,
+        space: EventId,
+        signed: &[u8],
+        parts: Vec<ObjectPart>,
+    ) -> Result<usize> {
+        self.take_fresh_states_in(space, signed, parts, false).await
+    }
+
+    /// [`Engine::take_fresh_states`], with whether the snapshot answers
+    /// this device's ask on a sync session: a member whose answer loads
+    /// nothing is not asked again while the device runs (units.md, 3.8
+    /// Rebuilds, "A document behind its base").
+    pub(crate) async fn take_fresh_states_in(
+        &self,
+        space: EventId,
+        signed: &[u8],
+        parts: Vec<ObjectPart>,
+        answer: bool,
+    ) -> Result<usize> {
+        let me = self.device_id();
+        let mut state = self.lock().await;
+        let read = SpaceSnapshot::read(signed, &space, &state.keys()).map_err(Error::class)?;
+        if read.is_provisional() {
+            return Err(Error::NotAllowed(NOT_YET_ATTRIBUTED));
+        }
+        let snapshot = read.into_unverified();
+        let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
+        let sender = snapshot.sender.device_id();
+        match replica.level_of(&sender) {
+            None => return Err(Error::NotAllowed("the snapshot's sender is no member")),
+            // Only a writer's state stands in for the units its cover
+            // names (units.md, 3.8 Rebuilds, "A document behind its base").
+            Some(level) if level < frasil_space::Level::Write => {
+                return Err(Error::NotAllowed("the snapshot's sender does not write"));
+            }
+            Some(_) => {}
+        }
+        let offer = crate::replica::FreshOffer {
+            signed: signed.to_vec(),
+            sender: sender.0,
+            answer,
+        };
+        let taken = replica.keep_fresh_entries(&me, &sender, snapshot.streams, Some(offer));
+        if taken == 0 {
+            return Ok(0);
+        }
+        for part in &parts {
+            replica.keep_object(
+                part.locator,
+                part.header.clone(),
+                Some((part.index, part.chunk.clone())),
+            );
+        }
+        Self::keep_parts_in(&mut state, space, &parts.iter().collect::<Vec<_>>()).await?;
+        let reading = self.read_timeline(&mut state).await?;
+        Box::pin(self.settle(&mut state, space, Vec::new(), reading)).await?;
+        Ok(taken)
+    }
+
+    /// At open, for each document behind its base once the state the
+    /// adopted snapshot hands is loaded: takes again the fresh state of it
+    /// that a space snapshot the device stored itself carries
+    /// ([`Engine::take_fresh_states`]), on the same terms. A candidate is
+    /// a space snapshot the store holds whole that no unit names, not taken
+    /// at the replica's base, whose sender the view grants or granted when
+    /// it signed an event the replica holds valid. Whether an entry was
+    /// taken.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn recover_fresh_states(
+        state: &mut crate::device::State,
+        space: EventId,
+        me: &frasil_crypto::device::DeviceId,
+    ) -> Result<bool> {
+        let Some(replica) = state.replicas.get(&space) else {
+            return Ok(false);
+        };
+        if replica.wants_fresh_states(me).is_empty() {
+            return Ok(false);
+        }
+        let (named, _) = published_objects(replica);
+        let candidates: Vec<Locator> = replica
+            .stored_whole()
+            .into_iter()
+            .map(|(locator, _)| locator)
+            .filter(|locator| !named.contains(&object_id(locator)))
+            .collect();
+        let mut found = false;
+        for locator in candidates {
+            let Some((locator, snapshot)) = Self::stored_snapshot(state, space, &locator).await?
+            else {
+                continue;
+            };
+            let Some(replica) = state.replicas.get_mut(&space) else {
+                return Ok(false);
+            };
+            if replica.is_base(&snapshot.base)
+                || !replica.reaches_or_reached(&snapshot.sender.device_id())
+            {
+                continue;
+            }
+            let sender = snapshot.sender.device_id();
+            if replica.keep_fresh_entries(me, &sender, snapshot.streams, None) > 0 {
+                replica.add_fresh_snapshot(locator);
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Stores each member's space snapshot of which a fresh state of a
+    /// document behind its base loaded, sealed as an object under the
+    /// space's current state, so that it is found again at open (at-rest.md,
+    /// "Held objects"); until the device holds that state's key, the
+    /// replica keeps them.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub(crate) async fn keep_fresh_snapshots(
+        &self,
+        state: &mut crate::device::State,
+        space: EventId,
+    ) -> Result<()> {
+        let Some(signed) = state
+            .replicas
+            .get(&space)
+            .map(|replica| replica.fresh_to_store().to_vec())
+            .filter(|signed| !signed.is_empty())
+        else {
+            return Ok(());
+        };
+        let Ok((reference, key)) = self.sealing(state, &space) else {
+            return Ok(());
+        };
+        let mut locators = Vec::with_capacity(signed.len());
+        for signed in &signed {
+            let sealed = seal_object(&space, &key, &reference, signed).map_err(Error::class)?;
+            let parts = crate::objects::parts_of(&sealed.locator, &sealed.bytes)?;
+            Self::keep_parts_in(state, space, &parts.iter().collect::<Vec<_>>()).await?;
+            locators.push(sealed.locator);
+        }
+        if let Some(replica) = state.replicas.get_mut(&space) {
+            replica.fresh_stored(locators);
+        }
+        Ok(())
     }
 
     /// Stores the space snapshot a replica adopted from a message, sealed

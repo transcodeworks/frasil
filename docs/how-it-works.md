@@ -134,8 +134,23 @@ receives the earlier keys and builds each document from its units. From
 now on, it reads only what is written after its admission and starts from
 a history-free snapshot of the space taken at the admission; a member's
 edit made concurrently with the admission can rest on what that snapshot
-leaves out, and the document it edits can then stop updating on the
-newcomer. The newcomer keeps that snapshot and reads from it again each
+leaves out. The newcomer then holds that edit without being able to apply
+it: the document is behind its base (`Space::behind_their_base` lists
+such documents), the
+edit and every edit written over it wait (their history entries show
+`Effect::Waiting("Pending")`), and the device's own edits go on as
+before. It asks the next member at `write` or above it syncs with, once
+that member holds everything it holds, for a fresh history-free state of
+the document, and takes it only when it holds a waiting edit and loses
+nothing the document showed; it keeps it and takes it again each time it
+opens. A member whose answer it refused is not asked again until the
+device opens again. Meanwhile it compacts and moves no such document,
+makes no snapshot for another newcomer, answers no other member's request
+for one, and admits no one "from now on" (such a grant fails with
+`Error::NotAllowed`). That lasts until it syncs with a member that is not
+behind: a device that syncs only with always-on peers stays behind until
+it meets one. The
+newcomer keeps the snapshot it started from and reads from it again each
 time it opens. A device that no longer finds it, while it holds nothing
 else of what the snapshot carried, reads none of the documents that hold
 edits it cannot apply: `Document::text`, `Document::read`,

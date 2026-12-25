@@ -78,6 +78,37 @@ pub trait StreamRuntime: Send {
     /// What became of a unit's content.
     fn outcome(&self, id: &[u8; 32]) -> Option<ContentOutcome>;
 
+    /// The accepted units whose content the state cannot take in, as it
+    /// stands on a history-free export that a concurrent branch wrote them
+    /// beside (units.md, 3.17 The adapter interface, item 5): while there
+    /// is one, the stream is behind its base. By default, none: a stream
+    /// that never stands on such an export is never behind it.
+    fn behind_base(&self) -> BTreeSet<[u8; 32]> {
+        BTreeSet::new()
+    }
+
+    /// Takes a member's fresh history-free export in place of the state the
+    /// stream stands on, while it is behind its base (units.md, 3.8
+    /// Rebuilds): only when `cover` without `excluded` holds a unit the
+    /// stream cannot take in now, and the state built over the export, with
+    /// the units held after its cover, holds everything the state in use
+    /// holds and the content of such a unit. `again` is set for an export
+    /// taken before and taken again at open, over the state rebuilt
+    /// without it. Otherwise the stream is as it was.
+    /// Whether it was taken. By default, `false`: the stream stays as it
+    /// was.
+    fn take_fresh_state(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+        again: bool,
+    ) -> bool {
+        let _ = (state, cover, excluded, supersedes, again);
+        false
+    }
+
     /// The adapter's history-free export of the state (units.md, "The
     /// adapter interface", item 5); `None` when the adapter refuses it, as
     /// a state its `load` would refuse.
@@ -190,6 +221,30 @@ where
 
     fn outcome(&self, id: &[u8; 32]) -> Option<ContentOutcome> {
         Stream::outcome(self, id).copied().map(ContentOutcome::from)
+    }
+
+    fn behind_base(&self) -> BTreeSet<[u8; 32]> {
+        Stream::behind_base(self)
+    }
+
+    fn take_fresh_state(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+        again: bool,
+    ) -> bool {
+        Stream::take_fresh_state(
+            self,
+            frasil_units::runtime::Base {
+                state,
+                cover,
+                excluded,
+                supersedes,
+            },
+            again,
+        )
     }
 
     fn export_history_free(&self) -> Option<Vec<u8>> {

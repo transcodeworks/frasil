@@ -130,6 +130,30 @@ impl Space {
             .unwrap_or(false)
     }
 
+    /// The documents of the space that are behind their base on this
+    /// device: it joined "from now on", and holds an edit that rests on
+    /// history the state it started each from left out (units.md, 3.8
+    /// Rebuilds, "A document behind its base"). Such an edit, and every
+    /// edit written over it, waits; the device asks the next member it
+    /// syncs with directly, at `write` or above, for a fresh state of the
+    /// document, and the edits show once it takes one. Meanwhile it
+    /// compacts and moves none of these documents, makes no space snapshot
+    /// for another newcomer, and admits no one "from now on": such a grant
+    /// fails with [`Error::NotAllowed`]. Connecting to a member that holds
+    /// the space whole ends it; always-on peers alone do not. Empty when no
+    /// document is behind.
+    pub async fn behind_their_base(&self) -> Vec<StreamId> {
+        self.read(|replica| {
+            replica
+                .behind_their_base()
+                .into_iter()
+                .map(StreamId::from_bytes)
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// This device's level in the space; `None` once it is no member.
     pub async fn level(&self) -> Option<Level> {
         let me = self.device.engine().device_id();

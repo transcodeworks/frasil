@@ -2782,6 +2782,21 @@ impl Engine {
                 self.refresh_loaded(&mut state, space, now);
             }
         }
+        // A document behind its base once the adopted snapshot's state is
+        // loaded takes again the fresh state the device stored for it
+        // (units.md, 3.8 Rebuilds, "A document behind its
+        // base").
+        let me = self.device_id();
+        for space in &spaces {
+            if Self::recover_fresh_states(&mut state, *space, &me).await? {
+                // The first refresh asks for the states' objects, which
+                // are read back for the second.
+                self.refresh_loaded(&mut state, space, now);
+                if Self::fill_wanted(&mut state, space).await? {
+                    self.refresh_loaded(&mut state, space, now);
+                }
+            }
+        }
         for space in unfound {
             if let Some(replica) = state.replicas.get_mut(&space) {
                 replica.miss_snapshot();
@@ -4217,6 +4232,7 @@ impl Engine {
             state.retained.resize(&(space, id), 0);
             self.forget_checks(&space, &id);
         }
+        self.keep_fresh_snapshots(state, space).await?;
         self.keep_adopted_snapshot(state, space).await
     }
 
@@ -5649,11 +5665,14 @@ impl Engine {
                     // The roster check).
                     let from_asked = session.snapshot_ask() == crate::sync::SnapshotAsk::Asked;
                     let me = self.device_id();
-                    let wants = self
+                    let (wants, behind) = self
                         .read(&space, |replica| {
-                            replica.wants_snapshot()
-                                || replica.asks_snapshot(&me)
-                                || replica.base_replaceable(&me)
+                            (
+                                replica.wants_snapshot()
+                                    || replica.asks_snapshot(&me)
+                                    || replica.base_replaceable(&me),
+                                !replica.wants_fresh_states(&me).is_empty(),
+                            )
                         })
                         .await?;
                     if from_asked
@@ -5666,6 +5685,40 @@ impl Engine {
                         session.set_snapshot_ask(crate::sync::SnapshotAsk::Adopted);
                         names_more = true;
                         out.extend(self.sync_start(session).await?);
+                    } else if from_asked
+                        && !wants
+                        && behind
+                        && let Acknowledger::Member(member) = by
+                        && offered_by(&signed, &space, by)
+                    {
+                        // A replica whose base is in use takes, of the
+                        // offer, only fresh states of the documents behind
+                        // it (units.md, 3.8 Rebuilds); the chunks of their
+                        // objects follow unasked. A member whose answer is
+                        // refused is not asked again while the device runs.
+                        let taken =
+                            Box::pin(self.take_fresh_states_in(space, &signed, Vec::new(), true))
+                                .await;
+                        let refused = match taken {
+                            Ok(taken) if taken > 0 => {
+                                session.set_snapshot_ask(crate::sync::SnapshotAsk::Adopted);
+                                names_more = true;
+                                false
+                            }
+                            // A snapshot the device cannot attribute yet,
+                            // or a failure of the store, refuses nothing.
+                            Err(Error::NotAllowed(why))
+                                if why == crate::snapshots::NOT_YET_ATTRIBUTED =>
+                            {
+                                false
+                            }
+                            Ok(_) | Err(Error::Class(_) | Error::NotAllowed(_)) => true,
+                            Err(_) => false,
+                        };
+                        if refused && let Some(replica) = self.lock().await.replicas.get_mut(&space)
+                        {
+                            replica.refuse_fresh_answer(member);
+                        }
                     }
                 }
                 Action::Ingest(events) => {
@@ -5722,18 +5775,43 @@ impl Engine {
         // base may still give way to another, once it holds what this
         // member's heads name and its view still does not grant this
         // device (admission.md, 3.11 The newcomer's snapshot).
+        // So does a replica whose base is in use, with a document behind
+        // it, for a fresh history-free state of each such document, once
+        // the member's `Heads` or acknowledgement show it holding every
+        // event this replica holds: its answer then loses none of them
+        // (units.md, 3.8 Rebuilds, "A document behind its
+        // base").
         if session.acknowledges()
             && session.snapshot_ask() == crate::sync::SnapshotAsk::NotAsked
             && matches!(by, Acknowledger::Member(_))
         {
             let me = self.device_id();
             let state = self.lock().await;
-            if let Some(replica) = state.replicas.get(&space)
-                && (replica.asks_snapshot(&me)
-                    || (session.caught_up(replica) && replica.base_replaceable(&me)))
-            {
-                session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
-                out.push(snapshot_want(replica, space));
+            if let Some(replica) = state.replicas.get(&space) {
+                if replica.asks_snapshot(&me)
+                    || (session.caught_up(replica) && replica.base_replaceable(&me))
+                {
+                    session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
+                    out.push(snapshot_want(replica, space));
+                } else if let Acknowledger::Member(member) = by
+                    && replica.may_ask_fresh_states(&member)
+                    && replica
+                        .level_of(&DeviceId(member))
+                        .is_some_and(|level| level >= frasil_space::Level::Write)
+                {
+                    // A member whose answer was refused is not asked again
+                    // while the device runs, and one below `write` is not
+                    // asked: its state would not be taken.
+                    let behind = replica.wants_fresh_states(&me);
+                    let acknowledged = state
+                        .outboxes
+                        .get(&space)
+                        .and_then(|outbox| outbox.acknowledged(&by));
+                    if !behind.is_empty() && holds_all_we_hold(replica, session, acknowledged) {
+                        session.set_snapshot_ask(crate::sync::SnapshotAsk::Asked);
+                        out.push(fresh_states_want(space, behind));
+                    }
+                }
             }
         }
         self.judge_served(session, by, &mut out).await?;
@@ -6206,9 +6284,12 @@ impl Engine {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             // A snapshot this replica cannot yet attribute is not passed on
             // (units.md, "The space snapshot", "Using it"), nor one it
-            // cannot make whole: the member is answered with nothing and
-            // asks another.
-            if replica.snapshot_unconfirmed() || replica.snapshot_missing() {
+            // cannot make whole, as while a document is behind its base:
+            // the member is answered with nothing and asks another.
+            if replica.snapshot_unconfirmed()
+                || replica.snapshot_missing()
+                || !replica.behind_their_base().is_empty()
+            {
                 None
             } else {
                 replica
@@ -8833,6 +8914,46 @@ fn snapshot_want(replica: &Replica, space: EventId) -> SyncMessage {
     }
 }
 
+/// Whether the other side of a session holds every event the replica
+/// holds, as the heads its last `Heads` named and those it last
+/// acknowledged show. The log is walked once for each change of those
+/// heads or of the replica's, and not at all when they name every head
+/// of the replica.
+fn holds_all_we_hold(
+    replica: &Replica,
+    session: &mut SyncSession,
+    acknowledged: Option<&[EventId]>,
+) -> bool {
+    let Some(log) = replica.log() else {
+        return false;
+    };
+    let mut known: Vec<EventId> = session.their_heads().unwrap_or_default().to_vec();
+    known.extend(acknowledged.unwrap_or_default());
+    let heads: Vec<EventId> = log.heads().to_vec();
+    if heads.iter().all(|head| known.contains(head)) {
+        return true;
+    }
+    if let Some(held) = session.holds_all_found(&known, &heads) {
+        return held;
+    }
+    let past = crate::outbox::past_of(log, &known);
+    let held = heads.iter().all(|head| past.contains(head));
+    session.found_holds_all(known, heads, held);
+    held
+}
+
+/// A `SnapshotWant` naming the documents behind their base whose fresh
+/// history-free state a replica asks a member for (units.md, 3.8
+/// Rebuilds, "A document behind its base"), the first 4,096.
+fn fresh_states_want(space: EventId, mut streams: Vec<StreamId>) -> SyncMessage {
+    streams.sort_unstable();
+    streams.truncate(frasil_units::limits::MAX_MESSAGE_ITEMS);
+    SyncMessage {
+        space,
+        message: frasil_units::messages::Message::SnapshotWant { streams },
+    }
+}
+
 /// The messages among a session's actions.
 /// An `ObjectChunks` message carrying one part of an object.
 pub(crate) fn chunk_message(space: EventId, part: crate::snapshots::ObjectPart) -> SyncMessage {
@@ -9383,18 +9504,24 @@ fn list_events(lists: &BTreeMap<[u8; 32], crate::lists::PersonList>) -> usize {
 
 /// A grant "from now on" needs a space snapshot whole of what came
 /// before it, which a replica that misses the snapshot it started from
-/// cannot make ([`Replica::snapshot_missing`]): the grant is refused before
-/// it is signed, whatever the way in (admission.md, "The newcomer's
-/// snapshot").
+/// cannot make ([`Replica::snapshot_missing`]), nor one with a document
+/// behind its base ([`Replica::behind_their_base`]): the grant is refused
+/// before it is signed, whatever the way in (admission.md, "The
+/// newcomer's snapshot").
 pub(crate) fn refuses_from_now_on(replica: &Replica, changes: &[Change]) -> Result<()> {
-    if replica.snapshot_missing()
-        && changes.iter().any(|change| {
-            change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
-        })
-    {
+    let from_now_on = changes.iter().any(|change| {
+        change.op == Op::Grant && change.history == Some(frasil_space::HistoryMode::FromNowOn)
+    });
+    if !from_now_on {
+        return Ok(());
+    }
+    if replica.snapshot_missing() {
         return Err(Error::NotAllowed(
             "the space snapshot this replica started from is missing",
         ));
+    }
+    if !replica.behind_their_base().is_empty() {
+        return Err(Error::NotAllowed("a document is behind its base"));
     }
     Ok(())
 }

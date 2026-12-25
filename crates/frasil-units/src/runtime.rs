@@ -28,6 +28,7 @@
 use crate::inner::Inner;
 use crate::unit::Unit;
 use frasil_adapter::{Adapter, Capabilities, Context, EventId, Outcome, Role, StreamUnit};
+use frasil_base::errors::ErrorClass;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The context of a unit (section 3.17): its space, stream, event ID,
@@ -253,18 +254,51 @@ impl<A: Adapter> Stream<A> {
     /// the replica reports `BadCompaction` and never uses it. The stream is
     /// then as it was.
     pub fn use_snapshot(&mut self, base: Base) -> Result<(), A::Class> {
-        let state = self.build(Some(&base))?;
+        let (state, outcomes) = self.build(Some(&base))?;
         self.base = Some(base);
         self.state = state;
+        self.outcomes = outcomes;
         Ok(())
+    }
+
+    /// The accepted units whose content the state cannot take in, as it
+    /// stands on a history-free export that a concurrent branch wrote them
+    /// beside ([`Adapter::behind_base`]): the stream is behind its base.
+    pub fn behind_base(&self) -> BTreeSet<EventId> {
+        self.adapter.behind_base(&self.state)
+    }
+
+    /// Takes a member's fresh history-free export in place of the snapshot
+    /// in use, for a stream behind its base (section 3.8, "A document behind
+    /// its base"): only when `base` includes a unit the stream cannot take
+    /// in now, and the state built over it, with every unit held after its
+    /// cover, holds everything the state in use holds and the content of
+    /// such a unit ([`Adapter::holds_all_of`]). `again` is set for an
+    /// export the replica took before and takes again as it opens.
+    /// Otherwise the stream is as it was. Whether it was taken.
+    pub fn take_fresh_state(&mut self, base: Base, again: bool) -> bool {
+        if !self.behind_base().iter().any(|id| base.includes(id)) {
+            return false;
+        }
+        let Ok((state, outcomes)) = self.build(Some(&base)) else {
+            return false;
+        };
+        if !self.adapter.holds_all_of(&state, &self.state, again) {
+            return false;
+        }
+        self.base = Some(base);
+        self.state = state;
+        self.outcomes = outcomes;
+        true
     }
 
     /// Drops the snapshot in use and rebuilds from the units held.
     pub fn drop_snapshot(&mut self) {
         self.base = None;
         // An empty state always loads.
-        if let Ok(state) = self.build(None) {
+        if let Ok((state, outcomes)) = self.build(None) {
             self.state = state;
+            self.outcomes = outcomes;
         }
     }
 
@@ -279,11 +313,19 @@ impl<A: Adapter> Stream<A> {
         let base = self.base.take();
         let built = self.build(base.as_ref());
         self.base = base;
-        self.state = built?;
+        let (state, outcomes) = built?;
+        self.state = state;
+        self.outcomes = outcomes;
         Ok(())
     }
 
-    fn build(&mut self, base: Option<&Base>) -> Result<A::State, A::Class> {
+    /// The state built over `base`, or over nothing, with every unit held
+    /// it does not include, and what became of each unit's content.
+    #[allow(clippy::type_complexity)]
+    fn build(
+        &self,
+        base: Option<&Base>,
+    ) -> Result<(A::State, BTreeMap<EventId, Outcome<A::Class>>), A::Class> {
         let mut state = match base {
             Some(base) => {
                 let mut state = self.adapter.load(&base.state)?;
@@ -302,20 +344,22 @@ impl<A: Adapter> Stream<A> {
             outcomes.insert(id, self.adapter.receive(&mut state, unit));
         }
         settle_waiting(&self.adapter, &state, &mut outcomes);
-        self.outcomes = outcomes;
-        Ok(state)
+        Ok((state, outcomes))
     }
 }
 
 /// A unit whose content waited inside the adapter is applied once the
 /// adapter no longer holds it (section 3.17, `apply`: it applies when what
-/// it waits for arrives).
+/// it waits for arrives). A unit whose content the state cannot take in,
+/// as it stands on a history-free export ([`Adapter::behind_base`]), is not
+/// applied: it waits (`Pending`) for a fresh export (section 3.8).
 fn settle_waiting<A: Adapter>(
     adapter: &A,
     state: &A::State,
     outcomes: &mut BTreeMap<EventId, Outcome<A::Class>>,
 ) {
-    if !outcomes.values().any(|o| matches!(o, Outcome::Waiting(_))) {
+    let behind = adapter.behind_base(state);
+    if behind.is_empty() && !outcomes.values().any(|o| matches!(o, Outcome::Waiting(_))) {
         return;
     }
     let held: BTreeMap<EventId, A::Class> = adapter.held(state).into_iter().collect();
@@ -325,6 +369,9 @@ fn settle_waiting<A: Adapter>(
                 Some(class) => Outcome::Waiting(*class),
                 None => Outcome::Applied,
             };
+        }
+        if behind.contains(id) && matches!(outcome, Outcome::Applied | Outcome::Waiting(_)) {
+            *outcome = Outcome::Waiting(ErrorClass::Pending.into());
         }
     }
 }

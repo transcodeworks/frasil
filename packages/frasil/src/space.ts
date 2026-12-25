@@ -327,6 +327,16 @@ export class Space extends Handle<raw.Space> {
     return callAsync(() => this.#raw().snapshotMissing() as Promise<boolean>);
   }
 
+  /**
+   * The documents of the space that are behind their base on this device, by stream ID: it joined
+   * "from now on" and holds an edit resting on history the state it started from left out. Such an
+   * edit and those written over it wait until the device syncs with a member at `write` or above
+   * that is not behind; meanwhile it admits no one "from now on" (`not_allowed`). Empty when none is.
+   */
+  behindTheirBase(): Promise<string[]> {
+    return callAsync(() => this.#raw().behindTheirBase() as Promise<string[]>);
+  }
+
   /** This device's level in the space; `undefined` once it is no member. */
   level(): Promise<Level | undefined> {
     return callAsync(() => this.#raw().level() as Promise<Level | undefined>);

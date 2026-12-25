@@ -1941,7 +1941,11 @@ before.
 
 **How often.** A replica sends at most one `SnapshotWant` on a sync
 session, and takes at most one `SnapshotOffer` on it; one whose base it
-then discards asks again at its next session. A member answers the first
+then discards asks again at its next session. A replica whose base is in
+use asks a member, on the same terms, for fresh history-free states of
+documents behind its base, and takes of the offer only those
+([units.md](units.md), 3.8 Rebuilds, "A document behind its base"); its
+base stays. A member answers the first
 `SnapshotWant` of a sync session, and any later one on that session with
 nothing. So a device that goes on asking costs a member at most one space
 snapshot per sync session with it.
@@ -1959,8 +1963,9 @@ its heads, made for:
   the one whose such event comes first in canonical order.
 
 It answers any other device, and every device while it cannot make one
-(such as while it misses the snapshot it started from, or holds a base
-that is not yet in use), with nothing. So a member whose view of X does
+(such as while it misses the snapshot it started from, holds a base
+that is not yet in use, or holds a document behind its base), with
+nothing. So a member whose view of X does
 not yet hold X's response to the device's admission answers with nothing:
 no principal in force there is one the device holds the grant seed of,
 and the member holds no state of X that the device can open. The device
