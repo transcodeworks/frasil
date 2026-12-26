@@ -310,6 +310,180 @@ pub(crate) fn text_incarnations(
     Ok(planned)
 }
 
+/// What writing a change as a suggestion gives ([`suggestion_change`]).
+pub(crate) enum Suggested {
+    /// The content of the suggestion unit.
+    Content(Vec<u8>),
+    /// The document does not hold yet what the change was made on.
+    Waits,
+    /// The change makes nothing in the document as it is.
+    Nothing,
+}
+
+/// The content of the suggestion unit of `seq` that makes the change of
+/// `update`, Loro's bytes for operations over the document's current
+/// state: the change is written again under the suggestion's own
+/// incarnation, its `seq` (adapter-loro.md, section 3.1, "Writing").
+fn suggestion_change(
+    replica: &Replica,
+    space: EventId,
+    stream: StreamId,
+    author: [u8; 32],
+    seq: u64,
+    update: &[u8],
+) -> Result<Suggested> {
+    let adapter = |e: &dyn core::fmt::Display| Error::Adapter(e.to_string());
+    let main = match loro_state(replica, &stream) {
+        Some(state) => state.doc().fork(),
+        None => LoroDoc::new(),
+    };
+    let changed = main.fork();
+    let before = changed.oplog_frontiers();
+    let imported = changed.import(update).map_err(|e| adapter(&e))?;
+    if imported.pending.is_some() {
+        return Ok(Suggested::Waits);
+    }
+    let after = changed.oplog_frontiers();
+    let diff = changed.diff(&before, &after).map_err(|e| adapter(&e))?;
+    let incarnation = Incarnation {
+        space: space.0,
+        stream,
+        author,
+        incarnation: seq,
+    };
+    let mut writer = Writer::new(&main, incarnation).map_err(|e| adapter(&e))?;
+    main.apply_diff(diff).map_err(|e| adapter(&e))?;
+    Ok(match writer.suggestion(&main).map_err(|e| adapter(&e))? {
+        Some(content) => Suggested::Content(content.encode()),
+        None => Suggested::Nothing,
+    })
+}
+
+/// The content of the unit of `seq` that re-submits a suggestion of this
+/// device, `late` being that unit's sealed part as the suggestion had it;
+/// `None` for anything but a Loro suggestion, which is re-submitted as it
+/// is. A suggestion's incarnation is its own unit's `seq`, so one copied
+/// into a later unit is refused as content (adapter-loro.md, section 3.2,
+/// step 3): its change is written again over the document as it is now,
+/// under the new unit's incarnation (units.md, 3.11, "Content tied to its
+/// unit"; adapter-loro.md, section 3.4).
+///
+/// [`Suggested::Waits`] while the document does not hold what the
+/// suggestion's operations depend on, and [`Suggested::Nothing`] when it
+/// changes nothing in it.
+///
+/// # Errors
+///
+/// [`Error::Adapter`] when Loro fails.
+pub(crate) fn suggestion_again(
+    replica: &Replica,
+    space: EventId,
+    stream: StreamId,
+    late: &frasil_units::Inner,
+    author: [u8; 32],
+    seq: u64,
+) -> Option<Result<Suggested>> {
+    if late.type_ != frasil_adapter_loro::TYPE {
+        return None;
+    }
+    match frasil_adapter_loro::Content::read(&late.content) {
+        Ok(frasil_adapter_loro::Content::Ops {
+            role: frasil_adapter_loro::ContentRole::Suggestion,
+            blob,
+            ..
+        }) => Some(suggestion_change(
+            replica, space, stream, author, seq, &blob,
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `later`, a unit of this device that re-submits `earlier`, holds
+/// a content this device wrote again for it rather than a copy: both are
+/// Loro suggestions ([`suggestion_again`]), or both accepts or both
+/// dismisses, which may name the suggestions written again in place of
+/// the earlier ones ([`targets_again`]).
+pub(crate) fn written_again(earlier: &frasil_units::Inner, later: &frasil_units::Inner) -> bool {
+    use frasil_adapter_loro::{Content, ContentRole};
+    if earlier.type_ != frasil_adapter_loro::TYPE || later.type_ != frasil_adapter_loro::TYPE {
+        return false;
+    }
+    match (
+        Content::read(&earlier.content),
+        Content::read(&later.content),
+    ) {
+        (
+            Ok(Content::Ops {
+                role: ContentRole::Suggestion,
+                ..
+            }),
+            Ok(Content::Ops {
+                role: ContentRole::Suggestion,
+                ..
+            }),
+        ) => true,
+        (Ok(Content::Targets { role: a, .. }), Ok(Content::Targets { role: b, .. })) => a == b,
+        _ => false,
+    }
+}
+
+/// The content of the unit that re-submits an accept or a dismiss of this
+/// device, when it names a suggestion this device wrote again
+/// ([`suggestion_again`]): `written_again` maps each such suggestion to
+/// the unit that holds it now, which the new content names in its place.
+/// The earlier unit is in no layer, and a replica that does not hold it,
+/// as one that started after a later checkpoint, would hold an accept or
+/// a dismiss that names it waiting (adapter-loro.md, section 3.2, step
+/// 7). `None` for any other unit, re-submitted as it is.
+pub(crate) fn targets_again(
+    late: &frasil_units::Inner,
+    written_again: &std::collections::BTreeMap<EventId, EventId>,
+) -> Option<Vec<u8>> {
+    use frasil_adapter_loro::{Content, ContentRole};
+    if late.type_ != frasil_adapter_loro::TYPE {
+        return None;
+    }
+    let Ok(Content::Targets { role, targets }) = Content::read(&late.content) else {
+        return None;
+    };
+    if !targets
+        .iter()
+        .any(|target| written_again.contains_key(&EventId(*target)))
+    {
+        return None;
+    }
+    let named: BTreeSet<[u8; 32]> = targets
+        .iter()
+        .map(|target| {
+            written_again
+                .get(&EventId(*target))
+                .map_or(*target, |unit| unit.0)
+        })
+        .collect();
+    let content = if role == ContentRole::Accept {
+        Content::accept(named)
+    } else {
+        Content::dismiss(named)
+    };
+    Some(content.encode())
+}
+
+/// Whether `late`, an accept or a dismiss of this device to re-submit,
+/// names one of `waiting`, its own suggestions that wait to be written
+/// again ([`Suggested::Waits`]): it waits with them, so that it names the
+/// unit that will hold the suggestion ([`targets_again`]).
+pub(crate) fn names_any(late: &frasil_units::Inner, waiting: &BTreeSet<EventId>) -> bool {
+    if waiting.is_empty() || late.type_ != frasil_adapter_loro::TYPE {
+        return false;
+    }
+    match frasil_adapter_loro::Content::read(&late.content) {
+        Ok(frasil_adapter_loro::Content::Targets { targets, .. }) => targets
+            .iter()
+            .any(|target| waiting.contains(&EventId(*target))),
+        _ => false,
+    }
+}
+
 /// Whether a refused unit of this device in `stream` holds an edit of an
 /// incarnation a lent document's holder expresses: the one lent now, whose
 /// holder renews it and writes its operations again once it takes the
@@ -1114,30 +1288,13 @@ impl Engine {
         update: &[u8],
     ) -> Result<EventId> {
         let author = self.device_id().0;
-        let adapter = |e: &dyn core::fmt::Display| Error::Adapter(e.to_string());
         self.write_unit(space, document, |replica, seq| {
-            let main = match loro_state(replica, &document.stream()) {
-                Some(state) => state.doc().fork(),
-                None => LoroDoc::new(),
-            };
-            let changed = main.fork();
-            let before = changed.oplog_frontiers();
-            changed.import(update).map_err(|e| adapter(&e))?;
-            let after = changed.oplog_frontiers();
-            let diff = changed.diff(&before, &after).map_err(|e| adapter(&e))?;
-            let incarnation = Incarnation {
-                space: space.0,
-                stream: document.stream(),
-                author,
-                incarnation: seq,
-            };
-            let mut writer = Writer::new(&main, incarnation).map_err(|e| adapter(&e))?;
-            main.apply_diff(diff).map_err(|e| adapter(&e))?;
-            let content = writer
-                .suggestion(&main)
-                .map_err(|e| adapter(&e))?
-                .ok_or_else(|| Error::Adapter("the suggestion makes no operation".into()))?;
-            Ok(content.encode())
+            match suggestion_change(replica, space, document.stream(), author, seq, update)? {
+                Suggested::Content(content) => Ok(content),
+                Suggested::Waits | Suggested::Nothing => {
+                    Err(Error::Adapter("the suggestion makes no operation".into()))
+                }
+            }
         })
         .await
     }

@@ -2095,3 +2095,601 @@ async fn a_not_a_writer_unit_is_sent_again_exactly_when_events_void_it() {
         Some(Status::Valid(_))
     ));
 }
+
+/// A suggestion of `device` that appends `words` to the document as it
+/// holds it.
+async fn suggest(
+    device: &Engine,
+    space: EventId,
+    doc: &frasil_units::stream::Opening,
+    words: &str,
+) -> EventId {
+    suggest_with(device, space, doc, |body| {
+        body.insert(body.len_unicode(), words).unwrap();
+    })
+    .await
+}
+
+/// A suggestion of `device` that `change` makes to the document's text as
+/// it holds it.
+async fn suggest_with(
+    device: &Engine,
+    space: EventId,
+    doc: &frasil_units::stream::Opening,
+    change: impl FnOnce(&loro::LoroText),
+) -> EventId {
+    let fork = device.document(&space, &doc.stream()).await.unwrap();
+    let before = fork.oplog_vv();
+    change(&fork.get_text("body"));
+    fork.commit();
+    let update = fork.export(loro::ExportMode::updates(&before)).unwrap();
+    device
+        .suggest_document(space, doc, &update)
+        .await
+        .expect("a suggestion")
+}
+
+/// An accept or a dismiss of these suggestions by `device`.
+async fn close(
+    device: &Engine,
+    space: EventId,
+    doc: &frasil_units::stream::Opening,
+    accept: bool,
+    suggestions: &[EventId],
+) {
+    use frasil_adapter_loro::Content;
+    let targets = suggestions.iter().map(|id| id.0);
+    let content = if accept {
+        Content::accept(targets)
+    } else {
+        Content::dismiss(targets)
+    };
+    device
+        .write_document_content(space, doc, content)
+        .await
+        .expect("an accept or a dismiss");
+}
+
+/// The suggestions in a document's layer at a device, each with its
+/// standing.
+async fn suggestions(
+    device: &Engine,
+    space: EventId,
+    doc: &frasil_units::stream::Opening,
+) -> Vec<(EventId, frasil_adapter_loro::Standing)> {
+    let stream = doc.stream();
+    device
+        .read(&space, |replica| {
+            frasil::advanced::documents::loro_state(replica, &stream)
+                .map(|state| {
+                    state
+                        .layer()
+                        .into_iter()
+                        .map(|(id, (_, standing))| (EventId(id), standing))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .expect("a space")
+}
+
+/// Alice's space and document "a", which Carol holds and writes in.
+async fn a_document_of_two() -> (Engine, Engine, EventId, frasil_units::stream::Opening) {
+    a_document_shared_with(device().await).await
+}
+
+/// As [`a_document_of_two`], with Carol given.
+async fn a_document_shared_with(
+    carol: Engine,
+) -> (Engine, Engine, EventId, frasil_units::stream::Opening) {
+    let alice = device().await;
+    let space = alice.create_space().await.unwrap();
+    grant(&alice, &carol, space, Level::Write).await;
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "a").await;
+    carry(&alice, &carol, space).await;
+    (alice, carol, space, doc)
+}
+
+/// A suggestion's incarnation is its own unit's `seq` (adapter-loro.md,
+/// section 3.2, step 3), so a late one is written again under the unit
+/// that re-submits it (units.md, 3.11, "Content tied to its unit"): it is
+/// open at every device under the new unit, once, and an accept takes it.
+#[tokio::test]
+async fn a_late_suggestion_is_written_again_and_stays_open() {
+    use frasil_adapter_loro::Standing;
+    let (alice, carol, space, doc) = a_document_of_two().await;
+    // Carol's suggestion is concurrent with the checkpoint, and Alice
+    // writes on meanwhile.
+    let late = suggest(&carol, space, &doc, "!").await;
+    write(&alice, space, &doc, " b").await;
+    alice.propose_checkpoint(space).await.unwrap();
+    carry(&alice, &carol, space).await;
+    let class = status(&carol, &space, &late).await.and_then(|s| s.class());
+    assert_eq!(class.map(frasil_base::errors::Class::name), Some("Late"));
+    assert_eq!(suggestions(&carol, space, &doc).await, []);
+
+    let again = carol.resubmit_late_units(space).await.unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+    sync(&alice, &carol, space).await;
+    for device in [&alice, &carol] {
+        assert!(matches!(
+            status(device, &space, &again[0]).await,
+            Some(Status::Valid(_))
+        ));
+        assert_eq!(
+            suggestions(device, space, &doc).await,
+            [(again[0], Standing::Open)]
+        );
+    }
+
+    close(&alice, space, &doc, true, &again).await;
+    carry(&alice, &carol, space).await;
+    // "!" and " b" were written concurrently after "a": their order is
+    // their Loro peers', and the same at every device.
+    let shown = text(&alice.document(&space, &doc.stream()).await.unwrap());
+    assert!(matches!(shown.as_str(), "a! b" | "a b!"), "{shown}");
+    assert_eq!(
+        text(&carol.document(&space, &doc.stream()).await.unwrap()),
+        shown
+    );
+}
+
+/// A late suggestion made on a late edit of the same device goes again
+/// after the edit, in canonical order, and is placed on it.
+#[tokio::test]
+async fn a_late_suggestion_on_a_late_edit_is_written_again_after_it() {
+    use frasil_adapter_loro::Standing;
+    let (alice, carol, space, doc) = a_document_of_two().await;
+    write(&carol, space, &doc, "b").await;
+    suggest(&carol, space, &doc, "!").await;
+    alice.propose_checkpoint(space).await.unwrap();
+    carry(&alice, &carol, space).await;
+
+    let again = carol.resubmit_late_units(space).await.unwrap();
+    assert_eq!(again.len(), 2);
+    sync(&alice, &carol, space).await;
+    assert_eq!(
+        suggestions(&alice, space, &doc).await,
+        [(again[1], Standing::Open)]
+    );
+    close(&alice, space, &doc, true, &again[1..]).await;
+    assert_eq!(
+        text(&alice.document(&space, &doc.stream()).await.unwrap()),
+        "ab!"
+    );
+}
+
+/// The writer's own accept or dismiss of a suggestion it wrote again,
+/// re-submitted in the same pass, names the unit that holds the
+/// suggestion now.
+#[tokio::test]
+async fn a_late_accept_or_dismiss_names_the_suggestion_written_again() {
+    use frasil_adapter_loro::Standing;
+    for accept in [true, false] {
+        let (alice, carol, space, doc) = a_document_of_two().await;
+        let late = suggest(&carol, space, &doc, "!").await;
+        close(&carol, space, &doc, accept, &[late]).await;
+        alice.propose_checkpoint(space).await.unwrap();
+        carry(&alice, &carol, space).await;
+
+        let again = carol.resubmit_late_units(space).await.unwrap();
+        assert_eq!(again.len(), 2);
+        sync(&alice, &carol, space).await;
+        let (standing, shown) = if accept {
+            (Standing::Accepted, "a!")
+        } else {
+            (Standing::Dismissed, "a")
+        };
+        for device in [&alice, &carol] {
+            assert_eq!(
+                suggestions(device, space, &doc).await,
+                [(again[0], standing)]
+            );
+            assert_eq!(
+                text(&device.document(&space, &doc.stream()).await.unwrap()),
+                shown
+            );
+        }
+    }
+}
+
+/// A suggestion refused by its writer's removal is written again after a
+/// re-grant, as a late one is.
+#[tokio::test]
+async fn a_suggestion_refused_by_a_removal_is_written_again_after_a_regrant() {
+    use frasil_adapter_loro::Standing;
+    let (alice, carol, space, doc) = a_document_of_two().await;
+    suggest(&carol, space, &doc, "!").await;
+    alice
+        .remove(space, MemberRef::device(carol.device_id()))
+        .await
+        .unwrap();
+    sync(&alice, &carol, space).await;
+    grant(&alice, &carol, space, Level::Write).await;
+    carry(&alice, &carol, space).await;
+
+    let again = carol.resubmit_refused_units(space).await.unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(
+        carol
+            .resubmit_refused_units(space)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sync(&alice, &carol, space).await;
+    for device in [&alice, &carol] {
+        assert_eq!(
+            suggestions(device, space, &doc).await,
+            [(again[0], Standing::Open)]
+        );
+    }
+}
+
+/// A suggestion made late by one checkpoint, written again, and made
+/// late again by the next: of the two, the later alone is written again
+/// (units.md, 3.11, "Re-submission"), so the suggestion is open once.
+#[tokio::test]
+async fn a_suggestion_late_under_two_checkpoints_is_open_once() {
+    use frasil_adapter_loro::Standing;
+    let (alice, carol, space, doc) = a_document_of_two().await;
+    suggest(&carol, space, &doc, "!").await;
+    // What Alice holds at each of her checkpoints, an edit between them.
+    let mut held = Vec::new();
+    for n in 0..2 {
+        if n > 0 {
+            write(&alice, space, &doc, "x").await;
+        }
+        alice.propose_checkpoint(space).await.unwrap();
+        alice.acknowledge_checkpoint(space).await.unwrap();
+        held.push(alice.events(&space).await);
+    }
+    let mut again = Vec::new();
+    for events in held {
+        carol.ingest(space, events).await.unwrap();
+        for locator in carol.missing_objects(&space).await {
+            if let Some(stored) = alice.stored_object(&space, &locator).await {
+                carol
+                    .receive_object(space, &locator, &stored)
+                    .await
+                    .unwrap();
+            }
+        }
+        again = carol.resubmit_late_units(space).await.unwrap();
+        assert_eq!(again.len(), 1);
+    }
+    sync(&alice, &carol, space).await;
+    assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+    for device in [&alice, &carol] {
+        assert_eq!(
+            suggestions(device, space, &doc).await,
+            [(again[0], Standing::Open)]
+        );
+    }
+}
+
+/// A late suggestion that deletes, replaces or formats text, not only one
+/// that inserts, is written again and makes the same change once
+/// accepted.
+#[tokio::test]
+async fn a_late_suggestion_of_any_change_is_written_again() {
+    use frasil_adapter_loro::Standing;
+    type Edit = fn(&loro::LoroText);
+    let changes: [(&str, Edit); 3] = [
+        ("a deletion", |body| body.delete(1, 2).unwrap()),
+        ("a replacement", |body| {
+            body.delete(1, 2).unwrap();
+            body.insert(1, "XY").unwrap();
+        }),
+        ("a format", |body| {
+            body.mark(0..3, "bold", true).unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let (alice, carol, space, doc) = a_document_of_two().await;
+        write(&alice, space, &doc, "bcd").await;
+        carry(&alice, &carol, space).await;
+        // The text as the change makes it, on a fork of the document.
+        let expected = alice.document(&space, &doc.stream()).await.unwrap();
+        change(&expected.get_text("body"));
+        expected.commit();
+        let expected = expected.get_text("body").get_richtext_value();
+
+        suggest_with(&carol, space, &doc, change).await;
+        alice.propose_checkpoint(space).await.unwrap();
+        carry(&alice, &carol, space).await;
+        assert_eq!(suggestions(&carol, space, &doc).await, [], "{what}");
+        let again = carol.resubmit_late_units(space).await.unwrap();
+        assert_eq!(again.len(), 1, "{what}");
+        sync(&alice, &carol, space).await;
+        for device in [&alice, &carol] {
+            assert_eq!(
+                suggestions(device, space, &doc).await,
+                [(again[0], Standing::Open)],
+                "{what}"
+            );
+        }
+        close(&alice, space, &doc, true, &again).await;
+        carry(&alice, &carol, space).await;
+        for device in [&alice, &carol] {
+            let shown = device.document(&space, &doc.stream()).await.unwrap();
+            assert_eq!(
+                shown.get_text("body").get_richtext_value(),
+                expected,
+                "{what}"
+            );
+        }
+    }
+}
+
+/// A suggestion and its writer's own accept or dismiss, made late by one
+/// checkpoint, written again, and made late again by the next: of each
+/// two, the later alone goes again (units.md, 3.11, "Re-submission"), so
+/// the suggestion is written again once, and its accept or dismiss names
+/// it.
+#[tokio::test]
+async fn a_late_suggestion_and_its_close_under_two_checkpoints_go_again_once() {
+    use frasil_adapter_loro::Standing;
+    for accept in [true, false] {
+        let (alice, carol, space, doc) = a_document_of_two().await;
+        let late = suggest(&carol, space, &doc, "!").await;
+        close(&carol, space, &doc, accept, &[late]).await;
+        let mut held = Vec::new();
+        for n in 0..2 {
+            if n > 0 {
+                write(&alice, space, &doc, "x").await;
+            }
+            alice.propose_checkpoint(space).await.unwrap();
+            alice.acknowledge_checkpoint(space).await.unwrap();
+            held.push(alice.events(&space).await);
+        }
+        let mut again = Vec::new();
+        for events in held {
+            carol.ingest(space, events).await.unwrap();
+            for locator in carol.missing_objects(&space).await {
+                if let Some(stored) = alice.stored_object(&space, &locator).await {
+                    carol
+                        .receive_object(space, &locator, &stored)
+                        .await
+                        .unwrap();
+                }
+            }
+            again = carol.resubmit_late_units(space).await.unwrap();
+            assert_eq!(again.len(), 2, "the suggestion and its close");
+        }
+        sync(&alice, &carol, space).await;
+        assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+        let standing = if accept {
+            Standing::Accepted
+        } else {
+            Standing::Dismissed
+        };
+        let shown = text(&alice.document(&space, &doc.stream()).await.unwrap());
+        assert_eq!(shown.matches('!').count(), usize::from(accept));
+        for device in [&alice, &carol] {
+            assert_eq!(
+                suggestions(device, space, &doc).await,
+                [(again[0], standing)]
+            );
+            assert_eq!(
+                text(&device.document(&space, &doc.stream()).await.unwrap()),
+                shown
+            );
+        }
+    }
+}
+
+/// A device that opens again from its store between the checkpoint and its
+/// upkeep writes its late suggestion again all the same.
+#[tokio::test]
+async fn a_late_suggestion_is_written_again_after_opening_again_from_the_store() {
+    use frasil_adapter_loro::Standing;
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let (carol, sealed) = Engine::create(platform.clone(), &[3; 32], registry.clone())
+        .await
+        .unwrap();
+    carol.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    let (alice, carol, space, doc) = a_document_shared_with(carol).await;
+    suggest(&carol, space, &doc, "!").await;
+    alice.propose_checkpoint(space).await.unwrap();
+    carry(&alice, &carol, space).await;
+    durable(&carol, space).await;
+    drop(carol);
+
+    let carol = Engine::open(platform, &sealed, &[3; 32], registry)
+        .await
+        .unwrap();
+    carol.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    assert_eq!(suggestions(&carol, space, &doc).await, []);
+    let again = carol.resubmit_late_units(space).await.unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+    sync(&alice, &carol, space).await;
+    for device in [&alice, &carol] {
+        assert_eq!(
+            suggestions(device, space, &doc).await,
+            [(again[0], Standing::Open)]
+        );
+    }
+}
+
+/// The writer's own accept or dismiss, re-submitted after the suggestion
+/// it wrote again, names the new unit in place of the earlier one, which
+/// is in no layer: it takes effect at a device that does not hold the
+/// earlier unit, as one admitted from now on after a second checkpoint
+/// that has the first suggestion in its past.
+#[tokio::test]
+async fn a_late_accept_or_dismiss_takes_effect_where_the_earlier_suggestion_is_not_held() {
+    use frasil_adapter_loro::Standing;
+    for accept in [true, false] {
+        let (alice, carol, space, doc) = a_document_of_two().await;
+        let first = suggest(&carol, space, &doc, "!").await;
+        close(&carol, space, &doc, accept, &[first]).await;
+        // Alice holds the late pair before her second checkpoint; Carol
+        // sends the pair again after the first, and keeps it to herself.
+        alice.propose_checkpoint(space).await.unwrap();
+        sync(&carol, &alice, space).await;
+        assert_eq!(carol.resubmit_late_units(space).await.unwrap().len(), 2);
+        alice.acknowledge_checkpoint(space).await.unwrap();
+        let second = alice.propose_checkpoint(space).await.unwrap();
+        // Bob starts from the second checkpoint.
+        let bob = device().await;
+        let admitting = alice
+            .grant_device(
+                space,
+                bob.public_keys().clone(),
+                Level::Write,
+                HistoryMode::FromNowOn,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+        bob.follow(space).await;
+        bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+            .await
+            .unwrap();
+        // Carol sends the pair again after the second checkpoint, and Bob
+        // is served what follows a checkpoint.
+        carry(&alice, &carol, space).await;
+        let again = carol.resubmit_late_units(space).await.unwrap();
+        assert_eq!(again.len(), 2);
+        sync(&alice, &carol, space).await;
+        let served: Vec<Vec<u8>> = alice
+            .events(&space)
+            .await
+            .into_iter()
+            .filter(|signed| {
+                frasil_events::decode(signed).is_ok_and(|event| {
+                    event.id() == space
+                        || event.id() == second
+                        || !event.cuts().is_empty()
+                        || event.kind() == frasil_events::kind::STORAGE
+                })
+            })
+            .collect();
+        bob.ingest(space, served).await.unwrap();
+        for _ in 0..8 {
+            let wanted = bob.read(&space, |r| r.wanted()).await.unwrap();
+            if wanted.is_empty() {
+                break;
+            }
+            bob.take_truncated(space, &wanted).await.unwrap();
+        }
+        for locator in bob.missing_objects(&space).await {
+            if let Some(stored) = alice.stored_object(&space, &locator).await {
+                bob.receive_object(space, &locator, &stored).await.unwrap();
+            }
+        }
+        assert!(status(&bob, &space, &first).await.is_none());
+
+        let (standing, shown) = if accept {
+            (Standing::Accepted, "a!")
+        } else {
+            (Standing::Dismissed, "a")
+        };
+        for device in [&alice, &carol, &bob] {
+            assert_eq!(
+                suggestions(device, space, &doc).await,
+                [(again[0], standing)]
+            );
+            assert_eq!(
+                text(&device.document(&space, &doc.stream()).await.unwrap()),
+                shown
+            );
+        }
+    }
+}
+
+/// A suggestion made on another writer's late edit waits until that edit
+/// is back, and its writer's own accept or dismiss waits with it, so that
+/// it names the unit that holds the suggestion.
+#[tokio::test]
+async fn a_late_accept_or_dismiss_waits_with_the_suggestion_it_names() {
+    use frasil_adapter_loro::Standing;
+    for accept in [true, false] {
+        let alice = device().await;
+        let carol = device().await;
+        let dave = device().await;
+        let space = alice.create_space().await.unwrap();
+        grant(&alice, &carol, space, Level::Write).await;
+        grant(&alice, &dave, space, Level::Write).await;
+        let doc = alice.new_document().unwrap();
+        write(&alice, space, &doc, "a").await;
+        carry(&alice, &carol, space).await;
+        carry(&alice, &dave, space).await;
+        // Carol suggests on Dave's edit, which Alice's checkpoint lacks.
+        write(&dave, space, &doc, "b").await;
+        carry(&dave, &carol, space).await;
+        let late = suggest(&carol, space, &doc, "!").await;
+        close(&carol, space, &doc, accept, &[late]).await;
+        alice.propose_checkpoint(space).await.unwrap();
+        carry(&alice, &carol, space).await;
+        assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+
+        // Dave's edit is back: the suggestion goes again, and its close.
+        carry(&alice, &dave, space).await;
+        assert_eq!(dave.resubmit_late_units(space).await.unwrap().len(), 1);
+        sync(&alice, &dave, space).await;
+        carry(&alice, &carol, space).await;
+        let again = carol.resubmit_late_units(space).await.unwrap();
+        assert_eq!(again.len(), 2);
+        assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+        sync(&alice, &carol, space).await;
+        carry(&alice, &dave, space).await;
+        let (standing, shown) = if accept {
+            (Standing::Accepted, "ab!")
+        } else {
+            (Standing::Dismissed, "ab")
+        };
+        for device in [&alice, &carol, &dave] {
+            assert_eq!(
+                suggestions(device, space, &doc).await,
+                [(again[0], standing)]
+            );
+            assert_eq!(
+                text(&device.document(&space, &doc.stream()).await.unwrap()),
+                shown
+            );
+        }
+    }
+}
+
+/// A late suggestion that changes nothing in the document as it is now,
+/// as a deletion of text since deleted, is not written again, and holds
+/// back no accept that names it beside another suggestion.
+#[tokio::test]
+async fn a_late_suggestion_that_changes_nothing_holds_back_no_accept() {
+    use frasil_adapter_loro::Standing;
+    let (alice, carol, space, doc) = a_document_of_two().await;
+    write(&alice, space, &doc, "bcd").await;
+    let other = suggest(&alice, space, &doc, "?").await;
+    carry(&alice, &carol, space).await;
+    let late = suggest_with(&carol, space, &doc, |body| body.delete(1, 2).unwrap()).await;
+    close(&carol, space, &doc, true, &[late, other]).await;
+    alice
+        .edit_document(space, &doc, |d| d.get_text("body").delete(1, 2).unwrap())
+        .await
+        .unwrap();
+    alice.propose_checkpoint(space).await.unwrap();
+    carry(&alice, &carol, space).await;
+
+    let again = carol.resubmit_late_units(space).await.unwrap();
+    assert_eq!(again.len(), 1, "the accept alone");
+    assert!(carol.resubmit_late_units(space).await.unwrap().is_empty());
+    sync(&alice, &carol, space).await;
+    for device in [&alice, &carol] {
+        assert_eq!(
+            suggestions(device, space, &doc).await,
+            [(other, Standing::Accepted)]
+        );
+        assert_eq!(
+            text(&device.document(&space, &doc.stream()).await.unwrap()),
+            "ad?"
+        );
+    }
+}
