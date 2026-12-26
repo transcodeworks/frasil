@@ -1997,7 +1997,10 @@ impl Engine {
         // its own removals beside it go first (roster.md, 3.15.7, "Work
         // concurrent with a checkpoint").
         Box::pin(self.resign_beside_locked(state, space)).await?;
-        self.publish_own_lists(state, space).await?;
+        self.publish_own_list_before_rotation(state, space, |engine, state| {
+            engine.renewed_principals(state, &space, owed).map(|_| ())
+        })
+        .await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         let (principals, notices, refs) = self.renewed_principals(state, &space, owed)?;
         // A response that rotates is a grant rotation; a heal is one when

@@ -8495,6 +8495,115 @@ impl Engine {
         Ok(())
     }
 
+    /// Publishes this device's own list copy before a rotation or a
+    /// collapse it signs in `space` (keys.md, 3.10 Cascades, "Before the
+    /// cascade"). Without a hold, this is
+    /// [`publish_own_lists`](Self::publish_own_lists). While the space
+    /// waits for that event, it is the one event the device may sign
+    /// there, and it has a path through a person only with an `add` of the
+    /// device at its place (roster.md, 3.11 Checks across logs, "A list at
+    /// an event's place"). When the one list, of persons the space grants
+    /// at `write`, that lacks a copy of the device's `add` there holds the
+    /// device active and whole, one `frasil:list` copy passes the hold:
+    /// that `add` and the list events in its past, no other, when they fit
+    /// in one copy. `check`
+    /// runs first, so that a rotation that would fail leaves no copy
+    /// behind. The list's later events follow the rotation. In every other
+    /// case nothing passes: the copies are asked for as
+    /// [`publish_own_lists`](Self::publish_own_lists) asks for them, and
+    /// refused while a copy is missing.
+    pub(crate) async fn publish_own_list_before_rotation(
+        &self,
+        state: &mut State,
+        space: EventId,
+        check: impl FnOnce(&Self, &State) -> Result<()>,
+    ) -> Result<()> {
+        if !self.cascade_waits(state, &space) {
+            return self.publish_own_lists(state, space).await;
+        }
+        let Some(events) = self.own_add_copy(state, &space)? else {
+            return self.publish_own_lists(state, space).await;
+        };
+        check(self, state)?;
+        let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+        let system = replica
+            .system_stream()
+            .ok_or(Error::NotAllowed("the genesis is not opened"))?;
+        let content = frasil_units::own::list_copy_content(&events);
+        Box::pin(self.write_chain_in(
+            state,
+            space,
+            system,
+            None,
+            frasil_units::types::LIST,
+            Hold::PassesOwnAddCopy,
+            |_, _, _, _| {
+                Ok(vec![UnitParts {
+                    content,
+                    ..UnitParts::default()
+                }])
+            },
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// The signed list events of the one copy that may pass a hold before
+    /// this device's rotation in `space`
+    /// ([`publish_own_list_before_rotation`](Self::publish_own_list_before_rotation)):
+    /// its `add` and the list events in that `add`'s past, in the list's
+    /// order. `None` when it needs no copy, or when one copy cannot place
+    /// its `add`: another list of a person the space grants at `write`
+    /// that holds the device lacks a copy of its `add` too, the list does
+    /// not hold the device active, the device holds it only from a list
+    /// checkpoint on, or the events do not fit in one copy.
+    fn own_add_copy(&self, state: &State, space: &EventId) -> Result<Option<Vec<Vec<u8>>>> {
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        let me = self.device_id();
+        let (_, prev) = Self::next(state, space, &me);
+        let held = replica.lists_at_base(&replica.parents(prev));
+        let lacking: Vec<_> = replica
+            .roster()
+            .members_in()
+            .filter(|(member, grant)| {
+                member.kind == MemberType::Person && grant.level >= Level::Write
+            })
+            .filter_map(|(member, _)| state.lists.get(&member.id))
+            .filter(|list| list.held().writers().contains(&me.0))
+            .filter(|list| {
+                let holding = list.held();
+                !list.merge().member(&me).is_some_and(|member| {
+                    member.adds.iter().any(|add| {
+                        held.iter()
+                            .any(|copy| add == copy || holding.precedes(*add, *copy))
+                    })
+                })
+            })
+            .collect();
+        let [list] = lacking.as_slice() else {
+            return Ok(None);
+        };
+        let merged = list.merge();
+        let (Some(whole), Some(&add)) = (
+            list.whole(),
+            merged.active(&me).and_then(|member| member.adds.first()),
+        ) else {
+            return Ok(None);
+        };
+        let events: Vec<Vec<u8>> = whole
+            .signed_events()
+            .into_iter()
+            .filter(|signed| {
+                frasil_events::decode(signed)
+                    .is_ok_and(|event| event.id() == add || whole.log().precedes(event.id(), add))
+            })
+            .collect();
+        Ok(
+            (!events.is_empty() && events.len() <= frasil_units::limits::MAX_LIST_EVENTS)
+                .then_some(events),
+        )
+    }
+
     /// [`write_parts`](Self::write_parts), with nothing written before.
     pub(crate) async fn write_parts_now(
         &self,
@@ -8570,6 +8679,36 @@ impl Engine {
             &dyn Fn(&[u8]) -> Result<usize>,
         ) -> Result<Vec<UnitParts>>,
     ) -> Result<Vec<EventId>> {
+        self.write_chain_in(
+            state,
+            space,
+            stream,
+            opening,
+            adapter_type,
+            Hold::Refuses,
+            parts,
+        )
+        .await
+    }
+
+    /// [`write_chain_now`](Self::write_chain_now), with what a hold before
+    /// a rotation lets through ([`Hold`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn write_chain_in(
+        &self,
+        state: &mut State,
+        space: EventId,
+        stream: StreamId,
+        opening: Option<Opening>,
+        adapter_type: &str,
+        hold: Hold,
+        parts: impl FnOnce(
+            &Replica,
+            u64,
+            &[EventId],
+            &dyn Fn(&[u8]) -> Result<usize>,
+        ) -> Result<Vec<UnitParts>>,
+    ) -> Result<Vec<EventId>> {
         Self::check_may_write_units(state, &space)?;
         self.seal_check(state, &space).await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -8609,7 +8748,9 @@ impl Engine {
             if Self::check_view_current(state, &space).is_err() {
                 return Err(Error::SyncBeforeWriting);
             }
-            return Err(Error::RotationDue);
+            if hold == Hold::Refuses {
+                return Err(Error::RotationDue);
+            }
         }
         let (key_reference, key) = self.sealing(state, &space)?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
@@ -8817,6 +8958,18 @@ fn takes_event(replica: &Replica, event: &Event, space: EventId) -> bool {
         || event.kind() != kind::UNIT && replica.base_stub_belied(event.id())
         || event.kind() == kind::UNIT && replica.asks_for(&event.id()))
         && event.log_id() == space
+}
+
+/// What a unit written while its space waits for a cascaded rotation does
+/// (keys.md, 3.10 Cascades, "Before the cascade").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// It is refused, as every unit is.
+    Refuses,
+    /// It passes: the one copy of the author's own `add` that the rotation
+    /// it is about to sign needs
+    /// ([`Engine::publish_own_list_before_rotation`]).
+    PassesOwnAddCopy,
 }
 
 /// Whether `event`, handed over for `space` and not taken
