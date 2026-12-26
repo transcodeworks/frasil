@@ -228,6 +228,13 @@ fn late_writes_and_their_reapplication() {
     // A device that holds it drops its own re-application of u3.
     assert!(reapplication_landed([&read], &p_space, &u3));
     assert!(!reapplication_landed([&read], &p_space, &EventId([0; 32])));
+    // Its re-submission names it and carries no `copied_from`: the unit
+    // itself, which its author keeps, is what tells that u3 was re-applied.
+    let again = frasil_units::late::resubmission(&read, EventId([0x33; 32]), false).unwrap();
+    assert_eq!(again.copied_from, None);
+    assert_eq!(again.resubmits, Some(EventId([0x33; 32])));
+    assert!(reapplication_landed([&read, &again], &p_space, &u3));
+    assert!(!reapplication_landed([&again], &p_space, &u3));
 }
 
 /// A log in which every rotation of the vectors is a rotation, each

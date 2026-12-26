@@ -1057,7 +1057,7 @@ fn snapshot_checkpoint() {
 }
 
 #[test]
-fn a_late_unit_with_copied_from_is_resubmitted_with_it_and_without_resubmits() {
+fn a_late_unit_with_copied_from_is_resubmitted_with_resubmits_and_without_it() {
     let h = around();
     let mut original = Inner::new("frasil:records", b"content".to_vec());
     let copied = frasil_units::inner::CopiedFrom {
@@ -1066,9 +1066,16 @@ fn a_late_unit_with_copied_from_is_resubmitted_with_it_and_without_resubmits() {
     };
     original.copied_from = Some(copied);
     let again = late::resubmission(&original, h.late.id(), false).unwrap();
-    assert_eq!(again.copied_from, Some(copied));
-    assert_eq!(again.resubmits, None);
+    assert_eq!(again.copied_from, None);
+    assert_eq!(again.resubmits, Some(h.late.id()));
+    assert_eq!(again.type_, original.type_);
     assert_eq!(again.content, original.content);
+    // The two keys never appear together, so it reads.
+    let system: frasil_units::stream::StreamId = [1; 16];
+    assert_eq!(
+        Inner::read(&again.encode(), false, &system, Some(&system)),
+        Ok(again)
+    );
 }
 
 #[test]

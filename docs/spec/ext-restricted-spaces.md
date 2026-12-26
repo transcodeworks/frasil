@@ -113,8 +113,10 @@ A deterministic CBOR map:
 - The **pointer** is the same map, as the value of the document's entry in
   the original space's index document. The index's own format is the
   application's.
-- A unit that re-applies a late write carries `copied_from` (sealed key 4)
-  `[original space ID, the late write's event ID]`.
+- A unit written to re-apply a late write carries `copied_from` (sealed
+  key 4) `[original space ID, the late write's event ID]`. A unit that
+  re-submits it carries `resubmits` instead ([units.md](units.md),
+  section 2.5).
 
 Labels used: `frasil/restricted-key/v1` and `frasil/parent-reference/v1`
 ([crypto.md](crypto.md)).
@@ -334,9 +336,15 @@ unit stays valid and the stream is not moved.
   state, writer)`, `writer` being the place of that unit
   ([units.md](units.md), section 3.17), and whose `copied_from` names the
   late write. The author MUST NOT re-apply a late write when it holds a
-  unit of the new stream whose `copied_from` names it. Any other device
-  MUST NOT re-apply it, and never re-signs another device's unit, so a late
-  write has one re-application at most and shows once in the new stream.
+  unit of the new stream whose `copied_from` names it, whatever that
+  unit's verdict. A unit that re-applied a late write and is refused or
+  late is re-submitted as any other unit ([units.md](units.md), sections
+  2.5 and 3.11), with `resubmits` naming it and no `copied_from`: the
+  re-submission repeats its operations under the same writer, so they
+  apply once, whether or not the refusal is later voided. Any other
+  device MUST NOT re-apply it, and
+  never re-signs another device's unit, so a late write has one
+  re-application at most and shows once in the new stream.
   When the author does not reach the new space at `write`, or `reapply`
   returns nothing, the late write stays in the original stream only.
 - No replica refuses a unit for its `copied_from`, which names a unit of

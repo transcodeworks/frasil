@@ -398,6 +398,8 @@ mod invite_links;
 mod keeping_placed_tests;
 mod key_sets;
 mod known_members;
+#[cfg(all(test, feature = "adapter-loro", feature = "ext-restricted-spaces"))]
+mod late_copies_tests;
 mod later_version;
 #[cfg(test)]
 mod later_version_tests;
