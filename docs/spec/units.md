@@ -1128,9 +1128,11 @@ stream's state from an accepted set of units.
   stability or the timeout. The replica rebuilds from units it still holds;
   else asks members for a snapshot built without the refused units; else
   keeps the state and reports what it could not undo (`Unremovable`).
-- **A member that started from a snapshot**, on a refusal inside its
-  snapshot's cover or a merge that reaches before its base, asks a member
-  for a fresh history-free snapshot.
+- **A member that started from a snapshot**, on a refusal inside the
+  cover of the state a stream stands on, builds the stream again as "A
+  document behind its base", "When it drops a state" below says, and on a
+  merge that reaches before its base, asks a member for a fresh
+  history-free snapshot.
 - **A document behind its base.** A stream whose state stands on a
   history-free state that cannot take in a unit the replica accepts
   (section 3.17, item 5) is **behind its base**. The unit's content is not
@@ -1167,7 +1169,9 @@ stream's state from an accepted set of units.
   - *How it loads.* Once the entry's object is held, the replica builds the
     stream's state over it, as section 3.6 "Using" says, with every unit
     of the stream it holds after the entry's cover handed over, and uses
-    it in place of the state the stream stands on only when it holds
+    it in place of the state the stream stands on only when the entry's
+    state includes no unit of the stream that the replica holds and
+    applies nothing of, as one refused by the write rule, and it holds
     everything the earlier state holds and the content of at least one
     unit the stream could not take in, and cannot take in either each
     other such unit whose content it does not hold
@@ -1194,6 +1198,19 @@ stream's state from an accepted set of units.
     taken wait on those it brought, so the stream is found behind the
     adopted state with them; they are handed over after the entry's
     cover. Of several, it takes each in turn that loads on those terms.
+  - *When it drops a state.* A stream of a replica that started from a
+    space snapshot that drops the state it stands on, on a refusal inside
+    that state's cover or a snapshot unit's state that fails its check or
+    is no longer used (section 3.6), never drops to nothing: it is built
+    again as at open, over the state of its entry in the snapshot the
+    replica adopted, then over the last fresh state it took, the dropped
+    one if it is that state, as one taken again at open is, on the terms
+    of "How it loads". A fresh state it takes holds everything the one
+    before it held, so the replica keeps in memory, besides the state in
+    use, only its entry's state and the last fresh state it took. Over its
+    entry's state a unit that state includes stays included, as at open.
+    A stream that is behind its base once built again asks again, as
+    above.
   - *What it signs meanwhile.* While a stream is behind its base the
     device signs no state of it: it does not compact it (section 3.5),
     moves or carves out no such document
