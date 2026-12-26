@@ -801,6 +801,8 @@ pub struct Links {
     started: AtomicU64,
     /// The connections closed because a frame received did not read.
     unread: AtomicU64,
+    /// Whether the links closed for good ([`Self::close_all`]).
+    closed: AtomicBool,
     myself: Weak<Links>,
 }
 
@@ -837,6 +839,7 @@ impl Links {
             silent: Mutex::new(SILENT),
             started: AtomicU64::new(0),
             unread: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             myself: myself.clone(),
         })
     }
@@ -885,8 +888,14 @@ impl Links {
         }
     }
 
-    /// Closes every connection.
+    /// Closes every connection, for good: none is dialed or accepted
+    /// after, so that what still runs of a node that stopped reaches no
+    /// other node, and no other node holds a connection to it in place of
+    /// one to the process that runs the node next.
     pub fn close_all(&self) {
+        // Set before the connections are taken: one started meanwhile is
+        // either among them or refused (`start`).
+        self.closed.store(true, Ordering::SeqCst);
         let conns: Vec<Arc<Conn>> = lock(&self.conns).drain().map(|(_, c)| c).collect();
         for conn in conns {
             conn.close();
@@ -926,6 +935,9 @@ impl Links {
         let Some(links) = self.myself.upgrade() else {
             return;
         };
+        if links.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let slot = match source {
             Some(source) => match SourceSlot::take(&links.sources, source) {
                 Some(slot) => Some(slot),
@@ -1069,6 +1081,9 @@ impl Links {
     ///
     /// If the dial or the handshake fails.
     pub async fn dial(&self, address: &str) -> Result<NodeId, LinkError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(LinkError::failed("the links are closed"));
+        }
         let gate = lock(&self.dialing)
             .entry(address.to_owned())
             .or_default()
@@ -1141,7 +1156,16 @@ impl Links {
             Arc::downgrade(&conn),
         ));
         lock(&conn.tasks).extend([writer.abort_handle(), reader.abort_handle()]);
-        let old = lock(&self.conns).insert(peer, conn);
+        let old = {
+            let mut conns = lock(&self.conns);
+            // Closed while the handshake was under way: the stream ends.
+            if self.closed.load(Ordering::SeqCst) {
+                drop(conns);
+                conn.close();
+                return;
+            }
+            conns.insert(peer, conn)
+        };
         if let Some(old) = old {
             old.close();
         }
@@ -1700,6 +1724,37 @@ mod tests {
         let back = b.call(1, 3, vec![], Duration::from_secs(2)).await.unwrap();
         assert_eq!(back, [2u64.to_be_bytes().as_slice(), &[3]].concat());
         assert_eq!(lock(&a.conns).len(), 1);
+    }
+
+    /// Links closed for good dial no one and take no connection, so that
+    /// a call to their node reaches the process that runs it next.
+    #[tokio::test]
+    async fn closed_links_keep_and_take_no_connection() {
+        let net = Arc::new(MemoryNet::new());
+        let faults = Arc::new(Faults::new(7));
+        let a = Links::new(1, &[5; 32], net.clone(), faults.clone());
+        let b = Links::new(2, &[5; 32], net.clone(), faults.clone());
+        a.set_handler(Arc::new(Echo));
+        b.set_handler(Arc::new(Echo));
+        a.serve_memory(net.listen("a"));
+        b.serve_memory(net.listen("b"));
+        a.know(2, "b");
+        b.know(1, "a");
+        b.call(1, 3, vec![], Duration::from_secs(2)).await.unwrap();
+        a.close_all();
+        // What still runs of the node that stopped dials no one.
+        assert!(a.call(2, 9, vec![], Duration::from_secs(1)).await.is_err());
+        assert!(lock(&a.conns).is_empty());
+        // Nor does it take a connection while its address still listens.
+        assert!(b.call(1, 3, vec![], Duration::from_secs(1)).await.is_err());
+        assert!(lock(&a.conns).is_empty());
+        // The process that runs the node next is the one reached.
+        let next = Links::new(1, &[5; 32], net.clone(), faults);
+        next.set_handler(Arc::new(Echo));
+        next.serve_memory(net.listen("a"));
+        let answer = b.call(1, 3, vec![], Duration::from_secs(2)).await.unwrap();
+        assert_eq!(answer, [2u64.to_be_bytes().as_slice(), &[3]].concat());
+        assert_eq!(lock(&next.conns).len(), 1);
     }
 
     #[tokio::test]
