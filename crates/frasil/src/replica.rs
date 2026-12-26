@@ -10473,7 +10473,8 @@ impl Replica {
 
     /// The re-submissions of `order`, this device's own units: each opened
     /// and given `resubmits`, but those an own unit for which `counts`
-    /// holds re-submitted already.
+    /// holds re-submitted already, and those another unit of `order`
+    /// re-submitted, which goes again in their place.
     fn units_to_resubmit(
         &self,
         me: &DeviceId,
@@ -10513,11 +10514,20 @@ impl Replica {
                 continue;
             }
             if let Some((_, inner)) = open(id) {
-                resubmitted.extend(inner.resubmits);
+                // The unit it names, and those that one names in turn: a
+                // unit that re-submits a re-submission re-submits what
+                // that one did.
+                let mut named = inner.resubmits;
+                while let Some(earlier) = named {
+                    if !resubmitted.insert(earlier) {
+                        break;
+                    }
+                    named = open(earlier).and_then(|(_, inner)| inner.resubmits);
+                }
                 copied.extend(inner.copied_from.iter().map(|c| (c.space, c.event)));
             }
         }
-        let mut out = Vec::new();
+        let mut again = Vec::new();
         for id in order {
             if resubmitted.contains(&id) {
                 continue;
@@ -10533,15 +10543,47 @@ impl Replica {
                 continue;
             }
             let snapshot = unit.is_snapshot();
-            if let Some(inner) = frasil_units::late::resubmission(&inner, id, snapshot) {
-                out.push(LateUnitAgain {
-                    stream: unit.body.stream,
+            if let Some(sealed) = frasil_units::late::resubmission(&inner, id, snapshot) {
+                again.push((
+                    id,
                     inner,
-                    objects: unit.body.objects.to_vec(),
-                });
+                    unit.body.stream,
+                    unit.body.objects.to_vec(),
+                    sealed,
+                ));
             }
         }
-        out
+        // A unit that another unit to re-submit re-submitted, with the same
+        // content, is left out: the later one goes again and names it
+        // through its own `resubmits`, so the new unit's chain of names
+        // holds every earlier copy and an adapter counts them all out
+        // (units.md, 3.11, "Re-submission"; adapter-loro.md, section 3.2,
+        // step 6). Sent again beside it, each of the two new units would
+        // hold the operations of a unit the other's chain does not name.
+        let replaced: BTreeSet<EventId> = again
+            .iter()
+            .filter_map(|(_, later, stream, _, _)| {
+                let named = later.resubmits?;
+                again
+                    .iter()
+                    .any(|(id, earlier, of, _, _)| {
+                        *id == named
+                            && of == stream
+                            && earlier.type_ == later.type_
+                            && earlier.content == later.content
+                    })
+                    .then_some(named)
+            })
+            .collect();
+        again
+            .into_iter()
+            .filter(|(id, ..)| !replaced.contains(id))
+            .map(|(_, _, stream, objects, inner)| LateUnitAgain {
+                stream,
+                inner,
+                objects,
+            })
+            .collect()
     }
 
     /// The authors of the units of the past of the last checkpoint in

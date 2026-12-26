@@ -488,6 +488,141 @@ async fn a_late_edits_content_stays_after_opening_again_from_the_store() {
     );
 }
 
+/// Bob's edit is concurrent with Alice's first checkpoint, and each unit
+/// that sends it again is concurrent with her next: he takes her
+/// checkpoints one at a time and runs his upkeep after each, and she holds
+/// none of his units until the end. Returns Alice, Bob, the space, the
+/// document, and how many units each upkeep sent again.
+async fn an_edit_late_under_each_of(
+    checkpoints: usize,
+) -> (
+    Engine,
+    Engine,
+    EventId,
+    frasil_units::stream::Opening,
+    Vec<usize>,
+) {
+    let alice = device().await;
+    let bob = device().await;
+    let space = alice.create_space().await.unwrap();
+    grant(&alice, &bob, space, Level::Write).await;
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "a").await;
+    carry(&alice, &bob, space).await;
+    write(&bob, space, &doc, "b").await;
+
+    // What Alice holds at each of her checkpoints, an edit between them.
+    let mut held = Vec::new();
+    for n in 0..checkpoints {
+        if n > 0 {
+            write(&alice, space, &doc, "x").await;
+        }
+        let c = alice.propose_checkpoint(space).await.unwrap();
+        // Her pseudonym votes too, so that she may propose the next.
+        alice.acknowledge_checkpoint(space).await.unwrap();
+        assert_eq!(in_effect(&alice, &space).await, Some(c.0));
+        held.push(alice.events(&space).await);
+    }
+    let mut sent = Vec::new();
+    for events in held {
+        bob.ingest(space, events).await.unwrap();
+        for locator in bob.missing_objects(&space).await {
+            if let Some(stored) = alice.stored_object(&space, &locator).await {
+                bob.receive_object(space, &locator, &stored).await.unwrap();
+            }
+        }
+        let work = bob.maintain_checkpoints(space).await.unwrap();
+        sent.push(work.resubmitted.len());
+    }
+    sync(&alice, &bob, space).await;
+    (alice, bob, space, doc, sent)
+}
+
+/// The document's letters, sorted.
+fn letters(doc: &loro::LoroDoc) -> String {
+    let mut letters: Vec<char> = text(doc).chars().collect();
+    letters.sort_unstable();
+    letters.into_iter().collect()
+}
+
+/// units.md, 3.11, "Re-submission": of a late unit and the unit that
+/// re-submitted it, late in its turn, the writer re-submits the later one
+/// alone, and the text is back at every device.
+#[tokio::test]
+async fn an_edit_late_under_two_checkpoints_is_sent_again_once_each_time() {
+    let (alice, bob, space, doc, sent) = an_edit_late_under_each_of(2).await;
+    assert_eq!(sent, [1, 1]);
+    // Bob's letter and Alice's later ones were typed at one place, in
+    // an order the two peers' IDs decide.
+    for at in [&alice, &bob] {
+        assert_eq!(
+            letters(&at.document(&space, &doc.stream()).await.unwrap()),
+            "abx"
+        );
+    }
+    // Nothing is left to send again.
+    let work = bob.maintain_checkpoints(space).await.unwrap();
+    assert!(work.resubmitted.is_empty());
+    // A device granted afterwards, which takes every unit at once, the
+    // late ones too, shows the same text, and what it types after it
+    // shows at the others.
+    let carol = device().await;
+    grant(&alice, &carol, space, Level::Write).await;
+    carry(&alice, &carol, space).await;
+    assert_eq!(
+        letters(&carol.document(&space, &doc.stream()).await.unwrap()),
+        "abx"
+    );
+    write(&carol, space, &doc, "c").await;
+    sync(&alice, &carol, space).await;
+    sync(&alice, &bob, space).await;
+    for at in [&alice, &bob, &carol] {
+        assert_eq!(
+            letters(&at.document(&space, &doc.stream()).await.unwrap()),
+            "abcx"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_edit_late_under_three_checkpoints_is_sent_again_once_each_time() {
+    let (alice, bob, space, doc, sent) = an_edit_late_under_each_of(3).await;
+    assert_eq!(sent, [1, 1, 1]);
+    // Bob's letter and Alice's later ones were typed at one place, in
+    // an order the two peers' IDs decide.
+    for at in [&alice, &bob] {
+        assert_eq!(
+            letters(&at.document(&space, &doc.stream()).await.unwrap()),
+            "abxx"
+        );
+    }
+}
+
+/// The last unit that sends the edit again is applied as content, at the
+/// writer and at the others: its names reach every earlier copy
+/// (adapter-loro.md, section 3.2, step 6).
+#[tokio::test]
+async fn an_edit_sent_again_twice_is_applied_as_content() {
+    let (alice, bob, space, _, _) = an_edit_late_under_each_of(2).await;
+    let last = bob
+        .events(&space)
+        .await
+        .into_iter()
+        .filter_map(|signed| frasil_events::decode(&signed).ok())
+        .filter(|event| event.author() == &bob.device_id() && event.kind() == kind::UNIT)
+        .map(|event| event.id())
+        .next_back()
+        .expect("Bob's last unit");
+    for at in [&alice, &bob] {
+        assert!(matches!(
+            status(at, &space, &last).await,
+            Some(Status::Valid(_))
+        ));
+        let outcome = at.read(&space, |r| r.content_outcome(&last)).await.unwrap();
+        assert_eq!(outcome, Some(frasil::advanced::ContentOutcome::Applied));
+    }
+}
+
 /// Alice and Bob administer, with Dave writing; Bob makes `changes` while
 /// Alice checkpoints, then votes for her checkpoint once he receives it.
 async fn concurrent_with_a_checkpoint(

@@ -1728,7 +1728,16 @@ snapshot units (section 2.12).
 response, and those refused as `NotAWriter` that events void, never one
 that none voids): for each, in canonical order, a new
 unit after its current heads, with the same type and content, whose
-`resubmits` names the refused unit; a late unit counts as refused here. A
+`resubmits` names the refused unit; a late unit counts as refused here.
+Of two refused units of which one re-submitted the other, as a unit made
+late by one checkpoint, re-submitted, and made late again by the next,
+it re-submits the later one alone: the new unit names the later, which
+names the earlier, so the adapter's check below counts out every earlier
+copy. Re-submitted side by side, each new unit would repeat a unit that
+the other's names do not reach, and the check would refuse both. A unit
+named by a re-submission that is not itself refused, directly or through
+the units that one names in turn, counts as re-submitted and is not sent
+again. A
 statement unit, `frasil:key-set` or `frasil:features`, is never
 re-submitted: its statement is read whatever the unit's verdict, and a
 key-set statement is written once per space ([crypto.md](crypto.md), "Key
