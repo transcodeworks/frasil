@@ -117,10 +117,24 @@ async fn write(device: &Engine, space: EventId, doc: &Opening, words: &str) -> E
         .expect("an edit")
 }
 
-/// What `from` holds of a space, events and objects, taken by `to`.
+/// What `from` holds of a space, events and objects, taken by `to`, but
+/// the units `to` holds only as stubs of its base: a sync session sends
+/// nothing from before a newcomer's base unasked, and such a unit, as it
+/// arrives, is checked against its stub ([`reaches`]).
 async fn carry(from: &Engine, to: &Engine, space: EventId) {
     to.follow(space).await;
-    let _ = to.ingest(space, from.events(&space).await).await;
+    let mut signed = Vec::new();
+    for event in from.events(&space).await {
+        let id = frasil_events::decode(&event).unwrap().id();
+        let based = to
+            .read(&space, |r| r.base_stubs(&id))
+            .await
+            .unwrap_or(false);
+        if !based {
+            signed.push(event);
+        }
+    }
+    let _ = to.ingest(space, signed).await;
     for locator in to.missing_objects(&space).await {
         if let Some(stored) = from.stored_object(&space, &locator).await {
             let _ = to.receive_object(space, &locator, &stored).await;
@@ -142,21 +156,16 @@ async fn exchange(space: EventId, devices: &[&Engine]) {
     }
 }
 
-/// `unit`, which `from` holds, reaches `device` as a unit it asks for
-/// behind a stub of its base does, and is compared with the stub (units.md,
-/// 3.9 "A base", "Named elsewhere").
+/// `unit`, which `from` holds, reaches `device`, which holds it as a stub
+/// of its base, and is checked against the stub as it arrives (units.md,
+/// 3.9 "A base", "Provisional").
 async fn reaches(from: &Engine, device: &Engine, space: EventId, unit: EventId) {
-    let event = from
-        .read(&space, |r| r.log().unwrap().event(unit).unwrap().clone())
+    let signed = from
+        .read(&space, |r| r.log().unwrap().event(unit).unwrap().signed())
         .await
         .unwrap();
-    let mut state = device.lock().await;
-    state.replicas.get_mut(&space).unwrap().place(vec![event]);
-    let reading = device.read_timeline(&mut state).await.unwrap();
-    device
-        .settle(&mut state, space, Vec::new(), reading)
-        .await
-        .unwrap();
+    let got = device.ingest(space, vec![signed]).await.unwrap();
+    assert!(got.placed.is_empty() && got.refused.is_empty());
 }
 
 /// The snapshot `from` makes for `admitting`; with `lie`, its stub of

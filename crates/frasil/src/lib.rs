@@ -489,6 +489,8 @@ mod space_file;
 mod statement_after_checkpoint_tests;
 mod statements;
 #[cfg(all(test, feature = "adapter-loro"))]
+mod stub_intake_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
 mod stub_parent_tests;
 mod sync;
 mod tasks;
