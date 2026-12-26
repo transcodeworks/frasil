@@ -45,7 +45,7 @@ frasil-store = { path = "../crates/frasil-store", default-features = false }
 frasil-transport = { path = "../crates/frasil-transport" }
 frasil-units = { features = ["oracle"], path = "../crates/frasil-units" }
 libfuzzer-sys = "=0.4.13"
-zeroize = "=1.9.1"
+zeroize = "=1.9.2"
 
 # Fuzz builds keep overflow checks and debug assertions on, so that an
 # overflow is a crash rather than a wrapped value. cargo-fuzz sets both by

@@ -31,15 +31,15 @@ hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "ml
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
 hkdf = "=0.13.0"
 hmac = "=0.13.0"
-sha2 = { version = "=0.11.1", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 ed25519-dalek = "=3.0.0"
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 curve25519-dalek = { version = "=5.1.0", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
-zeroize = { version = "=1.9.1", features = ["derive"] }
+zeroize = { version = "=1.9.2", features = ["derive"] }
 # The operating system's random source. On wasm32-unknown-unknown a crate
 # adds the `wasm_js` feature, which alone selects `crypto.getRandomValues`.
-getrandom = { version = "=0.4.3", default-features = false }
+getrandom = { version = "=0.4.4", default-features = false }
 # RFC 9497's VOPRF for deposit tokens: mode VOPRF (0x01), ristretto255-SHA512,
 # a batch evaluated under one proof (ext-deposit-tokens.md, section 2.1). A
 # pre-release, the first on curve25519-dalek 5, digest 0.11 and rand_core 0.10,
@@ -50,7 +50,7 @@ voprf = { version = "=0.6.0-pre.2", default-features = false, features = ["alloc
 
 # 2. ML-DSA-65 (FIPS 204): keys from a 32-byte seed, pure signing with an
 # empty context and a caller-supplied `rnd` (crypto.md, section 2.1).
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 # SLH-DSA-SHA2-192s (FIPS 205): a device's continuity key from three
 # 24-byte components through `slh_keygen_internal` (Algorithm 18), and the
 # one deterministic signature over the empty message, with
