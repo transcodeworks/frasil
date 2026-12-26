@@ -223,6 +223,8 @@ order:
 - A gap between spans is not refused: Loro holds the later operations
   pending until the gap fills.
 - A unit held at step 7 is checked again when a target arrives.
+- Over a history-free export, an accept whose targets step 7 holds may
+  still wait: section 3.5, "Behind its base".
 
 ### 3.3 Merge and rebuild
 
@@ -338,7 +340,8 @@ order:
   once an accept names it, whatever the order in which they arrive or were
   written.
 - **Accept** imports each target's blob into the main document as it is,
-  under the suggester's peer. A target that is not in the layer is ignored.
+  under the suggester's peer. A target that is not in the layer is ignored,
+  but over a history-free export (section 3.5, "Behind its base").
 - **The `suggest` check.** A writer narrowed by `suggest` writes only role
   1, and no snapshot unit, a seed included. Anything else from it is
   `CapabilityRefused`.
@@ -368,8 +371,9 @@ order:
   An export that the checks of "Loading a state" below refuse is refused
   ([units.md](units.md), section 3.17, item 5), as a compactor writes no
   such state. A
-  replica that started from one and meets an accept of a suggestion it does
-  not hold asks for a fresh export ([units.md](units.md), section 3.8).
+  replica whose stream stands on one and meets an accept of a suggestion it
+  does not hold asks for a fresh export ([units.md](units.md), section
+  3.8), as "Behind its base" says.
 - **Behind its base.** Over a history-free state, the pinned Loro refuses
   to import an accepted unit whose operations depend on operations before
   the export's cut, written by a branch concurrent with it
@@ -378,13 +382,55 @@ order:
   directly or through another such unit; their content waits, and the
   stream is behind its base ([units.md](units.md), 3.8
   Rebuilds, "A document behind its base"). A blob Loro panicked in is not
-  one. A fresh export holds everything an earlier state holds and the
+  one.
+
+  A history-free export, the state of a space snapshot's stream entry
+  ([units.md](units.md), section 3.8), holds no suggestion, and does not
+  say which suggestions of its cover its `main` holds, accepted before its
+  cut, and which it left out, open or dismissed there. So over an export a
+  target of an accept is in reach only as a suggestion unit handed over
+  after the cover. An accept with a target out of reach is not applied,
+  whether or not step 7 holds that target as a unit of the cover: none of
+  its targets enters the main document, its content waits, and the stream
+  is behind its base. So is an imported unit whose operations wait inside
+  Loro on operations that no unit handed over holds, while such an accept
+  waits: it was written over the accepted text. An accept of a suggestion
+  the export's `main` already holds waits the same way, and what the
+  stream shows does not change when the fresh export comes. A dismiss
+  names no operations, so one whose targets are held applies and leaves
+  the stream where it was.
+
+  An accept that the export's cover holds and that the replica hands over
+  all the same, as the export's entry lists it in `excluded`, waited where
+  the export was made: its target was not held there either, so the
+  export left nothing of it out. Over that export it waits at step 7, as
+  it does there, and the stream is not behind its base for it.
+
+  A compaction, a snapshot unit's state, keeps in key 3 or 4 every
+  suggestion its compactor's state holds that was not accepted inside the
+  cover. One made over an export is history-free, and keeps no suggestion
+  that export left out. A replica that started from a space snapshot
+  ([units.md](units.md), section 3.10) treats a history-free compaction it
+  loads as an export in all of the above, with the suggestions of its keys
+  3 and 4 in reach as well. A replica that did not start from one uses a
+  compaction of a cover it holds only once it matches ("Checking a
+  snapshot" below), and never asks for a fresh export: over a compaction,
+  a target of the cover that is in neither key was accepted inside the
+  cover and its operations are in `main`. The target is ignored as section
+  3.4 says, the accept applies, and the stream is not behind its base for
+  it.
+
+  A fresh export holds everything an earlier state holds and the
   content of at least one of those units when its main document's version
   vector (`LoroDoc::oplog_vv`), after the units after its cover are
   applied, holds for every peer at least the counters of the earlier main
   document's version vector, and the end of the span of at least one of
   those units, while each other of those units is behind the fresh
-  export too. For an export taken again at open, over the state rebuilt
+  export too. An accept that waited carries no operations of its own:
+  the fresh export settles it when its cover holds the accept. Its state
+  includes the accept, with what the accept brought in, or excludes it,
+  and the accept then waits at step 7 as above. For
+  an export taken again at open, over the state rebuilt
   without it, an imported unit of that state whose span the fresh
   export's version vector does not hold may be behind the fresh export
   instead, and the counters of the earlier state's own base are held.
