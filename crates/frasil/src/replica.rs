@@ -6033,7 +6033,7 @@ impl Replica {
             // The newcomer holds no unit of the cover: the entry's key 7
             // is where the supersession set reaches it (ext-file-versions.md,
             // 3.3 The supersession set, Load).
-            if runtime.use_snapshot(snapshot.state, cover, excluded, entry.supersedes.clone()) {
+            if runtime.use_entry(snapshot.state, cover, excluded, entry.supersedes.clone()) {
                 // Units of the stream already held are handed over again
                 // after the cover.
                 if let Some(old) = self.streams.remove(&entry.stream) {
@@ -9026,8 +9026,13 @@ impl Replica {
                             frasil_units::runtime::VerdictChange::Rebuild => {
                                 rebuild.insert(opened.stream);
                             }
+                            // A replica that started from a space
+                            // snapshot builds the stream again as at open,
+                            // over the states of its entry it stood on
+                            // (units.md, 3.8 Rebuilds, "A document behind
+                            // its base").
                             frasil_units::runtime::VerdictChange::InsideSnapshot => {
-                                stream.drop_snapshot();
+                                stream.fall_back();
                                 self.bases.remove(&opened.stream);
                             }
                         }
@@ -9261,7 +9266,9 @@ impl Replica {
     /// holds its past (units.md, 3.6 "Checking"): one that passes is
     /// checked, and may be collected by; one that fails is
     /// `BadCompaction`, no longer used, and its stream drops its state and
-    /// rebuilds from the earlier snapshots it used and the units it holds.
+    /// rebuilds from the earlier snapshots it used and the units it holds,
+    /// over the states of its space snapshot's stream entry it stood on, as
+    /// at open ([`StreamRuntime::fall_back`]).
     fn check_unchecked_snapshots(&mut self) {
         let Some(log) = self.log.as_ref() else {
             return;
@@ -9298,7 +9305,7 @@ impl Replica {
             for stream in based {
                 self.bases.remove(&stream);
                 if let Some(runtime) = self.streams.get_mut(&stream) {
-                    runtime.drop_snapshot();
+                    runtime.fall_back();
                 }
                 // The earlier snapshots the stream used are taken again.
                 let earlier: Vec<EventId> = self
@@ -9538,8 +9545,10 @@ impl Replica {
     /// snapshot", "Using"; "Rebuilds"): it is no longer used or checked,
     /// and a stream whose base it is drops that state and rebuilds from the
     /// units it holds, and from the earlier snapshots it used that are
-    /// still valid, taken again as at opening. A snapshot whose unit is not
-    /// handed over, as one the stream's base includes, is left as it is.
+    /// still valid, taken again as at opening, over the states of its space
+    /// snapshot's stream entry it stood on ([`StreamRuntime::fall_back`]).
+    /// A snapshot whose unit is not handed over, as one the stream's base
+    /// includes, is left as it is.
     fn drop_refused_snapshots(&mut self) {
         let refused: Vec<EventId> = self
             .used_snapshots
@@ -9574,7 +9583,7 @@ impl Replica {
             for stream in based {
                 self.bases.remove(&stream);
                 if let Some(runtime) = self.streams.get_mut(&stream) {
-                    runtime.drop_snapshot();
+                    runtime.fall_back();
                 }
                 // The earlier snapshots the stream used that are still
                 // valid are taken again: the units they stand for may be

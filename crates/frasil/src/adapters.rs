@@ -64,6 +64,17 @@ pub trait StreamRuntime: Send {
     /// Drops the snapshot in use and rebuilds from the units held.
     fn drop_snapshot(&mut self);
 
+    /// Drops the snapshot in use, as a refusal inside it or a failed check
+    /// asks, and builds the stream again as a replica that started from a
+    /// space snapshot builds it at open (units.md, 3.8 Rebuilds, "A
+    /// document behind its base"): over its stream entry's export, then the
+    /// last fresh state it took, if it takes it again. A stream that stood
+    /// on none rebuilds from the units held. By default, as
+    /// [`drop_snapshot`](Self::drop_snapshot).
+    fn fall_back(&mut self) {
+        self.drop_snapshot();
+    }
+
     /// Uses a snapshot's state (units.md, "Checking, using and settling a
     /// snapshot"): its cover held, the units it does not include handed
     /// back. `false` when the adapter cannot load the state.
@@ -74,6 +85,20 @@ pub trait StreamRuntime: Send {
         excluded: std::collections::BTreeSet<[u8; 32]>,
         supersedes: Vec<frasil_adapter::Supersession>,
     ) -> bool;
+
+    /// Uses the state of a space snapshot's stream entry, the history-free
+    /// export a replica that started from that snapshot loads the stream
+    /// from, as [`use_snapshot`](Self::use_snapshot) does, and keeps it to
+    /// [`fall_back`](Self::fall_back) on. By default, as `use_snapshot`.
+    fn use_entry(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+    ) -> bool {
+        self.use_snapshot(state, cover, excluded, supersedes)
+    }
 
     /// What became of a unit's content.
     fn outcome(&self, id: &[u8; 32]) -> Option<ContentOutcome>;
@@ -90,11 +115,12 @@ pub trait StreamRuntime: Send {
     /// Takes a member's fresh history-free export in place of the state the
     /// stream stands on, while it is behind its base (units.md, 3.8
     /// Rebuilds): only when `cover` without `excluded` holds a unit the
-    /// stream cannot take in now, and the state built over the export, with
-    /// the units held after its cover, holds everything the state in use
-    /// holds and the content of such a unit. `again` is set for an export
-    /// taken before and taken again at open, over the state rebuilt
-    /// without it. Otherwise the stream is as it was.
+    /// stream cannot take in now, the export's state includes no unit the
+    /// stream holds and applies nothing of, and the state built over the
+    /// export, with the units held after its cover, holds everything the
+    /// state in use holds and the content of such a unit. `again` is set
+    /// for an export taken before and taken again at open, over the state
+    /// rebuilt without it. Otherwise the stream is as it was.
     /// Whether it was taken. By default, `false`: the stream stays as it
     /// was.
     fn take_fresh_state(
@@ -200,6 +226,10 @@ where
         Stream::drop_snapshot(self);
     }
 
+    fn fall_back(&mut self) {
+        Stream::fall_back(self);
+    }
+
     fn use_snapshot(
         &mut self,
         state: Vec<u8>,
@@ -208,6 +238,25 @@ where
         supersedes: Vec<frasil_adapter::Supersession>,
     ) -> bool {
         Stream::use_snapshot(
+            self,
+            frasil_units::runtime::Base {
+                state,
+                cover,
+                excluded,
+                supersedes,
+            },
+        )
+        .is_ok()
+    }
+
+    fn use_entry(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+    ) -> bool {
+        Stream::use_entry(
             self,
             frasil_units::runtime::Base {
                 state,
