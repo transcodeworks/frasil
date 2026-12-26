@@ -246,6 +246,12 @@ pub(crate) struct State {
     /// re-submitted too.
     #[cfg(feature = "adapter-loro")]
     pub(crate) expressed_again: BTreeSet<(EventId, StreamId, u64)>,
+    /// The incarnations of this device whose edits wait on a refused unit
+    /// and hold nothing to write again, as a withdrawal does, or whose
+    /// writing again failed: set aside once while the device is open, and
+    /// kept nowhere.
+    #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
+    pub(crate) nothing_to_write_again: BTreeSet<(EventId, StreamId, u64)>,
     /// The person this device is a device of, if any.
     pub(crate) person: Option<[u8; 32]>,
     /// The keys the device holds outside any record: its own, and those it
@@ -787,6 +793,8 @@ impl Engine {
                     lent: BTreeMap::new(),
                     #[cfg(feature = "adapter-loro")]
                     expressed_again: BTreeSet::new(),
+                    #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
+                    nothing_to_write_again: BTreeSet::new(),
                     person: None,
                     ring,
                     personal_space: None,

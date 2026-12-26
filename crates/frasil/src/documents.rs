@@ -53,7 +53,7 @@ const CHAIN_SLACK: usize = 1024;
 /// where one of Loro's changes ends and within that limit. The operations
 /// are exported whole once; a content already past the limit is not
 /// signed, and the division exports runs of one or two units each.
-fn edit_contents(
+pub(crate) fn edit_contents(
     doc: &LoroDoc,
     writer: &mut Writer,
     measure: &dyn Fn(&[u8]) -> Result<usize>,
@@ -261,7 +261,7 @@ fn free_incarnation(
 /// unit's `seq`, as [`Engine::begin_live`] chooses one). A peer is free when
 /// the state holds, counts and suggests nothing of it, no unit waits on it,
 /// and no handle of this process holds it.
-fn text_incarnations(
+pub(crate) fn text_incarnations(
     loro: Option<&State>,
     space: EventId,
     stream: StreamId,
@@ -345,7 +345,7 @@ pub(crate) fn expressed_again(
 /// The `state` record of `space` with the incarnations its lent documents
 /// expressed again (`state` key 8, [`frasil_store::expressed_again`]),
 /// when the record at rest does not hold them all yet.
-async fn expressed_again_record(
+pub(crate) async fn expressed_again_record(
     state: &mut crate::device::State,
     space: EventId,
 ) -> Result<

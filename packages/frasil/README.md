@@ -111,7 +111,10 @@ difference: admission by code is not available in browsers yet (see
   for one by writing after it, and forgets what came before one in effect; a
   device of a person does the same for the person's device list.
   `device.setCheckpointPolicy({ propose, forget, rosterEvents, frameBytes })`
-  changes that; see `docs/checkpoints.md`.
+  changes that; see `docs/checkpoints.md`. Edits made over another member's
+  unit that a checkpoint left late, or that a removal refused, wait until
+  that unit is re-submitted: unlike a native device, the browser does not
+  write them again once its author is removed.
 
 ## The API
 

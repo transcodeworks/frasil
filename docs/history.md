@@ -115,6 +115,16 @@ for change in document.history().await? {
 Reading history on a lent document commits the transaction in flight, as
 an export does.
 
+`Waiting("LoroDependsOnRefused")` marks an edit made over another
+writer's unit that was refused or left late, whose operations are out of
+the document. Once its own device has written it again
+([one-document.md](one-document.md)), the edit keeps that effect, and so
+does the withdrawal written with it, while its text is in the document
+through the change written again, which reads `Applied`. The effect alone
+therefore does not tell an edit whose text is missing from one whose text
+is in the document under another unit, nor a withdrawal from an edit: a
+list of edits that are not in the document cannot be built from it alone.
+
 ## Tables
 
 For Records, `Detail::Records(rows)` lists each row the change wrote:

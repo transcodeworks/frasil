@@ -115,6 +115,19 @@ fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, Ordering::Relaxed)
 }
 
+/// An accepted edit whose operations wait on a refused unit's
+/// ([`State::waiting_edits`]).
+#[derive(Debug, Clone)]
+pub struct WaitingEdit<'a> {
+    /// The edit's unit.
+    pub id: EventId,
+    /// Its operations.
+    pub written: &'a Written,
+    /// The refused units it waits on, directly or through other waiting
+    /// units: its operations are placed only once all of theirs are.
+    pub rests_on: BTreeSet<EventId>,
+}
+
 /// A Loro stream's state.
 pub struct State {
     doc: LoroDoc,
@@ -920,6 +933,14 @@ impl State {
     /// they depend, directly or through another such unit, on operations
     /// of a refused unit (`LoroDependsOnRefused`, section 3.3).
     pub fn depends_on_refused(&self) -> BTreeSet<EventId> {
+        self.refused_roots().into_keys().collect()
+    }
+
+    /// Each imported unit whose operations stay pending because they
+    /// depend, directly or through another such unit, on operations of a
+    /// refused unit, with the refused units the chain ends at: those whose
+    /// operations must all return before its own can be placed.
+    fn refused_roots(&self) -> BTreeMap<EventId, BTreeSet<EventId>> {
         let vv = self.doc.oplog_vv();
         let accepted: BTreeSet<EventId> = self
             .edits
@@ -928,45 +949,98 @@ impl State {
             .filter(|id| !self.derived.overlapped.contains(*id))
             .copied()
             .collect();
-        let pending: Vec<(EventId, &Written)> = self
+        let pending: Vec<(EventId, Vec<OpId>)> = self
             .imported
             .iter()
             .filter_map(|id| {
                 let written = self.written(id)?;
-                (!self.complete(&vv, written)).then_some((*id, written))
-            })
-            .collect();
-        let mut dependent: BTreeSet<EventId> = BTreeSet::new();
-        loop {
-            let before = dependent.len();
-            for (id, written) in &pending {
-                if dependent.contains(id) {
-                    continue;
+                if self.complete(&vv, written) {
+                    return None;
                 }
-                let refused_holds = |op: &OpId| {
-                    self.ledger.get(&op.peer).is_some_and(|units| {
-                        units.values().any(|counted| {
-                            counted.span.contains(op.counter)
-                                && (!accepted.contains(&counted.unit)
-                                    || dependent.contains(&counted.unit))
-                        })
-                    })
-                };
                 let mut deps = written.deps.clone();
                 if written.span.start > 0 {
                     deps.push(OpId::new(written.peer, written.span.start - 1));
                 }
-                let waits = deps.iter().any(|op| {
-                    vv.get(&op.peer).copied().unwrap_or(0) <= op.counter && refused_holds(op)
-                });
-                if waits {
-                    dependent.insert(*id);
+                deps.retain(|op| vv.get(&op.peer).copied().unwrap_or(0) <= op.counter);
+                Some((*id, deps))
+            })
+            .collect();
+        // What holds each awaited operation: a refused unit, or another
+        // pending unit, which waits in turn.
+        let pending_ids: BTreeSet<EventId> = pending.iter().map(|(id, _)| *id).collect();
+        let holders: BTreeMap<EventId, (BTreeSet<EventId>, Vec<EventId>)> = pending
+            .iter()
+            .map(|(id, deps)| {
+                let mut refused = BTreeSet::new();
+                let mut below = Vec::new();
+                for op in deps {
+                    let Some(units) = self.ledger.get(&op.peer) else {
+                        continue;
+                    };
+                    for counted in units.values().filter(|c| c.span.contains(op.counter)) {
+                        if !accepted.contains(&counted.unit) {
+                            refused.insert(counted.unit);
+                        } else if pending_ids.contains(&counted.unit) && counted.unit != *id {
+                            below.push(counted.unit);
+                        }
+                    }
+                }
+                (*id, (refused, below))
+            })
+            .collect();
+        // The refused units each pending unit's chain ends at, each unit
+        // walked once, below before above; an empty set is a unit that
+        // waits on nothing refused.
+        let mut roots: BTreeMap<EventId, BTreeSet<EventId>> = BTreeMap::new();
+        for start in holders.keys() {
+            let mut stack: Vec<(EventId, bool)> = vec![(*start, false)];
+            let mut open: BTreeSet<EventId> = BTreeSet::new();
+            while let Some((id, below_done)) = stack.pop() {
+                if roots.contains_key(&id) {
+                    continue;
+                }
+                let Some((refused, below)) = holders.get(&id) else {
+                    continue;
+                };
+                if below_done {
+                    let mut found = refused.clone();
+                    for unit in below {
+                        if let Some(set) = roots.get(unit) {
+                            found.extend(set.iter().copied());
+                        }
+                    }
+                    open.remove(&id);
+                    roots.insert(id, found);
+                    continue;
+                }
+                open.insert(id);
+                stack.push((id, true));
+                for unit in below {
+                    if !roots.contains_key(unit) && !open.contains(unit) {
+                        stack.push((*unit, false));
+                    }
                 }
             }
-            if dependent.len() == before {
-                return dependent;
-            }
         }
+        roots.retain(|_, set| !set.is_empty());
+        roots
+    }
+
+    /// The edits among [`depends_on_refused`](Self::depends_on_refused),
+    /// each with its operations and the refused units the edit waits on,
+    /// directly or through other waiting units, ascending by unit ID: what
+    /// their writers may write again (section 3.3).
+    pub fn waiting_edits(&self) -> Vec<WaitingEdit<'_>> {
+        self.refused_roots()
+            .into_iter()
+            .filter_map(|(id, rests_on)| {
+                self.edits.get(&id).map(|(_, written)| WaitingEdit {
+                    id,
+                    written,
+                    rests_on,
+                })
+            })
+            .collect()
     }
 
     /// Accepted units that wait: accepts and dismisses whose targets are not
