@@ -33,6 +33,30 @@ fn event(
     parents: &[EventId],
     cuts: &[EventId],
 ) -> Event {
+    event_with_body(
+        signer,
+        kind,
+        log,
+        seq,
+        prev,
+        parents,
+        cuts,
+        format!("{kind} {seq}").into_bytes(),
+    )
+}
+
+/// A signed event as [`event`] makes one, with `body`.
+#[allow(clippy::too_many_arguments)]
+fn event_with_body(
+    signer: &Signer,
+    kind: u8,
+    log: EventId,
+    seq: u64,
+    prev: Option<EventId>,
+    parents: &[EventId],
+    cuts: &[EventId],
+    body: Vec<u8>,
+) -> Event {
     let mut parents = parents.to_vec();
     parents.extend(prev);
     parents.sort();
@@ -46,7 +70,7 @@ fn event(
         prev,
         parents,
         cuts: cuts.to_vec(),
-        body: format!("{kind} {seq}").into_bytes(),
+        body,
         scheme: if kind == kind::UNIT {
             Scheme::Ed25519
         } else {
@@ -381,6 +405,329 @@ fn a_unit_concurrent_with_the_checkpoint_in_effect_is_late() {
         frasil_base::errors::Class::sort(class),
         frasil_base::errors::Sort::Final
     );
+}
+
+/// The late units of a log are found with one walk of the checkpoint's
+/// past, whatever the number of units in it, and each stands as
+/// `standing` says:
+///
+/// ```text
+/// g <- p1 <- p2 <- ... <- p40 (B, units) <- c (A, checkpoint) <- after (B, cuts [c])
+/// g <- late (C, unit, no cuts)
+/// ```
+#[test]
+fn late_units_walk_the_checkpoints_past_once() {
+    let (a, b, c_) = (signer("A"), signer("B"), signer("C"));
+    let g = genesis(&a);
+    let log_id = g.id();
+    let mut past: Vec<Event> = Vec::new();
+    for seq in 1..=40 {
+        let prev = past.last().map(Event::id);
+        let parents = if prev.is_some() { vec![] } else { vec![log_id] };
+        past.push(event(&b, kind::UNIT, log_id, seq, prev, &parents, &[]));
+    }
+    let last = past.last().unwrap().id();
+    let c = event(&a, kind::SPACE, log_id, 2, Some(log_id), &[last], &[]);
+    let after = event(&b, kind::UNIT, log_id, 41, Some(last), &[c.id()], &[c.id()]);
+    let late = event(&c_, kind::UNIT, log_id, 1, None, &[log_id], &[]);
+    let mut log = Log::new(g).unwrap();
+    for event in past.iter().chain([&c, &after, &late]) {
+        assert!(matches!(
+            log.place(event.clone()).unwrap(),
+            Placement::Placed(_)
+        ));
+    }
+    let c = c.id();
+    let (walks, whole) = (
+        frasil_events::log::precedes_walks(),
+        frasil_events::log::ancestry_walks(),
+    );
+    let found = late::late_units(&log, c);
+    assert_eq!(
+        frasil_events::log::precedes_walks(),
+        walks,
+        "no walk per unit"
+    );
+    assert_eq!(frasil_events::log::ancestry_walks(), whole + 1, "one walk");
+    assert_eq!(found, late_units_one_by_one(&log, c));
+    assert_eq!(
+        found,
+        vec![LateUnit {
+            unit: late.id(),
+            refused_by: c,
+        }]
+    );
+}
+
+/// The late units of a log as [`late::standing`] gives them, asked one unit
+/// at a time: a walk of the log for each unit that does not follow `c`.
+/// What [`late::late_units`] finds in one walk.
+fn late_units_one_by_one(log: &Log, c: EventId) -> Vec<LateUnit> {
+    log.canonical()
+        .into_iter()
+        .filter(|&id| log.event(id).is_some_and(|e| e.kind() == kind::UNIT))
+        .filter(|&id| late::standing(log, c, id) == Ok(Standing::Late))
+        .map(|unit| LateUnit {
+            unit,
+            refused_by: c,
+        })
+        .collect()
+}
+
+/// SplitMix64, so that a generated log is the same on every run.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: usize) -> usize {
+        let n = u64::try_from(n).unwrap();
+        usize::try_from(self.next() % n).unwrap()
+    }
+
+    /// True `percent` times in a hundred.
+    fn percent(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// A generated history: its events in an order that has each after its
+/// parents, the checkpoints among them, and one more checkpoint that no
+/// log holds although some units name it in their cuts.
+struct History {
+    genesis: Event,
+    events: Vec<Event>,
+    checkpoints: Vec<EventId>,
+    withheld: Option<Event>,
+}
+
+/// A history of 40 to 79 events after the genesis. A writes only
+/// checkpoints, each cutting the newest one in its past; B, C and D write
+/// units, most cutting the newest checkpoint in their past, some cutting
+/// none, a few cutting the withheld one. Every author sometimes forks, and
+/// every event takes up to two more parents at random.
+fn history(rng: &mut Seeded, signers: &[Signer; 4]) -> History {
+    let g = genesis(&signers[0]);
+    let log_id = g.id();
+    // The newest checkpoint in each event's past, or the event itself, by
+    // its place in `checkpoints`.
+    let mut newest: std::collections::BTreeMap<EventId, Option<usize>> =
+        std::collections::BTreeMap::from([(log_id, None)]);
+    let mut ids = vec![log_id];
+    let mut chains: [Vec<(EventId, u64)>; 4] = Default::default();
+    chains[0].push((log_id, 1));
+    let mut events = Vec::new();
+    let mut checkpoints: Vec<EventId> = Vec::new();
+    let mut withheld: Option<Event> = None;
+    for n in 0..40 + rng.below(40) {
+        let author = if checkpoints.len() < 5 && rng.percent(12) {
+            0
+        } else {
+            1 + rng.below(3)
+        };
+        let chain = &chains[author];
+        let (prev, seq) = match chain.len() {
+            0 => (None, 1),
+            len if len >= 2 && rng.percent(8) => (Some(chain[len - 2].0), chain[len - 2].1 + 1),
+            len => (Some(chain[len - 1].0), chain[len - 1].1 + 1),
+        };
+        let mut parents: Vec<EventId> = Vec::new();
+        if prev.is_none() {
+            parents.push(log_id);
+        }
+        for _ in 0..rng.below(3) {
+            parents.push(ids[rng.below(ids.len())]);
+        }
+        let seen = parents
+            .iter()
+            .chain(prev.iter())
+            .filter_map(|p| newest[p])
+            .max();
+        let kind = if author == 0 { kind::SPACE } else { kind::UNIT };
+        let cuts: Vec<EventId> = match (&withheld, seen) {
+            (Some(w), _) if author != 0 && rng.percent(6) => vec![w.id()],
+            (_, Some(k)) if author == 0 || rng.percent(85) => vec![checkpoints[k]],
+            _ => Vec::new(),
+        };
+        let event = event_with_body(
+            &signers[author],
+            kind,
+            log_id,
+            seq,
+            prev,
+            &parents,
+            &cuts,
+            format!("generated {n}").into_bytes(),
+        );
+        if author == 0 && withheld.is_none() && !checkpoints.is_empty() && rng.percent(30) {
+            withheld = Some(event);
+            continue;
+        }
+        let id = event.id();
+        if author == 0 {
+            checkpoints.push(id);
+            newest.insert(id, Some(checkpoints.len() - 1));
+        } else {
+            newest.insert(id, seen);
+        }
+        chains[author].push((id, seq));
+        ids.push(id);
+        events.push(event);
+    }
+    History {
+        genesis: g,
+        events,
+        checkpoints,
+        withheld,
+    }
+}
+
+/// How an event of a history reaches a log.
+enum Delivery {
+    Placed,
+    Witnessed,
+    Stubbed,
+}
+
+/// The log of `history`, each event delivered as `deliver` says, in order;
+/// a stub is taken from `full`, which places every event.
+fn deliver(history: &History, full: Option<&Log>, mut how: impl FnMut(&Event) -> Delivery) -> Log {
+    let mut log = Log::new(history.genesis.clone()).unwrap();
+    for event in &history.events {
+        match how(event) {
+            Delivery::Placed => {
+                log.place(event.clone()).unwrap();
+            }
+            Delivery::Witnessed => {
+                log.witness(event.clone()).unwrap();
+            }
+            Delivery::Stubbed => {
+                let stub = stub_of(full.unwrap(), event.id()).unwrap();
+                log.add_stub(stub.event_stub());
+            }
+        }
+    }
+    log
+}
+
+/// Over generated logs, the late units found in one walk of the
+/// checkpoint's past are those each unit's own standing gives, against
+/// every checkpoint of the history, in effect or not, the one no log
+/// holds, the genesis, a unit and an ID no log holds: in a full replica,
+/// one that keeps the withheld checkpoint's envelope, a partial replica
+/// that witnesses some events, one that holds some units as stubs, and
+/// one that forgot part of a checkpoint's past, the checkpoint too or not.
+#[test]
+fn late_units_in_one_walk_are_those_each_unit_stands_as() {
+    let signers = [signer("A"), signer("B"), signer("C"), signer("D")];
+    let mut rng = Seeded(0x1a7e_0e17_5eed_0001);
+    // How often each standing came up, and how often it waited on an
+    // envelope, so that the logs are seen to cover them.
+    let (mut late, mut past, mut after, mut waits, mut witnessed, mut stubs, mut dropped) =
+        (0, 0, 0, 0, 0, 0, 0);
+    for round in 0..24 {
+        let history = history(&mut rng, &signers);
+        let full = deliver(&history, None, |_| Delivery::Placed);
+        let mut kept = full.clone();
+        if let Some(w) = &history.withheld {
+            kept.keep_envelope(w.clone()).unwrap();
+        }
+        let partial = deliver(&history, None, |_| {
+            if rng.percent(25) {
+                Delivery::Witnessed
+            } else {
+                Delivery::Placed
+            }
+        });
+        let stubbed = deliver(&history, Some(&full), |event| {
+            if event.kind() == kind::UNIT && rng.percent(15) {
+                Delivery::Stubbed
+            } else {
+                Delivery::Placed
+            }
+        });
+        // Forgetting a checkpoint's past drops what is not a unit and
+        // some of the units, at their heights or not.
+        let mut forgot = full.clone();
+        if !history.checkpoints.is_empty() {
+            let ck = history.checkpoints[rng.below(history.checkpoints.len())];
+            for id in full.past(ck) {
+                if id == full.id() {
+                    continue;
+                }
+                let unit = full.event(id).is_some_and(|e| e.kind() == kind::UNIT);
+                if !unit || rng.percent(40) {
+                    let height = rng.percent(70).then(|| full.height(id).unwrap());
+                    forgot.drop_placed(id, height);
+                }
+            }
+            if rng.percent(50) {
+                let envelope = full.event(ck).unwrap().clone();
+                forgot.drop_placed(ck, full.height(ck));
+                forgot.keep_envelope(envelope).unwrap();
+            }
+        }
+        let a_unit = history
+            .events
+            .iter()
+            .map(Event::id)
+            .find(|&id| full.event(id).is_some_and(|e| e.kind() == kind::UNIT));
+        let candidates: Vec<EventId> = history
+            .checkpoints
+            .iter()
+            .copied()
+            .chain(history.withheld.as_ref().map(Event::id))
+            .chain([full.id(), EventId([7; 32])])
+            .chain(a_unit)
+            .collect();
+        for (name, log) in [
+            ("full", &full),
+            ("withheld envelope kept", &kept),
+            ("partial", &partial),
+            ("stubs", &stubbed),
+            ("forgot", &forgot),
+        ] {
+            witnessed += usize::from(log.has_witnesses());
+            stubs += log.stubs().count();
+            dropped += log.dropped_ids().count();
+            for &c in &candidates {
+                for id in log.canonical() {
+                    if log.event(id).is_some_and(|e| e.kind() == kind::UNIT) {
+                        match late::standing(log, c, id) {
+                            Ok(Standing::Late) => late += 1,
+                            Ok(Standing::Past) => past += 1,
+                            Ok(Standing::After) => after += 1,
+                            Ok(Standing::Checkpoint) => {}
+                            Err(_) => waits += 1,
+                        }
+                    }
+                }
+                assert_eq!(
+                    late::late_units(log, c),
+                    late_units_one_by_one(log, c),
+                    "round {round}, {name}, against {c:?}"
+                );
+            }
+        }
+    }
+    for (what, count) in [
+        ("late", late),
+        ("past", past),
+        ("after", after),
+        ("waiting on an envelope", waits),
+        ("witnessed", witnessed),
+        ("stubs", stubs),
+        ("dropped", dropped),
+    ] {
+        assert!(count > 0, "no {what} in the generated logs");
+    }
 }
 
 #[test]

@@ -96,14 +96,23 @@ impl LateUnit {
 /// The late units of a log against `c`, the last checkpoint of the chain in
 /// effect, in canonical order, each refused by `c`. Units whose standing
 /// waits for an envelope are left out until it arrives.
+///
+/// Each unit stands as [`standing`] says. What the log orders before `c`
+/// is found in one walk, the first time a unit that does not follow `c`
+/// asks, rather than in a walk per unit.
 pub fn late_units(log: &Log, c: EventId) -> Vec<LateUnit> {
+    let mut before = None;
     log.canonical()
         .into_iter()
         .filter(|&id| {
             log.event(id)
                 .is_some_and(|event| event.kind() == kind::UNIT)
         })
-        .filter(|&id| standing(log, c, id) == Ok(Standing::Late))
+        .filter(|&id| {
+            id != c
+                && log.follows(id, c) == Ok(false)
+                && !before.get_or_insert_with(|| log.ancestry(c)).includes(id)
+        })
         .map(|unit| LateUnit {
             unit,
             refused_by: c,
