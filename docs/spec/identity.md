@@ -651,6 +651,10 @@ them duel (section 3.10).
   record names it. So a device's client publishes the copy of its own
   `add` in a space, or holds one, before it signs its first event there
   through the person: the copy may be that event itself, or in its past.
+  While the space waits for a rotation the device signs, that copy is
+  the one unit it writes before the rotation, and it carries the `add`
+  and the list events in its past alone ([keys.md](keys.md), section
+  3.10, "Before the cascade").
 - A space snapshot for a member admitted from now on carries every event of
   the list of every person the roster names, now or before
   ([admission.md](admission.md)), since that member cannot open earlier
