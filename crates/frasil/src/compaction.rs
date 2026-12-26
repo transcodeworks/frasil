@@ -278,6 +278,10 @@ impl Engine {
     /// places that event only against the unit in full or a confirmed stub
     /// ("Confirming heights"). Returns the units collected.
     ///
+    /// Nor is this device's own last event collected while the replica
+    /// holds no signed stub of it: the next event it signs names it as
+    /// `prev`.
+    ///
     /// # Errors
     ///
     /// The store's.
@@ -337,6 +341,7 @@ impl Engine {
             replica.release_chunks();
         }
         let takes_in_forgotten = self.takes_in_forgotten();
+        let keeps_own_last = !self.collects_own_last();
         let Some(replica) = state.replicas.get_mut(&space) else {
             return Ok(Vec::new());
         };
@@ -352,7 +357,7 @@ impl Engine {
             .copied()
             .filter(|id| settled(replica, id) && !replica.unchecked_snapshots().contains(id))
             .collect();
-        let collected = collectable(replica, log, &by, Some(&me), &outbox);
+        let collected = collectable(replica, log, &by, Some(&me), &outbox, keeps_own_last);
         if collected.is_empty() {
             return Ok(Vec::new());
         }
@@ -641,6 +646,8 @@ pub(crate) fn stream_of(log: &frasil_events::Log, id: EventId) -> Option<StreamI
 /// unit that an event outside the cover names as a parent while no signed
 /// stub stands for it, and a unit that a space event outside the cover
 /// names as a parent ("Parents of space events");
+/// with `keeps_own_last`, the last event of its own (`me`), which its next
+/// event names as `prev`, unless a signed stub it keeps stands for it;
 /// and, along the parents, every unit that an event it keeps rests on,
 /// unless a signed stub it keeps stands for it, and every snapshot unit
 /// whose stub stands for such a parent it collected already, so that what
@@ -652,6 +659,7 @@ pub(crate) fn collectable(
     snapshots: &[EventId],
     me: Option<&DeviceId>,
     outbox: &BTreeSet<EventId>,
+    keeps_own_last: bool,
 ) -> BTreeSet<EventId> {
     let mut collected: BTreeSet<EventId> = BTreeSet::new();
     let mut covers: BTreeSet<EventId> = BTreeSet::new();
@@ -798,6 +806,26 @@ pub(crate) fn collectable(
         .map(frasil_events::Event::id)
         .filter(|id| !collected.contains(id) && !replica.gone(id))
         .collect();
+    // This device's own last event is the `prev` of the next event it
+    // signs, which names it as a parent: it stays as a parent of a kept
+    // event does, unless a signed stub the replica keeps stands for it
+    // (units.md, 3.7 "At a replica"). Without it the device, opened again,
+    // could neither read the cuts its next event declares (events.md,
+    // 3.11 Cuts) nor place that event, nor serve the unit to a member
+    // that asks for the parents of that event.
+    if let Some(last) = me.filter(|_| keeps_own_last).and_then(|me| log.latest(me))
+        && !stubbed.contains(&last)
+    {
+        if collected.remove(&last) {
+            kept.push(last);
+        } else if replica.gone(&last) {
+            for source in sources.get(&last).into_iter().flatten() {
+                if collected.remove(source) {
+                    kept.push(*source);
+                }
+            }
+        }
+    }
     while let Some(id) = kept.pop() {
         let Some(event) = log.event(id).or_else(|| log.pending_event(id)) else {
             continue;
