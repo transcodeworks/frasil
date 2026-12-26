@@ -159,6 +159,188 @@ fn a_snapshots_cover_counts_as_held() {
     );
 }
 
+/// units.md, 3.8 Rebuilds, "A document behind its base", "When it drops a
+/// state": a stream that stood on the state of a space snapshot's stream
+/// entry builds on it again when the snapshot in use is dropped, never on
+/// nothing; one that never stood on such a state rebuilds from its units.
+#[test]
+fn a_dropped_snapshot_falls_back_to_the_entry_state() {
+    let loro = Loro::new();
+    let main = LoroDoc::new();
+    let first = unit(1, 1, 1, 1, edit(&main, 1, 1, "a"), true);
+    let second = unit(2, 2, 1, 2, edit(&main, 2, 1, "b"), true);
+    let text = |stream: &Stream<Loro>| stream.state().doc().get_text("t").to_string();
+    let at_first = loro.rebuild(None, std::slice::from_ref(&first)).unwrap();
+    let entry = Base {
+        supersedes: Vec::new(),
+        state: loro.export_history_free(&at_first).unwrap(),
+        cover: ids(&[&first]),
+        excluded: BTreeSet::new(),
+    };
+
+    // A newcomer's stream over its entry, then over a compaction made
+    // over that export.
+    let mut newcomer = Stream::new(Loro::new());
+    newcomer.use_entry(entry.clone()).unwrap();
+    newcomer.receive(second.clone());
+    assert_eq!(text(&newcomer), "ab");
+    let compaction = Base {
+        supersedes: Vec::new(),
+        state: loro.compact(newcomer.state()).state,
+        cover: ids(&[&first, &second]),
+        excluded: BTreeSet::new(),
+    };
+    newcomer.use_snapshot(compaction.clone()).unwrap();
+    assert_eq!(newcomer.base(), Some(&compaction));
+    assert_eq!(
+        newcomer.set_valid(&second.context.event_id, false),
+        VerdictChange::InsideSnapshot
+    );
+    newcomer.fall_back();
+    assert_eq!(newcomer.base(), Some(&entry));
+    assert_eq!(text(&newcomer), "a");
+    assert_eq!(
+        newcomer.outcome(&second.context.event_id),
+        Some(&Outcome::Counted)
+    );
+    // Over the entry itself, a fall back builds on it again.
+    newcomer.fall_back();
+    assert_eq!(newcomer.base(), Some(&entry));
+    // Dropping the snapshot drops the entry too.
+    newcomer.drop_snapshot();
+    newcomer.fall_back();
+    assert!(newcomer.base().is_none());
+
+    // A stream that holds the whole past rebuilds from its units.
+    let mut whole = Stream::new(Loro::new());
+    whole.receive(first.clone());
+    whole.receive(second.clone());
+    let both = loro
+        .rebuild(None, &[first.clone(), second.clone()])
+        .unwrap();
+    whole
+        .use_snapshot(Base {
+            supersedes: Vec::new(),
+            state: loro.compact(&both).state,
+            cover: ids(&[&first, &second]),
+            excluded: BTreeSet::new(),
+        })
+        .unwrap();
+    assert_eq!(
+        whole.set_valid(&second.context.event_id, false),
+        VerdictChange::InsideSnapshot
+    );
+    whole.fall_back();
+    assert!(whole.base().is_none());
+    assert_eq!(text(&whole), "a");
+}
+
+/// units.md, 3.8 Rebuilds, "A document behind its base", "When it drops a
+/// state": a stream takes one fresh state after another, each for an edit
+/// written beside the one before. It keeps its entry's export and no
+/// earlier fresh state: when a unit inside the last is refused, it falls
+/// back to its entry, and is behind its base. While a compaction made over
+/// the last fresh state is in use, it keeps that fresh state too, and
+/// falls back to it when the compaction is dropped.
+#[test]
+fn a_stream_keeps_its_entry_and_its_last_fresh_state_only() {
+    const ROUNDS: u8 = 6;
+    let loro = Loro::new();
+    let main = LoroDoc::new();
+    let text = |stream: &Stream<Loro>| stream.state().doc().get_text("t").to_string();
+    let whole = |units: &[StreamUnit]| -> Base {
+        let state = loro.rebuild(None, units).unwrap();
+        Base {
+            supersedes: Vec::new(),
+            state: loro.export_history_free(&state).unwrap(),
+            cover: units.iter().map(|unit| unit.context.event_id).collect(),
+            excluded: BTreeSet::new(),
+        }
+    };
+    // Alice writes `a`; a fork of hers is where the first edit beside the
+    // entry's cut is written; she then writes `b`, and the entry is cut.
+    let mut units = vec![unit(1, 1, 1, 1, edit(&main, 1, 1, "a"), true)];
+    let mut beside = main.fork();
+    units.push(unit(2, 1, 2, 2, edit(&main, 1, 2, "b"), true));
+    let entry = whole(&units);
+    let mut stream = Stream::new(Loro::new());
+    stream.use_entry(entry.clone()).unwrap();
+    assert_eq!(text(&stream), "ab");
+
+    // Each round: an edit written beside the state in use arrives, and a
+    // fresh state cut after it and after one more edit of Alice's is
+    // taken. The next edit beside it is written from before that edit.
+    let mut next = 3;
+    let mut last = None;
+    for round in 1..=ROUNDS {
+        let content = edit(&beside, 2, u64::from(round), "g");
+        let gus = unit(next, 2, u64::from(round), u64::from(next), content, true);
+        main.import(&beside.export(loro::ExportMode::all_updates()).unwrap())
+            .unwrap();
+        next += 1;
+        stream.receive(gus.clone());
+        assert!(stream.behind_base().contains(&gus.context.event_id));
+        beside = main.fork();
+        let alice = unit(
+            next,
+            1,
+            u64::from(next),
+            u64::from(next),
+            edit(&main, 1, u64::from(next), "a"),
+            true,
+        );
+        next += 1;
+        units.push(gus);
+        units.push(alice.clone());
+        let fresh = whole(&units);
+        assert!(stream.take_fresh_state(fresh.clone(), false));
+        assert!(stream.behind_base().is_empty());
+        last = Some((fresh, alice));
+    }
+    let (last, alice) = last.unwrap();
+    assert_eq!(stream.base(), Some(&last));
+    let read = text(&stream);
+
+    // A compaction made over the last fresh state, of an edit after it.
+    let after = unit(
+        next,
+        1,
+        u64::from(next),
+        u64::from(next),
+        edit(&main, 1, u64::from(next), "z"),
+        true,
+    );
+    assert_eq!(stream.receive(after.clone()), Some(Outcome::Applied));
+    let mut cover = last.cover.clone();
+    cover.insert(after.context.event_id);
+    let compaction = Base {
+        supersedes: Vec::new(),
+        state: loro.compact(stream.state()).state,
+        cover,
+        excluded: BTreeSet::new(),
+    };
+    stream.use_snapshot(compaction).unwrap();
+    assert_eq!(
+        stream.set_valid(&after.context.event_id, false),
+        VerdictChange::InsideSnapshot
+    );
+    stream.fall_back();
+    assert_eq!(stream.base(), Some(&last));
+    assert_eq!(text(&stream), read);
+
+    // Alice's last edit, inside the last fresh state only, is refused: no
+    // earlier fresh state was kept, so the stream falls back to its entry.
+    assert_eq!(stream.receive(alice.clone()), None);
+    assert_eq!(
+        stream.set_valid(&alice.context.event_id, false),
+        VerdictChange::InsideSnapshot
+    );
+    stream.fall_back();
+    assert_eq!(stream.base(), Some(&entry));
+    assert_eq!(text(&stream), "ab");
+    assert!(!stream.behind_base().is_empty());
+}
+
 #[test]
 fn verdict_changes_rebuild_the_stream() {
     let records = Records::new();
