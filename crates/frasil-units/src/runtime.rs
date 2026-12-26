@@ -95,9 +95,11 @@ pub enum VerdictChange {
     /// is processed ([`Stream::rebuild`]).
     Rebuild,
     /// A unit the snapshot's state includes is now refused. The replica
-    /// drops the state and rebuilds from the units if it holds them
-    /// ([`Stream::drop_snapshot`]); else it asks members for a snapshot
-    /// built without it, or reports `Unremovable` (section 3.8).
+    /// drops the state and rebuilds from the units if it holds them, or,
+    /// where it started from a space snapshot, over the states of its
+    /// stream entry it stood on ([`Stream::fall_back`]); else it asks
+    /// members for a snapshot built without it, or reports `Unremovable`
+    /// (section 3.8).
     InsideSnapshot,
 }
 
@@ -111,6 +113,18 @@ pub struct Stream<A: Adapter> {
     places: BTreeMap<EventId, (u64, EventId)>,
     state: A::State,
     outcomes: BTreeMap<EventId, Outcome<A::Class>>,
+    /// The snapshot in use is the state of a space snapshot's stream entry:
+    /// the export the stream was loaded from, or a fresh state it took over
+    /// one ([`use_entry`](Self::use_entry), [`take_fresh_state`](Self::take_fresh_state)).
+    entry: bool,
+    /// The states of space snapshots' stream entries the stream stood on
+    /// before the snapshot in use, that [`fall_back`](Self::fall_back)
+    /// builds the stream on again: the entry's export it was loaded from
+    /// first, then at most the fresh state it took last, while a
+    /// compaction made over it is in use. A fresh state taken holds
+    /// everything the one before it held, so it takes the place of every
+    /// earlier fresh state kept.
+    earlier: Vec<Base>,
 }
 
 impl<A: Adapter> core::fmt::Debug for Stream<A> {
@@ -134,6 +148,8 @@ impl<A: Adapter> Stream<A> {
             places: BTreeMap::new(),
             state,
             outcomes: BTreeMap::new(),
+            entry: false,
+            earlier: Vec::new(),
         }
     }
 
@@ -254,11 +270,38 @@ impl<A: Adapter> Stream<A> {
     /// the replica reports `BadCompaction` and never uses it. The stream is
     /// then as it was.
     pub fn use_snapshot(&mut self, base: Base) -> Result<(), A::Class> {
+        self.use_base(base, false)
+    }
+
+    /// Uses the state of a space snapshot's stream entry, the history-free
+    /// export a replica that started from that snapshot loads the stream
+    /// from, as [`use_snapshot`](Self::use_snapshot) uses a snapshot, and
+    /// keeps it as the state [`fall_back`](Self::fall_back) builds on.
+    ///
+    /// # Errors
+    ///
+    /// As [`use_snapshot`](Self::use_snapshot).
+    pub fn use_entry(&mut self, base: Base) -> Result<(), A::Class> {
+        self.use_base(base, true)
+    }
+
+    fn use_base(&mut self, base: Base, entry: bool) -> Result<(), A::Class> {
         let (state, outcomes) = self.build(Some(&base))?;
-        self.base = Some(base);
+        self.replace_base(base, entry);
         self.state = state;
         self.outcomes = outcomes;
         Ok(())
+    }
+
+    /// Puts `base` in place of the snapshot in use, keeping that one if it
+    /// is the state of a space snapshot's stream entry.
+    fn replace_base(&mut self, base: Base, entry: bool) {
+        if let Some(old) = self.base.replace(base)
+            && self.entry
+        {
+            self.earlier.push(old);
+        }
+        self.entry = entry;
     }
 
     /// The accepted units whose content the state cannot take in, as it
@@ -274,10 +317,21 @@ impl<A: Adapter> Stream<A> {
     /// in now, and the state built over it, with every unit held after its
     /// cover, holds everything the state in use holds and the content of
     /// such a unit ([`Adapter::holds_all_of`]). `again` is set for an
-    /// export the replica took before and takes again as it opens.
-    /// Otherwise the stream is as it was. Whether it was taken.
+    /// export the replica took before and takes again as it opens. An
+    /// export whose state includes a unit the stream holds and applies
+    /// nothing of, as one refused by the write rule, is not taken.
+    /// Otherwise the stream is as it was. Whether it was taken. The stream
+    /// keeps the state of its entry to [`fall_back`](Self::fall_back) on,
+    /// and no fresh state taken before this one.
     pub fn take_fresh_state(&mut self, base: Base, again: bool) -> bool {
         if !self.behind_base().iter().any(|id| base.includes(id)) {
+            return false;
+        }
+        if self
+            .units
+            .values()
+            .any(|unit| !unit.valid && base.includes(&unit.context.event_id))
+        {
             return false;
         }
         let Ok((state, outcomes)) = self.build(Some(&base)) else {
@@ -286,19 +340,62 @@ impl<A: Adapter> Stream<A> {
         if !self.adapter.holds_all_of(&state, &self.state, again) {
             return false;
         }
-        self.base = Some(base);
+        // The entry's export is kept first, and stays; a fresh state kept
+        // after it holds nothing this one does not. A stream that stands on
+        // its entry's export keeps it; one that stood on none keeps
+        // nothing, and falls back on nothing.
+        self.earlier.truncate(1);
+        if self.earlier.is_empty() {
+            self.replace_base(base, self.entry);
+        } else {
+            self.base = Some(base);
+            self.entry = true;
+        }
         self.state = state;
         self.outcomes = outcomes;
         true
     }
 
-    /// Drops the snapshot in use and rebuilds from the units held.
+    /// Drops the snapshot in use, and every state it kept to fall back on,
+    /// and rebuilds from the units held.
     pub fn drop_snapshot(&mut self) {
         self.base = None;
+        self.entry = false;
+        self.earlier.clear();
         // An empty state always loads.
         if let Ok((state, outcomes)) = self.build(None) {
             self.state = state;
             self.outcomes = outcomes;
+        }
+    }
+
+    /// Drops the snapshot in use, as a refusal inside it or a failed check
+    /// asks, and builds the stream again as a replica that started from a
+    /// space snapshot builds it at open (section 3.8, "A document behind
+    /// its base"): over the state of its space snapshot's stream entry, as
+    /// [`use_entry`](Self::use_entry) uses it, then over the last fresh
+    /// state it took, the snapshot in use if it is that state, as
+    /// [`take_fresh_state`](Self::take_fresh_state) takes one again. A
+    /// stream that stood on no such state, as at a replica that holds the
+    /// whole past, rebuilds from the units held, as
+    /// [`drop_snapshot`](Self::drop_snapshot) does.
+    pub fn fall_back(&mut self) {
+        let mut states = std::mem::take(&mut self.earlier);
+        if self.entry
+            && let Some(base) = self.base.take()
+        {
+            states.push(base);
+        }
+        self.drop_snapshot();
+        let mut states = states.into_iter();
+        let Some(first) = states.next() else {
+            return;
+        };
+        if self.use_entry(first).is_err() {
+            return;
+        }
+        for state in states {
+            self.take_fresh_state(state, true);
         }
     }
 

@@ -1057,3 +1057,134 @@ async fn a_refused_entry_that_names_the_state_in_use_leaves_its_object() {
     assert_eq!(text(&scene.bob, team, &note).await, "one two");
     assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
 }
+
+/// Alice removes Gus, who does not learn of it and adds ` late`. Bob takes
+/// Gus's unit beside his base from Gus, his note stands behind its base,
+/// and Gus's fresh state, which includes ` late`, mends it. Once Bob learns
+/// of the removal, ` late` is refused inside that state: he builds the
+/// note again as he does at open, over the state he started from, where
+/// Gus's first unit is behind it, and does not take Gus's state again. He
+/// asks Alice, and reads what she reads, also after he opens again.
+#[tokio::test]
+async fn a_fresh_state_dropped_for_a_refusal_inside_it_falls_back_to_the_entry() {
+    let mut scene = Scene::new(Level::Write).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    scene
+        .alice
+        .remove(team, MemberRef::device(scene.gus.device_id()))
+        .await
+        .unwrap();
+    let late = write(&scene.gus, team, &note, " late").await;
+    let sent = session(&scene.bob, &scene.gus, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, "gus one two late");
+
+    // Bob learns of the removal from Alice outside a session.
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    scene.clock.advance(3_600);
+    let _ = scene.alice.top_up(team).await;
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    assert_eq!(
+        outcome(&scene.bob, team, late).await,
+        Some(ContentOutcome::Counted)
+    );
+    assert_eq!(outcome(&scene.bob, team, scene.gus_unit).await, waiting());
+    assert_eq!(text(&scene.bob, team, &note).await, "one two");
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.alice, team, &note).await, "gus one two");
+    assert_eq!(text(&scene.bob, team, &note).await, "gus one two");
+
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, "gus one two");
+    assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+}
+
+/// Whether a device uses a snapshot unit's state, and whether it found it
+/// `BadCompaction`.
+async fn uses(device: &Engine, space: EventId, snapshot: EventId) -> (bool, bool) {
+    device
+        .read(&space, |replica| {
+            (
+                replica.used_snapshots().contains(&snapshot),
+                replica.bad_compactions().contains(&snapshot),
+            )
+        })
+        .await
+        .unwrap()
+}
+
+/// Alice admits `newcomer` "from now on", and it starts from her snapshot.
+async fn admit(alice: &Engine, newcomer: &Engine, space: EventId) {
+    let admitting = grant(alice, newcomer, space, Level::Write, HistoryMode::FromNowOn).await;
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    newcomer.follow(space).await;
+    newcomer
+        .adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(alice, newcomer, space).await;
+}
+
+/// Bob and Dave both join "from now on", and Alice removes Bob, who does
+/// not learn of it and compacts the note. Dave holds none of the
+/// compaction's cover and loads it in place of the state he started from.
+/// Once he learns of the removal, the compaction is refused: he builds the
+/// note again as he does at open, over the state he started from, and
+/// reads what Alice reads at once and after he opens again.
+#[tokio::test]
+async fn a_newcomer_over_a_compaction_refused_later_reads_as_it_does_after_a_reopen() {
+    let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+    let (alice, ..) = device(1, &clock).await;
+    let (bob, ..) = device(4, &clock).await;
+    let (dave, platform, sealed) = device(31, &clock).await;
+    let team = alice.create_space().await.unwrap();
+    let note = alice.new_document().unwrap();
+    write(&alice, team, &note, "a").await;
+    admit(&alice, &bob, team).await;
+    write(&bob, team, &note, "b").await;
+    exchange(team, &[&alice, &bob]).await;
+    admit(&alice, &dave, team).await;
+    exchange(team, &[&alice, &bob, &dave]).await;
+    alice
+        .remove(team, MemberRef::device(bob.device_id()))
+        .await
+        .unwrap();
+    let compaction = bob.compact(team, note.stream()).await.unwrap();
+    carry(&bob, &dave, team).await;
+    carry(&bob, &dave, team).await;
+    assert_eq!(uses(&dave, team, compaction).await, (true, false));
+    assert_eq!(text(&dave, team, &note).await, "ab");
+
+    exchange(team, &[&alice, &dave]).await;
+    clock.advance(3_600);
+    let _ = alice.top_up(team).await;
+    exchange(team, &[&alice, &dave]).await;
+    assert!(!uses(&dave, team, compaction).await.0);
+    assert_eq!(text(&alice, team, &note).await, "ab");
+    assert_eq!(text(&dave, team, &note).await, "ab");
+    assert!(behind(&dave, team).await.is_empty());
+    write(&alice, team, &note, "z").await;
+    exchange(team, &[&alice, &dave]).await;
+    assert_eq!(text(&dave, team, &note).await, "abz");
+
+    drop(dave);
+    let dave = Engine::open(
+        platform,
+        &sealed,
+        &[31; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(text(&dave, team, &note).await, "abz");
+    assert!(behind(&dave, team).await.is_empty());
+}
