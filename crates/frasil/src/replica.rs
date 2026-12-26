@@ -10447,8 +10447,13 @@ impl Replica {
     /// 3.11, "Re-submission"). A unit already re-submitted, by a unit of
     /// this device whose `resubmits` names it or that carries the same
     /// `copied_from`, is left out, as is a snapshot unit and one this
-    /// replica cannot open.
-    pub(crate) fn late_units_to_resubmit(&self, me: &DeviceId) -> Vec<LateUnitAgain> {
+    /// replica cannot open. `parent` is the replica of a restricted
+    /// space's parent, whose keys its units open with.
+    pub(crate) fn late_units_to_resubmit(
+        &self,
+        me: &DeviceId,
+        parent: Option<&Replica>,
+    ) -> Vec<LateUnitAgain> {
         let (Some(log), Some(c)) = (self.log.as_ref(), self.checkpoints.facts.last()) else {
             return Vec::new();
         };
@@ -10461,7 +10466,9 @@ impl Replica {
             return Vec::new();
         }
         let order = frasil_units::late::resubmission_order(log, me, &late);
-        self.units_to_resubmit(me, order, |id| log.follows(id, c) == Ok(true))
+        self.with_unit_keys(log, parent, |keys| {
+            self.units_to_resubmit(me, order, |id| log.follows(id, c) == Ok(true), keys)
+        })
     }
 
     /// This device's own units refused by a removal or after a response
@@ -10470,7 +10477,12 @@ impl Replica {
     /// canonical order, each with the sealed part of the unit that
     /// re-submits it, leaving out one this device re-submitted already. A
     /// replica that forgot reads the voiding events from what it froze.
-    pub(crate) fn refused_units_to_resubmit(&self, me: &DeviceId) -> Vec<LateUnitAgain> {
+    /// `parent` is as for [`Replica::late_units_to_resubmit`].
+    pub(crate) fn refused_units_to_resubmit(
+        &self,
+        me: &DeviceId,
+        parent: Option<&Replica>,
+    ) -> Vec<LateUnitAgain> {
         let Some(log) = self.log.as_ref() else {
             return Vec::new();
         };
@@ -10499,38 +10511,86 @@ impl Replica {
         if order.is_empty() {
             return Vec::new();
         }
-        self.units_to_resubmit(me, order, |_| true)
+        self.with_unit_keys(log, parent, |keys| {
+            self.units_to_resubmit(me, order, |_| true, keys)
+        })
     }
 
-    /// The re-submissions of `order`, this device's own units: each opened
-    /// and given `resubmits`, but those an own unit for which `counts`
-    /// holds re-submitted already, and those another unit of `order`
-    /// re-submitted, which goes again in their place.
-    fn units_to_resubmit(
+    /// Calls `read` with the keys every reader of this replica's units
+    /// opens them with ([`ReplicaKeys`]): in a restricted space, its own
+    /// keyring and that of `parent`, the replica of its parent space, once
+    /// it holds both (ext-restricted-spaces.md, "Reading a restricted key
+    /// reference").
+    fn with_unit_keys<R>(
         &self,
-        me: &DeviceId,
-        order: Vec<EventId>,
-        counts: impl Fn(EventId) -> bool,
-    ) -> Vec<LateUnitAgain> {
-        let Some(log) = self.log.as_ref() else {
-            return Vec::new();
-        };
+        log: &Log,
+        parent: Option<&Replica>,
+        read: impl FnOnce(&ReplicaKeys<'_, '_>) -> R,
+    ) -> R {
         let keyring = self.keyring();
         let rotations = Rotations {
             log,
             parts: &self.visible_parts,
             kept: Some(&self.secrets),
         };
-        let keys = KeyringKeys {
+        #[cfg(feature = "ext-restricted-spaces")]
+        {
+            let parent = parent.and_then(|p| {
+                p.log().map(|log| {
+                    (
+                        p.keyring(),
+                        Rotations {
+                            log,
+                            parts: &p.visible_parts,
+                            kept: None,
+                        },
+                    )
+                })
+            });
+            if let (Some((parent_keys, parent_log)), Some(parent_id)) =
+                (&parent, self.restricted.parent)
+            {
+                return read(&ReplicaKeys::Restricted(
+                    frasil_units::ext_restricted_spaces::RestrictedKeys {
+                        parent: parent_id,
+                        own: &keyring,
+                        own_log: &rotations,
+                        parent_keys,
+                        parent_log,
+                    },
+                ));
+            }
+        }
+        #[cfg(not(feature = "ext-restricted-spaces"))]
+        let _ = parent;
+        read(&ReplicaKeys::Plain(KeyringKeys {
             keyring: &keyring,
             log: &rotations,
+        }))
+    }
+
+    /// The re-submissions of `order`, this device's own units: each opened
+    /// and given `resubmits`, but those an own unit for which `counts`
+    /// holds re-submitted already, and those another unit of `order`
+    /// re-submitted, which goes again in their place. In a restricted
+    /// space a unit that carries `copied_from` is left out: its author
+    /// re-applies the late write anew there while no valid unit does.
+    fn units_to_resubmit(
+        &self,
+        me: &DeviceId,
+        order: Vec<EventId>,
+        counts: impl Fn(EventId) -> bool,
+        keys: &impl UnitKeys,
+    ) -> Vec<LateUnitAgain> {
+        let Some(log) = self.log.as_ref() else {
+            return Vec::new();
         };
         let open = |id: EventId| -> Option<(Arc<Unit>, Arc<frasil_units::Inner>)> {
             let event = log.event(id)?;
             let unit = self.unit_reads.unit(event).ok()?;
             let inner = self
                 .unit_reads
-                .open_whole(&unit, &keys, self.system_stream.as_ref())
+                .open_whole(&unit, keys, self.system_stream.as_ref())
                 .ok()?;
             Some((unit, inner))
         };
@@ -10571,6 +10631,14 @@ impl Replica {
                 .as_ref()
                 .is_some_and(|c| copied.contains(&(c.space, c.event)))
             {
+                continue;
+            }
+            // A copy in a restricted space is re-applied anew, not sent
+            // again: sent again, it would hold its author back from
+            // re-applying the late write while its own operations, which
+            // repeat a unit it does not name, are refused.
+            #[cfg(feature = "ext-restricted-spaces")]
+            if inner.copied_from.is_some() && self.restricted.parent.is_some() {
                 continue;
             }
             let snapshot = unit.is_snapshot();

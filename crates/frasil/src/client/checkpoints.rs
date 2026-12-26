@@ -610,10 +610,17 @@ impl Engine {
         if replica.level_of(&me) < Some(Level::Write) {
             return Ok(Vec::new());
         }
+        // A restricted space's units open with its parent's keys too.
+        #[cfg(feature = "ext-restricted-spaces")]
+        let parent = replica
+            .restricted_parent()
+            .and_then(|parent| state.replicas.get(&parent));
+        #[cfg(not(feature = "ext-restricted-spaces"))]
+        let parent = None;
         let mut again = if refused {
-            replica.refused_units_to_resubmit(&me)
+            replica.refused_units_to_resubmit(&me, parent)
         } else {
-            replica.late_units_to_resubmit(&me)
+            replica.late_units_to_resubmit(&me, parent)
         };
         // A lent document's holder writes its lost operations again under a
         // fresh incarnation, whenever it takes the rebuild: the units of the

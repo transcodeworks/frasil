@@ -537,7 +537,7 @@ async fn a_late_statement_counts_and_is_not_resubmitted() {
     let left: Vec<(EventId, String)> = carol
         .engine()
         .read(&space, |r| {
-            r.late_units_to_resubmit(&me)
+            r.late_units_to_resubmit(&me, None)
                 .into_iter()
                 .flat_map(|late| {
                     let type_ = late.inner.type_.clone();

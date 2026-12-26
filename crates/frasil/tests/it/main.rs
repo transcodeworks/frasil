@@ -76,6 +76,7 @@ mod reentries;
 mod refused_for_now;
 mod reserved_capabilities;
 mod restricted;
+mod restricted_late;
 mod rewrite_measure;
 mod root_adapters;
 mod set_text;
