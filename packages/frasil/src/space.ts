@@ -140,7 +140,8 @@ export interface CheckpointStatus {
   readonly checking: CheckpointId[];
   /**
    * Checkpoints that drop this device as an administrator while its own view says it still is one:
-   * it writes nothing that builds on them.
+   * it writes nothing that builds on them. One that its own events already follow is not among
+   * them: it keeps following that one.
    */
   readonly withheld: CheckpointId[];
   /**

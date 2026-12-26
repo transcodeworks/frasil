@@ -323,12 +323,29 @@ reported no more.
 A checkpoint can drop this device as an administrator while the device's
 own view says it still is one, for example when an administrator that was
 removed at the same time proposed it. The device then writes nothing that
-builds on it, so it never votes for it. `Event::CheckpointWithheld`
-(`"checkpointWithheld"`, `status.withheld`) reports it. Tell the
-administrators: another administrator should check who proposed the
-checkpoint. `Event::BackdatedCheckpoint` (`"backdatedCheckpoint"`,
-`status.backdated`) reports, to administrators, a checkpoint whose proposer
-a removal made at the same time removes, with that removal.
+builds on it, so it never votes for it. A device that has already written
+after the checkpoint keeps writing after it, since each change it makes
+follows its previous one; it has voted already, or has no vote.
+`Event::CheckpointWithheld` (`"checkpointWithheld"`) reports the checkpoint
+in both cases, and `status.withheld` lists it only for a device that keeps
+out of it. Tell the administrators: another administrator should check who
+proposed the checkpoint. `Event::BackdatedCheckpoint`
+(`"backdatedCheckpoint"`, `status.backdated`) reports, to administrators, a
+checkpoint whose proposer a removal made at the same time removes, with
+that removal.
+
+Until a contested checkpoint takes effect, no other can be proposed. It
+takes effect once every administrator it waits for has voted or is
+excused, for example removed, demoted below `administer` or marked dormant
+after it by an administrator that outranks them (roster.md, 3.15.4 Votes
+and effect). A
+contest settles in two steps, both after the checkpoint and both signed by
+an administrator that outranks the members concerned: the lowering made
+beside the checkpoint is made again, which excuses the member it lowers,
+and the member that made that lowering is excused. Excusing that member
+alone voids its lowering at the devices that follow the checkpoint, but
+not at the device of the member it lowered: that device still counts the
+lowering, keeps out of the checkpoint, and so never votes for it.
 
 ### What is void
 

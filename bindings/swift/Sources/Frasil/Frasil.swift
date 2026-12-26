@@ -7346,6 +7346,8 @@ public struct CheckpointStatus: Equatable, Hashable {
     /**
      * Checkpoints that drop this device as an administrator while its own
      * view says it still is one: it writes nothing that builds on them.
+     * One that its own events already follow is not among them: it keeps
+     * following that one.
      */
     public var withheld: [String]
     /**
@@ -7405,6 +7407,8 @@ public struct CheckpointStatus: Equatable, Hashable {
         /**
          * Checkpoints that drop this device as an administrator while its own
          * view says it still is one: it writes nothing that builds on them.
+         * One that its own events already follow is not among them: it keeps
+         * following that one.
          */withheld: [String],
         /**
          * Checkpoints that rival the one this device kept when it forgot:
@@ -9138,8 +9142,9 @@ public enum CheckpointReport: Equatable, Hashable {
      * A checkpoint of the space is contested for this device: it hears
      * the device, or the device's view lowers its author or an
      * administrator it keeps by a concurrent event of a member that
-     * outranks them. The device writes nothing that builds on it. Show it
-     * as a duel.
+     * outranks them. The device writes nothing that builds on it, unless
+     * its own events already follow it: then it keeps following it, and
+     * the checkpoint status's `withheld` leaves it out. Show it as a duel.
      */
     case withheld(
         /**
