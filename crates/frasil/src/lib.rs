@@ -461,6 +461,8 @@ mod readmission;
 mod received;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod record_member_tests;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod record_slots_tests;
 mod recovery;
 #[cfg(feature = "ext-recovery-agent")]
 mod recovery_agent;
