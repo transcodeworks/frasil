@@ -120,6 +120,29 @@ pub struct CheckpointWork {
     pub left_out: Vec<String>,
 }
 
+/// Whether a checkpoint's record names, for each administrator it names a
+/// slot for, a slot a cut with `slots` carries, with the pseudonym the cut
+/// enrols there, as a replica checks the cut against the record (roster.md,
+/// 3.15.8, "Twins and the skeleton", step 9;
+/// [`frasil_peers::cut::check_against_record`]). A checkpoint that fails
+/// this is void at every replica (`BadTwin`), so a device does not sign it.
+fn record_names_the_slots(
+    log: &frasil_events::Log,
+    record: &frasil_space::Record,
+    slots: &[frasil_peers::body::SlotEntry],
+) -> bool {
+    let carried = |slot: frasil_peers::body::SlotId| slots.iter().find(|entry| entry.slot == slot);
+    frasil_space::checkpoint::record_slots(record)
+        .into_iter()
+        .flatten()
+        .all(|named| {
+            carried(named.slot).is_some_and(|slot| {
+                let enrolled = frasil_peers::cut::entry_pseudonym(log, slot);
+                slot.pseudonym.is_some() == enrolled.is_some() && enrolled == named.pseudonym
+            })
+        })
+}
+
 impl Engine {
     // -- Proposing (roster.md, 3.15.7, "Proposing")
 
@@ -281,7 +304,9 @@ impl Engine {
         // The skeleton cut first, with the record object's parts, so that
         // the object reaches each peer before the cut that names it.
         let twin = self
-            .sign_cut(state, &space, &plan, locator, &past, standing, stored)
+            .sign_cut(
+                state, &space, &plan, &record, locator, &past, standing, stored,
+            )
             .await?;
         plan.twin = Some(twin);
         let mut cited = parents;
@@ -315,12 +340,16 @@ impl Engine {
     /// record gives and the record object's locator, citing the skeleton's heads and the checkpoints the
     /// checkpoint follows, and declaring its cuts. The record object's parts
     /// are kept in the same commit.
+    ///
+    /// Nothing is signed for a record whose `slot` entries are not the
+    /// cut's ([`record_names_the_slots`]).
     #[allow(clippy::too_many_arguments)]
     async fn sign_cut(
         &self,
         state: &mut State,
         space: &EventId,
         plan: &SpaceEventPlan,
+        derived: &frasil_space::Record,
         record: frasil_adapter::Locator,
         past: &BTreeSet<EventId>,
         standing: Vec<frasil_peers::body::StandingEntry>,
@@ -407,6 +436,11 @@ impl Engine {
         {
             return Err(Error::NotAllowed(
                 "the last checkpoint's cut is not in effect yet: an administrator's pseudonym has not voted for it",
+            ));
+        }
+        if !record_names_the_slots(log, derived, &slots) {
+            return Err(Error::NotAllowed(
+                "an administrator's slot changed after the last checkpoint, and the next record cannot name it: lower that administrator, checkpoint, and raise it again",
             ));
         }
         let salt = *self.platform().draw::<32>()?;
