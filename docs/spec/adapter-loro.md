@@ -233,9 +233,98 @@ order:
   `main`, restores the suggestion layer from keys 3 and 4, then applies the
   accepted units after the cover.
 - An accepted operation that depends on an operation of a refused unit, such
-  as text typed after a removed member's insertion, cannot be placed and
-  stays pending inside Loro. The replica reports such units
-  (`LoroDependsOnRefused`); their writers may write the change again.
+  as text typed after a removed member's insertion, or after a unit that a
+  checkpoint left late, cannot be placed and stays pending inside Loro, at
+  every replica, wherever in the document it was made: an edit depends on
+  every operation its writer's document held when it was made. The replica
+  reports such units (`LoroDependsOnRefused`), and so does the history it
+  shows. Their operations enter the document when the refused unit's
+  operations do, re-submitted by its author ([units.md](units.md),
+  "Re-submission"), and not before.
+- **Written again.** A writer's device writes again its own edits that
+  wait so, once they cannot be placed:
+  - *When.* An edit waits on the refused units its operations depend on,
+    directly or through other waiting units. While the author of each of
+    them can still re-submit it, being a member of the space at `write` or
+    above in the device's merged view, the edit waits for them and nothing
+    is written. Once the author of one of them is not a member, or is below
+    `write`, the device writes the edit again, at its next upkeep.
+  - *The change.* Its own operations and no other writer's, as new
+    operations on the document as it is, under a fresh incarnation: an
+    insertion after the nearest element before it that the document
+    holds, a deletion of what the document still shows of what it
+    deleted, and a key, a mark, a move and a counter's step as the edit
+    made them, later than any other writer set while the edit waited.
+    Edits of several incarnations are written again in the order they were
+    written, under one incarnation, so that the writer's own text keeps
+    its order. What has no place, as an operation inside a container or
+    under a tree node that only another writer's refused or waiting
+    operation made, is left out, and the application learns which.
+  - *The withdrawal.* The waiting edits apply if the refused units'
+    operations return, as when their author is granted again or a refusal
+    is voided, and the change would then be in the document twice. So
+    before the change, in the same commit and the writer's chain, the
+    device writes a withdrawal of the waiting edits: an edit, under an
+    incarnation of its own, made at the version just after their
+    operations, that deletes the characters, list items and tree nodes
+    they inserted that the change written again makes again, and takes
+    back each counter's step. One withdrawal covers the waiting
+    incarnations that wait on the same refused units, which apply
+    together. The withdrawal depends on the waiting operations and on
+    nothing written since, so it waits with them and applies with them,
+    and a replica that holds the change holds its withdrawal. The
+    reverse does not hold: a removal of the writer whose author held the
+    withdrawal and not the change leaves the withdrawal accepted and
+    refuses the change. When the refused units' operations return, the
+    withdrawal applies with them, and the writer's operations are then in
+    the document in neither form.
+    What the waiting edits deleted needs none, since deleting twice
+    deletes once.
+    What they set, a map key, a mark or an item's value, is not taken
+    back: it returns with them, and Loro orders it against later values
+    by its Lamport time, which is above the change written again and may
+    be above values set after it.
+  - *Once.* The writer records each incarnation it wrote again
+    ([at-rest.md](at-rest.md), the `state` record's key 8) in the commit
+    of the first of those units, and never writes it again, nor
+    re-submits a unit of it. A withdrawal, which is an edit that depends
+    directly on an operation of an incarnation written again, is never
+    written again: it stays waiting, and is re-submitted as any unit if
+    it is refused or late. The waiting edits and their withdrawal stay
+    out of the document, and are reported so (`LoroDependsOnRefused`),
+    after the change is written again: what they wrote is in the document
+    as the units that wrote it again.
+  - *What stays waiting.* An edit whose operations the device cannot read,
+    as when it dropped the body of the late unit they rest on
+    ([roster.md](roster.md), section 3.15.6), and one whose waiting
+    operations are not one change after another of one incarnation alone.
+    Their operations enter the document if the refused unit's do. The
+    edits of a document whose writing again fails wait too; the
+    application learns of it, and the device tries again once it is
+    opened again.
+  - *Lent documents.* The incarnation lent now is not written again by
+    this rule: its holder expresses its operations itself
+    ([units.md](units.md), "Re-submission").
+
+  At every replica that accepts the withdrawal and the change, in
+  whatever order units arrive, the writer's own operations then show
+  once: as written again while the refused units' operations are away,
+  and as written again beside the returned operations, with the waiting
+  edits withdrawn, once they return. Where
+  the change written again lands among text written beside it is Loro's
+  order of concurrent insertions, which may differ from where the waiting
+  edit was. What other writers did to the waiting edits' own elements is
+  their own waiting edits, which their devices write again by the same
+  rule, and has no place in the change written again: a deletion or a
+  replacement of the waiting text leaves the text written again as it is,
+  and text typed inside a list item, under a tree node or in a container
+  that the waiting edit made is left out. When the refused units'
+  operations return after the change was written again, those operations
+  apply to the waiting edits' elements, which are withdrawn: text typed
+  inside a list item or under a tree node the waiting edit made is
+  deleted with it, and a container made as a map key's value is the
+  waiting edit's again, so what was written in the one made again leaves
+  the document.
 
 ### 3.4 Suggestions
 
@@ -413,7 +502,13 @@ It also uses `Malformed`, `UnknownContentVersion`,
   its collection with a restore ([units.md](units.md), section 3.6). Its
   suggestions are visible to every member.
 - **Strict removal** costs content built on refused content: it stays
-  pending after a rebuild, and the application shows what was left out.
+  pending after a rebuild until its writer's device writes it again
+  (section 3.3, "Written again"), and the application shows what was left
+  out. Content built on a unit that a checkpoint left late is out of the
+  document at every replica while the late unit's author stays away and
+  can still re-submit it, and it is written again only by its own
+  writer's device: a writer whose device does not come back leaves its
+  own edits over such a unit out of the document for good.
 - **A lied stub height** changes canonical order among units, and so which
   of two overlapping units of one writer is refused. It changes nothing
   beyond that writer's own operations.

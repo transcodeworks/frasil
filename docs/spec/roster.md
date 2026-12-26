@@ -2292,7 +2292,12 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   duties"): the peer counts the pseudonym's vote where replicas count the
   device's.
 - **Work concurrent with a checkpoint.** A client whose units become late
-  re-submits them (section 3.14). An administrator that follows a
+  re-submits them (section 3.14). Accepted edits made over a unit that
+  became late are out of the document at every replica until the late
+  unit is re-submitted; once its author is not a member, or is below
+  `write`, their writers' devices write them again
+  ([adapter-loro.md](adapter-loro.md), section 3.3, "Written again"). An
+  administrator that follows a
   checkpoint still waiting for votes signs again after it, before its
   vote, each of its own removals and demotions concurrent with the
   checkpoint that its view counts and the checkpoint's record does not, of
