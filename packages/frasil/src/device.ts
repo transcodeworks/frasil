@@ -1481,8 +1481,9 @@ export interface ErasureVoidEvent {
 /**
  * A checkpoint of the space is contested for this device: it hears the device, or the device's view
  * lowers its author or an administrator it keeps by a concurrent event of a member that outranks
- * them. The device writes nothing that builds on it. Show it as a duel, with who proposed it and the
- * lowering events on both sides. Reported once per checkpoint.
+ * them. The device writes nothing that builds on it, unless its own events already follow it: then
+ * it keeps following it, and the checkpoint status's `withheld` leaves it out. Show it as a duel,
+ * with who proposed it and the lowering events on both sides. Reported once per checkpoint.
  */
 export interface CheckpointWithheldEvent {
   readonly kind: "checkpointWithheld";
