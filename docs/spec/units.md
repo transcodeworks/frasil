@@ -1733,8 +1733,9 @@ snapshot units (section 2.12).
 ([roster.md](roster.md), re-submission: those refused by a removal or a
 response, and those refused as `NotAWriter` that events void, never one
 that none voids): for each, in canonical order, a new
-unit after its current heads, with the same type and content, whose
-`resubmits` names the refused unit; a late unit counts as refused here.
+unit after its current heads, with the same type and content, but for a
+content tied to its unit (below), whose `resubmits` names the refused
+unit; a late unit counts as refused here.
 Of two refused units of which one re-submitted the other, as a unit made
 late by one checkpoint, re-submitted, and made late again by the next,
 it re-submits the later one alone: the new unit names the later, which
@@ -1772,6 +1773,28 @@ is later voided, the content arrives twice; adapters merge idempotently.
   author cannot, the edit's writer's device withdraws it and writes it
   again under a fresh incarnation, and records that incarnation the same
   way ([adapter-loro.md](adapter-loro.md), section 3.3, "Written again").
+- **Content tied to its unit.** A content that its adapter ties to the
+  unit holding it, as a Loro suggestion's incarnation is its own unit's
+  `seq` ([adapter-loro.md](adapter-loro.md), section 3.1), is refused as
+  content in a unit at another `seq`, though that unit stands. A device
+  re-submits such a unit with the content its adapter writes again for
+  the new unit: the same change, made over the stream as the device holds
+  it then. While the adapter cannot write it, as before the stream holds
+  what the change was made on, the device does not re-submit the unit,
+  and does at a later re-submission; a change that makes nothing in the
+  stream as the device holds it is not written. The change has the new
+  unit's ID from then on. An accept or a dismiss of the earlier unit that
+  the same device re-submits after it, in the same re-submission, names
+  the new unit in place of the earlier, which is in no layer and which a
+  replica that started after it does not hold; while the change waits to
+  be written, the device re-submits no accept or dismiss of its own that
+  names it. One that another device re-submits names the earlier unit
+  alone and closes nothing, and the change is open again. The rule above
+  on two refused units of which one re-submitted the other holds whether
+  the later holds the earlier's content or a content written again, as
+  either of these. If the refusal is later voided, both units hold the
+  change: accepting both applies it twice, and so does the device's own
+  accept of it, which then stands twice, once for each unit.
 
 ### 3.12 Release, restore and erasure at a replica
 

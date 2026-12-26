@@ -87,7 +87,8 @@ is a deterministic CBOR map:
   restored device that cannot fetch them, MUST begin a new incarnation, and
   MUST NOT continue one it may have lost.
 - A suggestion's incarnation is its own `seq`, so each suggestion has a peer
-  of its own and can be accepted alone.
+  of its own and can be accepted alone. A suggestion re-submitted is
+  therefore written again under the new unit's incarnation (section 3.4).
 - A writer sets the document's peer ID (`LoroDoc::set_peer_id`) to its
   current incarnation's peer before it commits operations.
 - A writer commits before it exports, so a unit's blob ends where a
@@ -341,6 +342,20 @@ order:
 - **The `suggest` check.** A writer narrowed by `suggest` writes only role
   1, and no snapshot unit, a seed included. Anything else from it is
   `CapabilityRefused`.
+- **A suggestion written again.** A unit that re-submits a suggestion
+  ([units.md](units.md), "Re-submission", "Content tied to its unit")
+  cannot repeat its content, which step 3 of section 3.2 refuses at
+  another `seq`. Its writer writes the same change again as the new
+  unit's own suggestion: it imports the suggestion's blob into a fork of
+  the main document as it holds it, takes `LoroDoc::diff` of the fork
+  against the main document, and applies it (`apply_diff`) under the new
+  unit's incarnation, as section 3.6 re-applies a late write. The content
+  passes section 3.2 as any suggestion's. While the main document lacks
+  an operation the suggestion depends on, the writer writes nothing yet;
+  where the change makes nothing in the main document as it is, as a
+  deletion of text since deleted, it writes nothing. The new operations are
+  another peer's than the earlier suggestion's, so step 6 counts nothing
+  out for them, and a refused suggestion is in no layer.
 
 ### 3.5 Compaction and history-free export
 

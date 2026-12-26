@@ -10652,13 +10652,21 @@ impl Replica {
                 ));
             }
         }
-        // A unit that another unit to re-submit re-submitted, with the same
-        // content, is left out: the later one goes again and names it
-        // through its own `resubmits`, so the new unit's chain of names
-        // holds every earlier copy and an adapter counts them all out
-        // (units.md, 3.11, "Re-submission"; adapter-loro.md, section 3.2,
-        // step 6). Sent again beside it, each of the two new units would
-        // hold the operations of a unit the other's chain does not name.
+        // A unit that another unit to re-submit re-submitted is left out:
+        // the later one goes again and names it through its own
+        // `resubmits`, so the new unit's chain of names holds every earlier
+        // copy and an adapter counts them all out (units.md, 3.11,
+        // "Re-submission"; adapter-loro.md, section 3.2, step 6). Sent
+        // again beside it, each of the two new units would hold the
+        // operations of a unit the other's chain does not name, and a
+        // suggestion would be open twice. The later one holds the same
+        // content, or the content this device wrote again for it, as a
+        // suggestion's under its own unit (units.md, 3.11, "Content tied to
+        // its unit").
+        #[cfg(feature = "adapter-loro")]
+        let written_again = crate::documents::written_again;
+        #[cfg(not(feature = "adapter-loro"))]
+        let written_again = |_: &frasil_units::Inner, _: &frasil_units::Inner| false;
         let replaced: BTreeSet<EventId> = again
             .iter()
             .filter_map(|(_, later, stream, _, _)| {
@@ -10669,7 +10677,7 @@ impl Replica {
                         *id == named
                             && of == stream
                             && earlier.type_ == later.type_
-                            && earlier.content == later.content
+                            && (earlier.content == later.content || written_again(earlier, later))
                     })
                     .then_some(named)
             })

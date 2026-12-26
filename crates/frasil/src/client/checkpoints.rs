@@ -582,7 +582,12 @@ impl Engine {
     /// each as a new unit after the checkpoint, in canonical order, with the
     /// same type, content, stream opening and refs, `resubmits` naming the
     /// late unit, sealed under the current state of the checkpoint's world
-    /// (units.md, 3.11, "Re-submission"). Returns the new units.
+    /// (units.md, 3.11, "Re-submission"). A document's suggestion is
+    /// written again under the new unit's incarnation, and waits while
+    /// the document does not hold what it was made on; an accept or a
+    /// dismiss of it sent again after it names the new unit in its place,
+    /// and waits while the suggestion does (units.md, 3.11, "Content tied
+    /// to its unit"). Returns the new units.
     ///
     /// # Errors
     ///
@@ -595,9 +600,10 @@ impl Engine {
     /// Re-submits this device's units refused by a removal or after a
     /// response (`RefusedByRemoval`, `RefusedAfterResponse`) once it writes
     /// in the space again, as after a re-grant: each as a new unit with the
-    /// same content, whose `resubmits` names it, in canonical order
-    /// (roster.md, 3.14, "Re-submission"; units.md, 3.11). A unit
-    /// re-submitted already is left out. Returns the new units.
+    /// same content, but a suggestion written again as
+    /// [`Engine::resubmit_late_units`] says, whose `resubmits` names it, in
+    /// canonical order (roster.md, 3.14, "Re-submission"; units.md, 3.11).
+    /// A unit re-submitted already is left out. Returns the new units.
     ///
     /// # Errors
     ///
@@ -648,10 +654,54 @@ impl Engine {
                 && late.inner.type_ != frasil_units::types::FEATURES
         });
         let mut out = Vec::new();
-        for late in again {
+        // Each suggestion written again in this pass, and the unit that
+        // holds it now.
+        #[cfg(feature = "adapter-loro")]
+        let mut written_again: std::collections::BTreeMap<EventId, EventId> =
+            std::collections::BTreeMap::new();
+        // The suggestions that wait for a later pass.
+        #[cfg(feature = "adapter-loro")]
+        let mut waiting: std::collections::BTreeSet<EventId> = std::collections::BTreeSet::new();
+        #[cfg_attr(not(feature = "adapter-loro"), allow(unused_mut))]
+        for mut late in again {
             let (key_reference, key) = self.sealing(&state, &space)?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             let (seq, prev) = Self::next(&state, &space, &me);
+            // A suggestion is written again under the incarnation of the
+            // unit that re-submits it (units.md, 3.11, "Content tied to its
+            // unit"; adapter-loro.md, section 3.4).
+            // One the document cannot take yet, as before an edit it was
+            // made on arrives, waits for a later pass, before any
+            // statement is signed for it; one that changes nothing in the
+            // document as it is now is not written.
+            #[cfg(feature = "adapter-loro")]
+            let suggestion = match crate::documents::suggestion_again(
+                replica,
+                space,
+                late.stream,
+                &late.inner,
+                me.0,
+                seq,
+            ) {
+                Some(Ok(crate::documents::Suggested::Content(content))) => Some(content),
+                Some(Ok(crate::documents::Suggested::Waits)) => {
+                    waiting.extend(late.inner.resubmits);
+                    continue;
+                }
+                Some(Ok(crate::documents::Suggested::Nothing) | Err(_)) => continue,
+                None => None,
+            };
+            // Its own accept or dismiss of a suggestion that waits goes
+            // with it in a later pass; of one it wrote again, it names the
+            // unit that holds the suggestion now.
+            #[cfg(feature = "adapter-loro")]
+            if crate::documents::names_any(&late.inner, &waiting) {
+                continue;
+            }
+            #[cfg(feature = "adapter-loro")]
+            if let Some(content) = crate::documents::targets_again(&late.inner, &written_again) {
+                late.inner.content = content;
+            }
             let parents = replica.parents(prev);
             let cuts = replica.cuts_for(&parents)?;
             // Its key-set statement just before it, in the same commit, when
@@ -684,6 +734,32 @@ impl Engine {
                 Some(unit) if replica.system_stream() == Some(late.stream) => Some(unit.id),
                 _ => replica.last_unit_in(&late.stream, &me),
             };
+            // Under the `seq` it has after a statement, when one was due.
+            #[cfg(feature = "adapter-loro")]
+            let suggested = suggestion
+                .is_some()
+                .then_some(late.inner.resubmits)
+                .flatten();
+            #[cfg(feature = "adapter-loro")]
+            if let Some(content) = suggestion {
+                late.inner.content = if statement.is_some() {
+                    match crate::documents::suggestion_again(
+                        replica,
+                        space,
+                        late.stream,
+                        &late.inner,
+                        me.0,
+                        seq,
+                    )
+                    .transpose()?
+                    {
+                        Some(crate::documents::Suggested::Content(again)) => again,
+                        _ => content,
+                    }
+                } else {
+                    content
+                };
+            }
             let mut objects = late.objects.clone();
             objects.sort_unstable();
             objects.dedup();
@@ -709,8 +785,8 @@ impl Engine {
                     &cuts,
                 )
                 .signed;
-            out.push(
-                self.commit_unit(
+            let unit = self
+                .commit_unit(
                     &mut state,
                     space,
                     statement,
@@ -718,8 +794,12 @@ impl Engine {
                     Vec::new(),
                     Vec::new(),
                 )
-                .await?,
-            );
+                .await?;
+            #[cfg(feature = "adapter-loro")]
+            if let Some(suggested) = suggested {
+                written_again.insert(suggested, unit);
+            }
+            out.push(unit);
         }
         Ok(out)
     }

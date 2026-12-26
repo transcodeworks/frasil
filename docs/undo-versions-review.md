@@ -118,6 +118,19 @@ empty, and a review after syncing shows it. A
 table review lists each cell the suggestion sets, with its value now and
 the value suggested.
 
+A document suggestion written while a checkpoint took effect elsewhere,
+or while its author was being removed and granted again, is sent again
+by its author's device as a new suggestion: it leaves `suggestions()`
+and returns under a new ID, made against the document as it is then. An
+application keeps no suggestion ID across that; it reads `suggestions()`
+again. The author's own accept or dismiss of it, sent again with it,
+names the new ID. An accept or a dismiss another member made of the
+earlier ID in the meantime closes nothing, and the suggestion is open
+again. A suggestion made on another member's text that the checkpoint
+also left out returns once that text does. Where a removal that refused
+a suggestion is itself undone later, the earlier suggestion returns
+beside the new one, and `suggestions()` lists both.
+
 ## In the browser
 
 `@frasil/client` has the versions and the review: `space.versions()`,
