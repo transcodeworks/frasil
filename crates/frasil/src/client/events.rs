@@ -419,9 +419,12 @@ pub enum Event {
     /// 3.15.7, "Contested checkpoints"): it hears the device, or the
     /// device's view lowers its author or an administrator it keeps by a
     /// concurrent event of a member that outranks them. The device writes
-    /// nothing that builds on it. Show it as a duel, with who proposed it
-    /// and the lowering events on both sides. Reported once per
-    /// checkpoint.
+    /// nothing that builds on it, unless its own events already follow it:
+    /// then it keeps following it, and [`CheckpointStatus::withheld`]
+    /// leaves it out. Show it as a duel, with who proposed it and the
+    /// lowering events on both sides. Reported once per checkpoint.
+    ///
+    /// [`CheckpointStatus::withheld`]: super::CheckpointStatus::withheld
     CheckpointWithheld {
         /// The space.
         space: SpaceId,
@@ -1242,6 +1245,8 @@ impl Events {
                         checkpoint,
                     });
                 }
+                // One this device keeps following, its own events being
+                // after it already, is reported as the others are.
                 for contested in status.contested {
                     out.push(Event::CheckpointWithheld {
                         space: id,

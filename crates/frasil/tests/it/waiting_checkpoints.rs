@@ -11,9 +11,9 @@
 //! of the administrator the checkpoint waits for.
 #![cfg(feature = "adapter-loro")]
 
-use frasil::CheckpointPolicy;
 use frasil::advanced::platform::ManualClock;
 use frasil::advanced::{AdapterRegistry, Engine, Platform, Random};
+use frasil::{CheckpointPolicy, Device, Event, Options, SpaceId};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
 use frasil_units::stream::Opening;
@@ -1846,6 +1846,347 @@ async fn a_contested_second_checkpoint_changes_no_keys_without_end() {
     assert!(!text(bob, space, doc).await.contains("SECRET"));
     carry(alice, carol, space).await;
     assert!(text(carol, space, doc).await.contains("SECRET"));
+}
+
+/// Carol proposes a checkpoint and Bob, a writer, writes after it. Alice,
+/// who holds neither, removes Erin, an administrator its record keeps
+/// (roster.md, 3.15.7, "Contested checkpoints"). When the removal reaches
+/// Carol and Bob, their own events follow the checkpoint already: they keep
+/// following it and writing, are told of the contest, and read each other.
+/// Alice, whose events do not follow it, builds on no event of it, and
+/// reads what they write.
+async fn contested_after_it_was_followed(second: bool) {
+    let scene = scene().await;
+    let (alice, bob, carol, erin, space, doc) = (
+        &scene.alice,
+        &scene.bob,
+        &scene.carol,
+        &scene.erin,
+        scene.space,
+        &scene.doc,
+    );
+    if second {
+        for other in [carol, erin] {
+            other.enrol(&space).await.unwrap();
+            carry(other, alice, space).await;
+        }
+        for other in [bob, carol, erin] {
+            carry(alice, other, space).await;
+        }
+        alice.propose_checkpoint(space).await.unwrap();
+        for _ in 0..4 {
+            for at in [alice, carol, erin] {
+                for other in [alice, carol, erin] {
+                    if !std::ptr::eq(at, other) {
+                        carry(other, at, space).await;
+                    }
+                }
+                at.acknowledge_checkpoint(space).await.unwrap();
+            }
+        }
+        assert!(in_effect(alice, space).await.is_some());
+        for other in [bob, carol, erin] {
+            carry(alice, other, space).await;
+        }
+    }
+    let checkpoint = carol.propose_checkpoint(space).await.unwrap();
+    carry(carol, bob, space).await;
+    write(bob, space, doc, "bob-after ").await;
+    let removal = alice
+        .remove(space, MemberRef::device(erin.device_id()))
+        .await
+        .unwrap();
+    for (name, at) in [("Carol", carol), ("Bob", bob)] {
+        carry(alice, at, space).await;
+        assert!(valid(at, space, removal).await, "{name}");
+        let status = at.checkpoint_status(&space).await.unwrap();
+        assert_eq!(
+            status.following.map(|id| *id.as_bytes()),
+            Some(checkpoint.0),
+            "{name}: {status:?}"
+        );
+        assert!(status.withheld.is_empty(), "{name}: {status:?}");
+        assert_eq!(status.contested.len(), 1, "{name}: {status:?}");
+        assert_eq!(*status.contested[0].id.as_bytes(), checkpoint.0, "{name}");
+        assert!(
+            status.contested[0]
+                .ours
+                .iter()
+                .any(|id| *id.as_bytes() == removal.0),
+            "{name}: {status:?}"
+        );
+    }
+    assert!(try_write(carol, space, doc, "carol-later ").await);
+    assert!(try_write(bob, space, doc, "bob-later ").await);
+    carry(carol, bob, space).await;
+    carry(bob, carol, space).await;
+    assert!(try_write(carol, space, doc, "carol-last ").await);
+    carry(carol, bob, space).await;
+    for (name, at) in [("Carol", carol), ("Bob", bob)] {
+        let read = text(at, space, doc).await;
+        for line in ["bob-after", "carol-later", "bob-later", "carol-last"] {
+            assert!(read.contains(line), "{name} reads {read:?}");
+        }
+    }
+    carry(carol, alice, space).await;
+    carry(bob, alice, space).await;
+    let status = alice.checkpoint_status(&space).await.unwrap();
+    assert!(
+        status
+            .withheld
+            .iter()
+            .any(|id| *id.as_bytes() == checkpoint.0),
+        "{status:?}"
+    );
+    assert_ne!(
+        status.following.map(|id| *id.as_bytes()),
+        Some(checkpoint.0)
+    );
+    let read = text(alice, space, doc).await;
+    for line in ["bob-after", "carol-later", "bob-later", "carol-last"] {
+        assert!(read.contains(line), "Alice reads {read:?}");
+    }
+    assert!(try_write(alice, space, doc, "alice-later ").await);
+    carry(alice, carol, space).await;
+    assert!(text(carol, space, doc).await.contains("alice-later"));
+    // Key upkeep at the devices that follow the checkpoint leaves Erin
+    // out: she reads nothing they write after it (keys.md, 3.9 Healing).
+    carry(carol, bob, space).await;
+    scene.upkeep_heals(&[carol, bob]).await;
+    carry(carol, bob, space).await;
+    carry(bob, carol, space).await;
+    assert!(try_write(carol, space, doc, "carol-sealed ").await);
+    assert!(try_write(bob, space, doc, "bob-sealed ").await);
+    carry(carol, bob, space).await;
+    carry(bob, carol, space).await;
+    for from in [carol, bob] {
+        carry(from, erin, space).await;
+        carry(from, alice, space).await;
+    }
+    let read = text(erin, space, doc).await;
+    assert!(!read.contains("sealed"), "Erin reads {read:?}");
+    for (name, at) in [("Alice", alice), ("Carol", carol), ("Bob", bob)] {
+        let read = text(at, space, doc).await;
+        for line in ["carol-sealed", "bob-sealed"] {
+            assert!(read.contains(line), "{name} reads {read:?}");
+        }
+    }
+    // The application at a device that keeps following the checkpoint is
+    // told of the contest as at one that keeps out of it.
+    for (name, at, from) in [("Carol", carol, bob), ("Bob", bob, carol)] {
+        let device = Device::from_engine(at.clone(), Options::new()).unwrap();
+        let mut events = device.events();
+        assert!(try_write(from, space, doc, &format!("{name}-told ")).await);
+        carry(from, at, space).await;
+        let (proposed_by, ours) = told_of_contest(&mut events, space, checkpoint).await;
+        assert_eq!(*proposed_by.as_bytes(), carol.device_id().0, "{name}");
+        assert!(
+            ours.iter().any(|id| *id.as_bytes() == removal.0),
+            "{name}: {ours:?}"
+        );
+    }
+}
+
+/// The first `Event::CheckpointWithheld` of `space` for `checkpoint`: who
+/// proposed it, and the lowering events of the device's view beside it.
+async fn told_of_contest(
+    events: &mut frasil::Events,
+    space: EventId,
+    checkpoint: EventId,
+) -> (frasil::MemberId, Vec<frasil::ChangeId>) {
+    let wait = std::time::Duration::from_secs(10);
+    loop {
+        let event = tokio::time::timeout(wait, events.next())
+            .await
+            .expect("told of the contest")
+            .expect("the device is open");
+        if let Event::CheckpointWithheld {
+            space: of,
+            checkpoint: id,
+            proposed_by,
+            ours,
+            ..
+        } = event
+            && of == SpaceId::from_bytes(space.0)
+            && *id.as_bytes() == checkpoint.0
+        {
+            return (proposed_by, ours);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_device_whose_events_follow_a_checkpoint_contested_later_keeps_writing() {
+    contested_after_it_was_followed(false).await;
+}
+
+#[tokio::test]
+async fn a_device_whose_events_follow_a_second_checkpoint_contested_later_keeps_writing() {
+    contested_after_it_was_followed(true).await;
+}
+
+/// Whether `at` follows `checkpoint` in `space` and lists it as contested
+/// and not withheld, with `removal` among the lowering events beside it.
+async fn follows_contested(at: &Engine, space: EventId, checkpoint: EventId, removal: EventId) {
+    let status = at.checkpoint_status(&space).await.unwrap();
+    assert_eq!(
+        status.following.map(|id| *id.as_bytes()),
+        Some(checkpoint.0),
+        "{status:?}"
+    );
+    assert!(status.withheld.is_empty(), "{status:?}");
+    assert_eq!(status.contested.len(), 1, "{status:?}");
+    assert_eq!(*status.contested[0].id.as_bytes(), checkpoint.0);
+    assert!(
+        status.contested[0]
+            .ours
+            .iter()
+            .any(|id| *id.as_bytes() == removal.0),
+        "{status:?}"
+    );
+}
+
+/// Wes, who writes and keeps his store on disk, writes after Carol's
+/// checkpoint and opens again. Alice, who does not hold the checkpoint,
+/// removes Erin, an administrator its record keeps, and the removal
+/// reaches Wes, who opens again after it. His events follow the checkpoint
+/// already: at each opening he keeps following it and writing, and Carol
+/// reads what he writes.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_device_whose_events_follow_a_contested_checkpoint_keeps_writing_once_opened_again() {
+    use frasil::advanced::{DeviceBoundSlot, MemorySlot};
+    let scene = scene().await;
+    let (alice, carol, erin, space, doc) = (
+        &scene.alice,
+        &scene.carol,
+        &scene.erin,
+        scene.space,
+        &scene.doc,
+    );
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("contested-followed-reopen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("store.sqlite");
+    let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
+    let on_disk = || {
+        Platform::sqlite(&path, slot.clone())
+            .unwrap()
+            .with_clock(scene.clock.clone())
+    };
+    let (wes, sealed) = Engine::create(on_disk(), &[9; 32], AdapterRegistry::with_builtins())
+        .await
+        .unwrap();
+    wes.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    grant(alice, &wes, space, Level::Write).await;
+    carry(alice, carol, space).await;
+    carry(alice, &wes, space).await;
+    let checkpoint = carol.propose_checkpoint(space).await.unwrap();
+    carry(carol, &wes, space).await;
+    write(&wes, space, doc, "wes-after ").await;
+    drop(wes);
+    let wes = Engine::open(
+        on_disk(),
+        &sealed,
+        &[9; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    let status = wes.checkpoint_status(&space).await.unwrap();
+    assert_eq!(
+        status.following.map(|id| *id.as_bytes()),
+        Some(checkpoint.0),
+        "{status:?}"
+    );
+    let removal = alice
+        .remove(space, MemberRef::device(erin.device_id()))
+        .await
+        .unwrap();
+    carry(alice, &wes, space).await;
+    assert!(valid(&wes, space, removal).await);
+    follows_contested(&wes, space, checkpoint, removal).await;
+    assert!(try_write(&wes, space, doc, "wes-later ").await);
+    drop(wes);
+    let wes = Engine::open(
+        on_disk(),
+        &sealed,
+        &[9; 32],
+        AdapterRegistry::with_builtins(),
+    )
+    .await
+    .unwrap();
+    follows_contested(&wes, space, checkpoint, removal).await;
+    assert!(try_write(&wes, space, doc, "wes-last ").await);
+    carry(&wes, carol, space).await;
+    let read = text(carol, space, doc).await;
+    for line in ["wes-after", "wes-later", "wes-last"] {
+        assert!(read.contains(line), "Carol reads {read:?}");
+    }
+}
+
+/// A restricted space reads its parent's levels. Carol proposes a
+/// checkpoint of the parent and Bob writes after it; Alice, who holds
+/// neither, removes Erin, an administrator its record keeps. Carol and
+/// Bob, whose events follow the checkpoint, keep following it and keep
+/// writing, in the parent and in a restricted space below it, and read
+/// each other in both.
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test]
+async fn devices_that_follow_a_contested_checkpoint_keep_writing_in_a_restricted_space_below_it() {
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let carol = device(3).await;
+    let erin = device(5).await;
+    let parent = alice.create_space().await.unwrap();
+    grant(&alice, &bob, parent, Level::Write).await;
+    grant(&alice, &carol, parent, Level::Administer).await;
+    grant(&alice, &erin, parent, Level::Administer).await;
+    let space = alice.create_restricted(parent).await.unwrap();
+    grant(&alice, &bob, space, Level::Write).await;
+    grant(&alice, &carol, space, Level::Administer).await;
+    let doc = alice.new_document().unwrap();
+    for log in [parent, space] {
+        write(&alice, log, &doc, "before ").await;
+        for other in [&bob, &carol, &erin] {
+            carry(&alice, other, log).await;
+        }
+    }
+    let checkpoint = carol.propose_checkpoint(parent).await.unwrap();
+    carry(&carol, &bob, parent).await;
+    write(&bob, parent, &doc, "bob-after ").await;
+    let removal = alice
+        .remove(parent, MemberRef::device(erin.device_id()))
+        .await
+        .unwrap();
+    for at in [&carol, &bob] {
+        for log in [parent, space] {
+            carry(&alice, at, log).await;
+        }
+        assert!(valid(at, parent, removal).await);
+        follows_contested(at, parent, checkpoint, removal).await;
+    }
+    for (name, at) in [("carol", &carol), ("bob", &bob)] {
+        for log in [parent, space] {
+            assert!(
+                try_write(at, log, &doc, &format!("{name}-later ")).await,
+                "{name}"
+            );
+        }
+    }
+    for log in [parent, space] {
+        carry(&carol, &bob, log).await;
+        carry(&bob, &carol, log).await;
+    }
+    for (name, at) in [("Carol", &carol), ("Bob", &bob)] {
+        for log in [parent, space] {
+            let read = text(at, log, &doc).await;
+            for line in ["carol-later", "bob-later"] {
+                assert!(read.contains(line), "{name} reads {read:?}");
+            }
+        }
+    }
 }
 
 /// While a team's first checkpoint waits, Bob is removed from the team:

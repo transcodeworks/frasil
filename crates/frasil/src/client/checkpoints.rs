@@ -1669,10 +1669,14 @@ pub struct CheckpointStatus {
     pub checking: Vec<CheckpointId>,
     /// Contested checkpoints, which hear this device or whose author or
     /// kept administrator its view lowers by a concurrent event of a member
-    /// that outranks them: it writes nothing that builds on them.
+    /// that outranks them: it writes nothing that builds on them. One that
+    /// its own events already follow is not among them: it keeps following
+    /// that one.
     pub withheld: Vec<CheckpointId>,
     /// Each contested checkpoint, with its author and the lowering events
-    /// on both sides (roster.md, 3.15.7, "Contested checkpoints").
+    /// on both sides (roster.md, 3.15.7, "Contested checkpoints"): those of
+    /// `withheld`, and one this device's own events already follow, which
+    /// it keeps writing after.
     pub contested: Vec<ContestedCheckpoint>,
     /// Checkpoints that rival the one this device kept when it forgot: until
     /// it has fetched their past, every change of the space waits.
@@ -1681,7 +1685,7 @@ pub struct CheckpointStatus {
     pub backdated: Vec<BackdatedCheckpoint>,
 }
 
-/// A checkpoint this device contests, as a duel is listed (roster.md,
+/// A checkpoint contested for this device, as a duel is listed (roster.md,
 /// 3.15.7, "Contested checkpoints").
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

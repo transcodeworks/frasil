@@ -296,11 +296,13 @@ pub(crate) struct Facts {
     /// derive yet: it waits for other logs before it votes.
     pub unsure: BTreeSet<EventId>,
     /// Checkpoints this device never builds on, contested for it (roster.md,
-    /// 3.15.7, "Contested checkpoints"; `Checkpointed::contest`).
+    /// 3.15.7, "Contested checkpoints"; `Checkpointed::contest`): none that
+    /// its own events already follow.
     pub withheld: BTreeSet<EventId>,
     /// Each contested checkpoint's lowering events (roster.md, 3.15.7,
     /// "Contested checkpoints"): those of its past, then those of this
-    /// device's view concurrent with it.
+    /// device's view concurrent with it. One the device's own events
+    /// already follow is listed here and is not among `withheld`.
     pub contests: BTreeMap<EventId, (Vec<EventId>, Vec<EventId>)>,
     /// The checkpoints this judgement found stable, each with the events
     /// it found it stable over, and those it was given as known: what the
@@ -1627,24 +1629,43 @@ pub(crate) fn judge(
     // nor one whose author or kept administrator its own view lowers by a
     // concurrent event signed by a member that outranks the one it lowers.
     // It stops treating one so once it takes effect without the device.
+    // One that its own events already follow, its own checkpoint among
+    // them, it keeps following: each event it writes follows that one
+    // through `prev` (events.md, 3.11 Cuts), and it has voted for it or
+    // has no vote in it. It is told of the contest all the same.
+    let own: Vec<EventId> = log.chain(me);
+    let followed: BTreeSet<EventId> = pending
+        .iter()
+        .map(|p| p.checkpoint)
+        .chain(held.facts.withheld.iter().copied())
+        .filter(|&c| {
+            own.iter()
+                .any(|&id| id == c || checkpointed.follows(id, c) == Ok(true))
+        })
+        .collect();
     let mut withheld: BTreeSet<EventId> = held
         .facts
         .withheld
         .iter()
         .copied()
         .filter(|c| parts.contains_key(c) && !judged.chain.contains(c))
+        .filter(|c| !followed.contains(c))
         .collect();
+    let mut contested = withheld.clone();
     for p in &pending {
         if checkpointed.contest(me, p.checkpoint, &view).is_some() {
-            withheld.insert(p.checkpoint);
+            contested.insert(p.checkpoint);
+            if !followed.contains(&p.checkpoint) {
+                withheld.insert(p.checkpoint);
+            }
         }
     }
     // The lowering events on both sides of each contested checkpoint, which
     // the application is told of as it is of a duel.
     let mut contests = BTreeMap::new();
-    if !withheld.is_empty() {
+    if !contested.is_empty() {
         let lowerings = checkpointed.lowerings(&view);
-        for &c in &withheld {
+        for &c in &contested {
             let past = log.past(c);
             let kept: BTreeSet<DeviceId> = read
                 .get(&c)
@@ -1689,7 +1710,6 @@ pub(crate) fn judge(
     // among them, it has voted for: it follows that one at once, and cites
     // nothing concurrent with it, or its next event, after it through
     // `prev`, would be `MixedCut`.
-    let own: Vec<EventId> = log.chain(me);
     let votes = |p: &PendingCheckpoint| {
         let c = p.checkpoint;
         p.waiting.iter().any(|w| w.device == *me)
@@ -1725,10 +1745,7 @@ pub(crate) fn judge(
     let following = pending
         .iter()
         .filter(|p| accepts(&p.checkpoint))
-        .find(|p| {
-            own.iter()
-                .any(|&id| id == p.checkpoint || checkpointed.follows(id, p.checkpoint) == Ok(true))
-        })
+        .find(|p| followed.contains(&p.checkpoint))
         .or_else(|| pending.iter().find(|p| builds_on(&p.checkpoint)))
         .map(|p| p.checkpoint)
         .or(last);
