@@ -267,12 +267,14 @@ impl Engine {
     /// a checked snapshot whose cover the replica holds is used once it is
     /// settled, stable or `gap_key_timeout` past its first sight, and then
     /// the units of its cover are collected from the store, except a
-    /// refused unit of this device's own, a unit of a forked device, a
-    /// unit the snapshot's state leaves out whose content the replica
-    /// applies or holds waiting, a unit still waiting in the outbox, a unit
-    /// that an event outside the cover names as a parent while the replica
-    /// holds no signed stub of it, and a unit that a space event outside
-    /// the cover names as a parent ("Parents of space events"): the replica
+    /// refused unit of this device's own, a unit of this device's own that
+    /// carries `copied_from` (ext-restricted-spaces.md, "Re-applying a late
+    /// write"), a unit of a forked device, a unit the snapshot's state
+    /// leaves out whose content the replica applies or holds waiting, a
+    /// unit still waiting in the outbox, a unit that an event outside the
+    /// cover names as a parent while the replica holds no signed stub of
+    /// it, and a unit that a space event outside the cover names as a
+    /// parent ("Parents of space events"): the replica
     /// places that event only against the unit in full or a confirmed stub
     /// ("Confirming heights"). Returns the units collected.
     ///
@@ -632,9 +634,9 @@ pub(crate) fn stream_of(log: &frasil_events::Log, id: EventId) -> Option<StreamI
 
 /// The units the replica holds of the covers of `snapshots` that collecting
 /// by them takes (units.md, 3.7 "At a replica"): every unit of a cover it
-/// holds, except a refused unit of its own (`me`), a unit of a forked
-/// device, a unit that is one of two events it holds of one author at one
-/// `seq`, a unit in `outbox`, a unit whose content the replica applies or
+/// holds, except a refused unit of its own (`me`), a unit of its own that
+/// carries `copied_from`, a unit of a forked device, a unit that is one of
+/// two events it holds of one author at one `seq`, a unit in `outbox`, a unit whose content the replica applies or
 /// holds waiting and that the state its stream uses does not include, a
 /// unit that an event outside the cover names as a parent while no signed
 /// stub stands for it, and a unit that a space event outside the cover
@@ -721,7 +723,16 @@ pub(crate) fn collectable(
                             | crate::adapters::ContentOutcome::Waiting(_)
                     )
                 );
+            // Its own unit that re-applies a late write: the author reads
+            // which late writes it re-applied from the units it holds, and
+            // neither a stub nor a snapshot unit carries `copied_from`
+            // (ext-restricted-spaces.md, "Re-applying a late write").
+            #[cfg(feature = "ext-restricted-spaces")]
+            let own_copy = Some(event.author()) == me && replica.carries_copied_from(id);
+            #[cfg(not(feature = "ext-restricted-spaces"))]
+            let own_copy = false;
             if (Some(event.author()) == me && refused)
+                || own_copy
                 || replica.forked(event.author())
                 || at_seq.get(&(*event.author(), event.seq())).copied() > Some(1)
                 || left_out

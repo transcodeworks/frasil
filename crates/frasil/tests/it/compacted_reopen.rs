@@ -57,6 +57,23 @@ impl Stored {
         engine.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
         engine
     }
+
+    /// Opened again as `person`'s device, from the keys `sealed` that
+    /// making the person sealed.
+    #[cfg(feature = "ext-restricted-spaces")]
+    pub(crate) async fn open_as(&self, sealed: &[u8], person: [u8; 32]) -> Engine {
+        let engine = Engine::open_as(
+            self.platform.clone(),
+            sealed,
+            &[self.key; 32],
+            Some(person),
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        engine.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+        engine
+    }
 }
 
 pub(crate) fn clock() -> Arc<ManualClock> {

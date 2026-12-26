@@ -8894,6 +8894,7 @@ impl Replica {
             #[cfg(feature = "ext-restricted-spaces")]
             if let Some(late) = opened.inner.copied_from {
                 self.restricted.copied.insert((late.space, late.event));
+                self.restricted.copies.insert(opened.id);
             }
             if let Some(opening) = &opened.opening {
                 self.openings

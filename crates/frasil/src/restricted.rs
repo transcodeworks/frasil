@@ -94,6 +94,9 @@ pub(crate) struct RestrictedPart {
     /// The late writes units of this space re-apply, whatever their
     /// verdict: `(original space, late write)`.
     pub copied: BTreeSet<(EventId, EventId)>,
+    /// The units of this space that carry `copied_from`, whatever their
+    /// verdict.
+    pub copies: BTreeSet<EventId>,
     /// The devices a valid roster event of this space ever granted
     /// `administer`, the founder included: what a carve-out of it reads to
     /// tell its creator that administered it from one that never did
@@ -107,6 +110,7 @@ impl RestrictedPart {
     pub fn clear_units(&mut self) {
         self.moves.clear();
         self.copied.clear();
+        self.copies.clear();
     }
 
     /// Takes a move unit ("Reading a move record"): a record that fails is
@@ -215,6 +219,13 @@ impl Replica {
     /// again.
     pub(crate) fn reapplied(&self, original: &EventId, late: &EventId) -> bool {
         self.restricted.copied.contains(&(*original, *late))
+    }
+
+    /// Whether a unit of this space this replica holds carries
+    /// `copied_from`, whatever its verdict: its author does not collect it
+    /// (units.md, 3.7 Collecting, "At a replica").
+    pub(crate) fn carries_copied_from(&self, id: &EventId) -> bool {
+        self.restricted.copies.contains(id)
     }
 
     /// The content key a key reference names, and whether it is
@@ -805,7 +816,8 @@ impl Engine {
     /// whose new space this device reaches at `write`, unless a unit of the
     /// new stream already re-applies it, whatever that unit's verdict: a
     /// copy refused or late is re-submitted instead
-    /// ([`Engine::resubmit_late_units`]). No device re-applies another's
+    /// ([`Engine::resubmit_late_units`]), and [`Engine::collect`] keeps
+    /// this device's own copies. No device re-applies another's
     /// late write, so each shows once in the new stream. Returns the units
     /// written.
     ///
