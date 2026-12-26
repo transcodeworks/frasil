@@ -106,6 +106,17 @@ impl Mapping {
         }
     }
 
+    /// The same mapping for the replays of another peer of the old
+    /// document, whose operations the target holds as the old document
+    /// does below `base`: what the replays of the peers before it made
+    /// stays named, so that a change of this one finds it.
+    pub(crate) fn for_peer(mut self, peer: u64, base: Counter) -> Self {
+        self.peer = peer;
+        self.base = base;
+        self.base_lamport = None;
+        self
+    }
+
     /// Whether an ID of the old document names an operation of the peer
     /// that the target holds only as the replays mapped it.
     fn unheld(&self, peer: u64, counter: Counter) -> bool {
@@ -197,6 +208,12 @@ pub(crate) fn lamport_at(doc: &LoroDoc, peer: u64, counter: Counter) -> Option<L
     Some(change.lamport + offset)
 }
 
+/// The element a movable list's slot holds in `doc`: the item its
+/// insertion created, or the item a move put there.
+pub(crate) fn element_of(doc: &LoroDoc, cache: &mut HashMap<ID, IdLp>, slot: ID) -> Option<IdLp> {
+    Replay::elem_in(doc, cache, slot)
+}
+
 /// Replays onto `target` what `old` holds of the mapping's peer from
 /// counter `from` on: the handle's own changes, rebased, under `target`'s
 /// peer. What the replay makes is added to `map`.
@@ -217,59 +234,101 @@ pub(crate) fn replay_own(
     if map.base_lamport.is_none() {
         map.base_lamport = lamport_at(old, peer, map.base);
     }
-    let mut replay = Replay {
-        old,
-        shadow: old.fork(),
-        after: old.fork(),
-        target,
-        map: std::mem::take(map),
-        parent: Frontiers::default(),
-        marks: Vec::new(),
-        first: 0,
-        old_elems: HashMap::new(),
-        target_elems: HashMap::new(),
-        created: Vec::new(),
-        left_out: Vec::new(),
-    };
-    let mut at = from.max(0);
-    while at < end {
-        let Some(change) = old.get_change(ID::new(peer, at)) else {
-            replay
-                .left_out
-                .push(format!("the old document lacks operation {at} of its peer"));
-            break;
-        };
-        let last = change.id.counter + Counter::try_from(change.len).unwrap_or(1);
-        // Loro may have merged earlier operations into this change: the
-        // parent of the part to replay is then the peer's operation before
-        // it, which a merged change's operations depend on alone.
-        let parent = if change.id.counter < at {
-            Frontiers::from(ID::new(peer, at - 1))
-        } else {
-            change.deps.clone()
-        };
-        let after = Frontiers::from(ID::new(peer, last - 1));
-        // The change's own marks, by operation: a style its insertion only
-        // took from the text around it is not among them.
-        replay.marks = old
-            .export_json_in_id_span(IdSpan::new(peer, at, last))
-            .into_iter()
-            .flat_map(|change| change.ops)
-            .filter(|op| op.counter >= at)
-            .filter_map(|op| match op.content {
-                JsonOpContent::Text(TextOp::Mark { .. }) => Some((op.container, op.counter)),
-                _ => None,
-            })
-            .collect();
-        replay.first = at;
-        replay.change(&parent, &after);
-        at = last;
-    }
+    let mut replay = Replay::new(old, target, std::mem::take(map));
+    replay.run(peer, from, end);
     target.commit();
     *map = replay.map;
     Replayed {
         next: end.max(from),
         left_out: replay.left_out,
+    }
+}
+
+/// Replays onto `target`, one after another in one replay, what `old`
+/// holds of each run's peer from its counter on, as [`replay_own`] does
+/// for one peer: the mapping is carried from each run to the next
+/// ([`Mapping::for_peer`]), so that a later run finds what an earlier one
+/// wrote, and the old document is checked out once for all of them.
+/// Returns, for each run, what it left out and the counter `target`'s
+/// peer had reached after it.
+pub(crate) fn replay_own_runs(
+    old: &LoroDoc,
+    target: &LoroDoc,
+    runs: &[(u64, Counter)],
+    map: &mut Mapping,
+) -> Vec<(Vec<String>, Counter)> {
+    let me = target.peer_id();
+    let reached = || target.oplog_vv().get(&me).copied().unwrap_or(0);
+    let mut replay = Replay::new(old, target, std::mem::take(map));
+    let mut out = Vec::with_capacity(runs.len());
+    for (peer, from) in runs {
+        replay.map = std::mem::take(&mut replay.map).for_peer(*peer, *from);
+        let end = old.oplog_vv().get(peer).copied().unwrap_or(0);
+        if *from < end {
+            replay.map.base_lamport = lamport_at(old, *peer, *from);
+            replay.run(*peer, *from, end);
+        }
+        out.push((std::mem::take(&mut replay.left_out), reached()));
+    }
+    target.commit();
+    *map = replay.map;
+    out
+}
+
+impl<'a> Replay<'a> {
+    fn new(old: &'a LoroDoc, target: &'a LoroDoc, map: Mapping) -> Self {
+        Replay {
+            old,
+            shadow: old.fork(),
+            after: old.fork(),
+            target,
+            map,
+            parent: Frontiers::default(),
+            marks: Vec::new(),
+            first: 0,
+            old_elems: HashMap::new(),
+            target_elems: HashMap::new(),
+            created: Vec::new(),
+            left_out: Vec::new(),
+        }
+    }
+
+    /// Replays the peer's changes from `from` to `end`, one after another.
+    fn run(&mut self, peer: u64, from: Counter, end: Counter) {
+        let old = self.old;
+        let mut at = from.max(0);
+        while at < end {
+            let Some(change) = old.get_change(ID::new(peer, at)) else {
+                self.left_out
+                    .push(format!("the old document lacks operation {at} of its peer"));
+                break;
+            };
+            let last = change.id.counter + Counter::try_from(change.len).unwrap_or(1);
+            // Loro may have merged earlier operations into this change: the
+            // parent of the part to replay is then the peer's operation
+            // before it, which a merged change's operations depend on alone.
+            let parent = if change.id.counter < at {
+                Frontiers::from(ID::new(peer, at - 1))
+            } else {
+                change.deps.clone()
+            };
+            let after = Frontiers::from(ID::new(peer, last - 1));
+            // The change's own marks, by operation: a style its insertion
+            // only took from the text around it is not among them.
+            self.marks = old
+                .export_json_in_id_span(IdSpan::new(peer, at, last))
+                .into_iter()
+                .flat_map(|change| change.ops)
+                .filter(|op| op.counter >= at)
+                .filter_map(|op| match op.content {
+                    JsonOpContent::Text(TextOp::Mark { .. }) => Some((op.container, op.counter)),
+                    _ => None,
+                })
+                .collect();
+            self.first = at;
+            self.change(&parent, &after);
+            at = last;
+        }
     }
 }
 

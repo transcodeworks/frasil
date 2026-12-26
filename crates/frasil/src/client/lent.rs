@@ -75,8 +75,9 @@
 //! are never expressed again. A writer that is not lent (one that writes
 //! with [`Document::edit`]) has no handle to express its operations: they
 //! stay pending inside Loro, which the replica reports
-//! (`LoroDependsOnRefused`), and its writer writes them again (section
-//! 3.3).
+//! (`LoroDependsOnRefused`), and its device writes them again at its
+//! upkeep, with their withdrawal, once the unit they wait on cannot return
+//! (section 3.3, "Written again").
 //!
 //! **A previous incarnation has no handle.** The handle keeps the old
 //! document only while it lives. A device that restarted, or whose handle

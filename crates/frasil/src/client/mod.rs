@@ -99,6 +99,8 @@ mod suggestions;
 mod undo;
 #[cfg(feature = "adapter-records")]
 mod versions;
+#[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
+mod waiting;
 // Held objects (at-rest.md, "Held objects").
 mod held;
 // Space files (ext-space-files.md).

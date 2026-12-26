@@ -85,6 +85,16 @@ pub enum Effect {
     /// Its content is in the state.
     Applied,
     /// Its content waits inside the adapter, under this class.
+    ///
+    /// For a Loro document, `LoroDependsOnRefused` marks an edit made over
+    /// another writer's unit that was refused or left late. It stays on the
+    /// edit after the edit's own device has written it again, and it is on
+    /// the withdrawal written with it: the operations of both are out of
+    /// the document, and the edit's text is in it through the change
+    /// written again (adapter-loro.md, 3.3 Merge and rebuild, "Written
+    /// again"). This effect alone does not tell an edit whose text is
+    /// missing from one whose text is in the document under another unit,
+    /// nor a withdrawal from an edit.
     Waiting(&'static str),
     /// Its content was refused, under this class, and has no effect.
     Refused(&'static str),
@@ -245,10 +255,13 @@ fn change(
 #[cfg(feature = "adapter-loro")]
 mod loro_history {
     use super::{
-        Change, Detail, DocumentChange, Kind, Replica, Span, Standing, SuggestionId, change, effect,
+        Change, Detail, DocumentChange, Effect, Kind, Replica, Span, Standing, SuggestionId,
+        change, effect,
     };
     use frasil_adapter::context::Role;
+    use frasil_adapter_loro::LoroClass;
     use frasil_adapter_loro::{BlobMeta, Content, ContentRole, Loro};
+    use frasil_base::errors::Class as _;
     use frasil_units::runtime::Stream;
     use loro::{Frontiers, ID, LoroDoc};
 
@@ -302,11 +315,19 @@ mod loro_history {
         let state = stream.state();
         let doc = state.doc();
         let layer = state.layer();
+        // Accepted units whose operations wait on a refused unit's: the
+        // stream's outcomes read them applied (adapter-loro.md, 3.3).
+        let waiting = state.depends_on_refused();
         stream
             .units()
             .map(|unit| {
                 let id = unit.context.event_id;
-                let effect = effect(unit, stream.outcome(&id));
+                let effect = match effect(unit, stream.outcome(&id)) {
+                    Effect::Applied if waiting.contains(&id) => {
+                        Effect::Waiting(LoroClass::LoroDependsOnRefused.name())
+                    }
+                    effect => effect,
+                };
                 let (time, kind, detail) = match unit.context.role {
                     Role::Snapshot => (None, Kind::Snapshot, Detail::Document(None)),
                     Role::Log => match Content::read(&unit.content) {

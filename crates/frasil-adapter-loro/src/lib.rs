@@ -85,7 +85,7 @@ pub use content::{Content, ContentRole};
 pub use meta::{BlobMeta, BlobMode, Counter, OpId, Span};
 pub use peer::{Incarnation, PeerDerivation, PeerId, derive, peer};
 pub use snapshot::{LayerRow, SnapshotState};
-pub use state::{Standing, State, Suggestion};
+pub use state::{Standing, State, Suggestion, WaitingEdit};
 
 use frasil_adapter::{
     Adapter, CapabilityChecks, Compaction, Context, EphemeralContext, EventId, Outcome, Writer,

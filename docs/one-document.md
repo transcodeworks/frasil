@@ -163,10 +163,22 @@ forked device's text never returns. So two members whose withdrawn units
 held each other's text each express their own, whether the losses
 arrived in one rebuild or two, and every replica reads each text once. A
 writer that is not lent (one that writes with `Document::edit`) has no
-handle to express its operations: they stay pending inside Loro, the
-replica reports them (`LoroDependsOnRefused`), and that writer writes its
-change again ([adapter-loro.md](spec/adapter-loro.md), 3.3 Merge and
-rebuild).
+handle to express its operations: they stay pending inside Loro, and the
+history reports them waiting (`Effect::Waiting("LoroDependsOnRefused")`).
+While the withdrawn unit's author can still re-submit it, being a member
+that writes, they wait for it, and return where they were written when it
+does. Once that author is removed or reads only, the writer's device
+writes them again at its next upkeep, with a withdrawal of the waiting
+edits, so that the text reads once if the withdrawn unit ever returns, as
+after a new grant ([adapter-loro.md](spec/adapter-loro.md), 3.3 Merge and
+rebuild, "Written again"); `CheckpointWork::left_out` lists what had no
+place, and `CheckpointWork::written_again` the units that carry the text
+now. The history goes on reporting the edits written again, and their
+withdrawal, as waiting: those units are out of the document, and their
+text is in it under the new ones, so a waiting effect alone does not mean
+that an edit's text is missing ([history.md](history.md)). The browser
+package does not write them again: there, such edits wait until the
+withdrawn unit is re-submitted.
 
 Only a live handle expresses its operations. A device that restarted, or
 dropped its handle, lends again at a fresh incarnation; if a unit of the

@@ -1765,6 +1765,13 @@ is later voided, the content arrives twice; adapters merge idempotently.
   never before, so that a restart neither re-submits the old units nor,
   after a crash before that unit, loses the text ([at-rest.md](at-rest.md),
   the `state` record's key 8).
+- **Edits over a refused unit.** An accepted edit made over a unit that is
+  refused or late waits on that unit's operations, and enters the document
+  only with a re-submission of it. While that unit's author can still make
+  one, being a member at `write` or above, the edit waits for it. Once the
+  author cannot, the edit's writer's device withdraws it and writes it
+  again under a fresh incarnation, and records that incarnation the same
+  way ([adapter-loro.md](adapter-loro.md), section 3.3, "Written again").
 
 ### 3.12 Release, restore and erasure at a replica
 

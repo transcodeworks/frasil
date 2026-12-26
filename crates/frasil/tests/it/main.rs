@@ -92,6 +92,7 @@ mod unhosted;
 mod unjudged_removals;
 mod vectors;
 mod waiting_checkpoints;
+mod waiting_edits;
 mod waits_below;
 mod waits_further_below;
 mod welcome_checks;

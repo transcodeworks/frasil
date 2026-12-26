@@ -243,6 +243,15 @@ with the member it named, what it did (`grant`, `change`, `remove` or
 and let them make each again with the usual calls, such as
 `Space::set_level` or an invitation.
 
+An edit another member made over a late edit, anywhere in the same
+document, is out of the document at every device until the late edit is
+sent again: its history entry shows `Effect::Waiting("LoroDependsOnRefused")`.
+It returns as it was written once the late edit's author is back online.
+If that author is removed instead, or reads only, the edit's own device
+writes it again by itself at its next upkeep, and withdraws the waiting
+one so that the text reads once if the late edit returns after a new grant
+([one-document.md](one-document.md)). In the browser such edits wait.
+
 ### A device the device list left out
 
 A device added to a person's device list at the same time as a list

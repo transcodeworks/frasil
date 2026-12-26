@@ -109,6 +109,15 @@ pub struct CheckpointWork {
     pub resigned: Vec<EventId>,
     /// How many events the device forgot.
     pub forgotten: usize,
+    /// The units that write again this device's edits that waited on a
+    /// refused or late unit that cannot return: their withdrawals, and the
+    /// edits themselves.
+    pub written_again: Vec<EventId>,
+    /// What those edits held that has no place in the document as it is
+    /// now, left out and not written, and each document whose waiting
+    /// edits could not be written again, set aside until the device is
+    /// opened again: one line each.
+    pub left_out: Vec<String>,
 }
 
 impl Engine {
@@ -1141,6 +1150,14 @@ impl Engine {
             Ok(units) => work.resubmitted.extend(units),
             Err(Error::NotAllowed(_) | Error::Class(_)) => {}
             Err(error) => return Err(error),
+        }
+        // Its own edits that wait on a refused or late unit, written again
+        // (adapter-loro.md, 3.3 Merge and rebuild, "Written again").
+        #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
+        {
+            let (units, left_out) = Box::pin(self.write_waiting_edits_again(space)).await;
+            work.written_again = units;
+            work.left_out = left_out;
         }
         // Erasures, releases and restores of this device's made late, signed
         // again after the checkpoint.
