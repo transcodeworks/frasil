@@ -10,6 +10,18 @@
 //! earlier unit of the same peer arrives that overlaps it, the document is
 //! built again without it (section 3.3, "Merge and rebuild").
 //!
+//! **Derived for what changed.** A unit handed over changes the verdicts
+//! of step 6 only for itself and, where it is newly counted, for the units
+//! of its peer after it in canonical order; unless it adds a `resubmits`,
+//! which can change the verdict of any unit whose chain reaches it. It
+//! changes what the main document holds only for the units whose verdict
+//! or standing changed. A refresh derives those, and everything for a
+//! new `resubmits`. It relies on a unit being handed over at one
+//! place with one content each time, as a stream hands it. The result is
+//! the one a derivation from every unit gives: a debug build compares the
+//! two at every refresh in this crate's tests and wherever the `oracle`
+//! feature is on.
+//!
 //! **Canonical order among one peer's units.** Step 6 compares a unit with
 //! the units of its peer earlier in canonical order (events.md, by height,
 //! then event ID), which the context's height gives.
@@ -106,6 +118,29 @@ struct Derived {
     dismissed: BTreeSet<EventId>,
 }
 
+/// What a refresh derives anew.
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    /// Everything, from every unit.
+    Whole,
+    /// What one unit handed over changed: its own verdict at step 6, and,
+    /// where it was counted for step 6 at a place it was not counted at
+    /// before, the verdicts of the units of that peer from that place on.
+    /// Every other verdict of step 6 stands: a unit's reads only the units
+    /// of its own peer before it in canonical order, the units it
+    /// re-submits, and the base's counter for its peer.
+    Unit {
+        id: EventId,
+        counted: Option<(PeerId, Place)>,
+    },
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many units' step 6 verdicts refreshes derived on this thread.
+    static JUDGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Generations of main documents, one per document built: a state built
 /// again has a new one, so a holder of a reference to its document knows
 /// to take the replacement.
@@ -157,6 +192,14 @@ pub struct State {
     /// dropped ([`guard::discard`]).
     panicked: Mutex<BTreeSet<EventId>>,
     derived: Derived,
+    /// Whether a unit was taken that no refresh has read since: the next
+    /// refresh derives everything.
+    stale: bool,
+    /// Whether every refresh derives everything from every unit, as
+    /// [`State::refresh_from_every_unit`] does: what a test compares the
+    /// state with.
+    #[cfg(test)]
+    from_every_unit: bool,
 }
 
 impl fmt::Debug for State {
@@ -234,6 +277,9 @@ impl State {
             unimportable: BTreeSet::new(),
             panicked: Mutex::new(BTreeSet::new()),
             derived: Derived::default(),
+            stale: false,
+            #[cfg(test)]
+            from_every_unit: false,
         }
     }
 
@@ -314,7 +360,7 @@ impl State {
             dismissed,
         };
         let mut state = Self::over(base, doc);
-        state.refresh();
+        state.refresh(Scope::Whole);
         Ok(state)
     }
 
@@ -624,19 +670,31 @@ impl State {
         let before = self.placed.len();
         self.placed.extend(units);
         if self.placed.len() != before {
-            self.refresh();
+            self.refresh(Scope::Whole);
         }
     }
 
     /// Counts a placed unit for steps 6 and 7, whatever its verdict.
     pub(crate) fn count(&mut self, context: &Context, content: &[u8]) {
-        let mut changed = self.placed.insert(context.event_id);
-        changed |= self.link(context);
+        let id = context.event_id;
+        let mut changed = self.placed.insert(id);
+        let linked = self.link(context);
+        let mut counted = None;
         if let Some((peer, span)) = counted_span(content, context) {
-            changed |= self.record(peer, context.canonical(), span, sha256(&[content]));
+            let place = context.canonical();
+            if self.record(peer, place, span, sha256(&[content])) {
+                counted = Some((peer, place));
+            }
         }
+        changed |= linked || counted.is_some();
         if changed {
-            self.refresh();
+            // A new `resubmits` changes what any unit that reaches it
+            // through its own counts at step 6.
+            self.refresh(if linked {
+                Scope::Whole
+            } else {
+                Scope::Unit { id, counted }
+            });
         }
     }
 
@@ -675,16 +733,25 @@ impl State {
     pub(crate) fn apply(&mut self, context: &Context, change: &Change) -> Outcome {
         let id = context.event_id;
         let place = context.canonical();
-        self.placed.insert(id);
-        self.link(context);
+        let placed = self.placed.insert(id);
+        let linked = self.link(context);
+        let mut counted = None;
         match change {
-            Change::Snapshot => return Outcome::Applied,
+            Change::Snapshot => {
+                // Read by the next refresh.
+                self.stale |= placed || linked;
+                return Outcome::Applied;
+            }
             Change::Edit(written) => {
-                self.record(written.peer, place, written.span, digest(change));
+                if self.record(written.peer, place, written.span, digest(change)) {
+                    counted = Some((written.peer, place));
+                }
                 self.edits.insert(id, (place, written.clone()));
             }
             Change::Suggestion(written) => {
-                self.record(written.peer, place, written.span, digest(change));
+                if self.record(written.peer, place, written.span, digest(change)) {
+                    counted = Some((written.peer, place));
+                }
                 let suggestion = Suggestion {
                     author: context.author,
                     written: written.clone(),
@@ -699,7 +766,11 @@ impl State {
                 self.closers.insert(id, closer);
             }
         }
-        self.refresh();
+        self.refresh(if linked {
+            Scope::Whole
+        } else {
+            Scope::Unit { id, counted }
+        });
         if self.derived.overlapped.contains(&id) {
             Outcome::Refused(LoroClass::LoroOverlap)
         } else if self.closers.contains_key(&id) && !self.derived.effective.contains(&id) {
@@ -787,10 +858,249 @@ impl State {
         }
     }
 
+    /// Whether step 6 refuses a unit, as an applied edit or suggestion.
+    fn refused_at_step_6(&self, id: &EventId) -> bool {
+        self.edits
+            .get(id)
+            .is_some_and(|(place, written)| self.overlapped(*place, written))
+            || self
+                .suggestions
+                .get(id)
+                .is_some_and(|(place, suggestion)| self.overlapped(*place, &suggestion.written))
+    }
+
+    /// The applied edits and suggestions step 6 refuses, from every unit.
+    fn overlapped_units(&self) -> BTreeSet<EventId> {
+        self.edits
+            .keys()
+            .chain(self.suggestions.keys())
+            .filter(|id| self.refused_at_step_6(id))
+            .copied()
+            .collect()
+    }
+
+    /// Whether the main document holds a unit's blob: an applied edit that
+    /// step 6 does not refuse, or a suggestion of the layer that an
+    /// effective accept names.
+    fn wanted(&self, id: &EventId) -> bool {
+        let refused = self.derived.overlapped.contains(id);
+        (self.edits.contains_key(id) && !refused)
+            || (self.derived.accepted.contains(id)
+                && (self.base.layer.contains_key(id)
+                    || (self.suggestions.contains_key(id) && !refused)))
+    }
+
+    /// Every unit whose blob the main document holds ([`Self::wanted`]).
+    fn wanted_units(&self) -> BTreeSet<EventId> {
+        let mut wanted: BTreeSet<EventId> = self
+            .edits
+            .keys()
+            .filter(|id| !self.derived.overlapped.contains(*id))
+            .copied()
+            .collect();
+        for (id, _) in self.layer_suggestions() {
+            if self.derived.accepted.contains(&id) {
+                wanted.insert(id);
+            }
+        }
+        wanted
+    }
+
     /// Derives the verdicts of steps 6 and 7 and the suggestions' standing
     /// from the units, then brings the main document to the base with every
     /// accepted blob imported.
-    fn refresh(&mut self) {
+    ///
+    /// With [`Scope::Unit`], the verdicts of step 6 are derived only for the
+    /// units the scope names, and the main document is looked at only for
+    /// the units whose blob it may newly hold or no longer hold: the one
+    /// handed over, those whose verdict at step 6 changed, and the
+    /// suggestions an accept newly names or no longer names. Between
+    /// refreshes the document holds every wanted blob it imports and no
+    /// other, so no other unit asks anything of it.
+    fn refresh(&mut self, scope: Scope) {
+        #[cfg(test)]
+        if self.from_every_unit {
+            self.stale = false;
+            self.refresh_from_every_unit();
+            return;
+        }
+        let scope = if std::mem::take(&mut self.stale) {
+            Scope::Whole
+        } else {
+            scope
+        };
+        // The units whose blob the document may newly hold or no longer
+        // hold; `None` for any of them.
+        let mut touched = match scope {
+            Scope::Whole => {
+                #[cfg(test)]
+                JUDGED.with(|judged| {
+                    judged.set(judged.get() + (self.edits.len() + self.suggestions.len()) as u64);
+                });
+                self.derived.overlapped = self.overlapped_units();
+                None
+            }
+            Scope::Unit { id, counted } => {
+                let mut units = vec![id];
+                if let Some((peer, from)) = counted
+                    && let Some(of_peer) = self.ledger.get(&peer)
+                {
+                    units.extend(
+                        of_peer
+                            .range(from..)
+                            .map(|(_, counted)| counted.unit)
+                            .filter(|unit| *unit != id),
+                    );
+                }
+                #[cfg(test)]
+                JUDGED.with(|judged| judged.set(judged.get() + units.len() as u64));
+                let mut touched = BTreeSet::from([id]);
+                for unit in units {
+                    let refused = self.refused_at_step_6(&unit);
+                    let changed = if refused {
+                        self.derived.overlapped.insert(unit)
+                    } else {
+                        self.derived.overlapped.remove(&unit)
+                    };
+                    if changed {
+                        touched.insert(unit);
+                    }
+                }
+                Some(touched)
+            }
+        };
+        let mut effective = BTreeSet::new();
+        let mut accepted = BTreeSet::new();
+        let mut dismissed = self.base.dismissed.clone();
+        for (id, closer) in &self.closers {
+            if closer.targets.iter().all(|target| self.held_target(target)) {
+                effective.insert(*id);
+                let into = if closer.accept {
+                    &mut accepted
+                } else {
+                    &mut dismissed
+                };
+                into.extend(closer.targets.iter().copied());
+            }
+        }
+        if let Some(touched) = &mut touched {
+            touched.extend(
+                self.derived
+                    .accepted
+                    .symmetric_difference(&accepted)
+                    .copied(),
+            );
+        }
+        self.derived.effective = effective;
+        self.derived.accepted = accepted;
+        self.derived.dismissed = dismissed;
+
+        // The blobs to look at, by ID only: each is read where it is kept
+        // when it is imported, and those imported already are not copied.
+        let mut look = match touched {
+            Some(touched)
+                if touched
+                    .iter()
+                    .all(|id| !self.imported.contains(id) || self.wanted(id)) =>
+            {
+                touched
+                    .into_iter()
+                    .filter(|id| self.wanted(id))
+                    .collect::<BTreeSet<EventId>>()
+            }
+            Some(_) => {
+                // A blob already imported is no longer accepted: build the
+                // main document again without it.
+                self.rebuild_doc();
+                self.wanted_units()
+            }
+            None => {
+                let wanted = self.wanted_units();
+                if !self.imported.is_subset(&wanted) {
+                    self.rebuild_doc();
+                }
+                wanted
+            }
+        };
+        loop {
+            let mut panicked = None;
+            for id in &look {
+                if self.imported.contains(id) || self.unimportable.contains(id) {
+                    continue;
+                }
+                let blob = match self.edits.get(id) {
+                    Some((_, written)) => &written.blob,
+                    None => match self.suggestions.get(id) {
+                        Some((_, suggestion)) => &suggestion.written.blob,
+                        None => match self.base.layer.get(id) {
+                            Some(suggestion) => &suggestion.written.blob,
+                            None => continue,
+                        },
+                    },
+                };
+                match guard::import(&self.doc, blob) {
+                    Import::Imported => {
+                        self.imported.insert(*id);
+                    }
+                    Import::Refused => {
+                        self.unimportable.insert(*id);
+                    }
+                    Import::Panicked => {
+                        panicked = Some(*id);
+                        break;
+                    }
+                }
+            }
+            let Some(id) = panicked else {
+                break;
+            };
+            // Loro panicked part-way through an import: the blob is one it
+            // does not import, and the document is built again without it.
+            self.panicked
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id);
+            guard::discard(std::mem::replace(&mut self.doc, empty_doc()));
+            let mut unimportable = std::mem::take(&mut self.unimportable);
+            unimportable.insert(id);
+            self.rebuild_doc();
+            self.unimportable = unimportable;
+            look = self.wanted_units();
+        }
+        #[cfg(all(debug_assertions, any(test, feature = "oracle")))]
+        self.check_from_every_unit();
+    }
+
+    /// Compares what the state keeps between refreshes with a derivation
+    /// from every unit: the verdicts of step 6, and that the main document
+    /// holds every wanted blob it imports and no other.
+    #[cfg(all(debug_assertions, any(test, feature = "oracle")))]
+    fn check_from_every_unit(&self) {
+        assert_eq!(
+            self.derived.overlapped,
+            self.overlapped_units(),
+            "the verdicts of step 6 differ from a derivation from every unit"
+        );
+        let wanted = self.wanted_units();
+        assert!(
+            self.imported.is_subset(&wanted),
+            "the main document holds a blob that is not accepted"
+        );
+        assert!(
+            wanted
+                .iter()
+                .all(|id| self.imported.contains(id) || self.unimportable.contains(id)),
+            "the main document lacks an accepted blob it was not asked to import"
+        );
+    }
+
+    /// Derives the verdicts of steps 6 and 7 and the suggestions' standing
+    /// from every unit, each verdict of step 6 read again, then brings the
+    /// main document to the base with every accepted blob imported, each
+    /// one not yet imported looked at: what [`State::refresh`] gives,
+    /// derived from nothing it kept.
+    #[cfg(test)]
+    fn refresh_from_every_unit(&mut self) {
         let mut derived = Derived {
             dismissed: self.base.dismissed.clone(),
             ..Derived::default()
@@ -1353,6 +1663,156 @@ mod tests {
         );
     }
 
+    /// Unit `number` of author 2, at that `seq` and at height `height`.
+    fn numbered(number: u32, height: u64) -> Context {
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&number.to_be_bytes());
+        Context::new(
+            [0; 32],
+            [1; 16],
+            id,
+            [2; 32],
+            u64::from(number),
+            height,
+            Role::Log,
+        )
+    }
+
+    /// The content and change of the operations `doc` made since `from`,
+    /// as author 2 writes them under `incarnation` in unit `number`.
+    fn written_since(
+        doc: &LoroDoc,
+        from: &loro::VersionVector,
+        incarnation: u64,
+        number: u32,
+    ) -> (Vec<u8>, Change) {
+        let blob = doc.export(ExportMode::updates(from)).unwrap();
+        let content = crate::content::Content::edit(incarnation, blob).encode();
+        let change = crate::checks::check_content(
+            &content,
+            &numbered(number, 0),
+            &frasil_adapter::CapabilityChecks::new(),
+            BlobMeta::read,
+        )
+        .expect("an edit");
+        (content, change)
+    }
+
+    /// `units` edits by author 2, numbered from `first`, each appending a
+    /// letter to a text: each under an incarnation of its own, or all under
+    /// incarnation `first`, as a lent document writes them.
+    fn letters(first: u32, units: u32, one_incarnation: bool) -> Vec<(u32, Vec<u8>, Change)> {
+        let doc = LoroDoc::new();
+        doc.set_change_merge_interval(-1);
+        (first..first + units)
+            .map(|number| {
+                let incarnation = u64::from(if one_incarnation { first } else { number });
+                doc.set_peer_id(crate::peer::peer(&[0; 32], &[1; 16], &[2; 32], incarnation))
+                    .unwrap();
+                let from = doc.oplog_vv();
+                let text = doc.get_text("t");
+                text.insert(text.len_unicode(), "a").unwrap();
+                doc.commit();
+                let (content, change) = written_since(&doc, &from, incarnation, number);
+                (number, content, change)
+            })
+            .collect()
+    }
+
+    /// Hands a unit over as a replica does: counted, then applied.
+    fn receive(state: &mut State, context: &Context, content: &[u8], change: &Change) -> Outcome {
+        state.count(context, content);
+        state.apply(context, change)
+    }
+
+    /// adapter-loro.md, 3.2, step 6, reads only a unit's own peer: a unit
+    /// handed over in canonical order has its own verdict derived, when it
+    /// is counted and when it is applied, and no other unit's. Every
+    /// refresh here is also compared with a derivation from every unit.
+    #[test]
+    fn a_unit_handed_over_in_order_has_only_its_own_step_6_derived() {
+        const UNITS: u32 = 150;
+        for one_incarnation in [false, true] {
+            let mut state = State::new();
+            JUDGED.with(|judged| judged.set(0));
+            for (number, content, change) in letters(1, UNITS, one_incarnation) {
+                let context = numbered(number, u64::from(number));
+                assert_eq!(
+                    receive(&mut state, &context, &content, &change),
+                    Outcome::Applied
+                );
+            }
+            assert_eq!(
+                JUDGED.with(std::cell::Cell::get),
+                2 * u64::from(UNITS),
+                "one incarnation: {one_incarnation}"
+            );
+            assert!(state.refused().is_empty());
+            assert_eq!(
+                state.doc().get_text("t").len_unicode(),
+                UNITS as usize,
+                "one incarnation: {one_incarnation}"
+            );
+        }
+    }
+
+    /// The state is the same whatever the order units arrive in (units.md,
+    /// 3.17 The adapter interface, "Order"), with units step 6 refuses
+    /// among them: an incarnation's units, a second writing over the same
+    /// counters at later places, and a third unit under each of the
+    /// incarnations of the first. Arriving out of order, a unit applied
+    /// first is refused once the earlier one arrives, and the document is
+    /// built again without it.
+    #[test]
+    fn units_arriving_in_any_order_derive_what_canonical_order_derives() {
+        const UNITS: u32 = 12;
+        // Places 1 to 12, 13 to 24 and 25 to 36.
+        let mut units: Vec<(Context, Vec<u8>, Change)> = Vec::new();
+        for (round, one_incarnation) in [(0, true), (1, true), (2, false)] {
+            for (at, (_, content, change)) in
+                letters(1, UNITS, one_incarnation).into_iter().enumerate()
+            {
+                let number = round * UNITS + at as u32 + 1;
+                // The incarnation is at most the unit's `seq`.
+                let mut context = numbered(number, u64::from(number));
+                context.seq = u64::from(UNITS);
+                units.push((context, content, change));
+            }
+        }
+        let build = |order: &[usize]| {
+            let mut state = State::new();
+            for at in order {
+                let (context, content, change) = &units[*at];
+                receive(&mut state, context, content, change);
+            }
+            state
+        };
+        let canonical: Vec<usize> = (0..units.len()).collect();
+        let expected = build(&canonical);
+        // The second round's units all overlap the first's; of the third's,
+        // the one under the first incarnation does.
+        assert_eq!(expected.refused().len(), UNITS as usize + 1);
+        assert_eq!(
+            expected.doc().get_text("t").len_unicode(),
+            2 * UNITS as usize - 1
+        );
+        let reversed: Vec<usize> = canonical.iter().rev().copied().collect();
+        // A fixed shuffle: every seventh unit, around.
+        let stride: Vec<usize> = (0..units.len()).map(|n| (n * 7) % units.len()).collect();
+        let interleaved: Vec<usize> = (0..UNITS as usize)
+            .flat_map(|n| [2 * UNITS as usize + n, UNITS as usize + n, n])
+            .collect();
+        for order in [reversed, stride, interleaved] {
+            let state = build(&order);
+            assert_eq!(state.refused(), expected.refused());
+            assert!(state.matches(&expected));
+            assert_eq!(
+                state.doc().get_text("t").to_string(),
+                expected.doc().get_text("t").to_string()
+            );
+        }
+    }
+
     /// The operations `doc` made since `before`, as `peer`'s edit of
     /// counters `start..end`.
     fn ops_since(doc: &LoroDoc, before: &loro::VersionVector, start: i32, end: i32) -> Written {
@@ -1503,5 +1963,766 @@ mod tests {
             assert!(state.unimportable().contains(&[3; 32]));
             assert_eq!(PANICS.with(std::cell::Cell::get), after);
         }
+    }
+
+    /// SplitMix64, so that a generated history is the same on every run.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// A number below `n`.
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+        }
+
+        /// True `percent` times in a hundred.
+        fn percent(&mut self, percent: u64) -> bool {
+            self.next() % 100 < percent
+        }
+    }
+
+    const SPACE: [u8; 32] = [0; 32];
+    const STREAM: [u8; 16] = [1; 16];
+
+    /// A writer of a generated history, with its own copy of the document.
+    struct Pen {
+        author: Author,
+        doc: LoroDoc,
+        /// The `seq` of its last unit.
+        seq: u64,
+        /// The incarnation it continues, as a lent document does; `None`
+        /// when each unit begins one of its own.
+        lent: Option<u64>,
+        /// Where its last edit's operations began, under which peer.
+        last: Option<(PeerId, Counter)>,
+    }
+
+    /// A unit of a generated history.
+    #[derive(Clone)]
+    struct Made {
+        context: Context,
+        content: Vec<u8>,
+        /// An edit, which a re-submission may name.
+        edit: bool,
+    }
+
+    /// How often a generated history reached each case, so that the
+    /// histories are seen to cover them.
+    #[derive(Debug, Default)]
+    struct Reached {
+        lent_units: usize,
+        refused_at_step_6: usize,
+        refused_after_applied: usize,
+        resubmitted_and_accepted: usize,
+        accepted: usize,
+        dismissed: usize,
+        waiting: usize,
+        applied_later: usize,
+        rebuilds: usize,
+        loaded: usize,
+        snapshot_units_alone: usize,
+        pending_in_loro: usize,
+    }
+
+    /// Writers making units: edits under an incarnation per unit or one
+    /// incarnation for many, edits that overlap the one before, blobs sent
+    /// again, re-submissions, suggestions, accepts and dismisses, snapshot
+    /// units; heights that make some later units sort earlier.
+    struct History {
+        rng: Seeded,
+        pens: Vec<Pen>,
+        made: Vec<Made>,
+        suggestions: Vec<EventId>,
+        next_id: u32,
+        height: u64,
+        words: u32,
+    }
+
+    impl History {
+        fn new(seed: u64) -> Self {
+            let pens = (2..5)
+                .map(|author| {
+                    let doc = LoroDoc::new();
+                    doc.set_change_merge_interval(-1);
+                    Pen {
+                        author: [author; 32],
+                        doc,
+                        seq: 0,
+                        lent: None,
+                        last: None,
+                    }
+                })
+                .collect();
+            Self {
+                rng: Seeded(seed),
+                pens,
+                made: Vec::new(),
+                suggestions: Vec::new(),
+                next_id: 0,
+                height: 0,
+                words: 0,
+            }
+        }
+
+        /// The context of `pen`'s next unit: a new ID and a height near the
+        /// newest, so that units made one after the other may share a
+        /// height, or sort the other way.
+        fn context(&mut self, pen: usize, role: Role) -> Context {
+            self.next_id += 1;
+            let mut id = [0xd0; 32];
+            id[..4].copy_from_slice(&self.next_id.to_be_bytes());
+            self.height += 1;
+            let height = self.height.saturating_sub(self.rng.below(6) as u64).max(1);
+            let pen = &mut self.pens[pen];
+            pen.seq += 1;
+            Context::new(SPACE, STREAM, id, pen.author, pen.seq, height, role)
+        }
+
+        fn word(&mut self) -> String {
+            self.words += 1;
+            format!("{} ", self.words)
+        }
+
+        /// One step of a writer: a unit, or taking another writer's
+        /// document in.
+        fn step(&mut self) -> Option<Made> {
+            let pen = self.rng.below(self.pens.len());
+            let made = match self.rng.below(100) {
+                0..45 => self.edit(pen, false),
+                45..52 => self.edit(pen, true),
+                52..57 => self.again(pen, false)?,
+                57..64 => self.again(pen, true)?,
+                64..74 => self.suggestion(pen),
+                74..84 => self.closer(pen)?,
+                84..87 => {
+                    let context = self.context(pen, Role::Snapshot);
+                    Made {
+                        context,
+                        content: Vec::new(),
+                        edit: false,
+                    }
+                }
+                87..93 => {
+                    // Lent: one incarnation for the next units; or one each.
+                    let seq = self.pens[pen].seq + 1;
+                    let pen = &mut self.pens[pen];
+                    pen.lent = if pen.lent.is_some() { None } else { Some(seq) };
+                    return None;
+                }
+                _ => {
+                    let from = self.rng.below(self.pens.len());
+                    if from != pen {
+                        let all = self.pens[from]
+                            .doc
+                            .export(ExportMode::all_updates())
+                            .unwrap();
+                        self.pens[pen].doc.import(&all).unwrap();
+                    }
+                    return None;
+                }
+            };
+            self.made.push(made.clone());
+            Some(made)
+        }
+
+        /// An edit inserting a word at a random place; with `overlap`, its
+        /// blob begins where the incarnation's previous unit began.
+        fn edit(&mut self, pen: usize, overlap: bool) -> Made {
+            let word = self.word();
+            let context = self.context(pen, Role::Log);
+            let at = self
+                .rng
+                .below(1 + self.pens[pen].doc.get_text("t").len_unicode());
+            let pen = &mut self.pens[pen];
+            let incarnation = pen.lent.unwrap_or(context.seq);
+            let peer = crate::peer::peer(&SPACE, &STREAM, &pen.author, incarnation);
+            pen.doc.set_peer_id(peer).unwrap();
+            let start = pen.doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+            pen.doc.get_text("t").insert(at, &word).unwrap();
+            pen.doc.commit();
+            let end = pen.doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+            let from = match pen.last {
+                Some((last, began)) if overlap && last == peer => began,
+                _ => start,
+            };
+            pen.last = Some((peer, start));
+            let blob = pen
+                .doc
+                .export(ExportMode::updates_in_range(vec![loro::IdSpan::new(
+                    peer, from, end,
+                )]))
+                .unwrap();
+            Made {
+                context,
+                content: crate::content::Content::edit(incarnation, blob).encode(),
+                edit: true,
+            }
+        }
+
+        /// An earlier edit of `pen` sent again in a unit of its own: as a
+        /// re-submission that names it, or a re-submission of that
+        /// re-submission, with its content byte for byte, now and then
+        /// another's; or, without `resubmits`, the same blob again.
+        fn again(&mut self, pen: usize, resubmits: bool) -> Option<Made> {
+            let author = self.pens[pen].author;
+            let earlier: Vec<Made> = self
+                .made
+                .iter()
+                .filter(|made| made.context.author == author && made.edit)
+                .cloned()
+                .collect();
+            if earlier.is_empty() {
+                return None;
+            }
+            // Often the newest, itself perhaps a re-submission: chains.
+            let named = if self.rng.percent(40) {
+                earlier[earlier.len() - 1].clone()
+            } else {
+                earlier[self.rng.below(earlier.len())].clone()
+            };
+            // Byte for byte the content of the unit named, of one down its
+            // chain, or of another.
+            let down: Vec<&Made> = std::iter::successors(Some(&named), |made| {
+                let next = made.context.resubmits?;
+                earlier.iter().find(|e| e.context.event_id == next)
+            })
+            .take(8)
+            .collect();
+            let content = if self.rng.percent(85) {
+                down[self.rng.below(down.len())].content.clone()
+            } else {
+                earlier[self.rng.below(earlier.len())].content.clone()
+            };
+            let context = self
+                .context(pen, Role::Log)
+                .with_resubmits(resubmits.then_some(named.context.event_id));
+            Some(Made {
+                context,
+                content,
+                edit: true,
+            })
+        }
+
+        /// A suggestion inserting a word, under the incarnation of its own
+        /// `seq`, written in a copy of the writer's document.
+        fn suggestion(&mut self, pen: usize) -> Made {
+            let word = self.word();
+            let context = self.context(pen, Role::Log);
+            let at = self
+                .rng
+                .below(1 + self.pens[pen].doc.get_text("t").len_unicode());
+            let pen = &self.pens[pen];
+            let peer = crate::peer::peer(&SPACE, &STREAM, &pen.author, context.seq);
+            let fork = pen.doc.fork();
+            fork.set_peer_id(peer).unwrap();
+            fork.get_text("t").insert(at, &word).unwrap();
+            fork.commit();
+            let end = fork.oplog_vv().get(&peer).copied().unwrap_or(0);
+            let blob = fork
+                .export(ExportMode::updates_in_range(vec![loro::IdSpan::new(
+                    peer, 0, end,
+                )]))
+                .unwrap();
+            self.suggestions.push(context.event_id);
+            Made {
+                content: crate::content::Content::suggestion(context.seq, blob).encode(),
+                context,
+                edit: false,
+            }
+        }
+
+        /// An accept or a dismiss of one or two suggestions made so far,
+        /// held or not.
+        fn closer(&mut self, pen: usize) -> Option<Made> {
+            if self.suggestions.is_empty() {
+                return None;
+            }
+            let targets: Vec<EventId> = (0..1 + self.rng.below(2))
+                .map(|_| self.suggestions[self.rng.below(self.suggestions.len())])
+                .collect();
+            let content = if self.rng.percent(60) {
+                crate::content::Content::accept(targets)
+            } else {
+                crate::content::Content::dismiss(targets)
+            };
+            let context = self.context(pen, Role::Log);
+            Some(Made {
+                context,
+                content: content.encode(),
+                edit: false,
+            })
+        }
+    }
+
+    /// The units a replica holds of the stream, with their verdicts by the
+    /// write rule, and the base it builds on: the same state built two
+    /// ways, one deriving only what each unit handed over changes, the
+    /// other everything from every unit at each refresh.
+    struct Twins {
+        new: State,
+        old: State,
+        held: BTreeMap<EventId, (Made, bool)>,
+        base: Option<(Vec<u8>, BTreeSet<EventId>)>,
+    }
+
+    impl Twins {
+        fn new() -> Self {
+            let mut old = State::new();
+            old.from_every_unit = true;
+            Self {
+                new: State::new(),
+                old,
+                held: BTreeMap::new(),
+                base: None,
+            }
+        }
+
+        /// Hands a unit over to both states as a replica does: counts it,
+        /// and applies it when `valid` and its content decodes.
+        fn receive(&mut self, made: &Made, valid: bool, step: &str) {
+            let mut outcomes = Vec::new();
+            for state in [&mut self.new, &mut self.old] {
+                state.count(&made.context, &made.content);
+                outcomes.push(valid.then(|| {
+                    crate::checks::check_content(
+                        &made.content,
+                        &made.context,
+                        &frasil_adapter::CapabilityChecks::new(),
+                        BlobMeta::read,
+                    )
+                    .map(|change| state.apply(&made.context, &change))
+                }));
+            }
+            assert_eq!(outcomes[0], outcomes[1], "{step}: the outcome");
+        }
+
+        /// Both states built again, over the base if there is one, with
+        /// every unit held but those the base includes, in canonical order
+        /// or in another.
+        fn rebuild(&mut self, rng: &mut Seeded, step: &str) {
+            let (new, mut old) = match &self.base {
+                Some((bytes, included)) => {
+                    let mut new = State::load(bytes).unwrap();
+                    let mut old = State::load(bytes).unwrap();
+                    old.from_every_unit = true;
+                    new.hold(included.iter().copied());
+                    old.hold(included.iter().copied());
+                    (new, old)
+                }
+                None => (State::new(), State::new()),
+            };
+            old.from_every_unit = true;
+            old.refresh_from_every_unit();
+            self.new = new;
+            self.old = old;
+            let included = self.base.as_ref().map(|(_, included)| included.clone());
+            let mut units: Vec<(Made, bool)> = self
+                .held
+                .values()
+                .filter(|(made, _)| {
+                    !included
+                        .as_ref()
+                        .is_some_and(|included| included.contains(&made.context.event_id))
+                })
+                .cloned()
+                .collect();
+            units.sort_by_key(|(made, _)| made.context.canonical());
+            if rng.percent(40) {
+                for at in (1..units.len()).rev() {
+                    units.swap(at, rng.below(at + 1));
+                }
+            }
+            for (made, valid) in &units {
+                self.receive(made, *valid, step);
+            }
+        }
+
+        /// Both states match: every verdict, what each suggestion stands
+        /// as, what waits, the blobs imported, and the document.
+        fn same(&self, step: &str) {
+            let (new, old) = (&self.new, &self.old);
+            assert_eq!(new.derived, old.derived, "{step}: verdicts and standing");
+            assert_eq!(new.refused(), old.refused(), "{step}: refused");
+            assert_eq!(new.held(), old.held(), "{step}: waiting");
+            assert_eq!(new.open(), old.open(), "{step}: open");
+            assert_eq!(new.dismissed(), old.dismissed(), "{step}: dismissed");
+            assert_eq!(new.accepted(), old.accepted(), "{step}: accepted");
+            assert_eq!(new.imported, old.imported, "{step}: imported");
+            assert_eq!(new.unimportable, old.unimportable, "{step}: unimportable");
+            assert_eq!(new.awaited_peers(), old.awaited_peers(), "{step}: awaited");
+            assert_eq!(
+                new.depends_on_refused(),
+                old.depends_on_refused(),
+                "{step}: depends on refused"
+            );
+            assert_eq!(
+                new.doc.oplog_vv(),
+                old.doc.oplog_vv(),
+                "{step}: the document's operations"
+            );
+            assert_eq!(
+                new.doc.get_deep_value(),
+                old.doc.get_deep_value(),
+                "{step}: the document"
+            );
+            for peer in new.ledger.keys().chain(old.ledger.keys()) {
+                assert_eq!(new.committed_end(*peer), old.committed_end(*peer), "{step}");
+                assert_eq!(new.applied_end(*peer), old.applied_end(*peer), "{step}");
+            }
+        }
+    }
+
+    /// Over generated histories, a state that derives, for each unit handed
+    /// over, only the verdicts that unit can change holds, after every
+    /// step, what a state that derives everything from every unit at each
+    /// refresh holds: every verdict of steps 6 and 7, each suggestion's
+    /// standing, the blobs imported and the document. The histories have
+    /// several writers, units under an incarnation each and many under one,
+    /// blobs that overlap or are sent again, re-submissions, suggestions
+    /// with accepts and dismisses, units handed over in any order, refused
+    /// by the write rule and later valid, made late, states built again,
+    /// and states loaded from a compaction.
+    #[test]
+    fn deriving_what_a_unit_changes_holds_what_deriving_everything_holds() {
+        let mut reached = Reached::default();
+        for round in 0..24u64 {
+            let mut history = History::new(0x005e_ed0f_0e7d_1c75 ^ round);
+            let mut rng = Seeded(0xd1ff_0000 + round);
+            let mut twins = Twins::new();
+            let mut waiting: Vec<Made> = Vec::new();
+            for at in 0..300 {
+                let step = format!("round {round}, step {at}");
+                match rng.below(100) {
+                    // Writers write; their units reach the replica later,
+                    // in another order.
+                    0..35 => {
+                        if let Some(made) = history.step() {
+                            reached.lent_units += usize::from(
+                                made.edit && {
+                                    let author = made.context.author;
+                                    history
+                                        .pens
+                                        .iter()
+                                        .any(|pen| pen.author == author && pen.lent.is_some())
+                                },
+                            );
+                            waiting.push(made);
+                        }
+                    }
+                    35..70 if !waiting.is_empty() => {
+                        let made = waiting.swap_remove(rng.below(waiting.len()));
+                        let valid = rng.percent(85);
+                        let id = made.context.event_id;
+                        let imported = twins.new.imported.clone();
+                        if made.context.role == Role::Snapshot && rng.percent(50) {
+                            // Applied without being counted first.
+                            reached.snapshot_units_alone += 1;
+                            assert_eq!(
+                                twins.new.apply(&made.context, &Change::Snapshot),
+                                twins.old.apply(&made.context, &Change::Snapshot),
+                            );
+                        } else {
+                            twins.receive(&made, valid, &step);
+                        }
+                        reached.refused_after_applied += imported
+                            .iter()
+                            .filter(|id| twins.new.derived.overlapped.contains(*id))
+                            .count();
+                        twins.held.insert(id, (made, valid));
+                    }
+                    // A unit refused by the write rule turns valid: applied
+                    // to the state as it is, or the state built again.
+                    70..78 => {
+                        let refused: Vec<EventId> = twins
+                            .held
+                            .iter()
+                            .filter(|(_, (_, valid))| !valid)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        if !refused.is_empty() {
+                            let id = refused[rng.below(refused.len())];
+                            let entry = twins.held.get_mut(&id).unwrap();
+                            entry.1 = true;
+                            let made = entry.0.clone();
+                            if rng.percent(50) {
+                                reached.applied_later += 1;
+                                twins.receive(&made, true, &step);
+                            } else {
+                                reached.rebuilds += 1;
+                                twins.rebuild(&mut rng, &step);
+                            }
+                        }
+                    }
+                    // A valid unit made late: the state is built again
+                    // without it.
+                    78..84 => {
+                        let included = twins.base.as_ref().map(|(_, included)| included.clone());
+                        let valid: Vec<EventId> = twins
+                            .held
+                            .iter()
+                            .filter(|(id, (_, valid))| {
+                                *valid
+                                    && !included
+                                        .as_ref()
+                                        .is_some_and(|included| included.contains(*id))
+                            })
+                            .map(|(id, _)| *id)
+                            .collect();
+                        if !valid.is_empty() {
+                            let id = valid[rng.below(valid.len())];
+                            twins.held.get_mut(&id).unwrap().1 = false;
+                            reached.rebuilds += 1;
+                            twins.rebuild(&mut rng, &step);
+                        }
+                    }
+                    // A unit handed over again, as a replica does when it
+                    // settles what waited.
+                    84..90 => {
+                        let held: Vec<(Made, bool)> = twins.held.values().cloned().collect();
+                        if !held.is_empty() {
+                            let (made, valid) = held[rng.below(held.len())].clone();
+                            twins.receive(&made, valid, &step);
+                        }
+                    }
+                    // A compaction, which the states are built on from then.
+                    90..92 => {
+                        let (bytes, included) = twins.new.compact();
+                        assert_eq!(twins.old.compact(), (bytes.clone(), included.clone()));
+                        if crate::snapshot::check(&bytes).is_ok() {
+                            let mut all = included;
+                            if let Some((_, before)) = &twins.base {
+                                all.extend(before.iter().copied());
+                            }
+                            twins.base = Some((bytes, all));
+                            reached.loaded += 1;
+                            twins.rebuild(&mut rng, &step);
+                        }
+                    }
+                    _ => {
+                        reached.rebuilds += 1;
+                        twins.rebuild(&mut rng, &step);
+                    }
+                }
+                twins.same(&step);
+                let state = &twins.new;
+                reached.refused_at_step_6 += state.derived.overlapped.len();
+                // A re-submission accepted that the unit it names, counted
+                // earlier in canonical order, would otherwise overlap.
+                reached.resubmitted_and_accepted += state
+                    .resubmits
+                    .iter()
+                    .filter(|(id, named)| {
+                        state.imported.contains(*id)
+                            && state.edits.get(*id).is_some_and(|(place, written)| {
+                                state.ledger.get(&written.peer).is_some_and(|units| {
+                                    units
+                                        .range(..*place)
+                                        .any(|(_, counted)| counted.unit == **named)
+                                })
+                            })
+                    })
+                    .count();
+                reached.accepted += twins.new.derived.accepted.len();
+                reached.dismissed += twins.new.dismissed().len();
+                reached.waiting += twins.new.held().len();
+                reached.pending_in_loro += twins.new.awaited_peers().len();
+            }
+        }
+        for (case, count) in [
+            ("units of a lent document", reached.lent_units),
+            ("units refused at step 6", reached.refused_at_step_6),
+            ("a unit refused once applied", reached.refused_after_applied),
+            ("re-submissions applied", reached.resubmitted_and_accepted),
+            ("accepted suggestions", reached.accepted),
+            ("dismissed suggestions", reached.dismissed),
+            ("accepts and dismisses waiting", reached.waiting),
+            ("units applied later", reached.applied_later),
+            ("states built again", reached.rebuilds),
+            ("states loaded", reached.loaded),
+            ("snapshot units not counted", reached.snapshot_units_alone),
+            ("operations pending in Loro", reached.pending_in_loro),
+        ] {
+            assert!(count > 0, "no {case}: {reached:?}");
+        }
+    }
+    /// A snapshot unit applied without being counted adds its `resubmits`
+    /// and derives nothing, here one the replica held already
+    /// ([`State::hold`]). The next unit handed over derives every verdict:
+    /// a re-submission whose chain passes through the snapshot unit no
+    /// longer counts the unit the chain reaches.
+    #[test]
+    fn a_link_of_a_snapshot_unit_applied_alone_is_read_with_the_next_unit() {
+        let (first, first_content) = own_edit("", "a");
+        let (late, late_content) = own_edit("a", "b");
+        let snapshot = Context::new([0; 32], [1; 16], [3; 32], [2; 32], 1, 3, Role::Snapshot)
+            .with_resubmits(Some([2; 32]));
+        let mut state = State::new();
+        state.count(&unit(1, 1, None), &first_content);
+        state.apply(&unit(1, 1, None), &Change::Edit(first));
+        state.hold([[3; 32]]);
+        // Unit 2 is counted. Unit 4 re-submits it through unit 3, whose
+        // `resubmits` is not held yet.
+        state.count(&unit(2, 2, None), &late_content);
+        state.count(&unit(4, 4, Some(3)), &late_content);
+        assert_eq!(
+            state.apply(&unit(4, 4, Some(3)), &Change::Edit(late)),
+            Outcome::Refused(LoroClass::LoroOverlap)
+        );
+        assert_eq!(state.apply(&snapshot, &Change::Snapshot), Outcome::Applied);
+        // A unit of another peer: nothing of unit 4's peer is newly counted.
+        assert_eq!(
+            state.apply(&context(9), &Change::Edit(edit(7, "hello"))),
+            Outcome::Applied
+        );
+        assert!(state.refused().is_empty());
+        assert_eq!(state.doc().get_text("t").len_unicode(), 7);
+    }
+
+    /// A unit applied without being counted is first counted, and its
+    /// `resubmits` first held, when it is applied: applied at an earlier
+    /// place, it refuses the later unit it overlaps; adding the link that
+    /// completes a chain, it accepts the unit whose chain that is.
+    #[test]
+    fn a_unit_applied_without_being_counted_changes_the_verdicts_a_counted_one_changes() {
+        let (first, _) = own_edit("", "a");
+        let (late, late_content) = own_edit("a", "b");
+        let (other, _) = own_edit("a", "c");
+        let mut state = State::new();
+        assert_eq!(
+            state.apply(&unit(3, 3, None), &Change::Edit(other)),
+            Outcome::Applied
+        );
+        assert_eq!(
+            state.apply(&unit(2, 2, None), &Change::Edit(late.clone())),
+            Outcome::Applied
+        );
+        assert_eq!(state.refused(), vec![([3; 32], LoroClass::LoroOverlap)]);
+
+        let mut state = State::new();
+        state.apply(&unit(1, 1, None), &Change::Edit(first));
+        state.count(&unit(2, 2, None), &late_content);
+        // Unit 4 names unit 5, which is not held: unit 2 counts.
+        assert_eq!(
+            state.apply(&unit(4, 4, Some(5)), &Change::Edit(late.clone())),
+            Outcome::Refused(LoroClass::LoroOverlap)
+        );
+        // Unit 5 names unit 2: unit 4's chain reaches it. Unit 5 itself
+        // overlaps unit 4, which it does not re-submit.
+        assert_eq!(
+            state.apply(&unit(5, 5, Some(2)), &Change::Edit(late)),
+            Outcome::Refused(LoroClass::LoroOverlap)
+        );
+        assert_eq!(state.refused(), vec![([5; 32], LoroClass::LoroOverlap)]);
+        assert_eq!(state.doc().get_text("t").to_string(), "ba");
+    }
+
+    /// A unit that step 6 does not count, here an accept, still adds its
+    /// `resubmits` when it is counted, and every verdict is derived: the
+    /// unit whose chain passes through it no longer counts the unit the
+    /// chain reaches.
+    #[test]
+    fn a_link_of_a_unit_step_6_does_not_count_is_read_when_the_unit_is_counted() {
+        let (first, first_content) = own_edit("", "a");
+        let (late, late_content) = own_edit("a", "b");
+        let mut state = State::new();
+        state.count(&unit(1, 1, None), &first_content);
+        state.apply(&unit(1, 1, None), &Change::Edit(first));
+        state.count(&unit(2, 2, None), &late_content);
+        state.count(&unit(4, 4, Some(3)), &late_content);
+        assert_eq!(
+            state.apply(&unit(4, 4, Some(3)), &Change::Edit(late)),
+            Outcome::Refused(LoroClass::LoroOverlap)
+        );
+        let accept = crate::content::Content::accept([[9; 32]]).encode();
+        state.count(&unit(3, 3, Some(2)), &accept);
+        assert!(state.refused().is_empty());
+        assert_eq!(state.doc().get_text("t").to_string(), "ba");
+    }
+
+    /// Blobs the pinned Loro panics on, as edits and as suggestions that
+    /// are accepted or previewed, among edits that overlap, in any order:
+    /// a state that derives what each unit changes holds, after every
+    /// unit, what a state that derives everything from every unit holds,
+    /// and builds its document again at the same units.
+    #[test]
+    fn blobs_loro_panics_on_leave_what_deriving_everything_leaves() {
+        let crafted = panicking_edits();
+        let mut panicked = 0;
+        let mut imported_again = 0;
+        for round in 0..300u64 {
+            let mut rng = Seeded(0x0bad_b10b_0000 + round);
+            let mut new = State::new();
+            let mut old = State::new();
+            old.from_every_unit = true;
+            let mut order: Vec<u8> = (1..=14).collect();
+            for at in (1..order.len()).rev() {
+                order.swap(at, rng.below(at + 1));
+            }
+            let kinds: Vec<usize> = (0..=14).map(|_| rng.below(10)).collect();
+            for id in order {
+                let step = format!("round {round}, unit {id}");
+                let change = match kinds[usize::from(id)] {
+                    0..5 => Change::Edit(edit([7, 9, 11][usize::from(id % 3)], "hello")),
+                    5 | 6 => Change::Edit(crafted[usize::from(id % 2)].clone()),
+                    7 => Change::Suggestion(crafted[usize::from(id % 2)].clone()),
+                    8 => Change::Suggestion(edit(20 + u64::from(id), "sugg.")),
+                    _ => Change::Accept(vec![[1 + rng.below(14) as u8; 32]]),
+                };
+                if rng.percent(30) {
+                    for target in 1..=14u8 {
+                        assert_eq!(
+                            new.preview(&[target; 32]).is_some(),
+                            old.preview(&[target; 32]).is_some(),
+                            "{step}: the preview of {target}"
+                        );
+                    }
+                }
+                let generations = (new.generation(), old.generation());
+                let before = new.panicked.lock().unwrap().len();
+                assert_eq!(
+                    new.apply(&context(id), &change),
+                    old.apply(&context(id), &change),
+                    "{step}: the outcome"
+                );
+                assert_eq!(
+                    new.generation() != generations.0,
+                    old.generation() != generations.1,
+                    "{step}: the document built again"
+                );
+                let after = new.panicked.lock().unwrap().len();
+                panicked += after - before;
+                imported_again += usize::from(after != before && !new.imported.is_empty());
+                assert_eq!(new.derived, old.derived, "{step}: verdicts and standing");
+                assert_eq!(new.imported, old.imported, "{step}: imported");
+                assert_eq!(new.unimportable, old.unimportable, "{step}: unimportable");
+                assert_eq!(
+                    *new.panicked.lock().unwrap(),
+                    *old.panicked.lock().unwrap(),
+                    "{step}: panicked"
+                );
+                assert_eq!(
+                    new.doc.oplog_vv(),
+                    old.doc.oplog_vv(),
+                    "{step}: the document's operations"
+                );
+                assert_eq!(
+                    new.doc.get_deep_value(),
+                    old.doc.get_deep_value(),
+                    "{step}: the document"
+                );
+            }
+        }
+        assert!(panicked > 100, "{panicked} imports panicked");
+        assert!(
+            imported_again > 20,
+            "{imported_again} documents imported other blobs again after a panic"
+        );
     }
 }

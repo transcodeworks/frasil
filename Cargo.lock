@@ -1589,6 +1589,7 @@ name = "frasil-adapter-loro"
 version = "0.2.0"
 dependencies = [
  "frasil-adapter",
+ "frasil-adapter-loro",
  "frasil-base",
  "frasil-crypto",
  "frasil-testkit",
