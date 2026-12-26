@@ -173,10 +173,13 @@ sealed      = nonce (24 random bytes) || commitment (32)
 | 18 | `refs` | array of 1 to 64 pairs `[log ID, event ID]`, strictly ascending by their 64 bytes | when the unit names events of other logs |
 
 - Keys 3 and 4 never appear together. A unit that carries `copied_from`
-  and is refused or late is re-submitted (section 3.11) with the same
-  `copied_from` and no `resubmits`: it re-applies the same late write
-  again, which adapters merge idempotently, and the client matches it to
-  the refused unit by that pair. Key 5 appears only in a snapshot
+  and is refused or late is re-submitted as any other unit (section 3.11):
+  the new unit has the same type and content, `resubmits` naming it, and
+  no `copied_from`. It repeats the same operations under the same writer,
+  so it applies once beside the unit it names, and its writer does not
+  re-apply the late write again while it holds the unit that carries
+  `copied_from` ([ext-restricted-spaces.md](ext-restricted-spaces.md),
+  "Re-applying a late write"). Key 5 appears only in a snapshot
   unit. Key 6 appears in every unit of a document stream and in no unit of
   the system stream.
 - **Refs** are the unit's refs ([events.md](events.md)), kept inside the
@@ -1748,10 +1751,17 @@ statement unit, `frasil:key-set` or `frasil:features`, is never
 re-submitted: its statement is read whatever the unit's verdict, and a
 key-set statement is written once per space ([crypto.md](crypto.md), "Key
 sets", "How often").
-It is judged as any unit, but an adapter's check that refuses content an
-earlier unit already holds does not count the units it re-submits
-([adapter-loro.md](adapter-loro.md), section 3.2, step 6). If the refusal
-is later voided, the content arrives twice; adapters merge idempotently.
+A unit that carries `copied_from` is re-submitted without it, with
+`resubmits` naming it (section 2.5), unless its writer holds a later unit
+of its own whose `copied_from` names the same late write: that unit
+re-applied the late write again, written anew rather than repeated, and
+the two would apply it twice. Of the units of one writer whose
+`copied_from` names one late write, only the last is re-submitted.
+A re-submission is judged as any unit, but an adapter's check that
+refuses content an earlier unit already holds does not count the units it
+re-submits ([adapter-loro.md](adapter-loro.md), section 3.2, step 6). If
+the refusal is later voided, the content arrives twice; adapters merge
+idempotently.
 
 - **Text written again.** A device whose units a removal withdrew may
   write their text again under a fresh incarnation of the stream
@@ -2370,7 +2380,8 @@ Optionally, an adapter provides:
 The **context** of a unit is what an adapter may read besides its content:
 the space ID, the stream, the unit's event ID, author, `seq` and height
 ([events.md](events.md)), its `objects` and `supersedes`, whether it is a
-snapshot unit, its `resubmits` and `copied_from`, and the capabilities its
+snapshot unit, its `resubmits` and `copied_from` (a re-submission carries
+no `copied_from`, section 2.5), and the capabilities its
 author holds at its place. A height from a stub is the stub's (section 3.9). Never the time,
 randomness or another stream.
 

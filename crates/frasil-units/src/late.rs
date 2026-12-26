@@ -14,8 +14,8 @@
 //! them, each of its own late units in canonical order
 //! ([`resubmission_order`]): a new unit after its current heads, which
 //! follow the checkpoint, with the same type, content, stream opening and
-//! refs, whose `resubmits` names the late unit, or with the late unit's
-//! `copied_from` and no `resubmits` when it carries one ([`resubmission`]).
+//! refs, whose `resubmits` names the late unit and which carries no
+//! `copied_from`, also when the late unit does ([`resubmission`]).
 //! It seals
 //! the new unit under the current state of the checkpoint's world. A device
 //! offline across a checkpoint syncs from the checkpoint on, finds its own
@@ -136,11 +136,10 @@ pub fn resubmission_order(log: &Log, writer: &DeviceId, late: &[LateUnit]) -> Ve
 /// stream opening and refs, with `resubmits` naming the late unit; `None`
 /// for a snapshot unit, which is never re-submitted. A unit that carries
 /// `copied_from` (it re-applied a late write of another space,
-/// ext-restricted-spaces.md) is re-submitted with the same `copied_from`
-/// and no `resubmits`, since the two keys never appear together: it
-/// re-applies the same late write again, which adapters merge
-/// idempotently, and the client matches it to the refused unit by that
-/// pair. Padding is the writer's to choose again.
+/// ext-restricted-spaces.md) is re-submitted the same way, without its
+/// `copied_from`, since the two keys never appear together: the new unit
+/// repeats its operations under the same writer, which adapters apply
+/// once beside it. Padding is the writer's to choose again.
 pub fn resubmission(late: &Inner, late_unit: EventId, snapshot: bool) -> Option<Inner> {
     if snapshot || !late.excluded.is_empty() {
         return None;
@@ -148,9 +147,6 @@ pub fn resubmission(late: &Inner, late_unit: EventId, snapshot: bool) -> Option<
     let mut inner = Inner::new(late.type_.clone(), late.content.clone());
     inner.opening = late.opening.clone();
     inner.refs = late.refs.clone();
-    match late.copied_from {
-        Some(copied) => inner.copied_from = Some(copied),
-        None => inner.resubmits = Some(late_unit),
-    }
+    inner.resubmits = Some(late_unit);
     Some(inner)
 }
