@@ -408,6 +408,8 @@ mod leave_done_tests;
 mod leave_request_tests;
 mod leave_requests;
 mod links;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod list_copy_before_rotation_tests;
 mod lists;
 mod maintenance;
 #[cfg(all(test, feature = "iroh"))]

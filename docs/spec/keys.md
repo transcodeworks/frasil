@@ -1197,6 +1197,21 @@ change (of the checkpoint: one at which it is in effect) MUST NOT write to
 X: no unit, not even the `frasil:list` copy that carries a list's
 revocation, no key event other than the rotation or X's own collapse
 (section 3.12), and no ephemeral message. The copy follows the rotation.
+One unit is excepted. A device that signs that rotation, or X's own
+collapse, through a person needs a copy of its own `add` in that person's
+list at the event's place ([roster.md](roster.md), section 3.11, "A list
+at an event's place"). When the only such copy it lacks at the place the
+event will have, among the lists of persons X grants at `write`, is of
+its `add` in a list that holds it active, the device publishes its own
+list copy before the event: one `frasil:list` copy, just before it, that
+carries that `add` and the list events in its past, and no other list
+event. The event's path through the person runs through that copy. It
+writes that copy only as it signs the event, and only one: when the `add`
+and its past do not fit in one copy ([units.md](units.md), section 2.12),
+or the device holds the list only from a list checkpoint on
+([identity.md](identity.md), section 3.16), it writes none and waits for
+the list's copy as before. The list's later events, a revocation after
+that `add` among them, follow the rotation.
 While a collapse of C's grant state is awaited first, only the devices that
 section 3.12 names hold back ("Writing meanwhile"). A device holds back
 alike whether a principal in force or one out of force that X's current

@@ -2636,10 +2636,12 @@ though the device already holds the event that removed it.
   hands that member nothing more.
 - **The exception to writing.** A space that owes a rotation for a change
   that cost it a device, as when a space granted to it lost a member,
-  takes no unit until that rotation is signed ([keys.md](keys.md),
-  section 3.10, "Before the cascade"). That rotation waits too, so while
-  the device is held back there, its units wait with it, and its client
-  reports that it must sync first, as for a change of members.
+  takes no unit until that rotation is signed, but for the one copy of
+  its own device-list `add` that the rotation's author writes just before
+  it when the rotation needs it ([keys.md](keys.md), section 3.10,
+  "Before the cascade"). That rotation waits too, so while the device is
+  held back there, its units wait with it, and its client reports that
+  it must sync first, as for a change of members.
 - **What ends it.** The event is judged, valid or void, or dropped, or it
   is waited out. The device fetches what it waits for as it always does:
   a checkpoint's record object ("Without it", section 2.8), and an
