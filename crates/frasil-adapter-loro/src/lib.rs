@@ -199,7 +199,8 @@ impl Adapter for Loro {
     /// Applies an accepted unit (section 3.3, "Apply") after steps 6 and 7.
     /// An edit refused at step 6 is `LoroOverlap`; an accept or dismiss whose
     /// targets are not all held waits (`TargetNotHeld`), and applies when
-    /// they arrive.
+    /// they arrive; so does an accept of a suggestion a history-free export
+    /// dropped, until the stream stands on an export that holds it.
     fn apply(&self, state: &mut State, context: &Context, change: &Change) -> Outcome<LoroClass> {
         match state.apply(context, change) {
             state::Outcome::Applied => Outcome::Applied,
@@ -215,12 +216,21 @@ impl Adapter for Loro {
         state.hold(units.iter().copied());
     }
 
+    /// Marks a state loaded from a history-free export, or from a
+    /// compaction that may stand on one: an accept of a suggestion the
+    /// export dropped waits, and the stream is behind its base (section
+    /// 3.5, "Behind its base").
+    fn loaded_from_export(&self, state: &mut State) {
+        state.loaded_from_export();
+    }
+
     fn held(&self, state: &State) -> Vec<(EventId, LoroClass)> {
         state.held()
     }
 
     /// The accepted units whose operations the pinned Loro does not import
-    /// over a history-free base (section 3.5).
+    /// over a history-free base, and the accepts of suggestions a
+    /// history-free export dropped (section 3.5, "Behind its base").
     fn behind_base(&self, state: &State) -> BTreeSet<EventId> {
         state.behind_base()
     }

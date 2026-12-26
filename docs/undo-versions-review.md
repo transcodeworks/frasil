@@ -131,6 +131,14 @@ also left out returns once that text does. Where a removal that refused
 a suggestion is itself undone later, the earlier suggestion returns
 beside the new one, and `suggestions()` lists both.
 
+A device that joined a space "from now on" starts each document from a
+history-free state, which carries no suggestion: it does not see the
+suggestions open when it joined, and cannot review, accept or dismiss
+them. When another member accepts one of them later, the accepted text
+reaches the device once it syncs with a member at `write` or above: until
+then the document is behind its base (`Space::behind_their_base`), and
+the accepted text and the edits written over it wait.
+
 ## In the browser
 
 `@frasil/client` has the versions and the review: `space.versions()`,

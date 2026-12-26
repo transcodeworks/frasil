@@ -5407,7 +5407,8 @@ impl Replica {
 
     /// The documents whose state stands on a history-free export that
     /// cannot take in a unit the replica accepts: a concurrent branch
-    /// wrote the unit before the export's cut (units.md, 3.17 The adapter
+    /// wrote the unit before the export's cut, or the unit accepts a
+    /// suggestion the export left out (units.md, 3.17 The adapter
     /// interface, item 5). The unit's content, and that of every unit
     /// written over it, waits (`Pending`) until the document loads a fresh
     /// history-free state that holds it (units.md, 3.8 Rebuilds, "A
@@ -5449,7 +5450,7 @@ impl Replica {
     /// fresh states of the documents this replica asks for one of
     /// ([`wants_fresh_states`](Self::wants_fresh_states)): each entry whose
     /// cover, walked through the log, holds a unit the document cannot
-    /// take in now that it does not exclude. Each loads once its object and
+    /// take in now. Each loads once its object and
     /// key are held, as [`StreamRuntime::take_fresh_state`] allows; of
     /// several for one document, each in turn, when it holds all the one
     /// before it gave and more. `offer` is the member's snapshot, stored
@@ -5475,11 +5476,7 @@ impl Replica {
                 continue;
             };
             let cover = self.fresh_cover(&entry);
-            let excluded: BTreeSet<[u8; 32]> = entry.excluded.iter().map(|id| id.0).collect();
-            if !behind
-                .iter()
-                .any(|id| cover.contains(id) && !excluded.contains(id))
-            {
+            if !behind.iter().any(|id| cover.contains(id)) {
                 continue;
             }
             let brought = !again && self.object_stored(&entry.object).is_none();
@@ -9415,8 +9412,19 @@ impl Replica {
                 .and_then(|event| Unit::from_event(event.clone()).ok())
                 .map(|unit| unit.body.supersedes)
                 .unwrap_or_default();
+            // A replica that started from a space snapshot loads a
+            // snapshot unit's state without its cover only where that
+            // cover reaches before its base: a history-free one was then
+            // compacted over an export, by this device or another that
+            // started from one, and keeps no suggestion that export left
+            // out (adapter-loro.md, 3.5, "Behind its base").
+            let over_export = self.base.is_some();
             if let Some(runtime) = self.streams.get_mut(&stream)
-                && runtime.use_snapshot(snapshot.state, cover, excluded, supersedes)
+                && if over_export {
+                    runtime.use_export(snapshot.state, cover, excluded, supersedes)
+                } else {
+                    runtime.use_snapshot(snapshot.state, cover, excluded, supersedes)
+                }
             {
                 self.used_snapshots.insert(id);
                 self.bases.insert(stream, id);

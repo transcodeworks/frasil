@@ -86,11 +86,12 @@ pub trait StreamRuntime: Send {
         supersedes: Vec<frasil_adapter::Supersession>,
     ) -> bool;
 
-    /// Uses the state of a space snapshot's stream entry, the history-free
-    /// export a replica that started from that snapshot loads the stream
-    /// from, as [`use_snapshot`](Self::use_snapshot) does, and keeps it to
-    /// [`fall_back`](Self::fall_back) on. By default, as `use_snapshot`.
-    fn use_entry(
+    /// Uses a history-free export, the state of a space snapshot's stream
+    /// entry, or a compaction that may stand on one, as
+    /// [`use_snapshot`](Self::use_snapshot) uses any other compaction's
+    /// (`frasil_adapter::Adapter::loaded_from_export`). By default, as
+    /// `use_snapshot`.
+    fn use_export(
         &mut self,
         state: Vec<u8>,
         cover: BTreeSet<[u8; 32]>,
@@ -98,6 +99,20 @@ pub trait StreamRuntime: Send {
         supersedes: Vec<frasil_adapter::Supersession>,
     ) -> bool {
         self.use_snapshot(state, cover, excluded, supersedes)
+    }
+
+    /// Uses the state of a space snapshot's stream entry, the history-free
+    /// export a replica that started from that snapshot loads the stream
+    /// from, as [`use_export`](Self::use_export) does, and keeps it to
+    /// [`fall_back`](Self::fall_back) on. By default, as `use_export`.
+    fn use_entry(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+    ) -> bool {
+        self.use_export(state, cover, excluded, supersedes)
     }
 
     /// What became of a unit's content.
@@ -114,13 +129,13 @@ pub trait StreamRuntime: Send {
 
     /// Takes a member's fresh history-free export in place of the state the
     /// stream stands on, while it is behind its base (units.md, 3.8
-    /// Rebuilds): only when `cover` without `excluded` holds a unit the
-    /// stream cannot take in now, the export's state includes no unit the
-    /// stream holds and applies nothing of, and the state built over the
-    /// export, with the units held after its cover, holds everything the
-    /// state in use holds and the content of such a unit. `again` is set
-    /// for an export taken before and taken again at open, over the state
-    /// rebuilt without it. Otherwise the stream is as it was.
+    /// Rebuilds): only when `cover` holds a unit the stream cannot take in
+    /// now, the export's state includes no unit the stream holds and
+    /// applies nothing of, and the state built over the export, with the
+    /// units held after its cover, holds everything the state in use holds
+    /// and settles such a unit. `again` is set for an export taken before
+    /// and taken again at open, over the state rebuilt without it.
+    /// Otherwise the stream is as it was.
     /// Whether it was taken. By default, `false`: the stream stays as it
     /// was.
     fn take_fresh_state(
@@ -238,6 +253,25 @@ where
         supersedes: Vec<frasil_adapter::Supersession>,
     ) -> bool {
         Stream::use_snapshot(
+            self,
+            frasil_units::runtime::Base {
+                state,
+                cover,
+                excluded,
+                supersedes,
+            },
+        )
+        .is_ok()
+    }
+
+    fn use_export(
+        &mut self,
+        state: Vec<u8>,
+        cover: BTreeSet<[u8; 32]>,
+        excluded: BTreeSet<[u8; 32]>,
+        supersedes: Vec<frasil_adapter::Supersession>,
+    ) -> bool {
+        Stream::use_export(
             self,
             frasil_units::runtime::Base {
                 state,
