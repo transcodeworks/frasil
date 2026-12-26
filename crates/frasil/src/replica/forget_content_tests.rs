@@ -722,3 +722,52 @@ fn a_snapshot_reads_a_forgotten_lists_add_from_its_space_copy() {
             );
         });
 }
+
+/// Forgetting asks, of every event of the log, whether the log orders it
+/// before the checkpoint (roster.md, 3.15.6, "What must be kept"). The
+/// checkpoint's past is found in one walk of the log, not in a walk per
+/// event, and what is forgotten shows as it did.
+#[tokio::test]
+async fn forgetting_finds_the_checkpoints_past_in_one_walk() {
+    const EDITS: usize = 40;
+    let (alice, kim) = (device().await, device().await);
+    let space = alice.create_space().await.unwrap();
+    // A roster event of the checkpoint's past, which Kim's device drops.
+    grant(&alice, &kim, space, Level::Read).await;
+    let doc = alice.new_document().unwrap();
+    for _ in 0..EDITS {
+        write(&alice, space, &doc, "a").await;
+    }
+    alice.propose_checkpoint(space).await.unwrap();
+    write(&alice, space, &doc, "b").await;
+    carry(&alice, &kim, space).await;
+    let units: Vec<EventId> = kim
+        .read(&space, |r| {
+            let log = r.log().unwrap();
+            assert!(r.checkpoint_facts().last().is_some());
+            log.canonical()
+                .into_iter()
+                .filter(|id| {
+                    log.event(*id)
+                        .is_some_and(|event| event.kind() == frasil_events::kind::UNIT)
+                })
+                .collect()
+        })
+        .await
+        .unwrap();
+    assert!(units.len() > EDITS);
+    let kept_everything = shown(&kim, space, &doc, &units).await;
+    let (walks, pasts) = (
+        frasil_events::log::precedes_walks(),
+        frasil_events::log::ancestry_walks(),
+    );
+    let dropped = kim.forget_before_checkpoint(space).await.unwrap();
+    assert!(dropped > 0);
+    let walks = frasil_events::log::precedes_walks() - walks;
+    assert!(
+        walks < EDITS as u64,
+        "{walks} walks of the log for {EDITS} units before the checkpoint"
+    );
+    assert!(frasil_events::log::ancestry_walks() > pasts);
+    assert_eq!(shown(&kim, space, &doc, &units).await, kept_everything);
+}
