@@ -10741,7 +10741,19 @@ impl Replica {
         // units of it, as the judgement placed it (units.md, 3.7
         // Collecting, "A checkpoint's past").
         let by_record = &self.checkpoints.facts.past_by_record;
-        let before = |id: EventId| by_record.contains(&id) || log.precedes(id, c);
+        // What the log orders before the checkpoint, found in one walk the
+        // first time it is asked for: every event of the log asks.
+        let ordered_before = std::cell::OnceCell::new();
+        let before = |id: EventId| {
+            if by_record.contains(&id) {
+                return true;
+            }
+            #[cfg(test)]
+            if FORGETS_ASKING_EACH_EVENT.get() {
+                return ordered_before_one_by_one(log, id, c);
+            }
+            ordered_before.get_or_init(|| log.ancestry(c)).includes(id)
+        };
         // Not while a valid snapshot unit after the checkpoint stands for a
         // unit of its past that this replica holds only as a stub, and a
         // checkpoint that takes effect later may still make that snapshot
@@ -13694,6 +13706,30 @@ thread_local! {
     /// reading derives with the judged view's.
     pub(crate) static READS_PAST_IN_WHOLE_VIEW: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod forget_one_walk_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test have [`Replica::forget_past`] ask the log, for each
+    /// event, whether it orders that event before the checkpoint, to
+    /// compare what it forgets with what it forgets from one walk.
+    pub(crate) static FORGETS_ASKING_EACH_EVENT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// How many events [`ordered_before_one_by_one`] was asked of.
+    pub(crate) static ASKED_ONE_BY_ONE: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Whether the log orders `id` before `c`, asked of the log for that one
+/// event: a walk of the log per event, the answer the one walk of
+/// [`Replica::forget_past`] must give for every event.
+#[cfg(test)]
+fn ordered_before_one_by_one(log: &Log, id: EventId, c: EventId) -> bool {
+    ASKED_ONE_BY_ONE.with(|asked| asked.set(asked.get() + 1));
+    log.precedes(id, c)
 }
 
 #[cfg(test)]
