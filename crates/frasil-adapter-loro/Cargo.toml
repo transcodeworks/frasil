@@ -10,6 +10,11 @@ rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# The derivation of every verdict from every unit, which a debug build
+# compares each refresh of a state with. Only tests turn it on.
+oracle = []
+
 [dependencies]
 frasil-adapter = { path = "../frasil-adapter", version = "0.2.0" }
 frasil-base = { path = "../frasil-base", version = "0.2.0" }
@@ -24,6 +29,7 @@ loro-delta.workspace = true
 loro_fractional_index.workspace = true
 
 [dev-dependencies]
+frasil-adapter-loro = { path = ".", features = ["oracle"] }
 frasil-testkit = { path = "../frasil-testkit" }
 proptest.workspace = true
 serde.workspace = true

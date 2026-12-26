@@ -217,6 +217,8 @@ name = "browser_deposit_tokens"
 required-features = ["browser", "ext-deposit-tokens"]
 
 [dev-dependencies]
+# Its states compare each refresh with a derivation from every unit.
+frasil-adapter-loro = { path = "../frasil-adapter-loro", features = ["oracle"] }
 frasil-testkit = { path = "../frasil-testkit" }
 proptest.workspace = true
 serde_json.workspace = true
