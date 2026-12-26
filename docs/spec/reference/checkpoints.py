@@ -1265,9 +1265,22 @@ def attach(r: R.Roster) -> None:
             found |= set(hist.log.events[p].cuts)
         return sorted(x for x in found if not any(x != y and below(x, y) for y in found))
 
+    def withheld(name, c, w):
+        # A contested checkpoint, unless the device's own events already
+        # follow it: then every event it writes does (roster.md, "Clients").
+        if not contested(r, name, c, w):
+            return False
+        author = hist.device(name)
+        mine = [i for i in w if hist.log.events[i].author == author]
+        if mine:
+            last = max(mine, key=lambda i: hist.log.events[i].seq)
+            if c == last or c in reach(last):
+                return False
+        return True
+
     def followed(name, w):
         cps = [c for c in w if c in r.checkpoints and c not in r.bad_checkpoints
-               and not contested(r, name, c, w)]
+               and not withheld(name, c, w)]
         top = [c for c in cps if not any(c != d and below(c, d) for d in cps)]
         if not top:
             return None
@@ -1284,7 +1297,7 @@ def attach(r: R.Roster) -> None:
         anc = hist.log.anc
         # A contested checkpoint, and everything after it, is never cited:
         # citing it would vote for it (roster.md, "Clients").
-        bad = {c for c in w if c in r.checkpoints and contested(r, name, c, w)}
+        bad = {c for c in w if c in r.checkpoints and withheld(name, c, w)}
         out = {x for x in w if x in bad or anc[x] & bad}
         c = followed(name, w)
         if c is None:

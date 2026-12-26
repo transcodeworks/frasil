@@ -2256,7 +2256,16 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   It keeps following the checkpoint it followed, cites neither `c` nor
   anything after it, and tells the application that `c` is contested,
   naming `c`'s author and the lowering events on both sides, as it lists a
-  duel (section 3.14). The contest ends when `c` takes effect in its view
+  duel (section 3.14). A device whose own events already follow `c`, the
+  author of `c` included, is not held to this: each event it writes cites
+  its own latest event and so follows `c` ([events.md](events.md), 3.11
+  Cuts), and it has voted for `c` or has no vote in it. It keeps following
+  `c` as "Following" says, and tells the application of the contest in the
+  same way. An administrator among such devices that outranks the member
+  the concurrent event lowers MAY sign that lowering again after `c`, as
+  it does its own ("Work concurrent with a checkpoint"): `c`'s world then
+  counts it, and it excuses that member (section 3.15.4). The contest ends
+  when `c` takes effect in its view
   without it (its events concurrent with `c` are then late, section
   3.15.1); when the application, told of it, has the device remove itself,
   accepting its lowering; or when the lowering event it holds is void in
