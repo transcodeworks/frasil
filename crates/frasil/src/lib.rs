@@ -473,6 +473,8 @@ mod resolution_cost;
 #[cfg(feature = "ext-restricted-spaces")]
 mod restricted;
 mod retention;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod revoked_under_checkpoint_tests;
 #[cfg(test)]
 mod roster_cost;
 #[cfg(all(test, feature = "adapter-loro"))]

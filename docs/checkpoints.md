@@ -131,6 +131,11 @@ fails with `Error::RotationDue` (`"rotation_due"`), which asks for nothing
 but staying connected, and goes through once the keys have changed,
 usually within half a minute.
 
+A space with a person among its members whose device list has revoked a
+device also changes its keys once more each time a checkpoint of the
+space takes effect, at the first of its writers that holds that list. Its
+devices write on meanwhile.
+
 ## What an application shows
 
 A few outcomes need a person to decide or to know. The device reports each
