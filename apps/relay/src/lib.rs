@@ -550,6 +550,15 @@ impl Peer {
         self.read(space, crate::space::Space::used)
     }
 
+    /// How many readings of what a unit hands down the peer made for a
+    /// space since it last read the space from its records, which it does
+    /// as it opens it and after a sweep removes events, as it checks the
+    /// stubs of the snapshot units it may collect by (peers.md,
+    /// "Collection").
+    pub fn cut_readings(&self, space: &[u8; 32]) -> Option<u64> {
+        self.read(space, |held| held.cut_readings)
+    }
+
     /// Whether an event is stable at the peer now (peers.md, "Stability at
     /// the peer"), under its space's `erasure_timeout`, and whether a
     /// skeleton request is valid at the peer.

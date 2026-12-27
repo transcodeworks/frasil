@@ -180,13 +180,16 @@ fn link(core: &Core) -> u64 {
     core.link(tx)
 }
 
-/// A space as it is in memory, without the judgements of its requests:
-/// the peer keeps those in memory only and makes them again at each sweep,
-/// and answers `Execute` for a request carried out from its record.
+/// A space as it is in memory, without the judgements of its requests,
+/// the snapshot units it declined and its count of readings: the peer keeps
+/// those in memory only and makes them again at each sweep, and answers
+/// `Execute` for a request carried out from its record.
 fn debug(core: &Core, space: EventId) -> String {
     core.read_blocking(space, |held| {
         let mut held = held.clone();
         held.outcomes.clear();
+        held.declined = Default::default();
+        held.cut_readings = 0;
         format!("{held:?}")
     })
     .expect("an open space")

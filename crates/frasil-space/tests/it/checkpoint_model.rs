@@ -3598,10 +3598,18 @@ fn check_history(seed: u64, kinds: Kinds, totals: &mut Totals) -> Vec<String> {
             .copied()
             .filter(|i| !held.contains(i))
             .collect();
+        // The envelopes its cuts reach, and those of the checkpoints of its
+        // past that an event it keeps declares (roster.md, 3.15.6, "What
+        // must be kept").
+        let declared = preserved
+            .iter()
+            .flat_map(|&i| log.event(i).unwrap().cuts().to_vec())
+            .filter(|c| dropped.contains(c) && h.checkpoints.contains(c));
         let kept_envelopes: BTreeMap<EventId, Event> = full_judge
             .reach(base)
             .unwrap_or_default()
             .into_iter()
+            .chain(declared)
             .map(|c| (c, log.event(c).unwrap().clone()))
             .collect();
         let record = full_judge

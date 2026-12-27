@@ -762,10 +762,75 @@ fn a_stub_whose_cuts_differ_from_its_events_is_a_bad_stub() {
         ..stub
     };
     assert_eq!(check_stub(&h.log, &without), Err(UnitClass::BadStub));
+    // A stub carries no ID its event does not declare.
+    let other = Stub {
+        cuts: Cuts::new(&[h.p.id()]).unwrap(),
+        ..stub
+    };
+    assert_eq!(check_stub(&h.log, &other), Err(UnitClass::BadStub));
+    let more = Stub {
+        cuts: Cuts::new(&[h.c.id(), h.p.id()]).unwrap(),
+        ..stub
+    };
+    assert_eq!(check_stub(&h.log, &more), Err(UnitClass::BadStub));
     // The stub as frasil-events places against carries the cuts.
     assert_eq!(stub.event_stub().cuts, stub.cuts);
     // A stub of an event that declares none carries none.
     assert!(stub_of(&h.log, h.late.id()).unwrap().cuts.is_empty());
+}
+
+/// A snapshot unit's stub carries the cuts its event declares (units.md,
+/// 2.10 Stubs). `p` declares `c1`, which its parent does not give: it is
+/// void and hands down nothing (events.md, 3.11 Cuts), so a compactor
+/// lists no stub of it, and a replica that holds `p` reads that. A stub of
+/// `p` that carries none of its cuts is `BadStub` against `p`; the one that
+/// carries them matches `p`'s envelope. A replica that holds only that
+/// stub reads `p` as handing down what it carries, and so judges `e`, on
+/// `p` alone, as a replica that holds `p` does not: the limit a stub of a
+/// void unit leaves where it is taken unchecked (overview.md, 5.6).
+#[test]
+fn a_stub_of_a_void_event_carries_what_it_declares() {
+    let ch = chain();
+    let log = ch.g.id();
+    let b = signer("B");
+    let checkpoints = std::collections::BTreeSet::from([ch.c1.id()]);
+    let p = event(&b, kind::UNIT, log, 1, None, &[ch.g.id()], &[ch.c1.id()]);
+    let e = event(&b, kind::UNIT, log, 2, Some(p.id()), &[], &[ch.c1.id()]);
+    let mut full = Log::new(ch.g.clone()).unwrap();
+    for event in [&ch.c1, &p, &e] {
+        assert!(matches!(
+            full.place(event.clone()).unwrap(),
+            Placement::Placed(_)
+        ));
+    }
+    assert_eq!(
+        full.check_cuts(&checkpoints, &p),
+        frasil_events::cuts::CutsCheck::Bad
+    );
+    assert_eq!(
+        frasil_events::cuts::hands_down(&full, &checkpoints, p.id()),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        full.check_cuts(&checkpoints, &e),
+        frasil_events::cuts::CutsCheck::Bad
+    );
+    let stub = stub_of(&full, p.id()).unwrap();
+    assert_eq!(stub.cuts.as_slice(), &[ch.c1.id()]);
+    assert_eq!(check_stub(&full, &stub), Ok(()));
+    let none = Stub {
+        cuts: Cuts::NONE,
+        ..stub
+    };
+    assert_eq!(check_stub(&full, &none), Err(UnitClass::BadStub));
+    let mut held = Log::new(ch.g.clone()).unwrap();
+    held.place(ch.c1.clone()).unwrap();
+    held.add_stub(stub.event_stub());
+    held.place(e.clone()).unwrap();
+    assert_eq!(
+        held.check_cuts(&checkpoints, &e),
+        frasil_events::cuts::CutsCheck::Correct
+    );
 }
 
 #[test]

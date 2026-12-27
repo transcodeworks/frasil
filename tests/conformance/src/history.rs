@@ -62,6 +62,7 @@ pub struct History {
     signed: BTreeMap<String, Vec<u8>>,
     ids: BTreeMap<String, EventId>,
     next: BTreeMap<String, (u64, Option<EventId>)>,
+    declared: BTreeMap<String, Vec<EventId>>,
     pseudonyms: BTreeSet<String>,
 }
 
@@ -84,6 +85,7 @@ impl History {
             signed: BTreeMap::new(),
             ids: BTreeMap::new(),
             next: BTreeMap::new(),
+            declared: BTreeMap::new(),
             pseudonyms: BTreeSet::new(),
         };
         for row in rows {
@@ -273,6 +275,15 @@ impl History {
         self.next.insert(who.into(), (seq, prev));
     }
 
+    /// Makes `who`'s next event declare these cuts (events.md, 3.11 Cuts),
+    /// once, in place of none, so that a scenario declares what it needs.
+    pub fn declare_next(&mut self, who: &str, cuts: &[EventId]) {
+        let mut cuts = cuts.to_vec();
+        cuts.sort_unstable();
+        cuts.dedup();
+        self.declared.insert(who.into(), cuts);
+    }
+
     /// Signs an event of the space by `who` with these parents (its own
     /// latest event is added), and adds it to the history as `name`.
     pub fn sign(
@@ -303,7 +314,7 @@ impl History {
             seq,
             prev,
             parents,
-            cuts: Vec::new(),
+            cuts: self.declared.remove(who).unwrap_or_default(),
             body,
             scheme,
         };
@@ -385,11 +396,13 @@ impl History {
         let nonce: [u8; 24] = example(&format!("{}/{name}/nonce", self.prefix))[..24]
             .try_into()
             .expect("24 bytes");
-        let written = draft.write_with(
+        let cuts = self.declared.remove(who).unwrap_or_default();
+        let written = draft.write_with_cuts(
             &self.signer(who),
             &self.content_key(&self.order[0].clone()),
             content,
             &nonce,
+            &cuts,
         );
         self.add(name, written.signed.clone());
         written.signed

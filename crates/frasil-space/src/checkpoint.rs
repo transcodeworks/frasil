@@ -318,6 +318,16 @@ impl HeldEnvelopes for Envelopes<'_> {
     fn placed(&self, id: EventId) -> bool {
         HeldEnvelopes::placed(self.log, id)
     }
+
+    /// The log's, while the replica keeps no envelope beside it: the cuts
+    /// check then reads what each event hands down from the log.
+    fn log(&self) -> Option<&Log> {
+        if self.kept.holds_none() {
+            Some(self.log)
+        } else {
+            None
+        }
+    }
 }
 
 /// A view judged with its checkpoints.
@@ -744,6 +754,11 @@ pub struct Checkpointed<'a> {
     /// The checkpoints this judgement held for such a stub, or for a
     /// predecessor it held so ([`Self::set_based`]).
     held_for_base: RefCell<BTreeSet<EventId>>,
+    /// What each event hands down, as this judgement reads it: the log and
+    /// the reader do not change while it lasts, so each event is read once
+    /// ([`cuts::Pass`]). A judgement made apart over the same inputs
+    /// shares it.
+    cut_pass: Rc<RefCell<cuts::Pass>>,
 }
 
 impl core::fmt::Debug for Checkpointed<'_> {
@@ -785,6 +800,7 @@ impl<'a> Checkpointed<'a> {
             past_wanted: RefCell::default(),
             based: None,
             held_for_base: RefCell::default(),
+            cut_pass: Rc::default(),
         }
     }
 
@@ -1318,13 +1334,34 @@ impl<'a> Checkpointed<'a> {
         self.follows(id, c) == Ok(true)
     }
 
-    /// An event's cuts checked against its parents.
+    /// An event's cuts checked against its parents, each event's reading of
+    /// what it hands down made once in this judgement.
     pub fn cuts_check(&self, id: EventId) -> CutsCheck {
         let envelopes = self.envelopes();
         match envelopes.held_envelope(id) {
-            Some(event) => cuts::check(&envelopes, self, event),
+            Some(event) => cuts::check_in(&mut self.cut_pass.borrow_mut(), &envelopes, self, event),
             None => CutsCheck::Pending(vec![id]),
         }
+    }
+
+    /// How many readings of what an event hands down this judgement made
+    /// ([`cuts::Pass::readings_made`]).
+    pub fn cut_readings_made(&self) -> usize {
+        self.cut_pass.borrow().readings_made()
+    }
+
+    /// Whether what an event's parents give its cuts rests on a parent the
+    /// replica does not hold whole ([`cuts::given_rests_on_what_is_not_held`]).
+    fn cuts_rest_on_what_is_not_held(&self, id: EventId) -> bool {
+        let envelopes = self.envelopes();
+        envelopes.held_envelope(id).is_some_and(|event| {
+            cuts::given_rests_on_what_is_not_held_in(
+                &mut self.cut_pass.borrow_mut(),
+                &envelopes,
+                self,
+                event,
+            )
+        })
     }
 
     /// Whether the replica holds `c` and every event of its past whole: a
@@ -2884,7 +2921,9 @@ impl<'a> Checkpointed<'a> {
     /// of a checkpoint of `c`'s chain it could replace (`c`, or one `c`'s
     /// cuts reach after the one `x` names, any of them when it names none);
     /// that passes what the replica can check of it without its past (its
-    /// cuts, its record, keys.md's checks as a genesis); and that is stable
+    /// cuts, unless what its parents give rests on a parent the replica
+    /// does not hold whole, its record, keys.md's checks as a genesis); and
+    /// that is stable
     /// in what the replica holds after it, its votes checked under the keys
     /// its record carries and those of the events after it. One whose
     /// stability the replica cannot work out from what it holds (a
@@ -2921,8 +2960,13 @@ impl<'a> Checkpointed<'a> {
                 }
                 _ => continue,
             };
-            if self.cuts_check(x) != CutsCheck::Correct {
-                continue;
+            // Cuts that read bad from what the replica keeps of a past it
+            // forgot are no reason to set it aside: only that past tells
+            // what a parent it dropped gave.
+            match self.cuts_check(x) {
+                CutsCheck::Correct => {}
+                CutsCheck::Bad if self.cuts_rest_on_what_is_not_held(x) => {}
+                _ => continue,
             }
             let replaceable: BTreeSet<EventId> = match named {
                 None => reached.iter().copied().chain([base]).collect(),
@@ -2967,6 +3011,7 @@ impl<'a> Checkpointed<'a> {
             if let Some(based) = self.based {
                 apart.set_based(based);
             }
+            apart.cut_pass = Rc::clone(&self.cut_pass);
             let after: BTreeSet<EventId> = held
                 .iter()
                 .copied()

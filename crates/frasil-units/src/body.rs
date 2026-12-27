@@ -57,11 +57,13 @@ const C_STUBS: u64 = 3;
 /// decide authority, coverage and stability, and a replica holds them in
 /// full. A stub in a space snapshot adds a sixth element, the unit's
 /// stream, so that a newcomer knows which stream a stubbed unit
-/// belonged to; such a stub is of kind 4. A stub of an event that declares
-/// cuts (events.md, 3.11 Cuts) adds them as its last element, an array of
-/// 1 to 4 event IDs, strictly ascending: the sixth element of a snapshot
-/// unit's stub, the seventh of a space snapshot's. A stub of an event that
-/// declares none has no such element.
+/// belonged to; such a stub is of kind 4. A stub carries cuts (events.md,
+/// 3.11 Cuts) as its last element, an array of 1 to 4 event IDs, strictly
+/// ascending: the sixth element of a snapshot unit's stub, the seventh of a
+/// space snapshot's. A snapshot unit's stub carries the cuts its event
+/// declares, and a space snapshot's those its event hands down, all it
+/// declares or none (section 2.10). A stub that carries none has no such
+/// element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Stub {
     /// The event's ID.
@@ -76,7 +78,8 @@ pub struct Stub {
     pub kind: u8,
     /// The unit's stream, in a space snapshot's stub.
     pub stream: Option<StreamId>,
-    /// The cuts the event declares; [`Cuts::NONE`] when it declares none.
+    /// The cuts the stub carries (section 2.10); [`Cuts::NONE`] when it
+    /// carries none.
     pub cuts: Cuts,
 }
 

@@ -26,6 +26,7 @@
 use crate::device::{Engine, UnitParts};
 use crate::error::{Error, Result};
 use crate::objects::parts_of;
+use frasil_base::collect::CollectMap;
 use frasil_crypto::device::DeviceId;
 use frasil_events::{EventId, kind};
 use frasil_units::Unit;
@@ -159,7 +160,14 @@ impl Engine {
                 .filter_map(|unit| unit.body.compacts)
                 .flat_map(|compacts| compacts.stubs)
                 .collect();
-            let stubs = boundary_stubs(log, &cover, &parents, &earlier);
+            // A stub stands only for a unit that hands down every cut it
+            // declares; a unit left without one is kept as an event, and the
+            // parents of the cover it names are stubbed in its place
+            // (units.md, 2.10 Stubs, and 3.5, item 3).
+            let reader = replica.checkpoint_reader();
+            let stubs = standing_stubs(log, &cover, &parents, &earlier, |event| {
+                reader.hands_down_all(log, event) == Some(true)
+            });
             #[cfg(test)]
             let stubs = COMPACTED_WITH_STUBS.with(|more| {
                 let mut stubs = stubs;
@@ -918,12 +926,87 @@ pub(crate) fn holds_cover(
     true
 }
 
+/// The boundary stubs a compactor lists (units.md, 3.5, item 3): every unit
+/// of the cover that is a parent of an event outside it, `outside_parents`
+/// included, and every stub of an earlier snapshot unit of the cover that
+/// is still such a parent, as [`boundary_stubs`] has them; but a unit the
+/// compactor holds that does not stand (`stands`: it hands down every cut
+/// it declares, units.md, 2.10 Stubs) gets no stub, and each unit of the
+/// cover it names as a parent is such a parent in turn. A stub of an event
+/// the compactor does not hold is listed as the earlier snapshot unit has
+/// it.
+pub(crate) fn standing_stubs(
+    log: &frasil_events::Log,
+    cover: &BTreeSet<EventId>,
+    outside_parents: &[EventId],
+    earlier: &[frasil_units::Stub],
+    stands: impl Fn(&frasil_events::Event) -> bool,
+) -> Vec<frasil_units::Stub> {
+    let mut stubs: BTreeMap<EventId, frasil_units::Stub> =
+        boundary_stubs(log, cover, outside_parents, earlier)
+            .into_iter()
+            .map(|stub| (stub.id, stub))
+            .collect_map();
+    let mut todo: Vec<EventId> = stubs.keys().copied().collect();
+    let mut seen: BTreeSet<EventId> = todo.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        let Some(event) = log.event(id) else {
+            continue;
+        };
+        if stands(event) {
+            continue;
+        }
+        stubs.remove(&id);
+        for &parent in event.parents() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let stub = if cover.contains(&parent) {
+                frasil_units::compaction::stub_of(log, parent)
+            } else {
+                earlier
+                    .iter()
+                    .find(|stub| stub.id == parent)
+                    .map(|stub| frasil_units::Stub {
+                        stream: None,
+                        ..*stub
+                    })
+            };
+            if let Some(stub) = stub {
+                stubs.insert(parent, stub);
+                todo.push(parent);
+            }
+        }
+    }
+    stubs.into_values().collect()
+}
+
+/// What a replica's check of a snapshot unit found ([`check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checked {
+    /// The covers and every stub hold.
+    Passed,
+    /// The covers, or a stub, do not.
+    Failed,
+    /// Nothing failed, but whether a stubbed unit hands down what it
+    /// declares waits: the replica cannot check the unit yet, and collects
+    /// nothing by it.
+    Waits,
+}
+
 /// Checks a snapshot unit against the stream past the replica holds
-/// (units.md, "Checking, using and settling a snapshot"): `covers` is
-/// exactly the writers' stream frontiers of its parents' past, and each
-/// stub matches the event it stands for. `None` when the replica does not
-/// hold that past.
-pub(crate) fn check(log: &frasil_events::Log, unit: &Unit, parents: &[EventId]) -> Option<bool> {
+/// (units.md, 3.6, "Checking"): `covers` is exactly the writers' stream
+/// frontiers of its parents' past, each stub matches the event it stands
+/// for, and each event a stub stands for hands down every cut it declares
+/// (2.10 Stubs), as `checkpoints` reads which space events are checkpoints
+/// ([`crate::replica::Replica::checkpoint_reader`]). `None` when the
+/// replica does not hold that past.
+pub(crate) fn check(
+    log: &frasil_events::Log,
+    checkpoints: &crate::checkpoints::ReplicaCheckpoints,
+    unit: &Unit,
+    parents: &[EventId],
+) -> Option<Checked> {
     let compacts = unit.body.compacts.as_ref()?;
     if parents.iter().any(|parent| log.event(*parent).is_none()) {
         return None;
@@ -943,13 +1026,34 @@ pub(crate) fn check(log: &frasil_events::Log, unit: &Unit, parents: &[EventId]) 
     let stream = unit.body.stream;
     let expected = covers(log, |id| stream_of(log, id), parents, &stream);
     if expected != compacts.covers {
-        return Some(false);
+        return Some(Checked::Failed);
     }
-    let stubs_match = compacts
+    if !compacts
         .stubs
         .iter()
-        .all(|stub| frasil_units::compaction::check_stub(log, stub).is_ok());
-    Some(stubs_match)
+        .all(|stub| frasil_units::compaction::check_stub(log, stub).is_ok())
+    {
+        return Some(Checked::Failed);
+    }
+    let mut waits = false;
+    for stub in &compacts.stubs {
+        let Some(event) = log.event(stub.id) else {
+            continue;
+        };
+        if event.cuts().is_empty() {
+            continue;
+        }
+        match checkpoints.hands_down(log, stub.id) {
+            Ok(handed) if handed.is_empty() => return Some(Checked::Failed),
+            Ok(_) => {}
+            Err(_) => waits = true,
+        }
+    }
+    Some(if waits {
+        Checked::Waits
+    } else {
+        Checked::Passed
+    })
 }
 
 /// Seeds: no public call writes one but a document's move, so these tests

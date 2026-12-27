@@ -1934,6 +1934,107 @@ fn disjoint_electorates_settle_on_the_smaller_id_and_a_rival_holds_everything() 
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// roster.md, 3.15.6, "A rival": a replica that forgot reads a rival's
+/// cuts from what it keeps of a past it no longer holds, so cuts that read
+/// bad only through a parent it does not hold whole are no reason to set
+/// the rival aside. In `disjoint`, the replica that forgot under the loser
+/// holds a parent of the winner as a stub that carries the loser as a cut,
+/// so the winner, which declares none, reads `BadCuts` there; it is still a
+/// rival, and every event it holds is pending.
+#[test]
+fn a_rival_whose_cuts_read_bad_only_through_a_parent_not_held_is_a_rival() {
+    let case = &family("checkpoints")["adversarial"]["disjoint"];
+    let fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
+    let others = OtherLogs::none();
+    let options = options(&fixture, &others);
+    let objects = derived_objects(&fixture, options);
+    let envelopes = BTreeMap::<EventId, frasil_events::Event>::new();
+    let inputs = CheckpointInputs {
+        log: &fixture.log,
+        options,
+        objects: &objects,
+        envelopes: &envelopes,
+        slots: None,
+    };
+    let (c1, c2) = (
+        fixture.id("P checkpoints (c1)"),
+        fixture.id("A checkpoints concurrently (c2)"),
+    );
+    let (win, lose) = (c1.min(c2), c1.max(c2));
+    let view = &case["forgot_under_loser"];
+    assert_eq!(fixture.id(text(view, "kept")), lose);
+    let holds = names(&fixture, &view["holds"]);
+    assert!(holds.contains(&win), "the winner is held");
+    let winner = fixture.log.event(win).unwrap();
+    assert!(winner.cuts().is_empty(), "the winner declares no cut");
+    let stubbed = *winner
+        .parents()
+        .iter()
+        .find(|p| !holds.contains(p) && **p != fixture.log.id())
+        .expect("a parent of the winner the replica forgot");
+
+    let full = Checkpointed::new(inputs, None);
+    let reached = full.reach(lose).unwrap_or_default();
+    let mut forgetting = Log::new(fixture.log.genesis().clone()).unwrap();
+    let forgotten = fixture.log.event(stubbed).unwrap();
+    forgetting.add_stub(Stub {
+        id: stubbed,
+        author: *forgotten.author(),
+        seq: forgotten.seq(),
+        height: fixture.log.height(stubbed).unwrap(),
+        kind: forgotten.kind(),
+        cuts: frasil_events::cuts::Cuts::new(&[lose]).unwrap(),
+    });
+    for event in forgetting_log(&fixture.log, &holds).stubs() {
+        if event.id != stubbed {
+            forgetting.add_stub(*event);
+        }
+    }
+    let mut order: Vec<(u64, EventId)> = holds
+        .iter()
+        .map(|&id| (fixture.log.height(id).unwrap(), id))
+        .collect();
+    order.sort_unstable();
+    for (_, id) in order {
+        forgetting
+            .place(fixture.log.event(id).unwrap().clone())
+            .unwrap();
+    }
+    let kept_envelopes: BTreeMap<EventId, frasil_events::Event> = reached
+        .into_iter()
+        .chain([lose])
+        .filter(|id| !holds.contains(id))
+        .map(|id| (id, fixture.log.event(id).unwrap().clone()))
+        .collect();
+    let forgot = Checkpointed::new(
+        CheckpointInputs {
+            log: &forgetting,
+            envelopes: &kept_envelopes,
+            ..inputs
+        },
+        Some(Kept {
+            checkpoint: lose,
+            record: full.record(lose).expect("the loser's record"),
+        }),
+    );
+    let mut held = holds.clone();
+    held.insert(forgetting.id());
+    assert_eq!(
+        forgot.cuts_check(win),
+        frasil_events::cuts::CutsCheck::Bad,
+        "the winner's cuts read bad through the stub"
+    );
+    assert_eq!(forgot.rivals(&held), BTreeSet::from([win]));
+    let judged = forgot.judge(&held);
+    for id in &held {
+        if *id == forgetting.id() {
+            continue;
+        }
+        let status = judged.statuses.get(id).map(show);
+        assert_eq!(status.as_deref(), Some("Pending"), "{id:?}");
+    }
+}
+
 /// `takeover_junior`, `takeover_colluding`, `takeover_senior`,
 /// `takeover_recovery` and `takeover_lower` (roster.md, section 4, "A
 /// backdated checkpoint", and 3.15.4, heard members): the members each
@@ -3111,4 +3212,85 @@ fn streamed_records_beyond_the_schemas_bounds() {
     }
     // Each class a long item can leave the record with is reached.
     assert_eq!(seen.len(), 3, "{seen:?}");
+}
+
+/// events.md, 3.11 Cuts: a writer's chain of 3,000 units on the heads of
+/// the `checkpoints` history, each declaring the checkpoints its parents
+/// give and an ID no parent gives, hands down nothing at every link. One
+/// judgement of the whole log finds each unit `BadCuts`, reading what each
+/// event hands down once: the readings it makes are linear in the chain's
+/// length.
+#[test]
+fn one_judgement_reads_each_unit_of_a_chain_that_hands_down_nothing_once() {
+    const N: usize = 3_000;
+    let case = family("checkpoints");
+    let mut fixture = Fixture::new(text(&case, "history_prefix"), &case["events"]);
+    let writer = frasil_crypto::schemes::Signer::from_seeds(&[9; 32], &[109; 32], None);
+    let heads: Vec<EventId> = fixture.log.heads().into_iter().collect();
+    let mut declared = {
+        let others = OtherLogs::none();
+        let options = options(&fixture, &others);
+        let objects = derived_objects(&fixture, options);
+        let envelopes = BTreeMap::<EventId, frasil_events::Event>::new();
+        let reader = Checkpointed::new(
+            CheckpointInputs {
+                log: &fixture.log,
+                options,
+                objects: &objects,
+                envelopes: &envelopes,
+                slots: None,
+            },
+            None,
+        );
+        frasil_events::cuts::expected(&fixture.log, &reader, &heads).expect("the heads' cuts")
+    };
+    assert!(!declared.is_empty(), "the heads follow a checkpoint");
+    declared.push(EventId([0xee; 32]));
+    declared.sort_unstable();
+    let mut chain = Vec::with_capacity(N);
+    let mut prev: Option<EventId> = None;
+    for seq in 1..=N as u64 {
+        let signed = frasil_events::Envelope {
+            kind: frasil_events::kind::UNIT,
+            log: Some(fixture.log.id()),
+            ed: *writer.identity_key(),
+            kc: *writer.kc(),
+            seq,
+            prev,
+            parents: prev.map_or_else(|| heads.clone(), |prev| vec![prev]),
+            cuts: declared.clone(),
+            body: seq.to_be_bytes().to_vec(),
+            scheme: frasil_crypto::schemes::Scheme::Ed25519,
+        }
+        .sign(&writer);
+        let event = frasil_events::decode(&signed).expect("the unit decodes");
+        prev = Some(event.id());
+        chain.push(event.id());
+        fixture.log.place(event).expect("placed");
+    }
+    let others = OtherLogs::none();
+    let options = options(&fixture, &others);
+    let objects = derived_objects(&fixture, options);
+    let envelopes = BTreeMap::<EventId, frasil_events::Event>::new();
+    let inputs = CheckpointInputs {
+        log: &fixture.log,
+        options,
+        objects: &objects,
+        envelopes: &envelopes,
+        slots: None,
+    };
+    let judge = Checkpointed::new(inputs, None);
+    let all: BTreeSet<EventId> = fixture.log.canonical().into_iter().collect();
+    let judged = judge.judge(&all);
+    for id in &chain {
+        let status = judged.statuses.get(id).map(show);
+        assert_eq!(status.as_deref(), Some("BadCuts"), "{id:?}");
+        assert_eq!(judge.cuts_check(*id), frasil_events::cuts::CutsCheck::Bad);
+    }
+    let made = judge.cut_readings_made();
+    assert!(
+        made <= all.len() + 1,
+        "{made} readings for {} events, {N} of them the chain",
+        all.len()
+    );
 }

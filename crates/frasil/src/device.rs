@@ -2216,10 +2216,15 @@ impl Engine {
                     .vault
                     .delete(&mut batch, &space.0, Table::Event, &id.0);
             }
-            if let Some(checkpoints) = state.replicas.get(space).map(Replica::checkpoint_state) {
+            if let Some((checkpoints, released)) = state
+                .replicas
+                .get(space)
+                .map(|replica| (replica.checkpoint_state(), replica.released_envelopes()))
+            {
                 let deleted = dropped.iter().map(|id| id.0).collect();
                 put_checkpoint_records(&state.vault, &mut batch, &space.0, &checkpoints, &deleted)
                     .await?;
+                delete_released_envelopes(&state.vault, &mut batch, &space.0, &released).await?;
             }
             state.vault.commit(batch).await?;
         }
@@ -9532,6 +9537,33 @@ pub(crate) async fn put_checkpoint_records(
         put = true;
     }
     Ok(put)
+}
+
+/// Deletes in `batch` the `event` records in state 6 of the envelopes a
+/// log no longer keeps nor holds aside (`released`), so that its store
+/// holds what it keeps (at-rest.md, "Forgetting before a checkpoint" and
+/// "Starting from a checkpoint"). A record in another state, an event the
+/// log holds, stays. Returns whether it deleted any.
+///
+/// # Errors
+///
+/// The store's.
+pub(crate) async fn delete_released_envelopes(
+    vault: &Vault,
+    batch: &mut Batch,
+    log: &[u8; 32],
+    released: &BTreeSet<EventId>,
+) -> Result<bool> {
+    let mut deleted = false;
+    for id in released {
+        if let Some(TableValue::Event(record)) = vault.get(log, Table::Event, &id.0).await?
+            && record.state == frasil_store::tables::EventState::KeptAlone
+        {
+            vault.delete(batch, log, Table::Event, &id.0);
+            deleted = true;
+        }
+    }
+    Ok(deleted)
 }
 
 /// The `state` record to put for `state`, or `None` to delete it: a record

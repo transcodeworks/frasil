@@ -102,17 +102,70 @@ pub fn top_up_rank(space: &EventId, event: &EventId, writers: &[DeviceId]) -> Ve
 /// The cut chain a space snapshot hands a newcomer that starts from
 /// `checkpoint`, the checkpoint in effect at its base (units.md, "The space
 /// snapshot", key 14): the signed envelopes of the checkpoints its cuts
-/// reach, strictly ascending by event ID, read from the events the sender
-/// holds and the envelopes it keeps. `None` while the sender lacks one of
-/// them, or does not hold the checkpoint.
-pub fn cut_chain(log: &Log, checkpoint: EventId) -> Option<Vec<Vec<u8>>> {
+/// reach, and of each checkpoint of its past that an event or stub the
+/// sender holds declares, or an envelope so handed, strictly ascending by
+/// event ID, read from the events the sender holds and the envelopes it
+/// keeps. A dropped parent of such an event gave it what it declares there
+/// (events.md, 3.11 Cuts, "A parent the party dropped"), and ordering below
+/// such an envelope reads the envelopes its cuts name. `None` while the
+/// sender lacks one the cuts reach, or does not hold the checkpoint; one of
+/// the others it lacks is left out. `checkpoints` tells which space events
+/// it holds are checkpoints.
+pub fn cut_chain(
+    log: &Log,
+    checkpoints: &(impl frasil_events::Checkpoints + ?Sized),
+    checkpoint: EventId,
+) -> Option<Vec<Vec<u8>>> {
     log.event(checkpoint)?;
-    // The reached IDs ascend, so the envelopes do.
-    let reached = log.cuts_reach(checkpoint).ok()?;
-    let mut chain = Vec::with_capacity(reached.len());
-    for id in reached {
-        let event = log.event(id).or_else(|| log.kept_envelope_of(id))?;
-        chain.push(event.signed());
+    let reaches = log.cuts_reach(checkpoint).ok()?;
+    let past = log.ancestry(checkpoint);
+    let of_the_past = |id: EventId| match log.event(id) {
+        Some(event) => {
+            past.includes(id)
+                && frasil_events::cuts::may_be_checkpoint(event)
+                && checkpoints.is_checkpoint(event) == Some(true)
+        }
+        // The sender forgot it, and keeps its envelope: it is of the past
+        // of the sender's kept checkpoint, which is at or before this one.
+        None => log.kept_envelope_of(id).is_some(),
+    };
+    let envelope = |id: EventId| log.event(id).or_else(|| log.kept_envelope_of(id));
+    let mut named: BTreeSet<EventId> = log
+        .events()
+        .flat_map(|event| event.cuts().iter().copied())
+        .chain(log.stubs().flat_map(|stub| stub.cuts.to_vec()))
+        .chain(
+            reaches
+                .iter()
+                .filter_map(|&id| envelope(id))
+                .flat_map(|event| event.cuts().iter().copied()),
+        )
+        .collect();
+    let mut ids = reaches.clone();
+    loop {
+        let more: Vec<EventId> = named
+            .iter()
+            .copied()
+            .filter(|&cut| cut != checkpoint && !ids.contains(&cut) && of_the_past(cut))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        for id in more {
+            ids.insert(id);
+            if let Some(event) = envelope(id) {
+                named.extend(event.cuts().iter().copied());
+            }
+        }
+    }
+    let mut chain = Vec::with_capacity(ids.len());
+    // The IDs ascend, so the envelopes do.
+    for id in ids {
+        match envelope(id) {
+            Some(event) => chain.push(event.signed()),
+            None if reaches.contains(&id) => return None,
+            None => {}
+        }
     }
     Some(chain)
 }
@@ -133,10 +186,12 @@ pub enum RecordKeySource<'k> {
 /// The space snapshot, and 3.10, "The checkpoint"): `checkpoint`, the last
 /// checkpoint in effect at the base; the object key of its record object,
 /// whose locator its roster part names (`part`), from `key`; and its cut
-/// chain ([`cut_chain`]). `None` while the sender lacks the envelope of a
+/// chain ([`cut_chain`]), with `checkpoints` telling which space events it
+/// holds are checkpoints. `None` while the sender lacks the envelope of a
 /// checkpoint the chain needs, or does not hold the checkpoint.
 pub fn snapshot_checkpoint(
     log: &Log,
+    checkpoints: &(impl frasil_events::Checkpoints + ?Sized),
     checkpoint: EventId,
     part: &frasil_space::CheckpointPart,
     key: RecordKeySource<'_>,
@@ -150,7 +205,7 @@ pub fn snapshot_checkpoint(
     Some(frasil_units::snapshot::SnapshotCheckpoint {
         checkpoint,
         record_key,
-        cut_chain: cut_chain(log, checkpoint)?,
+        cut_chain: cut_chain(log, checkpoints, checkpoint)?,
     })
 }
 
@@ -217,14 +272,27 @@ mod tests {
             locator: [6; frasil_units::limits::LOCATOR_BYTES],
         };
         let content = [7; 32];
+        let checkpoints = BTreeSet::from([c1.id(), c2.id()]);
         // The checkpoint itself is not held yet.
         assert_eq!(
-            snapshot_checkpoint(&log, c2.id(), &part, RecordKeySource::Content(&content)),
+            snapshot_checkpoint(
+                &log,
+                &checkpoints,
+                c2.id(),
+                &part,
+                RecordKeySource::Content(&content)
+            ),
             None
         );
         log.place(c2.clone()).unwrap();
-        let section =
-            snapshot_checkpoint(&log, c2.id(), &part, RecordKeySource::Content(&content)).unwrap();
+        let section = snapshot_checkpoint(
+            &log,
+            &checkpoints,
+            c2.id(),
+            &part,
+            RecordKeySource::Content(&content),
+        )
+        .unwrap();
         assert_eq!(section.checkpoint, c2.id());
         assert_eq!(
             section.record_key,
@@ -232,12 +300,101 @@ mod tests {
         );
         assert_eq!(section.cut_chain, vec![c1.signed()]);
         let handed = [8; 32];
-        let section =
-            snapshot_checkpoint(&log, c2.id(), &part, RecordKeySource::Object(&handed)).unwrap();
+        let section = snapshot_checkpoint(
+            &log,
+            &checkpoints,
+            c2.id(),
+            &part,
+            RecordKeySource::Object(&handed),
+        )
+        .unwrap();
         assert_eq!(section.record_key, handed);
         // The first checkpoint's chain is empty.
-        let first =
-            snapshot_checkpoint(&log, c1.id(), &part, RecordKeySource::Object(&handed)).unwrap();
+        let first = snapshot_checkpoint(
+            &log,
+            &checkpoints,
+            c1.id(),
+            &part,
+            RecordKeySource::Object(&handed),
+        )
+        .unwrap();
         assert!(first.cut_chain.is_empty());
+    }
+
+    /// Key 14 also carries the envelope of each checkpoint of the
+    /// checkpoint's past that an event the sender holds declares, its cuts
+    /// reaching that checkpoint or not: a newcomer counts
+    /// it as given by a dropped parent of that event (events.md, 3.11 Cuts,
+    /// "A parent the party dropped"). A space event that is no checkpoint
+    /// is never carried.
+    #[test]
+    fn the_cut_chain_carries_the_checkpoints_of_the_past_that_an_event_after_it_declares() {
+        let signer = Signer::from_seeds(&[4; 32], &[104; 32], None);
+        let genesis = space_event(&signer, None, 1, None, &[]);
+        let space = genesis.id();
+        let c1 = space_event(&signer, Some(space), 2, Some(space), &[]);
+        let x = space_event(&signer, Some(space), 3, Some(c1.id()), &[c1.id()]);
+        let c2 = space_event(&signer, Some(space), 4, Some(x.id()), &[c1.id()]);
+        let mut declared = vec![x.id(), c2.id()];
+        declared.sort_unstable();
+        let after = space_event(&signer, Some(space), 5, Some(c2.id()), &declared);
+        let mut log = Log::new(genesis).unwrap();
+        for event in [&c1, &x, &c2, &after] {
+            log.place(event.clone()).unwrap();
+        }
+        let checkpoints = BTreeSet::from([c1.id(), x.id(), c2.id()]);
+        let mut want = vec![(c1.id(), c1.signed()), (x.id(), x.signed())];
+        want.sort_unstable();
+        assert_eq!(
+            cut_chain(&log, &checkpoints, c2.id()).unwrap(),
+            want.into_iter()
+                .map(|(_, signed)| signed)
+                .collect::<Vec<_>>()
+        );
+        let not_x = BTreeSet::from([c1.id(), c2.id()]);
+        assert_eq!(cut_chain(&log, &not_x, c2.id()).unwrap(), vec![c1.signed()]);
+    }
+
+    /// Key 14 carries, beside a checkpoint an event declares, each
+    /// checkpoint of the past that its envelope declares in turn: ordering
+    /// below it reads them. Here the sender forgot under `c2` and keeps the
+    /// envelopes of `c1`, `x` and `y`; `after` declares `x`, whose envelope
+    /// declares `y`.
+    #[test]
+    fn the_cut_chain_carries_what_a_carried_envelope_declares() {
+        let signer = Signer::from_seeds(&[5; 32], &[105; 32], None);
+        let genesis = space_event(&signer, None, 1, None, &[]);
+        let space = genesis.id();
+        let c1 = space_event(&signer, Some(space), 2, Some(space), &[]);
+        let y = space_event(&signer, Some(space), 3, Some(c1.id()), &[c1.id()]);
+        let x = space_event(&signer, Some(space), 4, Some(y.id()), &[y.id()]);
+        let c2 = space_event(&signer, Some(space), 5, Some(x.id()), &[c1.id()]);
+        let mut declared = vec![x.id(), c2.id()];
+        declared.sort_unstable();
+        let after = space_event(&signer, Some(space), 6, Some(c2.id()), &declared);
+        let mut log = Log::new(genesis).unwrap();
+        for event in [&c1, &y, &x] {
+            log.keep_envelope(event.clone()).unwrap();
+            log.mark_dropped(event.id());
+        }
+        for event in [&c2, &after] {
+            assert!(matches!(
+                log.place(event.clone()).unwrap(),
+                frasil_events::Placement::Placed(_)
+            ));
+        }
+        let checkpoints = BTreeSet::from([c1.id(), y.id(), x.id(), c2.id()]);
+        let mut want = vec![
+            (c1.id(), c1.signed()),
+            (y.id(), y.signed()),
+            (x.id(), x.signed()),
+        ];
+        want.sort_unstable();
+        assert_eq!(
+            cut_chain(&log, &checkpoints, c2.id()).unwrap(),
+            want.into_iter()
+                .map(|(_, signed)| signed)
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -301,6 +301,7 @@ impl Log {
             dropped_heights: BTreeMap::new(),
             notes_beside_stubs: false,
             beside_stubs: Vec::new(),
+            lineage: crate::cuts::Lineage::default(),
         };
         let count = reader.array_len().ok()?;
         let mut last: Option<(u64, EventId)> = None;

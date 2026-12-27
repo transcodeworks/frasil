@@ -174,6 +174,10 @@ impl Engine {
                 .copied()
                 .filter(|h| unit(*h).is_some() || passed_on(*h).is_some()),
         );
+        // Each stub of a unit it holds carries the cuts the unit hands down,
+        // all it declares or none; it stubs no unit whose reading waits
+        // (units.md, 3.10, "The base and its stubs").
+        let reader = replica.checkpoint_reader();
         let stubs: Vec<Stub> = stubbed
             .into_iter()
             .filter_map(|id| {
@@ -187,7 +191,7 @@ impl Engine {
                     height: log.height(id)?,
                     kind: kind::UNIT,
                     stream: unit(id).map(|u| u.body.stream),
-                    cuts: frasil_events::Cuts::of(event),
+                    cuts: base_stub_cuts(&reader, log, event)?,
                 })
             })
             .collect();
@@ -1163,6 +1167,9 @@ impl Engine {
         for (table, item, value) in replica.checkpoint_state().records() {
             vault.put(&mut batch, &space.0, table, &item, &value)?;
         }
+        // What an earlier snapshot handed it that it lets go of.
+        let released = replica.released_envelopes();
+        crate::device::delete_released_envelopes(vault, &mut batch, &space.0, &released).await?;
         for (id, key) in &snapshot.body_keys {
             put_body_key(vault, &mut batch, &space, id, key, adopted.sender)?;
         }
@@ -1338,6 +1345,7 @@ fn grant_path_logs(
                 );
             }
         }
+        let reader = held.checkpoint_reader();
         let stubs: Vec<Stub> = stubbed
             .into_iter()
             .filter_map(|id| {
@@ -1350,7 +1358,7 @@ fn grant_path_logs(
                     height: log.height(id)?,
                     kind: kind::UNIT,
                     stream: Some(unit.body.stream),
-                    cuts: frasil_events::Cuts::of(event),
+                    cuts: base_stub_cuts(&reader, log, event)?,
                 })
             })
             .collect();
@@ -1369,6 +1377,21 @@ fn grant_path_logs(
     }
     out.sort_by_key(|entry| entry.space);
     out
+}
+
+/// The cuts a space snapshot's stub of a unit the sender holds carries
+/// (units.md, 3.10, "The base and its stubs"): the cuts the unit hands
+/// down, all it declares or none. `None` while that reading waits: the
+/// sender then lists no stub of the unit.
+fn base_stub_cuts(
+    reader: &crate::checkpoints::ReplicaCheckpoints,
+    log: &frasil_events::Log,
+    event: &frasil_events::Event,
+) -> Option<frasil_events::Cuts> {
+    match reader.hands_down_all(log, event)? {
+        true => Some(frasil_events::Cuts::of(event)),
+        false => Some(frasil_events::Cuts::NONE),
+    }
 }
 
 /// Every event this device holds of the list of every person a roster of
@@ -1504,9 +1527,11 @@ pub(crate) fn put_body_key(
 /// Keys 12 to 14 of a space snapshot this replica sends (units.md, "The
 /// space snapshot"): the last checkpoint in effect, its record's object
 /// key, from the checkpoint's own content key or the one a snapshot handed
-/// this device, and the envelopes of the checkpoints its cuts reach.
-/// `None` with no checkpoint in effect, or while the replica lacks one of
-/// them.
+/// this device, and the envelopes of the checkpoints its cuts reach and of
+/// those of its past that an event or a stub it holds declares, or that
+/// such an envelope declares in turn
+/// ([`frasil_admission::snapshot::cut_chain`]). `None` with no checkpoint in
+/// effect, or while the replica lacks one its cuts reach.
 fn snapshot_checkpoint(
     replica: &crate::replica::Replica,
     log: &frasil_events::Log,
@@ -1523,5 +1548,11 @@ fn snapshot_checkpoint(
             replica.checkpoints.object_keys.get(&checkpoint)?,
         ),
     };
-    frasil_admission::snapshot::snapshot_checkpoint(log, checkpoint, part, key)
+    frasil_admission::snapshot::snapshot_checkpoint(
+        log,
+        &replica.known_checkpoints(),
+        checkpoint,
+        part,
+        key,
+    )
 }
