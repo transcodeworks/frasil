@@ -598,6 +598,9 @@ pub(crate) struct Held {
     /// those it, or the member whose stubs it placed on, collected
     /// ([`Checkpointed::set_collected`]). Set before each judgement.
     pub collected: BTreeSet<EventId>,
+    /// The events the replica holds only as stubs of the base it started
+    /// from ([`Checkpointed::set_based`]). Set before each judgement.
+    pub based: BTreeSet<EventId>,
     /// Checkpoint envelopes a snapshot handed over before the genesis is
     /// placed.
     pub envelopes: Vec<Event>,
@@ -1500,6 +1503,7 @@ pub(crate) fn judge(
     checkpointed.seed_records(held.records.clone());
     checkpointed.set_judged_whole(&held.judged_whole);
     checkpointed.set_collected(&held.collected);
+    checkpointed.set_based(&held.based);
     let kept_now = kept.as_ref().map(|kept| kept.checkpoint);
     let known = &held.facts.validity_seed;
     if known.kept == kept_now && known.inputs == held.inputs {

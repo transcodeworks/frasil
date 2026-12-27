@@ -2082,6 +2082,58 @@ impl Replica {
             .collect()
     }
 
+    /// The events the log holds only as stubs that the base gave: those
+    /// before the base it started from, a space snapshot's (units.md, 3.9,
+    /// "A base").
+    fn based_stubs_held(&self) -> BTreeSet<EventId> {
+        let (Some(log), Some(base)) = (self.log.as_ref(), self.base.as_ref()) else {
+            return BTreeSet::new();
+        };
+        log.stubs()
+            .map(|stub| stub.id)
+            .filter(|id| !log.contains(*id) && base.stubs.contains_key(id))
+            .collect()
+    }
+
+    /// The stubs of this replica's base that the next checkpoint's record
+    /// reads: parents of events after the last checkpoint in effect, or of
+    /// any event with none in effect, that the log holds only as stubs its
+    /// base gave, and that are not known to precede that checkpoint. A
+    /// replica that holds those units counts them in the record's tips and
+    /// heights, and this one cannot, so it does not propose (roster.md,
+    /// 3.15.7, "Proposing"). It does not ask for them: its base stops it
+    /// there (units.md, 3.9, "A base").
+    fn based_after_checkpoint(&self) -> BTreeSet<EventId> {
+        let based = self.based_stubs_held();
+        let Some(log) = self.log.as_ref() else {
+            return BTreeSet::new();
+        };
+        if based.is_empty() {
+            return BTreeSet::new();
+        }
+        let last = self.checkpoints.facts.last();
+        let after_last = |parent: &EventId| {
+            last.is_none_or(|last| {
+                log.stub(*parent).is_none_or(|stub| {
+                    frasil_events::cuts::stub_follows(log, &stub.cuts, last) != Ok(false)
+                })
+            })
+        };
+        let mut lacked = BTreeSet::new();
+        for event in log.events() {
+            if last.is_some_and(|last| log.follows(event.id(), last) != Ok(true)) {
+                continue;
+            }
+            lacked.extend(
+                event
+                    .parents()
+                    .iter()
+                    .filter(|parent| based.contains(parent) && after_last(parent)),
+            );
+        }
+        lacked
+    }
+
     /// The parents of events after the last checkpoint in effect, or of
     /// any event with none in effect, that this replica collected: neither
     /// held, nor dropped, nor a stub of its base. The heights there, and so
@@ -2830,6 +2882,14 @@ impl Replica {
     /// this replica collected ([`Self::collected_after_checkpoint`]).
     pub(crate) fn lacks_events_after_checkpoint(&self) -> bool {
         !self.collected_after_checkpoint().is_empty()
+    }
+
+    /// Whether an event after the last checkpoint in effect names a stub of
+    /// the base this replica started from that may follow that checkpoint
+    /// ([`Self::based_after_checkpoint`]): the replica does not propose the
+    /// next one.
+    pub(crate) fn rests_on_base_after_checkpoint(&self) -> bool {
+        !self.based_after_checkpoint().is_empty()
     }
 
     /// Whether to ask again for the events this device collected after the
@@ -7122,6 +7182,7 @@ impl Replica {
             // at each pass, since a pass may have taken keys, and before the
             // events held apart are judged, which reads it too.
             self.checkpoints.collected = self.collected_stubs();
+            self.checkpoints.based = self.based_stubs_held();
             let mut fingerprint = self.refresh_inputs(me, held);
             fingerprint.extend(self.checkpoint_inputs());
             self.checkpoints.inputs = fingerprint;

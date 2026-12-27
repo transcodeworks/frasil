@@ -13,6 +13,7 @@ mod app_keys;
 mod app_requests;
 mod at_rest;
 mod attribution;
+mod base_stub_checkpoints;
 mod blob_waits;
 mod cascades;
 mod checkpoint_answers;

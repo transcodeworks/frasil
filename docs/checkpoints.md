@@ -83,6 +83,19 @@ open that checkpoint's record, which their snapshot does not carry, so they
 read and write nothing in the space. Admit newcomers with history while a
 checkpoint waits.
 
+A member admitted "from now on" does not hold what was written before it
+joined, so it cannot work out a checkpoint whose record counts any of it.
+Its device does not propose such a checkpoint (`propose_checkpoint` fails
+with `Error::NotAllowed`), and waits on one that another administrator
+proposes: it neither votes for it nor follows it, and does not list it
+among the bad ones. What it writes meanwhile counts as late (`Late`) on
+the devices where that checkpoint is in effect. The wait ends once the
+device holds those edits, as it comes to when the member is granted the
+space's history. Where such a member administers, the checkpoint waits
+for its vote as for any administrator that has not voted, until the
+member is excused, for example removed or marked dormant. Admit
+administrators with history.
+
 ### What a device keeps of the past
 
 A device that forgets what came before a checkpoint keeps, for each unit of
