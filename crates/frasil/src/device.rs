@@ -460,6 +460,11 @@ struct Shared {
     /// as a client without the rules of roster.md, 3.15.6, "What a replica
     /// forgot", does: for tests of the stores such a client leaves.
     takes_in_forgotten: std::sync::atomic::AtomicBool,
+    /// Whether this device collects its own last event in a space as any
+    /// other unit, as a client without that exception of units.md, 3.7
+    /// Collecting, "At a replica", does: for tests of the stores such a
+    /// client leaves.
+    collects_own_last: std::sync::atomic::AtomicBool,
     /// The most witnesses of a partial replica its store keeps in one log
     /// ([`crate::replica::MAX_WITNESSES_AT_REST`] unless a test lowers it).
     witnesses_bound: std::sync::atomic::AtomicUsize,
@@ -744,6 +749,7 @@ impl Engine {
                 cuts_without_records: std::sync::atomic::AtomicBool::new(false),
                 witnesses_in_memory: std::sync::atomic::AtomicBool::new(false),
                 takes_in_forgotten: std::sync::atomic::AtomicBool::new(false),
+                collects_own_last: std::sync::atomic::AtomicBool::new(false),
                 witnesses_bound: std::sync::atomic::AtomicUsize::new(
                     crate::replica::MAX_WITNESSES_AT_REST,
                 ),
@@ -1233,6 +1239,26 @@ impl Engine {
     pub(crate) fn takes_in_forgotten(&self) -> bool {
         self.shared
             .takes_in_forgotten
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Makes this device collect its own last event in a space as any
+    /// other unit of a settled snapshot's cover, as a client without that
+    /// exception of units.md, 3.7 Collecting, "At a replica", does, so that
+    /// a test can open a store such a client leaves. Never for an
+    /// application.
+    #[doc(hidden)]
+    pub fn collect_own_last_event(&self, on: bool) {
+        self.shared
+            .collects_own_last
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`collect_own_last_event`](Self::collect_own_last_event) is
+    /// on.
+    pub(crate) fn collects_own_last(&self) -> bool {
+        self.shared
+            .collects_own_last
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -2666,6 +2692,13 @@ impl Engine {
             replica.restore_witnesses(witnesses);
             replica.keep_waiting();
             replica.note_pending_at_rest();
+            // The device's own last event there, which its next event names
+            // as `prev`: fetched again if the store no longer holds it
+            // (units.md, 3.7 Collecting, "A device's own last event").
+            let me = self.device_id();
+            if let Some(tip) = state.vault.head().tip(&space.0, &me) {
+                replica.note_own_last(me, tip.seq, EventId(tip.event));
+            }
             state.replicas.insert(space, replica);
             state.outboxes.insert(space, outbox);
             state.pseudonyms.insert(space, pseudonyms);

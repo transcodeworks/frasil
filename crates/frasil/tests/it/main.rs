@@ -20,6 +20,7 @@ mod checkpoint_past_measure;
 mod checkpoints;
 #[cfg(feature = "ext-restricted-spaces")]
 mod collected_copies;
+mod collected_last_event;
 mod collected_unit_of_kept_past;
 #[cfg(feature = "server-socket")]
 mod collecting;

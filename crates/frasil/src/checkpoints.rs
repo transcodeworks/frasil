@@ -2133,7 +2133,10 @@ impl crate::replica::Replica {
     /// # Errors
     ///
     /// [`Error::NotAllowed`](crate::Error::NotAllowed) while the answer
-    /// waits for checkpoint envelopes or bodies the replica lacks.
+    /// waits for checkpoint envelopes or bodies the replica lacks, or for
+    /// one of `parents` that it neither holds nor keeps a stub of, as this
+    /// device's own last event once it collected it
+    /// ([`Self::own_last_lacking`]).
     pub(crate) fn cuts_for(&self, parents: &[EventId]) -> crate::Result<Vec<EventId>> {
         let Some(log) = self.log() else {
             return Ok(Vec::new());
@@ -2151,8 +2154,12 @@ impl crate::replica::Replica {
         let mut known = facts.ids();
         known.extend(log.kept_envelopes().map(Event::id));
         known.extend(self.checkpoints.kept.as_ref().map(|kept| kept.checkpoint));
-        log.cuts_for(&known, parents).map_err(|_| {
-            crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
+        log.cuts_for(&known, parents).map_err(|wanted| {
+            if wanted.iter().any(|id| parents.contains(id)) {
+                crate::Error::NotAllowed("the device waits for a parent of the event it signs")
+            } else {
+                crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
+            }
         })
     }
 }

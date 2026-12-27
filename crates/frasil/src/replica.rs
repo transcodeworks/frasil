@@ -1186,6 +1186,12 @@ pub struct Replica {
     /// `Missing` for since the replica loaded, by that side's ID: that side
     /// is not asked for them again until the device opens again.
     unserved: BTreeMap<[u8; 32], BTreeSet<EventId>>,
+    /// This device's own last event in the space as its head named it when
+    /// the replica loaded, with its author and `seq`: the `prev` of the
+    /// next event the device signs there (at-rest.md, 2.5 The head, events
+    /// and keys). While the replica lacks it, it fetches it again
+    /// ([`Replica::own_last_lacking`]).
+    own_last: Option<(DeviceId, u64, EventId)>,
     /// At a partial replica, the units of streams it holds that it
     /// witnessed before it opened their stream and has not placed yet:
     /// each is placed once its parents are, and stays a witness until then,
@@ -1768,6 +1774,7 @@ impl Replica {
             held_valid: BTreeSet::new(),
             provisional_at_rest: BTreeSet::new(),
             unserved: BTreeMap::new(),
+            own_last: None,
             witnessed_held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             administered: None,
@@ -2671,11 +2678,17 @@ impl Replica {
     /// those or holds one it judges late, or holds an event a checkpoint's
     /// record places in its past that it judges late by that checkpoint
     /// ([`Self::judged_late_in_a_records_past`]), every event it collected
-    /// and holds only as a stub. Nothing it holds, if only pending, is
-    /// among them. A side that answered `Missing` for one is not asked for
-    /// it again until the device opens again ([`Self::note_unserved`]).
+    /// and holds only as a stub; and this device's own last event while it
+    /// lacks it ([`Self::own_last_lacking`]). Nothing it holds, if only
+    /// pending, is among them. A side that answered `Missing` for one is
+    /// not asked for it again until the device opens again
+    /// ([`Self::note_unserved`]).
     fn fetched_again(&self) -> BTreeSet<EventId> {
         let mut again = self.fetched_again_for_void();
+        // This device's own last event, which its next event names as
+        // `prev`, if it collected it before it kept it (units.md, 3.7
+        // Collecting, "A device's own last event").
+        again.extend(self.own_last_lacking());
         // What it collected since the last checkpoint, once it was to
         // propose the next, down to what those rest on as they arrive
         // (roster.md, 3.15.7, "Proposing").
@@ -2687,6 +2700,36 @@ impl Replica {
             again.retain(|id| !log.is_pending(*id));
         }
         again
+    }
+
+    /// Notes this device's own last event in the space as its head names
+    /// it, `author`'s at `seq`, as the device loads the space: the `prev`
+    /// of the next event it signs there.
+    pub(crate) fn note_own_last(&mut self, author: DeviceId, seq: u64, id: EventId) {
+        self.own_last = Some((author, seq, id));
+    }
+
+    /// This device's own last event in the space, which the next event it
+    /// signs names as `prev`, while the replica holds it neither placed,
+    /// pending nor witnessed, keeps no stub for it and has not dropped it,
+    /// and holds no later event of that author: a device that collected
+    /// it before it kept it (units.md, 3.7 Collecting, "A device's own
+    /// last event"). It can neither place that next event nor read the
+    /// cuts it declares without it.
+    pub(crate) fn own_last_lacking(&self) -> Option<EventId> {
+        let (author, seq, id) = self.own_last?;
+        let log = self.log.as_ref()?;
+        let lacking = !log.contains(id)
+            && !log.is_pending(id)
+            && log.witnessed(id).is_none()
+            && log.stub(id).is_none()
+            && !log.is_dropped(id)
+            && !self.base_stubs(&id);
+        let later = log
+            .latest(&author)
+            .and_then(|latest| log.event(latest))
+            .is_some_and(|latest| latest.seq() >= seq);
+        (lacking && !later).then_some(id)
     }
 
     /// Whether the replica fetches again events it collected

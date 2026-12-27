@@ -945,9 +945,18 @@ snapshot it checked and uses, except:
   parents of what it served (section 3.14, "Sync", item 4). The signed
   stubs it keeps are those of its base (section 3.10) and of the snapshot
   units it keeps;
+- the last event its own device signed in the space, while it keeps no
+  signed stub for that unit: the next event the device signs names it as
+  `prev`, and so as a parent ([events.md](events.md)). The device reads
+  from it the cuts that event declares ([events.md](events.md), "Cuts"),
+  places that event on it, and serves it to a member that asks for the
+  parents of that event (section 3.14, "Sync", item 3). It keeps what
+  that unit rests on as it does for any unit it keeps;
 - a snapshot unit whose stub stands for a unit it collected already that
-  an event it keeps names as a parent: that event places on the stub when
-  the replica opens again ("Where stubs come from");
+  an event it keeps names as a parent, or that is the last event its own
+  device signed in the space: that event, or the next one the device
+  signs, places on the stub when the replica opens again ("Where stubs
+  come from");
 - a unit that a space event it holds outside the cover names as a parent
   (below, "Parents of space events");
 - any unit of the cover of a snapshot unit after its kept checkpoint,
@@ -968,12 +977,30 @@ snapshot it checked and uses, except:
 An event can name as a parent a unit that the replica collected before it
 held the event, while no signed stub stands for that unit because nothing
 named it when the snapshot was written: an edit a writer made offline over
-the unit, or the next edit of the writer whose last unit it was, this
-device's own included, made after the replica collected it. Once the
-replica no longer holds the unit, as after it opens again, that event
-waits until a member that holds the unit serves it (section 3.14, "Sync",
-item 3). Where every member collected the unit before the event reached
-it, none serves it, and the event waits at each.
+the unit, or the next edit of another writer whose last unit it was, made
+after the replica collected it. Once the replica no longer holds the unit,
+as after it opens again, that event waits until a member that holds the
+unit serves it (section 3.14, "Sync", item 3). The writer of that event
+holds the unit: a device keeps its own last event (above), and a writer
+that edits over a unit holds it. Where neither that writer nor any other
+member that holds the unit can be reached, the event waits.
+
+**A device's own last event.** A device whose head names a last event of
+its own in the space ([at-rest.md](at-rest.md), "The head, events and
+keys") that its replica holds neither placed, pending nor witnessed,
+keeps no signed stub for and has not dropped, while it holds no later
+event of its own there, as where it collected that event before it kept
+it, asks for that event as for a missing parent. It asks as the other
+side's `Heads` arrive in a sync session, so also in a session that brings
+it no event, and stops once it holds the event. A member or peer that
+answers `Missing` for it while no event the replica holds waits for it
+is not asked for it again until the replica opens again, as for the units
+a void snapshot unit stood for (below).
+Until the device holds it, the next event it signs there waits at the
+device for that parent, and while a checkpoint of the space is in effect
+or waits for votes the device cannot declare that event's cuts
+([events.md](events.md), "Cuts") and signs nothing there. Where no member
+or peer it reaches holds the event, the device stays so.
 
 A refused unit is collected only once both its snapshot has settled and
 roster.md lets the replica drop it. A unit refused by the write rule or

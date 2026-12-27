@@ -46,6 +46,7 @@ mod client_object_slices;
 mod client_object_streams;
 mod client_objects_on_demand;
 mod client_origin;
+mod client_own_last_event;
 mod client_partial;
 mod client_pause_sync;
 mod client_peer;
