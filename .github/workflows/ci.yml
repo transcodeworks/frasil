@@ -168,9 +168,11 @@ jobs:
       - name: Clippy, every feature
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-  # The workspace's tests on Linux, in two jobs side by side: with the
-  # default features and with every feature. The two are different builds,
-  # and one runner's disk does not hold both.
+  # The workspace's tests on Linux, in three jobs side by side: with the
+  # default features, frasil alone with its default features, and with
+  # every feature. The three are different builds; one runner's disk does
+  # not hold them all, and one after another they take most of the job's
+  # time limit.
   #
   # With every extension feature, the claims check (frasil-testkit) verifies
   # the claims each crate makes under a feature, so every family of every
@@ -184,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: [default features, every feature]
+        features: [default features, frasil alone, every feature]
     name: test (${{ matrix.features }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -206,7 +208,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          key: test-${{ matrix.features == 'default features' && 'default' || 'every' }}
+          key: test-${{ matrix.features == 'default features' && 'default' || matrix.features == 'frasil alone' && 'frasil-alone' || 'every' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # frasil-crypto's wycheproof tests read these from a git-ignored cache
       # and check each against the SHA-256 that crypto.json pins.
@@ -228,7 +230,7 @@ jobs:
       # workspace build, so frasil's own tests run once more alone, with
       # none of its extensions.
       - name: Test frasil alone, default features
-        if: matrix.features == 'default features'
+        if: matrix.features == 'frasil alone'
         run: cargo nextest run --locked -p frasil
       - name: Test, every feature
         if: matrix.features == 'every feature'
