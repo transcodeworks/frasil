@@ -330,8 +330,9 @@ export class Space extends Handle<raw.Space> {
 
   /**
    * The documents of the space that are behind their base on this device, by stream ID: it joined
-   * "from now on" and holds an edit resting on history the state it started from left out. Such an
-   * edit and those written over it wait until the device syncs with a member at `write` or above
+   * "from now on" and holds an edit resting on history the state it started from left out, or an
+   * accept of a suggestion made before it joined. Such an edit or accept and the edits written over
+   * it wait until the device syncs with a member at `write` or above
    * that is not behind; meanwhile it admits no one "from now on" (`not_allowed`). Empty when none is.
    */
   behindTheirBase(): Promise<string[]> {

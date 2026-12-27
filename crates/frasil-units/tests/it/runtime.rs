@@ -190,7 +190,7 @@ fn a_dropped_snapshot_falls_back_to_the_entry_state() {
         cover: ids(&[&first, &second]),
         excluded: BTreeSet::new(),
     };
-    newcomer.use_snapshot(compaction.clone()).unwrap();
+    newcomer.use_export(compaction.clone()).unwrap();
     assert_eq!(newcomer.base(), Some(&compaction));
     assert_eq!(
         newcomer.set_valid(&second.context.event_id, false),

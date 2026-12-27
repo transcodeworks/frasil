@@ -113,6 +113,10 @@ pub struct Stream<A: Adapter> {
     places: BTreeMap<EventId, (u64, EventId)>,
     state: A::State,
     outcomes: BTreeMap<EventId, Outcome<A::Class>>,
+    /// The snapshot in use is a history-free export, a space snapshot's
+    /// stream entry, or a compaction that may stand on one
+    /// ([`Adapter::loaded_from_export`]).
+    export: bool,
     /// The snapshot in use is the state of a space snapshot's stream entry:
     /// the export the stream was loaded from, or a fresh state it took over
     /// one ([`use_entry`](Self::use_entry), [`take_fresh_state`](Self::take_fresh_state)).
@@ -148,6 +152,7 @@ impl<A: Adapter> Stream<A> {
             places: BTreeMap::new(),
             state,
             outcomes: BTreeMap::new(),
+            export: false,
             entry: false,
             earlier: Vec::new(),
         }
@@ -270,26 +275,41 @@ impl<A: Adapter> Stream<A> {
     /// the replica reports `BadCompaction` and never uses it. The stream is
     /// then as it was.
     pub fn use_snapshot(&mut self, base: Base) -> Result<(), A::Class> {
-        self.use_base(base, false)
+        self.use_base(base, false, false)
+    }
+
+    /// Uses a history-free export, the state of a space snapshot's stream
+    /// entry, or a compaction that may stand on one, as one a replica that
+    /// started from a space snapshot loads, as
+    /// [`use_snapshot`](Self::use_snapshot) uses any other compaction: the
+    /// adapter is told at each build over it
+    /// ([`Adapter::loaded_from_export`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`use_snapshot`](Self::use_snapshot).
+    pub fn use_export(&mut self, base: Base) -> Result<(), A::Class> {
+        self.use_base(base, true, false)
     }
 
     /// Uses the state of a space snapshot's stream entry, the history-free
     /// export a replica that started from that snapshot loads the stream
-    /// from, as [`use_snapshot`](Self::use_snapshot) uses a snapshot, and
-    /// keeps it as the state [`fall_back`](Self::fall_back) builds on.
+    /// from, as [`use_export`](Self::use_export) uses one, and keeps it as
+    /// the state [`fall_back`](Self::fall_back) builds on.
     ///
     /// # Errors
     ///
     /// As [`use_snapshot`](Self::use_snapshot).
     pub fn use_entry(&mut self, base: Base) -> Result<(), A::Class> {
-        self.use_base(base, true)
+        self.use_base(base, true, true)
     }
 
-    fn use_base(&mut self, base: Base, entry: bool) -> Result<(), A::Class> {
-        let (state, outcomes) = self.build(Some(&base))?;
+    fn use_base(&mut self, base: Base, export: bool, entry: bool) -> Result<(), A::Class> {
+        let (state, outcomes) = self.build(Some(&base), export)?;
         self.replace_base(base, entry);
         self.state = state;
         self.outcomes = outcomes;
+        self.export = export;
         Ok(())
     }
 
@@ -305,26 +325,29 @@ impl<A: Adapter> Stream<A> {
     }
 
     /// The accepted units whose content the state cannot take in, as it
-    /// stands on a history-free export that a concurrent branch wrote them
-    /// beside ([`Adapter::behind_base`]): the stream is behind its base.
+    /// stands on a history-free export: a concurrent branch wrote them
+    /// before its cut, or they bring in content it left out, as an accept of
+    /// a suggestion open at its cut ([`Adapter::behind_base`]). While there
+    /// is one, the stream is behind its base.
     pub fn behind_base(&self) -> BTreeSet<EventId> {
         self.adapter.behind_base(&self.state)
     }
 
     /// Takes a member's fresh history-free export in place of the snapshot
     /// in use, for a stream behind its base (section 3.8, "A document behind
-    /// its base"): only when `base` includes a unit the stream cannot take
-    /// in now, and the state built over it, with every unit held after its
-    /// cover, holds everything the state in use holds and the content of
-    /// such a unit ([`Adapter::holds_all_of`]). `again` is set for an
-    /// export the replica took before and takes again as it opens. An
+    /// its base"): only when the cover of `base` holds a unit the stream
+    /// cannot take in now, and the state built over it, with every unit
+    /// held after its cover and every unit of the cover it excludes, holds
+    /// everything the state in use holds and settles such a unit
+    /// ([`Adapter::holds_all_of`]). `again` is set for an export the
+    /// replica took before and takes again as it opens. An
     /// export whose state includes a unit the stream holds and applies
     /// nothing of, as one refused by the write rule, is not taken.
     /// Otherwise the stream is as it was. Whether it was taken. The stream
     /// keeps the state of its entry to [`fall_back`](Self::fall_back) on,
     /// and no fresh state taken before this one.
     pub fn take_fresh_state(&mut self, base: Base, again: bool) -> bool {
-        if !self.behind_base().iter().any(|id| base.includes(id)) {
+        if !self.behind_base().iter().any(|id| base.cover.contains(id)) {
             return false;
         }
         if self
@@ -334,7 +357,7 @@ impl<A: Adapter> Stream<A> {
         {
             return false;
         }
-        let Ok((state, outcomes)) = self.build(Some(&base)) else {
+        let Ok((state, outcomes)) = self.build(Some(&base), true) else {
             return false;
         };
         if !self.adapter.holds_all_of(&state, &self.state, again) {
@@ -353,6 +376,7 @@ impl<A: Adapter> Stream<A> {
         }
         self.state = state;
         self.outcomes = outcomes;
+        self.export = true;
         true
     }
 
@@ -360,10 +384,11 @@ impl<A: Adapter> Stream<A> {
     /// and rebuilds from the units held.
     pub fn drop_snapshot(&mut self) {
         self.base = None;
+        self.export = false;
         self.entry = false;
         self.earlier.clear();
         // An empty state always loads.
-        if let Ok((state, outcomes)) = self.build(None) {
+        if let Ok((state, outcomes)) = self.build(None, false) {
             self.state = state;
             self.outcomes = outcomes;
         }
@@ -408,7 +433,7 @@ impl<A: Adapter> Stream<A> {
     /// The adapter's `load`; the stream is then as it was.
     pub fn rebuild(&mut self) -> Result<(), A::Class> {
         let base = self.base.take();
-        let built = self.build(base.as_ref());
+        let built = self.build(base.as_ref(), self.export);
         self.base = base;
         let (state, outcomes) = built?;
         self.state = state;
@@ -417,17 +442,22 @@ impl<A: Adapter> Stream<A> {
     }
 
     /// The state built over `base`, or over nothing, with every unit held
-    /// it does not include, and what became of each unit's content.
+    /// it does not include, and what became of each unit's content; with
+    /// `export` for a history-free export ([`Self::use_export`]).
     #[allow(clippy::type_complexity)]
     fn build(
         &self,
         base: Option<&Base>,
+        export: bool,
     ) -> Result<(A::State, BTreeMap<EventId, Outcome<A::Class>>), A::Class> {
         let mut state = match base {
             Some(base) => {
                 let mut state = self.adapter.load(&base.state)?;
                 self.adapter.load_supersedes(&mut state, &base.supersedes);
                 self.adapter.hold(&mut state, &base.cover);
+                if export {
+                    self.adapter.loaded_from_export(&mut state);
+                }
                 state
             }
             None => self.adapter.empty(),

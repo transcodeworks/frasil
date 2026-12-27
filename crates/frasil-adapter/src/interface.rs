@@ -29,7 +29,10 @@
 //! the cover that the state does not include (the snapshot unit's
 //! `excluded`) and that it holds, valid or not, so that what a check counts
 //! over the cover is what a rebuild from the units counts (units.md,
-//! section 3.6, "Using").
+//! section 3.6, "Using"). A state built over a history-free export, the
+//! state of a space snapshot's stream entry, or over a compaction that may
+//! stand on one, as any at a replica that started from a space snapshot,
+//! is marked so ([`Adapter::loaded_from_export`]) after the cover is held.
 //!
 //! **Counting.** An adapter's state may depend on units whose content it
 //! does not apply: Records and Blobs admit clocks over every placed unit
@@ -161,6 +164,18 @@ pub trait Adapter {
         let _ = (state, units);
     }
 
+    /// Marks a state loaded from a history-free export, the state of a
+    /// space snapshot's stream entry, or from a compaction that may stand
+    /// on one (units.md, section 3.17, item 5): what the export left out,
+    /// such as the content of a suggestion open at its cut, is then not in
+    /// the state, though its cover holds the unit. A replica calls it after
+    /// [`load`](Self::load) and [`hold`](Self::hold) whenever it builds the
+    /// stream over such an export, and, where it started from a space
+    /// snapshot, over any compaction. By default it does nothing.
+    fn loaded_from_export(&self, state: &mut Self::State) {
+        let _ = state;
+    }
+
     /// Accepted units that wait inside the adapter, with the class each
     /// waits under. By default, none.
     fn held(&self, state: &Self::State) -> Vec<(EventId, Self::Class)> {
@@ -170,8 +185,9 @@ pub trait Adapter {
 
     /// Accepted units whose content a state loaded from a history-free
     /// export cannot take in: a concurrent branch wrote them before the
-    /// export's cut, on history the export dropped (units.md, section
-    /// 3.17, item 5). Their content waits until the stream loads a fresh
+    /// export's cut, on history the export dropped, or they bring in
+    /// content the export left out (units.md, section 3.17, item 5).
+    /// Their content waits until the stream loads a fresh
     /// export that holds it (units.md, section 3.8). By default, none.
     fn behind_base(&self, state: &Self::State) -> BTreeSet<EventId> {
         let _ = state;

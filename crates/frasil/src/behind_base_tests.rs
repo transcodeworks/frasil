@@ -4,7 +4,9 @@
 //! A member admitted "from now on" starts its documents from a
 //! history-free state. A unit that another member wrote without the last
 //! edits of that state rests on history the state dropped: the document
-//! cannot take it in, nor any edit written over it. Its content waits; the
+//! cannot take it in, nor any edit written over it. An accept of a
+//! suggestion made before the admission names text the state left out, and
+//! the document cannot take that in either. Its content waits; the
 //! replica asks a member it syncs with for a fresh history-free state of
 //! the document, takes it only when it loses nothing and holds the unit,
 //! and takes it again when it opens. Meanwhile it signs no state of the
@@ -1187,4 +1189,872 @@ async fn a_newcomer_over_a_compaction_refused_later_reads_as_it_does_after_a_reo
     .unwrap();
     assert_eq!(text(&dave, team, &note).await, "abz");
     assert!(behind(&dave, team).await.is_empty());
+}
+
+/// Carol's suggestion of `words` at the end of the note.
+async fn suggest(device: &Engine, space: EventId, doc: &Opening, words: &str) -> EventId {
+    let fork = device.document(&space, &doc.stream()).await.unwrap();
+    let before = fork.oplog_vv();
+    let body = fork.get_text("body");
+    body.insert(body.len_unicode(), words).unwrap();
+    fork.commit();
+    let update = fork.export(loro::ExportMode::updates(&before)).unwrap();
+    device
+        .suggest_document(space, doc, &update)
+        .await
+        .expect("a suggestion")
+}
+
+/// An accept, or a dismiss, of these suggestions.
+async fn close(
+    device: &Engine,
+    space: EventId,
+    doc: &Opening,
+    accept: bool,
+    targets: &[EventId],
+) -> EventId {
+    let targets = targets.iter().map(|target| target.0);
+    let content = if accept {
+        frasil_adapter_loro::Content::accept(targets)
+    } else {
+        frasil_adapter_loro::Content::dismiss(targets)
+    };
+    device
+        .write_document_content(space, doc, content)
+        .await
+        .expect("an accept or a dismiss")
+}
+
+/// The note's suggestions at a device, and where each stands.
+async fn layer(
+    device: &Engine,
+    space: EventId,
+    doc: &Opening,
+) -> Vec<(EventId, frasil_adapter_loro::Standing)> {
+    device
+        .read(&space, |replica| {
+            crate::documents::loro_state(replica, &doc.stream())
+                .map(|state| {
+                    state
+                        .layer()
+                        .iter()
+                        .map(|(id, (_, standing))| (EventId(*id), *standing))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap()
+}
+
+/// Alice and Carol hold a note that reads `a`, and Carol suggests `!`
+/// after it. With `tip` unset she then writes `c`, so that the suggestion
+/// is not her last unit of the note. Alice admits Bob "from now on": his
+/// note starts from her history-free state, which keeps no suggestion.
+struct Suggested {
+    clock: Arc<ManualClock>,
+    alice: Engine,
+    carol: Engine,
+    bob: Engine,
+    bobs: (Platform, Vec<u8>),
+    team: EventId,
+    note: Opening,
+    suggestion: EventId,
+}
+
+impl Suggested {
+    async fn new(tip: bool, bob_level: Level) -> Self {
+        let scene = Self::before_the_admission(tip).await;
+        scene.admit(&scene.bob, bob_level).await;
+        assert!(layer(&scene.bob, scene.team, &scene.note).await.is_empty());
+        assert!(behind(&scene.bob, scene.team).await.is_empty());
+        scene
+    }
+
+    /// The scene before Alice admits Bob.
+    async fn before_the_admission(tip: bool) -> Self {
+        let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+        let (alice, ..) = device(1, &clock).await;
+        let (carol, ..) = device(21, &clock).await;
+        let (bob, platform, sealed) = device(4, &clock).await;
+        let team = alice.create_space().await.unwrap();
+        let note = alice.new_document().unwrap();
+        grant(&alice, &carol, team, Level::Write, HistoryMode::WithHistory).await;
+        exchange(team, &[&alice, &carol]).await;
+        write(&alice, team, &note, "a").await;
+        exchange(team, &[&alice, &carol]).await;
+        let suggestion = suggest(&carol, team, &note, "!").await;
+        if !tip {
+            write(&carol, team, &note, "c").await;
+        }
+        exchange(team, &[&alice, &carol]).await;
+        Self {
+            clock,
+            alice,
+            carol,
+            bob,
+            bobs: (platform, sealed),
+            team,
+            note,
+            suggestion,
+        }
+    }
+
+    /// Alice admits `newcomer` "from now on", and it starts from her
+    /// snapshot.
+    async fn admit(&self, newcomer: &Engine, level: Level) {
+        let admitting = grant(
+            &self.alice,
+            newcomer,
+            self.team,
+            level,
+            HistoryMode::FromNowOn,
+        )
+        .await;
+        let snapshot = self
+            .alice
+            .newcomer_snapshot(&self.team, admitting)
+            .await
+            .unwrap();
+        newcomer.follow(self.team).await;
+        newcomer
+            .adopt_snapshot(self.team, &snapshot.signed, snapshot.parts())
+            .await
+            .unwrap();
+        carry(&self.alice, newcomer, self.team).await;
+        carry(&self.alice, &self.carol, self.team).await;
+    }
+
+    /// Bob receives what Alice holds, outside any sync session.
+    async fn deliver(&self) {
+        exchange(self.team, &[&self.alice, &self.carol]).await;
+        carry(&self.alice, &self.bob, self.team).await;
+        carry(&self.alice, &self.bob, self.team).await;
+    }
+
+    async fn restart_bob(&mut self) {
+        let (platform, sealed) = self.bobs.clone();
+        let (stand_in, ..) = device(40, &Arc::new(ManualClock::new(1_000, None))).await;
+        drop(std::mem::replace(&mut self.bob, stand_in));
+        self.bob = Engine::open(
+            platform,
+            &sealed,
+            &[4; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// What Alice reads, which Carol and Bob read too.
+    async fn everyone_reads_as_alice(&self) -> String {
+        let alices = text(&self.alice, self.team, &self.note).await;
+        for device in [&self.carol, &self.bob] {
+            assert_eq!(text(device, self.team, &self.note).await, alices);
+        }
+        alices
+    }
+}
+
+/// An accept, after Bob's base, of a suggestion made before it
+/// (adapter-loro.md, 3.5 Compaction and history-free export): the state
+/// he started from kept no suggestion, so his note cannot take the accept
+/// in, whoever wrote it and whether or not his base's cover names the
+/// suggestion. The note stands behind its base with the accept and with
+/// every edit written over the accepted text; he signs no state of it,
+/// asks a member for a fresh one, and then reads what everyone reads, for
+/// good.
+#[tokio::test]
+async fn an_accept_of_a_suggestion_from_before_the_base_is_mended_over_a_session() {
+    for (tip, by_author, level) in [
+        (true, false, Level::Write),
+        (true, true, Level::Write),
+        (false, false, Level::Write),
+        (true, false, Level::Read),
+    ] {
+        let case = format!("tip {tip}, by the author {by_author}, {level:?}");
+        let mut scene = Suggested::new(tip, level).await;
+        let (team, note) = (scene.team, scene.note.clone());
+        let accepter = if by_author {
+            &scene.carol
+        } else {
+            &scene.alice
+        };
+        let accept = close(accepter, team, &note, true, &[scene.suggestion]).await;
+        scene.deliver().await;
+        let before = text(&scene.bob, team, &note).await;
+        assert!(!before.contains('!'), "{case}");
+        assert_eq!(
+            behind(&scene.bob, team).await,
+            vec![note.stream()],
+            "{case}"
+        );
+        assert_eq!(outcome(&scene.bob, team, accept).await, waiting(), "{case}");
+        if level >= Level::Write {
+            assert!(scene.bob.compact(team, note.stream()).await.is_err());
+        }
+        // An edit over the accepted text waits with it.
+        let later = write(&scene.alice, team, &note, "z").await;
+        scene.deliver().await;
+        assert_eq!(text(&scene.bob, team, &note).await, before, "{case}");
+        assert_eq!(outcome(&scene.bob, team, later).await, waiting(), "{case}");
+
+        let sent = session(&scene.bob, &scene.alice, team).await;
+        assert_eq!(asked(&sent), vec![vec![note.stream()]], "{case}");
+        assert!(behind(&scene.bob, team).await.is_empty(), "{case}");
+        let mended = scene.everyone_reads_as_alice().await;
+        assert!(mended.contains('!') && mended.contains('z'), "{case}");
+        assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+
+        scene.restart_bob().await;
+        assert!(behind(&scene.bob, team).await.is_empty(), "{case}");
+        assert_eq!(scene.everyone_reads_as_alice().await, mended, "{case}");
+        write(&scene.carol, team, &note, "y").await;
+        if level >= Level::Write {
+            write(&scene.bob, team, &note, "b").await;
+        }
+        exchange(team, &[&scene.alice, &scene.carol, &scene.bob]).await;
+        assert!(
+            scene.everyone_reads_as_alice().await.contains('y'),
+            "{case}"
+        );
+    }
+}
+
+/// A dismiss of a suggestion made before Bob's base names no content his
+/// note lacks: nothing is behind, nothing is asked for, and later edits
+/// reach him.
+#[tokio::test]
+async fn a_dismiss_of_a_suggestion_from_before_the_base_holds_nothing_back() {
+    for tip in [true, false] {
+        let scene = Suggested::new(tip, Level::Write).await;
+        let (team, note) = (scene.team, scene.note.clone());
+        close(&scene.alice, team, &note, false, &[scene.suggestion]).await;
+        write(&scene.alice, team, &note, "z").await;
+        scene.deliver().await;
+        assert!(behind(&scene.bob, team).await.is_empty());
+        assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+        scene.everyone_reads_as_alice().await;
+    }
+}
+
+/// A newcomer admitted after the accept starts from a state that holds
+/// the accepted text, and one admitted before it who is mended reads the
+/// same. Several suggestions accepted by one unit, one of them made
+/// after Bob's base, are mended together.
+#[tokio::test]
+async fn several_suggestions_and_a_second_newcomer_read_alike() {
+    let scene = Suggested::new(true, Level::Write).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    let second = suggest(&scene.carol, team, &note, "?").await;
+    scene.deliver().await;
+    assert_eq!(
+        layer(&scene.bob, team, &note).await,
+        vec![(second, frasil_adapter_loro::Standing::Open)]
+    );
+    let accept = close(&scene.alice, team, &note, true, &[scene.suggestion, second]).await;
+    scene.deliver().await;
+    // Neither shows before the fresh state: the accept waits whole.
+    assert_eq!(text(&scene.bob, team, &note).await, "a");
+    assert_eq!(outcome(&scene.bob, team, accept).await, waiting());
+    let (dave, ..) = device(31, &scene.clock).await;
+    scene.admit(&dave, Level::Write).await;
+    assert!(behind(&dave, team).await.is_empty());
+    session(&scene.bob, &scene.alice, team).await;
+    let read = scene.everyone_reads_as_alice().await;
+    assert!(read.contains('!') && read.contains('?'), "{read:?}");
+    assert_eq!(text(&dave, team, &note).await, read);
+}
+
+/// A suggestion Bob holds open is inside the cut of the fresh state he
+/// takes, which keeps no suggestion. An accept of it afterwards puts the
+/// note behind that state, and the next session mends it again.
+#[tokio::test]
+async fn an_accept_of_a_suggestion_a_fresh_state_dropped_is_mended_again() {
+    let scene = Suggested::new(true, Level::Write).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    let second = suggest(&scene.carol, team, &note, "?").await;
+    close(&scene.alice, team, &note, true, &[scene.suggestion]).await;
+    scene.deliver().await;
+    session(&scene.bob, &scene.alice, team).await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(scene.everyone_reads_as_alice().await, "a!");
+    assert!(layer(&scene.bob, team, &note).await.is_empty());
+    close(&scene.carol, team, &note, true, &[second]).await;
+    scene.deliver().await;
+    assert_eq!(text(&scene.bob, team, &note).await, "a!");
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    let read = scene.everyone_reads_as_alice().await;
+    assert!(read.contains('!') && read.contains('?'), "{read:?}");
+}
+
+/// Alice and Carol each accept the suggestion without the other's accept,
+/// and Alice admits Bob once hers is in her note: his state holds the
+/// accepted text. Carol's accept reaches him afterwards, and he opens it
+/// once Alice hands its key. His state does not say which suggestions of
+/// its cover it holds, so the note stands behind its base until one ask
+/// brings a state whose cover holds that accept; what he reads does not
+/// change.
+#[tokio::test]
+async fn a_second_accept_of_a_suggestion_the_base_holds_costs_one_ask() {
+    let scene = Suggested::before_the_admission(true).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    close(&scene.alice, team, &note, true, &[scene.suggestion]).await;
+    let second = close(&scene.carol, team, &note, true, &[scene.suggestion]).await;
+    scene.admit(&scene.bob, Level::Write).await;
+    assert_eq!(text(&scene.bob, team, &note).await, "a!");
+    scene.deliver().await;
+    scene.clock.advance(3_600);
+    scene.alice.top_up(team).await.unwrap();
+    scene.deliver().await;
+    assert_eq!(outcome(&scene.bob, team, second).await, waiting());
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    assert_eq!(text(&scene.bob, team, &note).await, "a!");
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(outcome(&scene.bob, team, second).await, None);
+    assert_eq!(scene.everyone_reads_as_alice().await, "a!");
+    // It settles: no later session, with either member, asks again, nor
+    // does one after Bob opens again.
+    for member in [&scene.alice, &scene.carol, &scene.alice] {
+        assert!(asked(&session(&scene.bob, member, team).await).is_empty());
+    }
+    let mut scene = scene;
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert!(asked(&session(&scene.bob, &scene.carol, team).await).is_empty());
+    assert_eq!(scene.everyone_reads_as_alice().await, "a!");
+}
+
+/// Bob joins "from now on", and Carol then suggests `!`. Alice and Carol
+/// each accept it without the other's accept; Carol goes offline. Bob
+/// compacts the note over his history-free state, and Alice, who holds
+/// the whole past, checks his compaction and comes to stand on it once it
+/// settles. The suggestion is from after his base, so his state held it,
+/// and his compaction, made after Alice's accept, holds what that accept
+/// brought in: Carol's accept, when it reaches Alice, names a suggestion
+/// accepted inside the compaction's cover. It applies, the note is not
+/// behind its base, and Alice still compacts it. The same holds where
+/// Alice started from a space snapshot in another space: a replica is a
+/// space's, and this one holds the whole past.
+#[tokio::test]
+async fn a_member_over_a_newcomers_compaction_takes_a_second_accept_in() {
+    for elsewhere in [false, true] {
+        over_a_newcomers_compaction(elsewhere).await;
+    }
+}
+
+async fn over_a_newcomers_compaction(elsewhere: bool) {
+    let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+    let (alice, ..) = device(1, &clock).await;
+    let (carol, ..) = device(21, &clock).await;
+    let (bob, ..) = device(4, &clock).await;
+    if elsewhere {
+        let (erin, ..) = device(51, &clock).await;
+        let other = erin.create_space().await.unwrap();
+        let doc = erin.new_document().unwrap();
+        write(&erin, other, &doc, "e").await;
+        let admitting = grant(&erin, &alice, other, Level::Write, HistoryMode::FromNowOn).await;
+        let snapshot = erin.newcomer_snapshot(&other, admitting).await.unwrap();
+        alice.follow(other).await;
+        alice
+            .adopt_snapshot(other, &snapshot.signed, snapshot.parts())
+            .await
+            .unwrap();
+        carry(&erin, &alice, other).await;
+        assert_eq!(text(&alice, other, &doc).await, "e");
+    }
+    let team = alice.create_space().await.unwrap();
+    let note = alice.new_document().unwrap();
+    grant(&alice, &carol, team, Level::Write, HistoryMode::WithHistory).await;
+    exchange(team, &[&alice, &carol]).await;
+    write(&alice, team, &note, "a").await;
+    exchange(team, &[&alice, &carol]).await;
+    let admitting = grant(&alice, &bob, team, Level::Write, HistoryMode::FromNowOn).await;
+    let snapshot = alice.newcomer_snapshot(&team, admitting).await.unwrap();
+    bob.follow(team).await;
+    bob.adopt_snapshot(team, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    exchange(team, &[&alice, &carol, &bob]).await;
+    let suggestion = suggest(&carol, team, &note, "!").await;
+    exchange(team, &[&alice, &carol, &bob]).await;
+    close(&alice, team, &note, true, &[suggestion]).await;
+    let second = close(&carol, team, &note, true, &[suggestion]).await;
+    exchange(team, &[&alice, &bob]).await;
+    write(&bob, team, &note, "b").await;
+    let compaction = bob.compact(team, note.stream()).await.unwrap();
+    exchange(team, &[&alice, &bob]).await;
+    clock.advance(8 * 86_400);
+    alice.collect(team).await.unwrap();
+    assert_eq!(uses(&alice, team, compaction).await, (true, false));
+    let stream = note.stream();
+    let over_history_free = alice
+        .read(&team, |replica| {
+            crate::documents::loro_state(replica, &stream)
+                .map(frasil_adapter_loro::State::is_history_free)
+        })
+        .await
+        .unwrap();
+    assert_eq!(over_history_free, Some(true));
+
+    exchange(team, &[&alice, &carol, &bob]).await;
+    clock.advance(3_600);
+    alice.top_up(team).await.unwrap();
+    exchange(team, &[&alice, &carol, &bob]).await;
+    assert_eq!(
+        outcome(&alice, team, second).await,
+        Some(ContentOutcome::Applied)
+    );
+    for device in [&alice, &carol, &bob] {
+        assert!(behind(device, team).await.is_empty());
+        assert_eq!(text(device, team, &note).await, "a!b");
+    }
+    for (a, b) in [(&alice, &carol), (&alice, &bob), (&carol, &bob)] {
+        assert!(asked(&session(a, b, team).await).is_empty());
+        assert!(asked(&session(b, a, team).await).is_empty());
+    }
+    alice.compact(team, note.stream()).await.unwrap();
+    write(&carol, team, &note, "y").await;
+    exchange(team, &[&alice, &carol, &bob]).await;
+    for device in [&alice, &carol, &bob] {
+        assert_eq!(text(device, team, &note).await, "a!by");
+    }
+}
+
+/// A compaction made after Bob's base, by Bob or by Alice, while the
+/// suggestion from before it is open. Bob's state keeps no such
+/// suggestion, so neither does his compaction, and Alice and Carol, who
+/// hold it open, report the compaction bad; Alice's keeps it, and Bob,
+/// who holds the units it covers, builds the note from them. Either way
+/// Bob's note stands on the state he started from when the accept
+/// arrives, and one ask mends it.
+#[tokio::test]
+async fn an_accept_after_a_compaction_made_since_the_base_is_mended() {
+    for (tip, by_bob) in [(true, true), (false, true), (true, false), (false, false)] {
+        let case = format!("tip {tip}, compacted by Bob {by_bob}");
+        let scene = Suggested::new(tip, Level::Write).await;
+        let (team, note) = (scene.team, scene.note.clone());
+        let all = [&scene.alice, &scene.carol, &scene.bob];
+        let compactor = if by_bob { &scene.bob } else { &scene.alice };
+        write(compactor, team, &note, "z").await;
+        exchange(team, &all).await;
+        let compaction = compactor.compact(team, note.stream()).await.unwrap();
+        exchange(team, &all).await;
+        scene.clock.advance(8 * 86_400);
+        for device in all {
+            device.collect(team).await.unwrap();
+        }
+        exchange(team, &all).await;
+        assert!(!uses(&scene.bob, team, compaction).await.0, "{case}");
+        if by_bob {
+            for member in [&scene.alice, &scene.carol] {
+                assert_eq!(
+                    uses(member, team, compaction).await,
+                    (false, true),
+                    "{case}"
+                );
+            }
+        }
+        let accept = close(&scene.alice, team, &note, true, &[scene.suggestion]).await;
+        scene.deliver().await;
+        assert!(!text(&scene.bob, team, &note).await.contains('!'), "{case}");
+        assert_eq!(outcome(&scene.bob, team, accept).await, waiting(), "{case}");
+        assert_eq!(
+            behind(&scene.bob, team).await,
+            vec![note.stream()],
+            "{case}"
+        );
+        let sent = session(&scene.bob, &scene.alice, team).await;
+        assert_eq!(asked(&sent), vec![vec![note.stream()]], "{case}");
+        assert!(behind(&scene.bob, team).await.is_empty(), "{case}");
+        let read = scene.everyone_reads_as_alice().await;
+        assert!(read.contains('!') && read.contains('z'), "{case}: {read:?}");
+    }
+}
+
+/// Bob opens again while his note is behind its base for an accept of a
+/// suggestion from before it: the note is found behind again at open,
+/// the accept and the edit over it still wait, and the next session
+/// mends it.
+#[tokio::test]
+async fn a_newcomer_that_opens_again_while_behind_for_an_accept_is_mended() {
+    for tip in [true, false] {
+        let mut scene = Suggested::new(tip, Level::Write).await;
+        let (team, note) = (scene.team, scene.note.clone());
+        let accept = close(&scene.carol, team, &note, true, &[scene.suggestion]).await;
+        exchange(team, &[&scene.alice, &scene.carol]).await;
+        let later = write(&scene.alice, team, &note, "z").await;
+        scene.deliver().await;
+        let before = text(&scene.bob, team, &note).await;
+        assert!(!before.contains('!') && !before.contains('z'), "{before:?}");
+        assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+        assert_eq!(outcome(&scene.bob, team, later).await, waiting());
+        scene.restart_bob().await;
+        assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+        assert_eq!(text(&scene.bob, team, &note).await, before);
+        assert_eq!(outcome(&scene.bob, team, accept).await, waiting());
+        assert_eq!(outcome(&scene.bob, team, later).await, waiting());
+        assert!(scene.bob.compact(team, note.stream()).await.is_err());
+        let sent = session(&scene.bob, &scene.alice, team).await;
+        assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+        assert!(behind(&scene.bob, team).await.is_empty());
+        let read = scene.everyone_reads_as_alice().await;
+        assert!(read.contains('!') && read.contains('z'), "{read:?}");
+    }
+}
+
+/// The same fault in a restricted space (ext-restricted-spaces.md): its
+/// documents are a space's own, and a member admitted to it "from now on"
+/// starts them from a history-free state too. An accept there of a
+/// suggestion made before Bob's admission to it puts his note behind its
+/// base, and one ask, in the restricted space, mends it.
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test]
+async fn an_accept_in_a_restricted_space_of_a_suggestion_from_before_the_base_is_mended() {
+    let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
+    let (alice, ..) = device(1, &clock).await;
+    let (carol, ..) = device(21, &clock).await;
+    let (bob, ..) = device(4, &clock).await;
+    let parent = alice.create_space().await.unwrap();
+    for other in [&carol, &bob] {
+        grant(
+            &alice,
+            other,
+            parent,
+            Level::Write,
+            HistoryMode::WithHistory,
+        )
+        .await;
+    }
+    exchange(parent, &[&alice, &carol, &bob]).await;
+    let room = alice.create_restricted(parent).await.unwrap();
+    grant(&alice, &carol, room, Level::Write, HistoryMode::WithHistory).await;
+    exchange(room, &[&alice, &carol]).await;
+    let note = alice.new_document().unwrap();
+    write(&alice, room, &note, "a").await;
+    exchange(room, &[&alice, &carol]).await;
+    let suggestion = suggest(&carol, room, &note, "!").await;
+    exchange(room, &[&alice, &carol]).await;
+    let admitting = grant(&alice, &bob, room, Level::Write, HistoryMode::FromNowOn).await;
+    let snapshot = alice.newcomer_snapshot(&room, admitting).await.unwrap();
+    bob.follow(room).await;
+    bob.adopt_snapshot(room, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    exchange(room, &[&alice, &carol, &bob]).await;
+    assert_eq!(text(&bob, room, &note).await, "a");
+    assert!(behind(&bob, room).await.is_empty());
+
+    let accept = close(&carol, room, &note, true, &[suggestion]).await;
+    exchange(room, &[&alice, &carol]).await;
+    let later = write(&alice, room, &note, "z").await;
+    exchange(room, &[&alice, &carol]).await;
+    carry(&alice, &bob, room).await;
+    carry(&alice, &bob, room).await;
+    assert_eq!(text(&bob, room, &note).await, "a");
+    assert_eq!(outcome(&bob, room, accept).await, waiting());
+    assert_eq!(outcome(&bob, room, later).await, waiting());
+    assert_eq!(behind(&bob, room).await, vec![note.stream()]);
+    let sent = session(&bob, &alice, room).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&bob, room).await.is_empty());
+    for device in [&alice, &carol, &bob] {
+        assert_eq!(text(device, room, &note).await, "a!z");
+    }
+}
+
+/// An accept that names a target no member holds: a unit that is not of
+/// the note, or one that never was. Bob's state cannot tell it from an
+/// accept of a suggestion his export left out, so the note stands behind
+/// its base and he asks once. Alice holds the accept and not its target:
+/// her fresh state's cover holds the accept and excludes it, which says
+/// that her export left nothing of it out. Bob takes that state, the
+/// accept waits for its target as it does at Alice, and the note is no
+/// longer behind: he compacts it, asks no one again, and an accept of the
+/// suggestion from before his base is mended in the same run.
+#[tokio::test]
+async fn an_accept_of_a_target_no_member_holds_settles_with_one_ask() {
+    let target_not_held = Some(ContentOutcome::Waiting("TargetNotHeld"));
+    let mut scene = Suggested::new(true, Level::Write).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    write(&scene.bob, team, &note, "b").await;
+    exchange(team, &[&scene.alice, &scene.carol, &scene.bob]).await;
+    let stray = close(&scene.carol, team, &note, true, &[EventId([200; 32])]).await;
+    scene.deliver().await;
+    assert_eq!(outcome(&scene.alice, team, stray).await, target_not_held);
+    assert_eq!(outcome(&scene.bob, team, stray).await, waiting());
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(outcome(&scene.bob, team, stray).await, target_not_held);
+    assert_eq!(scene.everyone_reads_as_alice().await, "ab");
+    for member in [&scene.alice, &scene.carol] {
+        assert!(asked(&session(&scene.bob, member, team).await).is_empty());
+    }
+    scene.bob.compact(team, note.stream()).await.unwrap();
+    exchange(team, &[&scene.alice, &scene.carol, &scene.bob]).await;
+
+    // The suggestion from before his base, accepted in the same run.
+    close(&scene.alice, team, &note, true, &[scene.suggestion]).await;
+    write(&scene.alice, team, &note, "z").await;
+    scene.deliver().await;
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    let read = scene.everyone_reads_as_alice().await;
+    assert!(read.contains('!') && read.contains('z'), "{read:?}");
+
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(outcome(&scene.bob, team, stray).await, target_not_held);
+    assert!(asked(&session(&scene.bob, &scene.carol, team).await).is_empty());
+    assert_eq!(scene.everyone_reads_as_alice().await, read);
+}
+
+/// Bob and Dave both join "from now on" while the suggestion is open, and
+/// Bob compacts the note before anyone writes to it again. His state
+/// holds no suggestion from before his base, so neither does his
+/// compaction, and its cover is what Dave's export covers. Dave holds
+/// none of that cover and loads the compaction in place of his export. A
+/// replica that started from a space snapshot treats a history-free
+/// compaction as the export it was made over: the accept finds Dave's
+/// note behind its base, and one ask mends it, as it mends Bob's.
+#[tokio::test]
+async fn a_newcomer_over_another_newcomers_compaction_is_mended() {
+    for tip in [true, false] {
+        let scene = Suggested::new(tip, Level::Write).await;
+        let (team, note) = (scene.team, scene.note.clone());
+        write(&scene.bob, team, &note, "b").await;
+        exchange(team, &[&scene.alice, &scene.carol, &scene.bob]).await;
+        let (dave, platform, sealed) = device(31, &scene.clock).await;
+        scene.admit(&dave, Level::Write).await;
+        exchange(team, &[&scene.alice, &scene.carol, &scene.bob, &dave]).await;
+        let compaction = scene.bob.compact(team, note.stream()).await.unwrap();
+        exchange(team, &[&scene.alice, &scene.carol, &scene.bob, &dave]).await;
+        assert_eq!(uses(&dave, team, compaction).await, (true, false));
+
+        let accept = close(&scene.alice, team, &note, true, &[scene.suggestion]).await;
+        let later = write(&scene.alice, team, &note, "z").await;
+        exchange(team, &[&scene.alice, &scene.carol, &scene.bob, &dave]).await;
+        // Dave opens again over the compaction: the note is found behind
+        // again.
+        drop(dave);
+        let dave = Engine::open(
+            platform,
+            &sealed,
+            &[31; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        for newcomer in [&scene.bob, &dave] {
+            assert_eq!(
+                outcome(newcomer, team, accept).await,
+                waiting(),
+                "tip {tip}"
+            );
+            assert_eq!(outcome(newcomer, team, later).await, waiting(), "tip {tip}");
+            assert_eq!(behind(newcomer, team).await, vec![note.stream()]);
+            let sent = session(newcomer, &scene.alice, team).await;
+            assert_eq!(asked(&sent), vec![vec![note.stream()]], "tip {tip}");
+            assert!(behind(newcomer, team).await.is_empty(), "tip {tip}");
+        }
+        let read = scene.everyone_reads_as_alice().await;
+        assert!(read.contains('!') && read.contains('z'), "{read:?}");
+        assert_eq!(text(&dave, team, &note).await, read);
+    }
+}
+
+/// Alice removes Carol, who does not learn of it and accepts the
+/// suggestion. Bob takes the accept from Carol, his note stands behind its
+/// base, and Carol's fresh state mends it. He then learns of the removal:
+/// the accept is refused, and the state he took includes it. He builds the
+/// note again as he does at open, over the state he started from, and
+/// reads what Alice reads at once, after her later edits, and after he
+/// opens again, asking no one.
+#[tokio::test]
+async fn an_accept_refused_after_the_mend_reads_as_it_does_after_a_reopen() {
+    let mut scene = Suggested::new(true, Level::Write).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    scene
+        .alice
+        .remove(team, MemberRef::device(scene.carol.device_id()))
+        .await
+        .unwrap();
+    let accept = close(&scene.carol, team, &note, true, &[scene.suggestion]).await;
+    carry(&scene.carol, &scene.bob, team).await;
+    carry(&scene.carol, &scene.bob, team).await;
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.carol, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, "a!");
+
+    exchange(team, &[&scene.alice, &scene.bob]).await;
+    scene.clock.advance(3_600);
+    let _ = scene.alice.top_up(team).await;
+    exchange(team, &[&scene.alice, &scene.bob]).await;
+    assert_eq!(
+        outcome(&scene.bob, team, accept).await,
+        Some(ContentOutcome::Counted)
+    );
+    assert_eq!(text(&scene.alice, team, &note).await, "a");
+    assert_eq!(text(&scene.bob, team, &note).await, "a");
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+    write(&scene.alice, team, &note, "z").await;
+    exchange(team, &[&scene.alice, &scene.bob]).await;
+    assert_eq!(text(&scene.bob, team, &note).await, "az");
+
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, "az");
+    assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, "az");
+}
+
+/// Alice suggests `?` beside Carol's `!` before Bob joins, and accepts her
+/// own suggestion after; Carol holds that accept. Alice then removes
+/// Carol, who does not learn of it and accepts hers. Carol's fresh state
+/// mends Bob's note with both. Once Bob learns of the removal, Carol's
+/// accept is refused inside that state: he builds the note again over the
+/// state he started from, where Alice's accept is behind it, and he does
+/// not take Carol's state again, which includes a unit he refuses. He
+/// asks Alice, and reads what she reads, also after he opens again.
+#[tokio::test]
+async fn a_fresh_state_dropped_for_a_refusal_inside_it_is_asked_for_again() {
+    let mut scene = Suggested::before_the_admission(true).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    let own = suggest(&scene.alice, team, &note, "?").await;
+    exchange(team, &[&scene.alice, &scene.carol]).await;
+    scene.admit(&scene.bob, Level::Write).await;
+    assert_eq!(text(&scene.bob, team, &note).await, "a");
+    let alices = close(&scene.alice, team, &note, true, &[own]).await;
+    exchange(team, &[&scene.alice, &scene.carol]).await;
+    scene
+        .alice
+        .remove(team, MemberRef::device(scene.carol.device_id()))
+        .await
+        .unwrap();
+    let carols = close(&scene.carol, team, &note, true, &[scene.suggestion]).await;
+    carry(&scene.carol, &scene.bob, team).await;
+    carry(&scene.carol, &scene.bob, team).await;
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.carol, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    let mended = text(&scene.bob, team, &note).await;
+    assert!(mended.contains('!') && mended.contains('?'), "{mended:?}");
+
+    // Bob learns of the removal from Alice outside a session.
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    scene.clock.advance(3_600);
+    let _ = scene.alice.top_up(team).await;
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    assert_eq!(
+        outcome(&scene.bob, team, carols).await,
+        Some(ContentOutcome::Counted)
+    );
+    assert_eq!(outcome(&scene.bob, team, alices).await, waiting());
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    assert_eq!(text(&scene.bob, team, &note).await, "a");
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    let alice_reads = text(&scene.alice, team, &note).await;
+    assert!(
+        alice_reads.contains('?') && !alice_reads.contains('!'),
+        "{alice_reads:?}"
+    );
+    assert_eq!(text(&scene.bob, team, &note).await, alice_reads);
+
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, alice_reads);
+    assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
+}
+
+/// Bob takes two fresh states in turn: Alice's, for her accept of her own
+/// suggestion from before his base, then Carol's, for her accept of hers,
+/// written after Alice removed her without her knowing. Carol's holds all
+/// Alice's held, so Bob keeps only the state he started from to fall back
+/// on. Once he learns of the removal, with a third accept by Alice of a
+/// suggestion from before his base, Carol's state includes a unit he
+/// refuses: he builds the note again over the state he started from, and
+/// does not take Carol's again. The note is behind its base for Alice's
+/// accepts, he asks Alice, and reads what she reads, as he does once he
+/// opens again.
+#[tokio::test]
+async fn of_two_fresh_states_the_later_dropped_falls_back_to_the_entry() {
+    let mut scene = Suggested::before_the_admission(true).await;
+    let (team, note) = (scene.team, scene.note.clone());
+    let own = suggest(&scene.alice, team, &note, "?").await;
+    let third = suggest(&scene.alice, team, &note, "#").await;
+    exchange(team, &[&scene.alice, &scene.carol]).await;
+    scene.admit(&scene.bob, Level::Write).await;
+    close(&scene.alice, team, &note, true, &[own]).await;
+    exchange(team, &[&scene.alice, &scene.carol]).await;
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert_eq!(text(&scene.bob, team, &note).await, "a?");
+
+    scene
+        .alice
+        .remove(team, MemberRef::device(scene.carol.device_id()))
+        .await
+        .unwrap();
+    let carols = close(&scene.carol, team, &note, true, &[scene.suggestion]).await;
+    for _ in 0..2 {
+        carry(&scene.carol, &scene.bob, team).await;
+    }
+    let sent = session(&scene.bob, &scene.carol, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    let both = text(&scene.bob, team, &note).await;
+    assert!(both.contains('!') && both.contains('?'), "{both:?}");
+
+    let alices = close(&scene.alice, team, &note, true, &[third]).await;
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    scene.clock.advance(3_600);
+    let _ = scene.alice.top_up(team).await;
+    for _ in 0..2 {
+        carry(&scene.alice, &scene.bob, team).await;
+    }
+    assert_eq!(
+        outcome(&scene.bob, team, carols).await,
+        Some(ContentOutcome::Counted)
+    );
+    assert_eq!(outcome(&scene.bob, team, alices).await, waiting());
+    assert_eq!(text(&scene.bob, team, &note).await, "a");
+    assert_eq!(behind(&scene.bob, team).await, vec![note.stream()]);
+    let sent = session(&scene.bob, &scene.alice, team).await;
+    assert_eq!(asked(&sent), vec![vec![note.stream()]]);
+    assert!(behind(&scene.bob, team).await.is_empty());
+    let alice_reads = text(&scene.alice, team, &note).await;
+    assert!(
+        alice_reads.contains('#') && alice_reads.contains('?') && !alice_reads.contains('!'),
+        "{alice_reads:?}"
+    );
+    assert_eq!(text(&scene.bob, team, &note).await, alice_reads);
+
+    scene.restart_bob().await;
+    assert!(behind(&scene.bob, team).await.is_empty());
+    assert_eq!(text(&scene.bob, team, &note).await, alice_reads);
+    assert!(asked(&session(&scene.bob, &scene.alice, team).await).is_empty());
 }

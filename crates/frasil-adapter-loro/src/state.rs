@@ -171,6 +171,13 @@ pub struct State {
     base: Base,
     /// Every unit handed over: what step 7 holds as a unit.
     placed: BTreeSet<EventId>,
+    /// The units held through the base snapshot's cover and not handed
+    /// over: step 7 holds them, and the state holds none of their content
+    /// but what the base's `main` and its keys 3 and 4 carry.
+    covered: BTreeSet<EventId>,
+    /// The base is a history-free export, which keeps no suggestion, or
+    /// may stand on one ([`loaded_from_export`](Self::loaded_from_export)).
+    export: bool,
     /// What step 6 counts: the span of every placed unit whose content
     /// passes steps 1 and 3 to 5, by peer and place.
     ledger: BTreeMap<PeerId, BTreeMap<Place, Counted>>,
@@ -268,6 +275,8 @@ impl State {
             generation: next_generation(),
             base,
             placed: BTreeSet::new(),
+            covered: BTreeSet::new(),
+            export: false,
             ledger: BTreeMap::new(),
             resubmits: BTreeMap::new(),
             edits: BTreeMap::new(),
@@ -427,21 +436,24 @@ impl State {
     /// The accepted units whose operations the pinned Loro does not import
     /// over the history-free base the state stands on: a concurrent branch
     /// wrote them before the export's cut, on history it dropped (units.md,
-    /// 3.17 The adapter interface, item 5); and the imported units whose
-    /// operations wait inside Loro on theirs, directly or through another
-    /// such unit. None of them shows until the stream loads a fresh export
-    /// (units.md, 3.8 Rebuilds, "A document behind its base"). A blob Loro
-    /// panicked in is not one: no export brings it in. Empty over a base
-    /// with history.
+    /// 3.17 The adapter interface, item 5); the accepts that name a
+    /// suggestion the export dropped ([`short_accepts`](Self::short_accepts));
+    /// and the imported units whose operations wait inside Loro on theirs,
+    /// directly or through another such unit. None of them shows until the
+    /// stream loads a fresh export (units.md, 3.8 Rebuilds, "A document
+    /// behind its base"). A blob Loro panicked in is not one: no export
+    /// brings it in. Empty over a base with history.
     pub fn behind_base(&self) -> BTreeSet<EventId> {
         if !self.base.history_free {
             return BTreeSet::new();
         }
+        let short = self.short_accepts();
         let mut behind: BTreeSet<EventId> = {
             let panicked = self.panicked.lock().unwrap_or_else(PoisonError::into_inner);
             self.unimportable
                 .iter()
                 .filter(|id| !panicked.contains(*id))
+                .chain(&short)
                 .copied()
                 .collect()
         };
@@ -463,12 +475,20 @@ impl State {
                 if behind.contains(id) {
                     continue;
                 }
+                // An operation no unit handed over holds is a dropped
+                // suggestion's, where an accept names one.
                 let behind_holds = |op: &OpId| {
-                    self.ledger.get(&op.peer).is_some_and(|units| {
-                        units.values().any(|counted| {
-                            counted.span.contains(op.counter) && behind.contains(&counted.unit)
-                        })
-                    })
+                    let mut holders = self
+                        .ledger
+                        .get(&op.peer)
+                        .into_iter()
+                        .flat_map(BTreeMap::values)
+                        .filter(|counted| counted.span.contains(op.counter))
+                        .peekable();
+                    if holders.peek().is_none() {
+                        return !short.is_empty();
+                    }
+                    holders.any(|counted| behind.contains(&counted.unit))
                 };
                 let mut deps = written.deps.clone();
                 if written.span.start > 0 {
@@ -492,7 +512,12 @@ impl State {
     /// [`behind_base`](Self::behind_base); each other unit of that set is
     /// behind this state's base too, so that none is counted as held
     /// without its operations. It loses nothing `earlier` shows, and brings
-    /// in content it could not take.
+    /// in content it could not take. An accept of that set carries no
+    /// operations of its own: this state settles it when its base's cover
+    /// holds the accept. Either the base includes it, and its `main` holds
+    /// what the accept brought in, or the base excludes it and it is handed
+    /// over again: it waited where the base was exported too, so the
+    /// export left nothing of it out ([`short_accepts`](Self::short_accepts)).
     ///
     /// With `again`, for an export taken before and taken again at open,
     /// where `earlier` is the state rebuilt without it: a unit `earlier`
@@ -504,6 +529,9 @@ impl State {
         let holds = |peer: &PeerId, end: Counter| vv.get(peer).copied().unwrap_or(0) >= end;
         let behind = self.behind_base();
         let brought = |id: &EventId| {
+            if earlier.closers.contains_key(id) {
+                return self.covered.contains(id);
+            }
             earlier
                 .written(id)
                 .is_some_and(|written| holds(&written.peer, written.span.end))
@@ -666,12 +694,61 @@ impl State {
     /// suggestion accepted inside the cover is in neither key 3 nor key 4
     /// of the snapshot state, so an accept or dismiss after the cover that
     /// names it is held only through this.
+    ///
+    /// Over a history-free export that is not enough for an accept: the
+    /// export kept no suggestion, so one that was open or dismissed at its
+    /// cut is nowhere in the state ([`short_accepts`](Self::short_accepts)).
     pub fn hold(&mut self, units: impl IntoIterator<Item = EventId>) {
-        let before = self.placed.len();
-        self.placed.extend(units);
-        if self.placed.len() != before {
+        let before = self.covered.len();
+        self.covered.extend(units);
+        if self.covered.len() != before {
             self.refresh(Scope::Whole);
         }
+    }
+
+    /// Marks the state as loaded from a history-free export, the state of a
+    /// space snapshot's stream entry, or from a compaction that may stand
+    /// on one, as any that a replica that started from a space snapshot
+    /// loads (adapter-loro.md, 3.5 Compaction and history-free export,
+    /// "Behind its base"). It changes nothing over a base with history.
+    pub fn loaded_from_export(&mut self) {
+        if !self.export {
+            self.export = true;
+            self.refresh(Scope::Whole);
+        }
+    }
+
+    /// The accepts that name a suggestion the history-free export the
+    /// state stands on dropped (adapter-loro.md, 3.5 Compaction and
+    /// history-free export, "Behind its base"): one of their targets was
+    /// neither handed over as a unit nor is in the export's key 3 or 4.
+    /// The state cannot tell a suggestion accepted before the export's
+    /// cut, whose operations its `main` holds, from one open or dismissed
+    /// there, which it left out, so the accept is not applied: the stream
+    /// is behind its base until it stands on an export whose cover holds
+    /// the accept. An accept that the export's cover holds and that is
+    /// handed over all the same, as one the export excludes, is not one:
+    /// it waited where the export was made, where its target was not held
+    /// either, so the export left nothing of it out, and it waits at step
+    /// 7 as there. Empty over a compaction at a replica that did not start
+    /// from a space snapshot, which uses one only once it matches, and
+    /// over a base with history.
+    pub fn short_accepts(&self) -> BTreeSet<EventId> {
+        self.closers
+            .iter()
+            .filter(|(id, closer)| self.short(id, closer))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    fn short(&self, id: &EventId, closer: &Closer) -> bool {
+        self.base.history_free
+            && self.export
+            && closer.accept
+            && !self.covered.contains(id)
+            && closer.targets.iter().any(|target| {
+                !self.placed.contains(target) && !self.base.layer.contains_key(target)
+            })
     }
 
     /// Counts a placed unit for steps 6 and 7, whatever its verdict.
@@ -830,9 +907,12 @@ impl State {
         found
     }
 
-    /// Step 7 on a target: held as a unit, or in the base's key 3 or 4.
+    /// Step 7 on a target: held as a unit, as a unit of the base's cover,
+    /// or in the base's key 3 or 4.
     fn held_target(&self, target: &EventId) -> bool {
-        self.placed.contains(target) || self.base.layer.contains_key(target)
+        self.placed.contains(target)
+            || self.covered.contains(target)
+            || self.base.layer.contains_key(target)
     }
 
     /// The layer's suggestions: applied suggestions not refused at step 6,
@@ -972,8 +1052,13 @@ impl State {
         let mut effective = BTreeSet::new();
         let mut accepted = BTreeSet::new();
         let mut dismissed = self.base.dismissed.clone();
+        // Every accept and dismiss is read again, whatever the scope: what
+        // step 7 holds and which accepts are short change with units of
+        // any peer.
         for (id, closer) in &self.closers {
-            if closer.targets.iter().all(|target| self.held_target(target)) {
+            if closer.targets.iter().all(|target| self.held_target(target))
+                && !self.short(id, closer)
+            {
                 effective.insert(*id);
                 let into = if closer.accept {
                     &mut accepted
@@ -1116,7 +1201,9 @@ impl State {
             }
         }
         for (id, closer) in &self.closers {
-            if closer.targets.iter().all(|target| self.held_target(target)) {
+            if closer.targets.iter().all(|target| self.held_target(target))
+                && !self.short(id, closer)
+            {
                 derived.effective.insert(*id);
                 let into = if closer.accept {
                     &mut derived.accepted
@@ -1354,7 +1441,8 @@ impl State {
     }
 
     /// Accepted units that wait: accepts and dismisses whose targets are not
-    /// all held (`TargetNotHeld`), and units whose operations wait on a
+    /// all held, and accepts of a suggestion the history-free base dropped
+    /// (`TargetNotHeld`), and units whose operations wait on a
     /// refused unit's (`LoroDependsOnRefused`), ascending by unit ID.
     pub fn held(&self) -> Vec<(EventId, LoroClass)> {
         let mut held: Vec<(EventId, LoroClass)> = self
@@ -1917,6 +2005,194 @@ mod tests {
         assert!(!again.holds_all_of(&short, false));
     }
 
+    /// adapter-loro.md, 3.5 Compaction and history-free export: an accept,
+    /// over a history-free export, of a suggestion that export dropped is
+    /// not applied, and the state is behind its base with it and with the
+    /// edits written over the suggestion; an export whose cover holds the
+    /// accept takes its place. A dismiss of such a suggestion holds
+    /// nothing back, and neither does an accept of a suggestion handed
+    /// over, or one over a compaction.
+    #[test]
+    fn an_accept_of_a_suggestion_the_export_dropped_is_behind_its_base() {
+        // Peer 1 writes `a`; peer 5 suggests `!` after it; peer 1, over the
+        // accepted suggestion, writes `z`.
+        let alice = LoroDoc::new();
+        alice.set_peer_id(1).unwrap();
+        alice.get_text("t").insert(0, "a").unwrap();
+        alice.commit();
+        let a = ops_since(&alice, &Default::default(), 0, 1);
+        let carol = LoroDoc::new();
+        carol.set_peer_id(5).unwrap();
+        carol.import(&a.blob).unwrap();
+        let at_a = carol.oplog_vv();
+        carol.get_text("t").insert(1, "!").unwrap();
+        carol.commit();
+        let suggested = ops_since(&carol, &at_a, 0, 1);
+        alice.import(&suggested.blob).unwrap();
+        let at_accept = alice.oplog_vv();
+        alice.get_text("t").insert(2, "z").unwrap();
+        alice.commit();
+        let mut z = ops_since(&alice, &at_accept, 1, 2);
+        z.deps = vec![OpId::new(5, 0)];
+        let accept = Change::Accept(vec![[2; 32]]);
+
+        let mut sender = State::new();
+        sender.apply(&context(1), &Change::Edit(a.clone()));
+        sender.apply(&context(2), &Change::Suggestion(suggested.clone()));
+        assert_eq!(sender.open(), vec![[2; 32]]);
+        // A newcomer's state: the export, which keeps no suggestion, with
+        // its cover held or, where the cover does not name the suggestion,
+        // not held.
+        let newcomer = |cover: &[u8]| {
+            let mut state = history_free(&sender);
+            state.hold(cover.iter().map(|id| [*id; 32]));
+            state.loaded_from_export();
+            assert!(state.layer().is_empty());
+            state
+        };
+        for cover in [&[1, 2][..], &[1]] {
+            let mut short = newcomer(cover);
+            assert_eq!(
+                short.apply(&context(3), &accept),
+                Outcome::Waiting(LoroClass::TargetNotHeld)
+            );
+            assert_eq!(short.short_accepts(), BTreeSet::from([[3; 32]]));
+            assert_eq!(short.behind_base(), BTreeSet::from([[3; 32]]));
+            assert_eq!(
+                short.apply(&context(4), &Change::Edit(z.clone())),
+                Outcome::Applied
+            );
+            assert_eq!(short.doc().get_text("t").to_string(), "a");
+            assert_eq!(short.behind_base(), BTreeSet::from([[3; 32], [4; 32]]));
+
+            // Over a base with history the accept applies.
+            let mut whole = State::new();
+            whole.apply(&context(1), &Change::Edit(a.clone()));
+            whole.apply(&context(2), &Change::Suggestion(suggested.clone()));
+            assert_eq!(whole.apply(&context(3), &accept), Outcome::Applied);
+            whole.apply(&context(4), &Change::Edit(z.clone()));
+            assert!(whole.behind_base().is_empty());
+            assert_eq!(whole.doc().get_text("t").to_string(), "a!z");
+
+            // An export whose cover holds the accept takes the place.
+            let mut fresh = history_free(&whole);
+            fresh.hold((1..=4).map(|id| [id; 32]));
+            fresh.loaded_from_export();
+            assert!(fresh.behind_base().is_empty());
+            assert!(fresh.holds_all_of(&short, false));
+            assert!(fresh.holds_all_of(&short, true));
+            assert_eq!(fresh.doc().get_text("t").to_string(), "a!z");
+            // One cut before the accept, which is handed over again, does
+            // not.
+            let mut stale = newcomer(cover);
+            stale.apply(&context(3), &accept);
+            stale.apply(&context(4), &Change::Edit(z.clone()));
+            assert!(!stale.holds_all_of(&short, false));
+            assert!(!stale.holds_all_of(&short, true));
+        }
+
+        // A dismiss names no operations the state lacks.
+        let mut dismissed = newcomer(&[1, 2]);
+        assert_eq!(
+            dismissed.apply(&context(3), &Change::Dismiss(vec![[2; 32]])),
+            Outcome::Applied
+        );
+        assert!(dismissed.behind_base().is_empty());
+
+        // A suggestion written after the export's cut is handed over, and
+        // its accept applies.
+        let mut before = State::new();
+        before.apply(&context(1), &Change::Edit(a.clone()));
+        let mut later = history_free(&before);
+        later.hold([[1; 32]]);
+        later.loaded_from_export();
+        later.apply(&context(2), &Change::Suggestion(suggested.clone()));
+        assert_eq!(later.apply(&context(3), &accept), Outcome::Applied);
+        assert!(later.behind_base().is_empty());
+        assert_eq!(later.doc().get_text("t").to_string(), "a!");
+        later.apply(&context(4), &Change::Edit(z));
+        assert_eq!(later.doc().get_text("t").to_string(), "a!z");
+
+        // A second accept of the suggestion, over a history-free state
+        // whose cover holds the first. A compaction made over a state that
+        // held the suggestion keeps it in key 3 or 4 unless it was accepted
+        // inside its cover, so the accept applies with nothing to bring in;
+        // over an export it waits.
+        let mut accepted = State::new();
+        accepted.apply(&context(1), &Change::Edit(a));
+        accepted.apply(&context(2), &Change::Suggestion(suggested));
+        accepted.apply(&context(3), &accept);
+        for export in [false, true] {
+            let mut over = history_free(&accepted);
+            over.hold((1..=3).map(|id| [id; 32]));
+            if export {
+                over.loaded_from_export();
+            }
+            let second = over.apply(&context(5), &accept);
+            assert_eq!(over.doc().get_text("t").to_string(), "a!");
+            if export {
+                assert_eq!(second, Outcome::Waiting(LoroClass::TargetNotHeld));
+                assert_eq!(over.behind_base(), BTreeSet::from([[5; 32]]));
+            } else {
+                assert_eq!(second, Outcome::Applied);
+                assert!(over.behind_base().is_empty());
+                assert!(over.held().is_empty());
+            }
+        }
+    }
+
+    /// adapter-loro.md, 3.5 Compaction and history-free export, "Behind
+    /// its base": an accept of a target that is nowhere puts a state over
+    /// an export behind its base, as its state cannot tell that target
+    /// from a suggestion the export left out. An export whose cover holds
+    /// the accept and excludes it, so that the accept is handed over
+    /// again, settles it: it waited where that export was made, and waits
+    /// over it at step 7 as there.
+    #[test]
+    fn an_accept_an_export_excludes_is_not_behind_it() {
+        let alice = LoroDoc::new();
+        alice.set_peer_id(1).unwrap();
+        alice.get_text("t").insert(0, "a").unwrap();
+        alice.commit();
+        let a = ops_since(&alice, &Default::default(), 0, 1);
+        let mut sender = State::new();
+        sender.apply(&context(1), &Change::Edit(a));
+        let stray = Change::Accept(vec![[9; 32]]);
+
+        let mut short = history_free(&sender);
+        short.hold([[1; 32]]);
+        short.loaded_from_export();
+        assert_eq!(
+            short.apply(&context(3), &stray),
+            Outcome::Waiting(LoroClass::TargetNotHeld)
+        );
+        assert_eq!(short.behind_base(), BTreeSet::from([[3; 32]]));
+
+        // The sender holds the accept too, and its target no more.
+        assert_eq!(
+            sender.apply(&context(3), &stray),
+            Outcome::Waiting(LoroClass::TargetNotHeld)
+        );
+        let mut fresh = history_free(&sender);
+        fresh.hold([[1; 32], [3; 32]]);
+        fresh.loaded_from_export();
+        assert_eq!(
+            fresh.apply(&context(3), &stray),
+            Outcome::Waiting(LoroClass::TargetNotHeld)
+        );
+        assert!(fresh.short_accepts().is_empty());
+        assert!(fresh.behind_base().is_empty());
+        assert_eq!(fresh.held(), vec![([3; 32], LoroClass::TargetNotHeld)]);
+        assert!(fresh.holds_all_of(&short, false));
+        assert!(fresh.holds_all_of(&short, true));
+        // An export whose cover does not hold the accept settles nothing.
+        let mut stale = history_free(&sender);
+        stale.hold([[1; 32]]);
+        stale.loaded_from_export();
+        stale.apply(&context(3), &stray);
+        assert!(!stale.holds_all_of(&short, false));
+    }
+
     #[test]
     fn a_blob_loro_panics_on_is_left_out_of_a_document_built_again() {
         for crafted in panicking_edits() {
@@ -2029,6 +2305,11 @@ mod tests {
         loaded: usize,
         snapshot_units_alone: usize,
         pending_in_loro: usize,
+        loaded_from_export: usize,
+        compacted_over_export: usize,
+        short_accepts: usize,
+        short_settled: usize,
+        short_again: usize,
     }
 
     /// Writers making units: edits under an incarnation per unit or one
@@ -2270,6 +2551,9 @@ mod tests {
         old: State,
         held: BTreeMap<EventId, (Made, bool)>,
         base: Option<(Vec<u8>, BTreeSet<EventId>)>,
+        /// The base is a history-free export, or a compaction made since
+        /// one: both states are marked as loaded from an export.
+        export: bool,
     }
 
     impl Twins {
@@ -2281,6 +2565,7 @@ mod tests {
                 old,
                 held: BTreeMap::new(),
                 base: None,
+                export: false,
             }
         }
 
@@ -2312,8 +2597,18 @@ mod tests {
                     let mut new = State::load(bytes).unwrap();
                     let mut old = State::load(bytes).unwrap();
                     old.from_every_unit = true;
-                    new.hold(included.iter().copied());
-                    old.hold(included.iter().copied());
+                    // A replica marks the state before or after it holds
+                    // the cover.
+                    let mark_first = self.export && rng.percent(50);
+                    for state in [&mut new, &mut old] {
+                        if mark_first {
+                            state.loaded_from_export();
+                        }
+                        state.hold(included.iter().copied());
+                        if self.export && !mark_first {
+                            state.loaded_from_export();
+                        }
+                    }
                     (new, old)
                 }
                 None => (State::new(), State::new()),
@@ -2372,6 +2667,12 @@ mod tests {
                 old.doc.get_deep_value(),
                 "{step}: the document"
             );
+            assert_eq!(
+                new.short_accepts(),
+                old.short_accepts(),
+                "{step}: short accepts"
+            );
+            assert_eq!(new.behind_base(), old.behind_base(), "{step}: behind");
             for peer in new.ledger.keys().chain(old.ledger.keys()) {
                 assert_eq!(new.committed_end(*peer), old.committed_end(*peer), "{step}");
                 assert_eq!(new.applied_end(*peer), old.applied_end(*peer), "{step}");
@@ -2388,7 +2689,11 @@ mod tests {
     /// blobs that overlap or are sent again, re-submissions, suggestions
     /// with accepts and dismisses, units handed over in any order, refused
     /// by the write rule and later valid, made late, states built again,
-    /// and states loaded from a compaction.
+    /// states loaded from a compaction, and states loaded from a
+    /// history-free export and from compactions made since, with accepts
+    /// of suggestions the export left out: their targets handed over
+    /// before the accept, after it, or never, and made late once the
+    /// accept applied.
     #[test]
     fn deriving_what_a_unit_changes_holds_what_deriving_everything_holds() {
         let mut reached = Reached::default();
@@ -2421,6 +2726,7 @@ mod tests {
                         let valid = rng.percent(85);
                         let id = made.context.event_id;
                         let imported = twins.new.imported.clone();
+                        let short = twins.new.short_accepts();
                         if made.context.role == Role::Snapshot && rng.percent(50) {
                             // Applied without being counted first.
                             reached.snapshot_units_alone += 1;
@@ -2434,6 +2740,10 @@ mod tests {
                         reached.refused_after_applied += imported
                             .iter()
                             .filter(|id| twins.new.derived.overlapped.contains(*id))
+                            .count();
+                        reached.short_settled += short
+                            .iter()
+                            .filter(|id| twins.new.derived.effective.contains(*id))
                             .count();
                         twins.held.insert(id, (made, valid));
                     }
@@ -2478,8 +2788,11 @@ mod tests {
                         if !valid.is_empty() {
                             let id = valid[rng.below(valid.len())];
                             twins.held.get_mut(&id).unwrap().1 = false;
+                            let effective = twins.new.derived.effective.clone();
                             reached.rebuilds += 1;
                             twins.rebuild(&mut rng, &step);
+                            reached.short_again +=
+                                twins.new.short_accepts().intersection(&effective).count();
                         }
                     }
                     // A unit handed over again, as a replica does when it
@@ -2502,6 +2815,27 @@ mod tests {
                             }
                             twins.base = Some((bytes, all));
                             reached.loaded += 1;
+                            reached.compacted_over_export += usize::from(twins.export);
+                            twins.rebuild(&mut rng, &step);
+                        }
+                    }
+                    // A history-free export, which the states are built on
+                    // from then, marked as loaded from one, as at a
+                    // replica that started from a space snapshot; its
+                    // cover is what a compaction would include, and holds
+                    // the suggestions it leaves out.
+                    92..94 => {
+                        let bytes = twins.new.export_history_free();
+                        assert_eq!(twins.old.export_history_free(), bytes);
+                        if let Ok(bytes) = bytes {
+                            let (_, included) = twins.new.compact();
+                            let mut all = included;
+                            if let Some((_, before)) = &twins.base {
+                                all.extend(before.iter().copied());
+                            }
+                            twins.base = Some((bytes, all));
+                            twins.export = true;
+                            reached.loaded_from_export += 1;
                             twins.rebuild(&mut rng, &step);
                         }
                     }
@@ -2533,6 +2867,7 @@ mod tests {
                 reached.dismissed += twins.new.dismissed().len();
                 reached.waiting += twins.new.held().len();
                 reached.pending_in_loro += twins.new.awaited_peers().len();
+                reached.short_accepts += twins.new.short_accepts().len();
             }
         }
         for (case, count) in [
@@ -2548,6 +2883,20 @@ mod tests {
             ("states loaded", reached.loaded),
             ("snapshot units not counted", reached.snapshot_units_alone),
             ("operations pending in Loro", reached.pending_in_loro),
+            ("states loaded from an export", reached.loaded_from_export),
+            (
+                "compactions made over an export",
+                reached.compacted_over_export,
+            ),
+            ("accepts short over an export", reached.short_accepts),
+            (
+                "short accepts settled by a unit handed over",
+                reached.short_settled,
+            ),
+            (
+                "accepts short again once their target turned late",
+                reached.short_again,
+            ),
         ] {
             assert!(count > 0, "no {case}: {reached:?}");
         }

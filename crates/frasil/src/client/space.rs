@@ -132,7 +132,8 @@ impl Space {
 
     /// The documents of the space that are behind their base on this
     /// device: it joined "from now on", and holds an edit that rests on
-    /// history the state it started each from left out (units.md, 3.8
+    /// history the state it started each from left out, or an accept of a
+    /// suggestion made before it joined (units.md, 3.8
     /// Rebuilds, "A document behind its base"). Such an edit, and every
     /// edit written over it, waits; the device asks the next member it
     /// syncs with directly, at `write` or above, for a fresh state of the

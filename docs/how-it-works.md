@@ -134,7 +134,9 @@ receives the earlier keys and builds each document from its units. From
 now on, it reads only what is written after its admission and starts from
 a history-free snapshot of the space taken at the admission; a member's
 edit made concurrently with the admission can rest on what that snapshot
-leaves out. The newcomer then holds that edit without being able to apply
+leaves out, and so does an accept, written after the admission, of a
+suggestion made before it, since the snapshot carries no suggestions. The
+newcomer then holds that edit or accept without being able to apply
 it: the document is behind its base (`Space::behind_their_base` lists
 such documents), the
 edit and every edit written over it wait (their history entries show

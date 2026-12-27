@@ -1167,7 +1167,7 @@ stream's state from an accepted set of units.
     or above. Of the snapshot it reads only the stream entries of the
     streams behind their base, and of each only an entry whose cover,
     walked through the log it holds, holds a unit the stream cannot take
-    in now that `excluded` does not list. It takes nothing else the snapshot carries: not its base,
+    in now. It takes nothing else the snapshot carries: not its base,
     stubs, body keys, lists, grant path, proofs or checkpoint.
   - *How it loads.* Once the entry's object is held, the replica builds the
     stream's state over it, as section 3.6 "Using" says, with every unit
@@ -1179,7 +1179,10 @@ stream's state from an accepted set of units.
     unit the stream could not take in, and cannot take in either each
     other such unit whose content it does not hold
     ([adapter-loro.md](adapter-loro.md), 3.5 Compaction and history-free
-    export). Otherwise it drops the entry, and its object unless it held
+    export). A unit that brings in another unit's content and that the
+    entry lists in `excluded` waited at the sender as well: where the
+    adapter says so, the state holds all there is of it. Otherwise it
+    drops the entry, and its object unless it held
     that object before the entry came, as when the entry names the state
     the stream stands on; the stream stays as it was.
     A stream that takes one can still be behind it, or fall behind it
@@ -2399,7 +2402,9 @@ stream:
 5. `export_history_free(state) → snapshot state`, or a refusal: the current
    state and what later merges need to apply units written after it, and
    nothing that shows earlier states. A unit that a concurrent branch wrote
-   before the export's cut cannot be applied on top of it: its content
+   before the export's cut cannot be applied on top of it, and neither can
+   a unit that brings in content the export left out, as an accept of a
+   suggestion open at the cut does: its content
    waits, and a member that meets one asks for a fresh export (section
    3.8, "A document behind its base"). An adapter refuses an
    export that its `load` would refuse, such as one past its limits, and
@@ -2410,6 +2415,13 @@ Optionally, an adapter provides:
 - capability checks;
 - `hold(state, units)`: marks units the replica holds besides those handed
   over, such as a loaded snapshot's cover, as held;
+- `loaded_from_export(state)`: marks a state loaded from a history-free
+  export, the state of a space snapshot's stream entry, or from a snapshot
+  unit's state that may stand on one, as any that a replica that started
+  from a space snapshot loads. A replica calls it each time it builds a
+  stream over such a state. An adapter whose exports leave out content that its
+  compactions keep reads it, as [adapter-loro.md](adapter-loro.md),
+  section 3.5, does;
 - `reapply(original state, late unit, new state, writer) → content or
   nothing`, where `writer` is the re-applier's unit's place: the moved
   document's space and stream, the re-applier's device ID and the `seq`
