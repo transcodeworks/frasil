@@ -1940,13 +1940,12 @@ too, when it is after `c`):
 - **Heights** count from `c` at 0: an event after `c` is one more than the
   greatest height among its parents in the world, `c` and the events after
   `c`. A parent outside the world (a late or earlier `prev`, or the
-  genesis, which a replica keeps) counts for nothing. An event whose cuts
-  are correct and reach `c` has a parent in the world, since they reach it
-  only through one; one with none has wrong cuts (`BadCuts`) and takes
-  height 1. Canonical order there reads only events after `c`. Seniority is
-  `(epoch, height, hash, grant)`: a grant in the world of `c` has `c`'s
-  epoch and its height there; a member of the record keeps the tuple the
-  record gives, whose epoch is lower.
+  genesis, which a replica keeps) counts for nothing. An event that follows
+  `c` and has no parent in the world takes height 1. Canonical order there
+  reads only events after `c`. Seniority is `(epoch, height, hash, grant)`:
+  a grant in the world of `c` has `c`'s epoch and its height there; a
+  member of the record keeps the tuple the record gives, whose epoch is
+  lower.
 - An author with a fork point in the record is forked from that `seq`; an
   author with an event after `c` at or below its tip in the record is
   forked from that `seq`. Fork evidence counts between events of the world
@@ -2085,10 +2084,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   checkpoint, its skeleton cut and its record; the roots and enrolments
   that cut's slots name ([peers.md](peers.md), "Skeleton cuts"); the
   envelope of every checkpoint the kept one's cuts reach, so that it orders
-  any cut ([events.md](events.md), "Cuts"); the envelope of every late
+  any cut, and of every checkpoint of `c`'s past that an event or a stub
+  it keeps as it forgets declares, or that the envelope of one it keeps
+  so declares, so that it reads what a dropped parent gave
+  ([events.md](events.md), "Cuts"); the envelope of every late
   event, and every late space event whole, since an event after `c` may
-  have one as its `prev`, which contributes its cuts, or itself if it is
-  a checkpoint; the ID of every event it dropped, and of every stub of
+  have one as its `prev`, which gives the cuts it hands down, or itself if
+  it is a checkpoint; the ID of every event it dropped, and of every stub of
   `c`'s past that it held, other than its base's, that an event it keeps
   cites ([at-rest.md](at-rest.md), "Forgetting before a checkpoint"), so that it
   places an event that cites one, never fetches it, and tells an event in
@@ -2110,10 +2112,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   keeps (frozen, [units.md](units.md)), so that it places
   each list event as one that kept everything does (section 3.11, "A list
   at an event's place"); its own chain tips ([at-rest.md](at-rest.md)).
-- **Dropped parents.** A parent the replica dropped is in `c`'s past, so it
-  contributes to an event's cuts nothing that `c` does not reach
-  ([events.md](events.md), "Cuts"): the check counts it as contributing
-  nothing, and never waits for it. A parent other than `prev` that it
+- **Dropped parents.** A parent the replica dropped is in `c`'s past, so
+  all it could give an event's cuts is a checkpoint of that past: the
+  check counts it as giving each cut the event declares whose envelope the
+  replica keeps alone, and nothing else, and never waits for it
+  ([events.md](events.md), "Cuts"). A parent other than `prev` that it
   dropped makes an event after `c` `MixedCut`. A checkpoint the replica
   dropped and keeps the envelope of is a dropped parent as any other: an
   event that cites it is placed on it, at the height kept for it, and is
@@ -2122,9 +2125,10 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   its envelope declares and counts the parent as the checkpoint it is,
   without opening it, since a replica that forgot, or started from a
   checkpoint, keeps the envelope of a checkpoint and of nothing else:
-  those its kept checkpoint's cuts reach.
+  those its kept checkpoint's cuts reach, and those of its past that an
+  event it keeps declares.
 - **Envelopes it fetches.** An event's cuts check orders the checkpoints
-  its parents are and declare. Each is at or before `c`, and kept as an
+  its parents are and hand down. Each is at or before `c`, and kept as an
   envelope; or in the causal past of a parent it holds and not in `c`'s
   past, so late or after `c`, and held once that parent is placed, since
   placing an event fetches its parents (a late space event is kept whole).
@@ -2140,10 +2144,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   everything serve it, and so does every peer: truncation deletes only
   what lies in a cut's past, and keeps the envelopes of the checkpoints
   the cut reaches ([peers.md](peers.md), "Truncation"). An ID a placed
-  parent declares that is neither held, kept nor among the IDs it
-  dropped is in no parent's past: that parent's cuts are wrong
-  (`BadCuts`), and the ID reaches nothing; a newcomer counts one that
-  peers answer `Missing` for as dropped, below.
+  parent hands down that is neither held, kept nor among the IDs it
+  dropped is in no parent's past, and reaches nothing; a newcomer counts
+  one that peers answer `Missing` for as dropped, below.
 - **Starting from a checkpoint.** A newcomer, a restored member and a
   replica that lost its store read the checkpoint's record with the object
   key the snapshot hands them, and take as kept checkpoint the one a space
@@ -2155,15 +2158,22 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   effect. Such a replica holds no ID of what came before: a parent outside
   the world that it fetches and that a peer answers `Missing` for, since
   the peer truncated it ([peers.md](peers.md), "Truncation"), counts as a
-  dropped parent; one it is served contributes the cuts its envelope
-  declares, as any parent does. Of the envelopes the snapshot hands it, it
-  keeps those the checkpoint's cuts reach, the envelopes a replica that
-  forgot under that checkpoint keeps, and no other; until it holds the
-  checkpoint, and while it lacks the envelope of a checkpoint those cuts
-  reach, it holds them aside and counts none of them. One that starts
-  again from another checkpoint, which a later snapshot names, and has
-  not forgotten since, holds aside again the envelopes it kept and keeps
-  those that checkpoint's cuts reach. A parent it keeps
+  dropped parent; one it is served gives what it hands down, as any parent
+  does: all its envelope declares while the replica holds none of its
+  parents. Of the envelopes the snapshot hands it, once it holds the
+  checkpoint and the envelope of every checkpoint its cuts reach, it
+  keeps those the checkpoint's cuts reach, and each other that may be a
+  checkpoint, is not after the checkpoint, and is declared by an event or
+  a stub it holds or by an envelope it keeps, once it holds that
+  declarer: the envelopes a replica that forgot under that checkpoint,
+  holding the same events, keeps (above). It keeps no other; it holds the
+  rest aside and counts none of them. A replica that keeps no more than
+  the envelopes it read back from its store keeps them by the same rule,
+  which keeps the same from the same events. One that starts again from
+  another checkpoint, which a later snapshot names, and has not forgotten
+  since, lets go of each envelope it keeps or holds aside that the later
+  snapshot does not hand it, and keeps, of those it hands, what the rule
+  above keeps for that checkpoint. A parent it keeps
   only as such an envelope counts as a dropped checkpoint does, above; one
   whose envelope it does not keep is a parent as any other. One whose record it holds as
   `ExtensionRequired` (section 2.8, step 3) it never starts from: it tells
@@ -2177,7 +2187,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   `x` names (any of them, when `x` names none), which are the checkpoints
   of `c`'s chain that `x` could replace; `x` passes what the replica can
   check of it without its past (section 3.15.2, step 1, and keys.md's
-  checks as a genesis), or its record is `ExtensionRequired` there; and `x` is stable in what the replica holds after
+  checks as a genesis), or its record is `ExtensionRequired` there, its
+  cuts counting as passed where they read bad only through what the
+  replica does not hold whole (a parent of `x` it dropped, keeps only as
+  an envelope, holds as a stub or does not hold, or one whose reading of
+  what it hands down rests on such a parent in turn), since a replica that
+  forgot cannot tell every checkpoint a dropped parent gave; and `x` is
+  stable in what the replica holds after
   it, its votes checked under the keys its record carries and those of the
   events after it; one whose stability it cannot work out from what it
   holds (a checkpoint after it whose validity needs the forgotten past,
@@ -2221,8 +2237,8 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   again reads the stream from its units. The unit counts as a dropped
   parent of what cites it, and the replica keeps it as one
   ([at-rest.md](at-rest.md), the `dropped` table). The replica knows such a
-  unit by what it keeps. It is one it dropped; or every checkpoint its
-  cuts declare is one `c`'s cuts reach, so that it does not follow `c`,
+  unit by what it keeps. It is one it dropped; or every cut it declares is
+  one `c`'s cuts reach; and
   `c`'s record names its author with a tip at or above its `seq` and no
   fork point at or below it (section 3.15.3), and nothing the replica
   holds shows it on another branch of its author's chain: the record's

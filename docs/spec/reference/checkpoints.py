@@ -114,7 +114,8 @@ class DerivedLog(_Partial):
 class KeptLog(_Partial):
     """What a replica that forgot holds of a space's log (roster.md,
     "Forgetting, and starting from a checkpoint"): the genesis, the kept
-    checkpoint, the envelopes of the checkpoints its cuts reach, the late
+    checkpoint, the envelopes of the checkpoints its cuts reach and of the
+    checkpoints of its past that an event it keeps declares, the late
     events and the events after it. `dropped` is the IDs of what it dropped,
     which it keeps so as to place an event that cites one."""
 
@@ -131,8 +132,9 @@ class Ctx:
     envelopes, and their bodies under the keys it holds (fetching an event to
     read it is not placing it). `keys` is a roster.Keyring. A replica that
     forgot holds a KeptLog, `trusted` its kept checkpoint, and `envelopes`
-    the checkpoints the kept one's cuts reach, which it holds as envelopes
-    alone and never opens."""
+    the checkpoints the kept one's cuts reach and those of its past that an
+    event it keeps declares, which it holds as envelopes alone and never
+    opens."""
 
     def __init__(self, log: Log, keys: R.Keyring, lists=None, spaces_=None, *,
                  trusted=(), objects=None, records=None, envelopes=(), skeleton=False,
@@ -258,23 +260,95 @@ class Ctx:
         """x ⊑ y: x is checkpoint y or one y's cuts reach."""
         return x == y or x in self.reach(y)
 
-    def expected_cuts(self, i: bytes) -> set:
-        """events.md, "Cuts": the maximal checkpoints among an event's
-        parents and the cuts its parents declare. A parent this replica
-        dropped is in its kept checkpoint's past and contributes nothing."""
+    def handed(self, i: bytes) -> frozenset:
+        """events.md, "Cuts": the cuts an event hands down to the events
+        that cite it: all it declares, when each is one a parent gives it
+        or a checkpoint that one of those reaches, and none otherwise. An
+        event that declares an ID no parent gives hands down nothing. A
+        checkpoint this replica holds as an envelope alone hands down all
+        it declares; a parent this replica dropped gives nothing."""
+        k = ("handed", i)
+        if k not in self.memo:
+            e = self.log.events[i]
+            if i in self.envelopes:
+                out = frozenset(e.cuts)
+            else:
+                found = self.given(i)
+                whole = all(c in found or any(self.below(c, y) for y in found)
+                            for c in e.cuts)
+                out = frozenset(e.cuts) if whole else frozenset()
+            self.memo[k] = out
+        return self.memo[k]
+
+    def given(self, i: bytes) -> frozenset:
+        """What an event's parents give it: each parent that is a
+        checkpoint, and each cut a parent hands down. A parent this replica
+        dropped is in its kept checkpoint's past: it gives each cut the
+        event declares that this replica keeps as an envelope alone, a
+        checkpoint of that past, and nothing else."""
+        k = ("given", i)
+        if k not in self.memo:
+            found = set()
+            e = self.log.events[i]
+            lost = False
+            for p in e.parents:
+                if p not in self.log.events:
+                    lost = True
+                    continue
+                if self.is_checkpoint(p):
+                    found.add(p)
+                found |= self.handed(p)
+            if lost:
+                # What a dropped parent gave is a checkpoint of the
+                # forgotten past: a cut the event declares that this
+                # replica keeps as an envelope alone counts as given by it.
+                found |= {c for c in e.cuts if c in self.envelopes}
+            self.memo[k] = frozenset(found)
+        return self.memo[k]
+
+    def given_rests_on_what_is_not_held(self, i: bytes) -> bool:
+        """roster.md, "A rival": whether what an event's parents give it
+        rests on a parent this replica does not hold whole: one it dropped
+        or holds as an envelope alone, or a parent whose reading of what it
+        hands down rests on such a parent in turn."""
         e = self.log.events[i]
-        found = set()
-        for p in e.parents:
-            if p not in self.log.events:
-                continue
-            if self.is_checkpoint(p):
-                found.add(p)
-            found |= set(self.cuts(p))
+        return any(p not in self.log.events or p in self.envelopes or self._handed_rests(p)
+                   for p in e.parents)
+
+    def _handed_rests(self, i: bytes) -> bool:
+        """Whether the reading of what a held event hands down rests on a
+        parent this replica does not hold whole: one of its parents is
+        dropped or an envelope alone, or a parent that shares a cut with it
+        has such a reading. An event that declares no cut hands down
+        nothing, whatever its parents."""
+        k = ("handed_rests", i)
+        if k not in self.memo:
+            e = self.log.events[i]
+            out = False
+            if e.cuts:
+                for p in e.parents:
+                    if p not in self.log.events or p in self.envelopes:
+                        out = True
+                        break
+                    if set(self.log.events[p].cuts) & set(e.cuts) and self._handed_rests(p):
+                        out = True
+                        break
+            self.memo[k] = out
+        return self.memo[k]
+
+    def expected_cuts(self, i: bytes) -> set:
+        """events.md, "Cuts": the maximal checkpoints among what an event's
+        parents give."""
+        found = self.given(i)
         return {x for x in found if not any(x != y and self.below(x, y) for y in found)}
 
     def bad_cuts(self, i: bytes) -> bool:
+        """An event's cuts are exactly the maximal checkpoints among what
+        its parents give."""
         e = self.log.events[i]
-        return not e.genesis and set(e.cuts) != self.expected_cuts(i)
+        if e.genesis:
+            return False
+        return set(e.cuts) != self.expected_cuts(i)
 
     def follows(self, i: bytes, c: bytes) -> bool:
         """i is after checkpoint c: its cuts reach c (roster.md)."""
@@ -295,6 +369,16 @@ class Ctx:
         if x in self.envelopes:
             raise AssertionError("a verdict this replica cannot know was asked of it")
         return checkpoint_validity(self, x)[0]
+
+
+class EveryCheckpoint(Ctx):
+    """What a peer reads an event to hand down (peers.md, "Collection"): it
+    opens no space event, so it counts every space event but the genesis as
+    a checkpoint."""
+
+    def is_checkpoint(self, i: bytes) -> bool:
+        e = self.log.events.get(i)
+        return e is not None and e.kind == KIND_SPACE and i != self.log.genesis
 
 
 # ---------------------------------------------------------------------------
@@ -979,18 +1063,26 @@ def excused(ctx: Ctx, c: bytes, w: R.Space, named: dict) -> set:
     return out & set(named)
 
 
+def named_members(ctx: Ctx, c: bytes) -> dict:
+    """The devices a checkpoint's electorate is drawn from: the
+    administrators of its record without `frasil.dormant`, and the heard
+    members of its window, each with its order of authority."""
+    record = ctx.record(c)
+    out = {m["member"][1]: _key(m.get("rank"), _sen(ctx, m["member"][1], m["seniority"]))
+           for m in record["members"]
+           if m["member"][0] == R.DEVICE and m["level"] == R.ADMINISTER
+           and (R.DORMANT, R.EXTENDS) not in m["caps"]}
+    out.update(heard(ctx, c))
+    return out
+
+
 def electorate(ctx: Ctx, c: bytes, held) -> set:
     """The devices a checkpoint waits for: the administrators of its record
     without `frasil.dormant`, and the heard members of its window, less
     those excused."""
-    record = ctx.record(c)
-    named = {m["member"][1]: _key(m.get("rank"), _sen(ctx, m["member"][1], m["seniority"]))
-             for m in record["members"]
-             if m["member"][0] == R.DEVICE and m["level"] == R.ADMINISTER
-             and (R.DORMANT, R.EXTENDS) not in m["caps"]}
-    named.update(heard(ctx, c))
+    members = named_members(ctx, c)
     w = world_space(ctx, c, held | {c})
-    return set(named) - excused(ctx, c, w, named)
+    return set(members) - excused(ctx, c, w, members)
 
 
 def votes(ctx: Ctx, c: bytes, held) -> set:
@@ -1175,8 +1267,9 @@ def _rivals(ctx: Ctx, held, base: bytes) -> set:
     names base's predecessor, a checkpoint base's cuts reach, or none; whose
     ID is smaller than that of a checkpoint of base's chain it could replace
     (base, or one base's cuts reach after the one it names); that passes
-    what the replica can check of it without its past (its cuts, its
-    record, keys.md's checks as a genesis); and that is stable in what the
+    what the replica can check of it without its past (its cuts, unless
+    they read bad only through what it does not hold whole, its record,
+    keys.md's checks as a genesis); and that is stable in what the
     replica holds after it. Were it valid it would take a place in base's
     chain, which only the forgotten past tells. A rival needs two
     electorates with no device in common (section 3.15.4)."""
@@ -1187,7 +1280,10 @@ def _rivals(ctx: Ctx, held, base: bytes) -> set:
         if x == base or ctx.checkpoint(x) is None or not ctx.concurrent_checkpoints(x, base):
             continue
         rec = ctx.record(x)
-        if ctx.bad_cuts(x):
+        # Cuts that read bad only through what this replica does not hold
+        # whole are no reason to dismiss x: it cannot tell every checkpoint
+        # a dropped parent gave.
+        if ctx.bad_cuts(x) and not ctx.given_rests_on_what_is_not_held(x):
             continue
         held_record = rec == "ExtensionRequired"
         if held_record:
@@ -1249,6 +1345,8 @@ def attach(r: R.Roster) -> None:
 
     def reach(i):
         out = set()
+        if i not in hist.log.events:
+            return out
         for c in hist.log.events[i].cuts:
             out.add(c)
             out |= reach(c)
@@ -1257,13 +1355,32 @@ def attach(r: R.Roster) -> None:
     def below(x, y):
         return x == y or x in reach(y)
 
-    def cuts_for(parents):
+    handed_memo = {}
+
+    def handed(i):
+        """The cuts event i hands down: all it declares or none."""
+        if i not in handed_memo:
+            e = hist.log.events[i]
+            found = given(e.parents)
+            whole = all(c in found or any(below(c, y) for y in found) for c in e.cuts)
+            handed_memo[i] = frozenset(e.cuts) if whole else frozenset()
+        return handed_memo[i]
+
+    def given(parents):
         found = set()
         for p in parents:
             if p in r.checkpoints:
                 found.add(p)
-            found |= set(hist.log.events[p].cuts)
-        return sorted(x for x in found if not any(x != y and below(x, y) for y in found))
+            found |= handed(p)
+        return found
+
+    def cuts_for(parents):
+        found = given(parents)
+        out = {x for x in found if not any(x != y and below(x, y) for y in found)}
+        if hist.declared_beside is not None:
+            # The model check's party that declares an ID no parent gives.
+            out.add(hist.declared_beside)
+        return sorted(out)
 
     def withheld(name, c, w):
         # A contested checkpoint, unless the device's own events already
@@ -1305,6 +1422,7 @@ def attach(r: R.Roster) -> None:
         return out | {x for x in w if x != c and x not in anc[c] and c not in anc[x]}
 
     hist.fence = fence
+    hist.declared_beside = None
     hist.cuts_for = cuts_for
     r.followed = followed
 
@@ -1717,6 +1835,16 @@ def forget(ctx: Ctx, base: bytes, final, *, keys=None, lists=None, spaces_=None,
     after = {i for i in final if i == base or ctx.follows(i, base)}
     late = {i for i in final if i not in log.anc[base] and i not in after}
     envelopes = set(ctx.reach(base))
+    # A checkpoint of the forgotten past that the kept one does not reach,
+    # and that an event the replica keeps declares: it keeps that envelope
+    # too, since a dropped parent of such an event gave it (events.md, 3.11
+    # Cuts, "A parent the replica dropped").
+    envelopes |= {c for i in after | late for c in log.events[i].cuts
+                  if c in log.anc[base] and ctx.checkpoint(c) is not None}
+    # And one that the envelope of one it keeps declares, in turn.
+    while more := {c for e in envelopes for c in log.events[e].cuts
+                   if c in log.anc[base] and ctx.checkpoint(c) is not None} - envelopes:
+        envelopes |= more
     keep = after | late | envelopes | {log.genesis}
     cut = None
     if ctx.skeleton:
@@ -2119,6 +2247,26 @@ def random_history(seed: int, *, checkpoints: bool = True, steps: int = 36,
                            parents=parents,
                            body=R.unit_sealed_body([r.genesis], f"{step}: stale"))
                     log_ops.append(("stale unit", who))
+                elif adv is not None and adv.random() < 0.6:
+                    # declares, beside its cuts, an ID no parent gives it: one
+                    # that names no event, a unit's, or a checkpoint's
+                    # (events.md, 3.11 Cuts)
+                    beside = sha256(f"no event {seed} {step}".encode())
+                    pick = adv.random()
+                    if pick < 1 / 3:
+                        units_ = sorted(i for i in w if r.log.events[i].kind == KIND_UNIT
+                                        and r.log.events[i].cuts)
+                        if units_:
+                            beside = adv.choice(units_)
+                    elif pick < 2 / 3 and r.checkpoints:
+                        beside = adv.choice(sorted(r.checkpoints))
+                    r.hist.declared_beside = beside
+                    try:
+                        r.unit(who, f"{step}: {who} declares an ID no parent gives",
+                               parents=parents)
+                    finally:
+                        r.hist.declared_beside = None
+                    log_ops.append(("declares an ID no parent gives", who))
                 else:
                     r.unit(who, f"{step}: {who} cites everything", parents=parents)
                     log_ops.append(("rogue", who))
@@ -2363,6 +2511,19 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
            "principals_compared": 0, "rosters_compared": 0, "used_successors": 0,
            "invite_entries": 0, "space_entries": 0}
     out["late"] = sum(1 for v in full.status.values() if v[1] == LATE)
+    # A peer that counts every space event but the genesis as a checkpoint
+    # reads no event to hand down less than a replica that opens them, so
+    # where it reads that an event hands down nothing, so does every
+    # replica (units.md, 2.10 Stubs).
+    every = EveryCheckpoint(r.log, r.keyring(), lists_, spaces_,
+                            objects=getattr(r, "objects", {}))
+    out["peer_readings"] = out["peer_reads_more"] = 0
+    for i in final:
+        exact, read = ctx.handed(i), every.handed(i)
+        assert not exact or read == exact, \
+            ("a peer reads an event to hand down less", seed, r.name(i))
+        out["peer_readings"] += 1
+        out["peer_reads_more"] += bool(read) and not exact
     out["list_forgetting_compared"] = getattr(r, "list_forgetting_compared", 0)
     out["classes"] = {}
     for v in full.status.values():
@@ -2393,13 +2554,14 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
         c = a["checkpoint"]
         won = c in full.chain
         if won and a["junior"]:
-            # Only a heard victim's own vote, or its excuse (it forked, say),
-            # lets it through: an unfenced event a dishonest step of the
-            # builder made it sign.
+            # Only a victim's own vote, or its excuse (it forked, say), lets
+            # it through: an unfenced event a dishonest step of the builder
+            # made it sign. A victim is heard, or still at administer in c's
+            # record where the removal on the old view is void.
             after = {x for x in final if x == c or ctx.follows(x, c)}
             victims = {r.hist.device(v) for v in a["victims"]}
             ok = votes(ctx, c, after) | excused(ctx, c, world_space(ctx, c, after),
-                                                heard(ctx, c))
+                                                named_members(ctx, c))
             assert victims & ok, \
                 ("(vi) a junior's backdated checkpoint took effect", seed, r.name(c))
             name += ", a victim voted or was excused"
@@ -2594,7 +2756,8 @@ def model_check(seeds, *, quiet: bool = False) -> dict:
         for k in ("events", "checkpoints", "effective", "forgetters", "compared", "late",
                   "missing_objects", "principals_compared", "rosters_compared",
                   "used_successors", "invite_entries", "space_entries", "disjoint",
-                  "rival_pending", "heard_checked", "lowerings_checked"):
+                  "rival_pending", "heard_checked", "lowerings_checked",
+                  "peer_readings", "peer_reads_more"):
             total[k] = total.get(k, 0) + res.get(k, 0)
         total["plain"] += 1 if res.get("plain") else 0
         total["longest_chain"] = max(total["longest_chain"], res["effective"])
@@ -3827,4 +3990,5 @@ def checkpoint_vectors() -> dict:
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 40
-    print(model_check(range(1, n + 1)))
+    first = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    print(model_check(range(first, first + n)))

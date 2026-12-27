@@ -985,9 +985,13 @@ active members none of which is rooted in an agent, and at least 51 when
 every one is, every number at its widest. A client whose record would not
 fit proposes no checkpoint.
 
-- **Following.** Key 8 declares the list checkpoints an event follows,
-  checked against its parents' as [events.md](events.md), "Cuts", checks
-  envelope cuts, with this list's checkpoints for a space's (`BadCuts`). A
+- **Following.** Key 8 declares the list checkpoints an event follows:
+  exactly the maximal ones, under "at or before" as [events.md](events.md),
+  "Cuts", orders them, among its parents that are list checkpoints and the
+  `follows` its parents declare (`BadCuts`). A list event passes on every
+  list checkpoint a parent declares: the rule by which an event passes on
+  only the cuts its own parents give it ([events.md](events.md), 3.11
+  Cuts, "What a parent gives") is a space's, not a list's. A
   parent the holder forgot (below) is in its kept checkpoint's past, so all
   it could contribute is at or before that checkpoint, which another parent
   already reaches; it contributes nothing, and the check of an event whose

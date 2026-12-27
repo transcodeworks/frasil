@@ -488,7 +488,8 @@ given there.
 - A change to a validity rule, a merge rule, a policy range, a
   must-understand kind, or a type that peers enforce is a new protocol, with
   new connection names. A new protocol takes the next protocol number;
-  protocol 1 itself does not change incompatibly. A new binding, an
+  protocol 1 itself does not change incompatibly, but for the one change
+  below. A new binding, an
   ignorable kind or message type, a system unit type whose content a
   replica that lacks it refuses while the unit stays valid
   ([units.md](units.md), 2.7 Adapter types), a capability name or an
@@ -501,6 +502,33 @@ given there.
   ([peers.md](peers.md), section 2.4), held by peers and replicas alike,
   so that a later document can list administrator slots beyond one cut's
   512 without a new protocol.
+- **One validity rule changed within protocol 1.** From implementation
+  version 0.3.0, an event passes on only the cuts its own parents give it:
+  an event that declares an ID none of its parents gives is void, as
+  before, and hands down nothing ([events.md](events.md), 3.11 Cuts).
+  Earlier versions pass on every cut a parent declares. The two rules
+  read every event alike in a space where no event declares an ID its
+  parents do not give.
+- **Stubs across that change.** Under both rules a snapshot unit's stub
+  carries every cut its event declares. From 0.3.0 a space snapshot's stub
+  carries those its event hands down, all it declares or none, and a
+  newcomer takes one that carries none as matching its unit; earlier
+  versions write every cut the event declares, and take only that. From
+  0.3.0 a compactor stubs only an event that
+  hands down every cut it declares, and leaves any other held as an
+  event; a replica that holds a snapshot unit's past refuses a snapshot
+  unit that stubs an event it reads to hand down none; and a peer does
+  not collect by such a snapshot unit where it reads so counting every
+  space event but a genesis as a checkpoint ([units.md](units.md), 2.10
+  Stubs and 3.6; [peers.md](peers.md), 3.19). Earlier versions apply none
+  of the three.
+- **A limit of that change.** A replica that holds an event only as a
+  snapshot unit's stub reads it to hand down every cut the stub carries.
+  Where such a stub stands for an event that hands down none, and neither
+  a replica that held its past nor a peer refused the snapshot unit, that
+  replica judges the events naming it as a parent otherwise than a
+  replica that holds it. This needs an event that declares a cut its
+  parents do not give, and a stub that these rules let no compactor write.
 - **Features.** A feature is a hook's meaning that a document defines, which
   a replica that lacks it holds as `ExtensionRequired`, so that the replica
   stops in a space that uses it. Each has a number from 1 to 65,535, in the

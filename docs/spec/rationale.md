@@ -377,9 +377,12 @@ every party forget, at one price: concurrent work is void.
 - **Why every replica agrees, whatever it forgot.** Three facts:
   1. *What follows a checkpoint is readable from envelopes.* Each event
      declares the checkpoints its past holds, and the declaration is
-     checked against its parents' alone. So a replica that holds nothing
-     before checkpoint `c` and one that holds everything sort every event
-     they both hold the same way: in `c`'s past, `c`, after `c`, or late.
+     checked against what its parents give: the checkpoints among them,
+     and the cuts each hands down because its own parents gave them.
+     What a parent dropped before `c` would give is at or before `c`, which
+     the other parents reach. So a replica that holds nothing before
+     checkpoint `c` and one that holds everything sort every event they
+     both hold the same way: in `c`'s past, `c`, after `c`, or late.
   2. *The world after `c` is one function of one input.* Events after `c`
      are judged by the resolution procedure itself, run over a log whose
      root is `c`, whose events are those after `c` linked through each

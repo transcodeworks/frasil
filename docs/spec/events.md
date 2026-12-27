@@ -526,43 +526,70 @@ checkpoints are in its past, without holding that past.
   checkpoint `y` when `x = y`, or `x` is among the checkpoints `y`'s cuts
   reach. The checkpoints an event's cuts **reach** are its cuts and, for
   each, the checkpoints that checkpoint's cuts reach.
-- **What an event declares.** An event's `cuts` are exactly the maximal
-  checkpoints, under that order, among its parents that are checkpoints
-  and the cuts its parents declare; absent when there is none. An event
-  whose `cuts` differ is void (`BadCuts`). The check runs after placement,
-  as a verdict on a placed event, once the replica holds or has fetched
-  each parent and opened each parent that is a space event; until then the
-  event is pending. Fetching a parent to read its envelope and body is not
+- **What a parent gives.** A parent gives an event itself, when it is a
+  checkpoint, and each cut it **hands down**. An event hands down all the
+  cuts it declares when each is one that one of its own parents gives it,
+  or a checkpoint that one of those reaches; otherwise it hands down
+  nothing. So an event that declares an ID no parent gives hands down
+  nothing, whether it is valid or void. A checkpoint envelope a replica
+  keeps beside its events (below) hands down all it declares, and so does
+  an event one of whose parents the replica neither holds, keeps, holds a
+  stub of nor dropped, such as a partial replica's witness
+  ([units.md](units.md), "Partial replicas"): what backs their cuts cannot
+  be read. What an event hands down depends on its own past alone, so at a
+  replica that holds its parents it never changes as other events arrive.
+  How versions before 0.3.0 differ is in [overview.md](overview.md), 5.6.
+- **What an event declares.** An event's `cuts` hold exactly the maximal
+  checkpoints, under that order, among what its parents give; absent when
+  there is none. An event whose `cuts` are anything else is void
+  (`BadCuts`); one that declares an ID no parent gives is void whether or
+  not the replica holds what the ID names, as the check reads the parents
+  alone. A writer declares the maximal checkpoints alone. The check runs
+  after placement, as a verdict on a placed event, once the replica holds
+  or has fetched each parent and opened each parent that is a space event,
+  and each space event that a parent declares and that the parent, or an
+  event before it that declares the same ID, cites; until then the event
+  is pending. Fetching a parent to read its envelope and body is not
   placing it.
-- **A parent held as a stub** ([units.md](units.md), "Stubs") contributes
-  the cuts its stub carries; a stub of an event that declares cuts carries
-  them. Until the replica holds a stub with them or the event, the check is
-  pending. A holder of both a stub and its event compares the stub's cuts
-  with the event's (`BadStub`, [units.md](units.md)).
+- **A parent held as a stub** ([units.md](units.md), 2.10 Stubs) gives
+  the cuts its stub carries. A snapshot unit's stub carries the cuts the
+  event declares, and a snapshot unit stubs only an event that hands all
+  of them down; a space snapshot's stub carries those the event hands
+  down, all it declares or none. Until the replica holds a stub of the
+  parent or the parent itself, the check is pending. A holder of both a
+  stub and its event compares them as [units.md](units.md), 3.9 Placing
+  against stubs, says.
 - **A parent the replica dropped** after a checkpoint took effect is in
-  that checkpoint's past, so all it could contribute is at or before the
-  checkpoint, which the event's other parents reach: it contributes
-  nothing, and the check never waits for it ([roster.md](roster.md),
-  section 3.15.6).
+  that checkpoint's past, so all it could give is a checkpoint of that
+  past. It gives each cut the event declares whose envelope the replica
+  keeps alone, and nothing else; an ID the replica merely dropped, a
+  unit's for one, it does not give. The check never waits for such a
+  parent ([roster.md](roster.md), section 3.15.6). An event after the
+  checkpoint is given such a cut by its other parents as well; an event on
+  a branch beside the checkpoint may be given it by no parent the replica
+  holds.
 - **Ordering needs envelopes.** To order two checkpoints a replica reads
-  the cuts of the later one, and so on down. A replica therefore keeps the
-  envelope of every checkpoint its kept checkpoint's cuts reach, even after
-  it forgets the rest ([roster.md](roster.md), section 3.15.6), and a space
-  snapshot hands a newcomer those envelopes. A check that needs the
-  envelope of a checkpoint the replica neither holds nor keeps is pending
-  until it fetches it. That wait always ends: a checkpoint a placed
-  parent is or declares is in that parent's causal past, so the replica
-  holds it, dropped it, or fetches it while placing the parent; one that
-  is in none of these is in no parent's past, the parent's cuts are wrong
-  (`BadCuts`), and the ID reaches nothing ([roster.md](roster.md),
-  section 3.15.6).
+  the cuts of the later one, and so on down. A replica therefore keeps,
+  after it forgets the rest ([roster.md](roster.md), section 3.15.6), the
+  envelope of every checkpoint its kept checkpoint's cuts reach, and of
+  every checkpoint of the forgotten past that an event or a stub it keeps
+  as it forgets declares, or that such an envelope declares in turn. A
+  space snapshot hands a newcomer those envelopes, as the sender holds
+  them, and the newcomer keeps of them what a replica that forgot under
+  that checkpoint, holding the same events, keeps. A check that needs
+  the envelope of a checkpoint the replica neither holds nor keeps is
+  pending until it fetches it. That wait always ends: a checkpoint a
+  placed parent is or hands down is in that parent's causal past, so the
+  replica holds it, dropped it, or fetches it while placing the parent;
+  one that is in none of these is in no parent's past, and the ID reaches
+  nothing ([roster.md](roster.md), section 3.15.6).
 - **Following.** An event **follows** checkpoint `c` when its cuts reach
-  `c`. Whether it does is read from its envelope alone, and a peer reads it
-  too; a replica that holds the event only as a stub reads it from the cuts
-  the stub carries ([roster.md](roster.md), section 3.15.1). A skeleton
-  twin cites, besides skeleton events, the checkpoints its roster event
-  follows, and declares the same cuts ([peers.md](peers.md), "What
-  replicas check").
+  `c`, read from the cuts it declares. Whether it does is read from its
+  envelope alone, and a peer reads it too; a replica that holds the event
+  only as a stub reads it from the cuts the stub carries
+  ([roster.md](roster.md), section 3.15.1). A skeleton twin cites, besides
+  skeleton events, the checkpoints its roster event follows, and declares
+  the same cuts ([peers.md](peers.md), "What replicas check").
 - At most 4 cuts: a client that would declare more first waits for one of
   the checkpoints it follows to take effect or be voided
   ([roster.md](roster.md)). An honest event declares one, or two while
@@ -570,11 +597,15 @@ checkpoints are in its past, without holding that past.
 
 ## 4. Security considerations
 
-- **Cuts are checked, never trusted.** An event's cuts follow from its
-  parents', so a replica that holds the parents finds any wrong declaration
-  (`BadCuts`), whatever it holds of their past. A declaration only tells a
-  replica which events it can judge without the history before a
-  checkpoint; it changes no verdict a parent's own envelope does not.
+- **Cuts are checked, never trusted.** An event's cuts follow from what its
+  parents give, and what each parent hands down from what its own parents
+  give it, so a replica finds any wrong declaration (`BadCuts`) from the
+  events it holds and the stubs and kept envelopes that stand for the rest.
+  A declaration only tells a replica which events it can judge without the
+  history before a checkpoint; it changes no verdict a parent's own
+  envelope does not. An event that declares an ID no parent gives is void
+  and hands down nothing, and the check reads its parents alone, so a
+  replica judges it alike whether or not it holds what the ID names.
 - **One event, one ID.** An ID shared by two events, or two IDs for one
   event, would let a peer fake a fork or hide one. The ID hashes the whole
   map, `ed`, `kc` and the scheme included, and leaves out the signature;
