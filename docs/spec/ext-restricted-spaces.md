@@ -13,7 +13,8 @@ It extends [roster.md](roster.md) (descriptor kinds 1 and 2, effective
 membership), [keys.md](keys.md) (a restricted space's secrets, sealing and
 heal test), [units.md](units.md) (the restricted key reference, the
 `frasil:move` type, sealed key 4 `copied_from`, stream snapshot key 6
-`moved`, and the adapter's `reapply`) and [transport.md](transport.md) (a
+`moved`, the adapter's `reapply`, and collecting a unit that carries
+`copied_from`) and [transport.md](transport.md) (a
 restricted space's member key). It uses [overview.md](overview.md)'s
 conventions, [crypto.md](crypto.md)'s primitives and labels, and
 [admission.md](admission.md)'s newcomer's snapshot.
@@ -337,7 +338,10 @@ unit stays valid and the stream is not moved.
   ([units.md](units.md), section 3.17), and whose `copied_from` names the
   late write. The author MUST NOT re-apply a late write when it holds a
   unit of the new stream whose `copied_from` names it, whatever that
-  unit's verdict. A unit that re-applied a late write and is refused or
+  unit's verdict. Neither a stub nor a snapshot unit carries
+  `copied_from`, so the author does not collect such a unit of its own
+  ([units.md](units.md), section 3.7): it keeps what tells it that it
+  re-applied the late write. A unit that re-applied a late write and is refused or
   late is re-submitted as any other unit ([units.md](units.md), sections
   2.5 and 3.11), with `resubmits` naming it and no `copied_from`: the
   re-submission repeats its operations under the same writer, so they

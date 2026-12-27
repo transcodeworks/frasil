@@ -178,8 +178,9 @@ sealed      = nonce (24 random bytes) || commitment (32)
   no `copied_from`. It repeats the same operations under the same writer,
   so it applies once beside the unit it names, and its writer does not
   re-apply the late write again while it holds the unit that carries
-  `copied_from` ([ext-restricted-spaces.md](ext-restricted-spaces.md),
-  "Re-applying a late write"). Key 5 appears only in a snapshot
+  `copied_from`, which it does not collect (section 3.7;
+  [ext-restricted-spaces.md](ext-restricted-spaces.md), "Re-applying a
+  late write"). Key 5 appears only in a snapshot
   unit. Key 6 appears in every unit of a document stream and in no unit of
   the system stream.
 - **Refs** are the unit's refs ([events.md](events.md)), kept inside the
@@ -925,6 +926,12 @@ snapshot it checked and uses, except:
 
 - a unit it authored that is refused ([roster.md](roster.md), keeping
   refused units);
+- under [ext-restricted-spaces.md](ext-restricted-spaces.md), a unit it
+  authored that carries `copied_from` (section 2.5), whatever its
+  verdict: its author reads which late writes it re-applied from the
+  units it holds ("Re-applying a late write"), and neither a stub nor a
+  snapshot unit carries `copied_from`. The units it names as parents stay
+  as the item on parents below says;
 - a unit that is part of fork evidence it holds: one whose author signed
   another event it holds at the same `seq`, whatever the verdict of
   either;
