@@ -78,6 +78,7 @@ mod client_waiting_checkpoints;
 mod client_welcome_policy;
 mod client_welcome_requests;
 mod client_write_ready;
+mod collected_chains;
 mod deposit_tokens;
 mod device_identity;
 mod device_mailboxes;
