@@ -1618,10 +1618,19 @@ collect(cancelled, stable, seen, now, T):
   and those a space event names as a parent, which the peer keeps as
   events alone ([units.md](units.md), "Parents of space events"); and the
   objects that no stored, unreplaced and unreleased unit references. A
-  unit kept so stays replaced: its objects go with the cover's.
-- The cover leaves usage at the snapshot unit's first sight, and counts
-  again if a restore cancels the collection. A covered unit stored again is
-  collected again at the next pass.
+  peer also keeps a unit of a cover that a unit it keeps so, and holds no
+  such stub for, names as a parent, unless a stored snapshot unit holds a
+  stub for it, so that every parent of a unit it keeps without a stub is an
+  event it serves or a stub a snapshot unit it serves carries. It keeps no
+  parent of a unit a stored snapshot unit holds a stub for as an event,
+  only its own stub of it ([units.md](units.md), "Parents of space
+  events"): a replica places what names that unit against the stub
+  ([units.md](units.md), 3.9, "Confirming heights"). A unit kept so stays
+  replaced: its objects go with the cover's.
+- The cover leaves usage at the snapshot unit's first sight, except each
+  unit of it the peer keeps as an event alone, which counts while the peer
+  keeps it. The cover counts again if a restore cancels the collection. A
+  covered unit stored again is collected again at the next pass.
 - Collection waits for stability because replicas refuse a snapshot by a
   writer whose removal is concurrent with it.
 - Any writer cancels the collection of a false snapshot with a restore
@@ -1631,7 +1640,8 @@ collect(cancelled, stable, seen, now, T):
 ### 3.20 Quotas and rates
 
 Usage, per space, counts the bytes of stored events and objects, less what
-is released, covered and not restored, erased, or collected as an old
+is released, covered and not restored (a covered unit kept as an event
+alone counts), erased, or collected as an old
 version ([ext-file-versions.md](ext-file-versions.md)), each object once; and
 the space's invite drops while they are held
 ([ext-invite-links.md](ext-invite-links.md)). The operator sets each

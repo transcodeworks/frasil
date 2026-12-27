@@ -1015,10 +1015,12 @@ a peer may have collected as a superseded version
 snapshot unit's cover once that unit is stable at the peer, or after `T`,
 unless a restore names it, and keeps every unit that an unreplaced event
 names as a parent unless a stored snapshot unit holds a stub for it, and
-every unit that a space event names as a parent. Reclaiming a released
-stream keeps, as events alone, the units that an event outside the stream
-names as parents ([peers.md](peers.md), release and restore). An erasure
-names the whole space, and keeps nothing of it.
+every unit that a space event names as a parent; in turn it keeps every
+unit of the cover that a unit it keeps without such a stub names as a
+parent, unless a stored snapshot unit holds a stub for it. Reclaiming a
+released stream keeps, as events alone, the units that an event outside
+the stream names as parents ([peers.md](peers.md), release and restore).
+An erasure names the whole space, and keeps nothing of it.
 
 **Parents of space events.** Neither a replica nor a peer collects a unit
 of a cover that a space event it holds names as a parent. A replica places
