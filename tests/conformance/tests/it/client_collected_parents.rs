@@ -4,7 +4,8 @@
 //! and compacts the document. The peer collects the cover. Bob, away all
 //! the while, catches up from the peer alone: he places the grant against
 //! the unit the peer kept for it, judges it, and reads the document from
-//! the snapshot. Every wait has a deadline, and nothing leaves the host.
+//! the snapshot. The peer keeps that unit alone, and collects the units
+//! under it. Every wait has a deadline, and nothing leaves the host.
 
 use frasil::advanced::Engine;
 use frasil::{Device, Options, Storage};
@@ -136,5 +137,72 @@ async fn a_space_event_on_a_collected_unit_is_placed_from_the_peer() {
     })
     .await
     .expect("Bob reads the document");
+    peer.shutdown().await;
+}
+
+/// peers.md, "Collection": Alice writes three units of a document, grants
+/// Carol, which names her last unit as a parent, and compacts the document,
+/// whose snapshot unit holds a stub of that unit. Once the peer collects
+/// the cover it keeps the last unit as an event alone, for the grant, and
+/// nothing for the units before it, which a replica places against the
+/// stub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_peer_collects_the_covered_past_under_a_space_event() {
+    let peer = spawn_with(frasil_conformance::options()).await.unwrap();
+    let alice = device(1).await;
+    let carol = device(3).await;
+    let space = alice.engine().create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let doc = alice.engine().new_document().unwrap();
+    let mut units = Vec::new();
+    for word in ["one", " two", " three"] {
+        units.push(
+            alice
+                .engine()
+                .edit_document(space, &doc, |d| {
+                    let body = d.get_text("body");
+                    body.insert(body.len_unicode(), word).unwrap();
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let grant = alice
+        .engine()
+        .grant_device(
+            space,
+            carol.engine().public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let parents = alice
+        .engine()
+        .read(&space, |r| r.event(grant).map(|e| e.parents().to_vec()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(parents.contains(&units[2]), "the grant names the last unit");
+    alice.engine().compact(space, doc.stream()).await.unwrap();
+    durable(alice.engine(), &space).await;
+    let at = space.as_bytes();
+    for unit in &units {
+        assert!(peer.peer.keeps(at, unit.as_bytes()), "stored before");
+    }
+    // The snapshot is stable at the peer, which collects its cover.
+    peer.advance(8 * 86_400).await;
+    assert!(
+        peer.peer.keeps(at, units[2].as_bytes()),
+        "the unit the grant names is kept"
+    );
+    for (i, unit) in units[..2].iter().enumerate() {
+        assert!(
+            !peer.peer.keeps(at, unit.as_bytes()),
+            "unit {i}, under the one the grant names, is collected"
+        );
+    }
+    assert!(peer.peer.holds(at, grant.as_bytes()), "the grant is served");
     peer.shutdown().await;
 }

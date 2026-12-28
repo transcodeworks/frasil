@@ -1495,10 +1495,16 @@ impl Space {
             }
         }
         self.covered = covered;
+        // A covered unit the peer keeps as an event alone counts.
+        let kept = if self.covered.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.kept_of(&self.covered)
+        };
         let mut usage: u64 = 0;
         for event in self.log.events().chain(self.log.pending()) {
             let id = event.id();
-            let dropped = self.covered.contains(&id)
+            let dropped = (self.covered.contains(&id) && !kept.contains(&id))
                 || self
                     .units
                     .get(&id)
@@ -2169,34 +2175,19 @@ impl Space {
     }
 
     /// Collects a snapshot unit's cover (peers.md, "Collection"): every unit
-    /// of it, except one an unreplaced event names as a parent for which no
-    /// stored snapshot unit holds a stub, and one a space event names as a
-    /// parent, which a replica fetches in full to place that event; and the
-    /// objects no stored, unreplaced and unreleased unit references. A unit
-    /// kept is still covered, so its objects go with the others.
+    /// of it but those the peer keeps as events alone ([`Self::kept_of`]),
+    /// and the objects no stored, unreplaced and unreleased unit
+    /// references. A unit kept is still covered, so its objects go with the
+    /// others.
     fn collect(&self, snapshot: EventId, cover: &BTreeSet<EventId>, removal: &mut Removal) {
         let _ = snapshot;
-        let carried: BTreeSet<EventId> = self
-            .units
-            .values()
-            .filter_map(|unit| unit.compacts.as_ref())
-            .flat_map(|compacts| compacts.stubs.iter().map(|stub| stub.id))
-            .collect();
-        let keep: BTreeSet<EventId> = cover
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.log.events().any(|event| {
-                    !self.covered.contains(&event.id())
-                        && !cover.contains(&event.id())
-                        && event.parents().contains(id)
-                        && (!carried.contains(id) || event.kind() == kind::SPACE)
-                })
-            })
-            .collect();
+        let covered: BTreeSet<EventId> = self.covered.union(cover).copied().collect();
+        let kept = self.kept_of(&covered);
+        let keep: BTreeSet<EventId> = cover.intersection(&kept).copied().collect();
         let removed: BTreeSet<EventId> = cover.difference(&keep).copied().collect();
         // A unit kept stays placed: the peer's own stub stands for each
-        // parent of it that goes, for its own placement.
+        // parent of it that goes, which a stored snapshot unit carries, for
+        // its own placement.
         for id in &removed {
             let named = keep.iter().any(|kept| {
                 self.log
@@ -2209,6 +2200,56 @@ impl Space {
         }
         self.remove_units(&removed, removal, false);
         self.remove_objects(&keep, removal);
+    }
+
+    /// The units of `covered` the peer keeps as events alone (peers.md,
+    /// "Collection"): each one that an event outside `covered` names as a
+    /// parent and no stored snapshot unit holds a stub for, each one a
+    /// space event names as a parent, and, in turn, each one that a unit so
+    /// kept, itself without such a stub, names as a parent and no stored
+    /// snapshot unit holds a stub for. Every parent of an event the peer
+    /// keeps is then an event it serves or a stub a snapshot unit it serves
+    /// carries, but for the parents of a unit kept for a space event that a
+    /// stored snapshot unit holds a stub for: a replica places what names
+    /// that unit against the stub (units.md, 3.9, "Confirming heights").
+    fn kept_of(&self, covered: &BTreeSet<EventId>) -> BTreeSet<EventId> {
+        let carried: BTreeSet<EventId> = self
+            .units
+            .values()
+            .filter_map(|unit| unit.compacts.as_ref())
+            .flat_map(|compacts| compacts.stubs.iter().map(|stub| stub.id))
+            .collect();
+        let mut kept = BTreeSet::new();
+        let mut named = Vec::new();
+        for event in self.log.events() {
+            if covered.contains(&event.id()) {
+                continue;
+            }
+            for id in event.parents() {
+                if covered.contains(id)
+                    && (!carried.contains(id) || event.kind() == kind::SPACE)
+                    && kept.insert(*id)
+                {
+                    named.push(*id);
+                }
+            }
+        }
+        while let Some(id) = named.pop() {
+            // A unit a stored snapshot unit holds a stub for is kept only
+            // for a space event, and nothing needs its parents.
+            if carried.contains(&id) {
+                continue;
+            }
+            let Some(event) = self.log.event(id) else {
+                continue;
+            };
+            for parent in event.parents() {
+                if covered.contains(parent) && !carried.contains(parent) && kept.insert(*parent) {
+                    named.push(*parent);
+                }
+            }
+        }
+        kept
     }
 
     /// Removes units, and the objects only they reference. With
