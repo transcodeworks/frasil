@@ -1118,15 +1118,18 @@ cannot open one cannot judge it, nor what follows it.
   replica resolves the roster and judges writes over the remaining events,
   which are closed under the past, exactly as a replica that never received
   the held ones, except that their signatures still count as chain
-  evidence. It never cites a held event. When the key arrives, the event
-  and those after it are judged, as any late event is.
+  evidence. It never cites a held event. A held event whose signature
+  fails is void as `BadSignature` (section 3.4.1) and held all the same;
+  one whose body opened and whose signature fails is void alone, and is
+  not held. When the key arrives, the event and those after it are
+  judged, as any late event is.
 - **`BadSeal` is final for replicas that hold the state.** Only a body key
   derived from rotation keys that each matched their commitments can find
   `BadSeal`. Every such holder derives the same key and compares it with the
   same commitment, so all reach `BadSeal` alike. A key that cannot be
   checked so, a merged state's key received whole or a body key handed
   over, is **provisional**: a mismatch under it holds the event `Sealed`.
-  Since honest members cite no void or held event, an author that seals
+  Since honest members cite no held event, an author that seals
   under a wrong key loses its chain from there, as a fork does.
 - **Verdicts reached under a provisional key are provisional.** A replica
   marks them so, and re-judges every event it opened with a provisional key
@@ -1942,6 +1945,12 @@ too, when it is after `c`):
   mixed parents are void (`MixedCut`); a later checkpoint has the verdict
   of section 3.15.2.
 - The 4,096 bound counts `c` and the valid roster events after it.
+- **What a device cites.** An event of `c`'s past that the replica holds
+  (section 3.9), or that waits behind one, keeps nothing after `c` out of
+  what its device cites: with `c` in effect, a parent in `c`'s past counts
+  as one the device may cite, as a parent it dropped does (section 3.15.6,
+  "Dropped parents"; [events.md](events.md), 3.4 Accepted in full, and
+  what is cited).
 - **Keys of the world** are [keys.md](keys.md)'s, section 3.17: the
   artifacts of `c` and the events after it alone.
 - **Skeleton.** In a space with an administrator skeleton
