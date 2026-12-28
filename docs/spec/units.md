@@ -1754,8 +1754,30 @@ content of more than 4,083 bytes among them, is ignored, and the unit's
 verdict does not change. A replica that does not open the unit reads no
 statement from it.
 
-**Feature statements.** Of each device, a replica reads the latest
-feature statement (section 2.12), by the `seq` of its unit, among the
+**Feature statements.** A device writes its feature statement
+(section 2.12) in a `frasil:features` unit of the system stream of a
+space, in the commit of its next unit there and just before it, when the
+latest statement of its own that it holds there does not state, in key 1,
+exactly the features it implements ([overview.md](overview.md), 5.6). It
+looks for that statement among the `frasil:features` units of its own
+chain that it holds and opens, placed or pending on a parent and whatever
+their verdict, whose content reads; a space where it holds none, as one where it collected the units a
+`frasil:system` snapshot covers, its last statement among them, takes one
+with its next unit. Its statement carries key 1, and in key 2 the needs
+that latest statement of its own names, if any, and no other: a device's
+statement of what it implements withdraws no need. As for a
+key-set statement ([crypto.md](crypto.md), 2.7 Key sets, "When it is
+written"), it writes none before an event that is not a unit, nor before a
+list copy, and never one on its own account; nor does it write one before
+a unit that is itself a feature statement. When its key-set statement is
+due too, the key-set statement unit comes first and the feature statement
+unit follows it, as the unit that follows a statement unit (crypto.md,
+"Its place in the chain"), and the device's unit follows the feature
+statement unit the same way. A device that writes no unit in a space,
+such as a member at `read`, writes no statement there.
+
+Of each device, a replica reads the latest
+feature statement, by the `seq` of its unit, among the
 `frasil:features` units of the device that it keeps and opens, whatever
 the unit's verdict; a unit whose content is ignored holds no statement, and the
 device's statement before it stands. It reads none of a device it holds
@@ -1769,7 +1791,9 @@ application that an update will be needed, with the features it lacks and
 the administrators whose statements name them. It MUST NOT refuse, hold,
 delay or reorder anything because of a statement, nor change what it
 signs, sends or keeps: only what a replica holds as `ExtensionRequired`
-stops it ([roster.md](roster.md), 3.16).
+stops it ([roster.md](roster.md), 3.16). A device of which a replica reads
+no statement, or whose latest one leaves out key 1, is not known to
+implement any feature.
 
 **Granted copies.** A `frasil:granted` unit carries a granted space's
 events in this space's own log ([admission.md](admission.md), 3.13). A
@@ -2766,9 +2790,11 @@ stands.
 - **Feature statements** are claims. A writer can misstate only its own
   device. An administrator can announce a need that never comes, which
   shows a notice and stops nothing; a demoted or removed administrator's
-  need stops counting. Members learn the features each device that states
-  them implements; a peer learns only that a unit of the system stream was
-  written, and a peer that withholds a statement leaves a device with the
+  need stops counting. Members learn the features each device that writes
+  in the space implements, and when that changes, never its application's
+  version; a peer learns that a small unit of the system stream was
+  written and when, which can suggest that a device was updated, and a
+  peer that withholds a statement leaves a device with the
   signal it has without one: being stopped by what it holds as
   `ExtensionRequired`.
 - **Adapters.** Replicas whose adapters disagree show different documents,
