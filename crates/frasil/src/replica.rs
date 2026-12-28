@@ -1331,6 +1331,18 @@ pub struct Replica {
     citable: Option<(BTreeSet<EventId>, BTreeSet<EventId>)>,
     /// The log's placed count and revision the citable events are of.
     citable_at: (usize, u64),
+    /// The checkpoint in effect whose past the citable events were made
+    /// over as settled, when it was not citable otherwise
+    /// ([`Replica::citable_view`]).
+    citable_settled: Option<EventId>,
+    /// The space events whose body opened, at the last resolution: a space
+    /// event void as `BadSignature` and not among them is held.
+    opened_space_events: BTreeSet<EventId>,
+    /// For tests: the replica cites a space event it holds and refuses, as
+    /// a device that takes every final class as accepted in full does. Set
+    /// before such an event is placed.
+    #[cfg(test)]
+    pub(crate) cites_held_refused_space_events: bool,
     /// The walk down from the citable heads that avoids the checkpoints
     /// the device builds on no event of, when there are any, made as the
     /// citable events are: what [`parents`](Replica::parents) reads.
@@ -1426,8 +1438,49 @@ fn space_events(log: &Log, citable: &BTreeSet<EventId>) -> Vec<EventId> {
         .collect()
 }
 
-/// Whether an event is accepted in full: valid, or void with a final class.
-fn accepts(statuses: &BTreeMap<EventId, Status>, id: &EventId) -> bool {
+/// Whether an event is accepted in full and judged (events.md, 3.4
+/// "Accepted in full, and what is cited"): valid, or void with a final
+/// class, unless it is a space event the replica holds and refuses
+/// ([`held_and_refused`]). `opened` holds the space events whose body
+/// opened.
+fn accepts(
+    log: &Log,
+    statuses: &BTreeMap<EventId, Status>,
+    opened: &BTreeSet<EventId>,
+    id: &EventId,
+) -> bool {
+    judged(statuses, id) && !held_and_refused(log, statuses, opened, id)
+}
+
+/// Whether a space event is held and refused: void as `BadSeal`, or as
+/// `BadSignature` with its body not opened. Both classes are final, yet the
+/// body did not open, so the event is not accepted in full; the replica
+/// holds it and every event after it, and cites neither it nor anything
+/// after it (roster.md, 3.9 "Space events a replica cannot open"; events.md,
+/// 3.4 "Accepted in full, and what is cited"). A space event whose body
+/// opened and whose signature fails is void alone, and is not held.
+fn held_and_refused(
+    log: &Log,
+    statuses: &BTreeMap<EventId, Status>,
+    opened: &BTreeSet<EventId>,
+    id: &EventId,
+) -> bool {
+    let Some(Status::Void { class, .. }) = statuses.get(id) else {
+        return false;
+    };
+    let held = if *class == RosterClass::from(ErrorClass::BadSeal) {
+        true
+    } else if *class == RosterClass::from(ErrorClass::BadSignature) {
+        !opened.contains(id)
+    } else {
+        false
+    };
+    held && log.event(*id).is_some_and(|e| e.kind() == kind::SPACE)
+}
+
+/// Whether an event has a verdict that stands: valid, or void with a final
+/// class.
+fn judged(statuses: &BTreeMap<EventId, Status>, id: &EventId) -> bool {
     match statuses.get(id) {
         Some(Status::Valid(_)) => true,
         Some(Status::Void { class, .. }) => class.sort() == Sort::Final,
@@ -1810,6 +1863,10 @@ impl Replica {
             skeleton_differs: false,
             citable: None,
             citable_at: (0, 0),
+            citable_settled: None,
+            opened_space_events: BTreeSet::new(),
+            #[cfg(test)]
+            cites_held_refused_space_events: false,
             walked: None,
             checkpoints: crate::checkpoints::Held::default(),
         }
@@ -4744,7 +4801,7 @@ impl Replica {
         let Some(log) = &self.log else {
             return Vec::new();
         };
-        let citable = log.citable(|event| self.accepted(&event.id()));
+        let citable = self.citable_view(log).0;
         let avoided = self.checkpoints.facts.avoided();
         crate::skeleton::skeleton_heads(log, &citable, |id| {
             crate::checkpoints::reaches_avoided(log, &avoided, &[id]).is_none()
@@ -6454,7 +6511,7 @@ impl Replica {
                 if let Some((citable, heads)) = &self.citable
                     && self.citable_at == (log.placed_count(), log.revision())
                 {
-                    let fresh = log.citable(|event| self.accepted(&event.id()));
+                    let fresh = self.citable_view(log).0;
                     let fresh_heads: BTreeSet<EventId> = log.heads_in(&fresh).into_iter().collect();
                     if fresh != *citable || fresh_heads != *heads {
                         return Err("the citable events differ from scratch".into());
@@ -7473,6 +7530,7 @@ impl Replica {
             // What replicas derive: from the world, and from the whole view
             // for the events outside it, whose verdicts the judgement with
             // checkpoints gives below.
+            self.opened_space_events.clear();
             for (index, view) in [Some(&space), whole.as_ref()]
                 .into_iter()
                 .flatten()
@@ -7483,6 +7541,9 @@ impl Replica {
                         && let Some(status) = view.status(*id)
                     {
                         self.statuses.insert(*id, *status);
+                    }
+                    if view.opened(*id).is_some() {
+                        self.opened_space_events.insert(*id);
                     }
                     if index > 0 && self.opened_bodies.contains_key(id) {
                         continue;
@@ -8157,11 +8218,14 @@ impl Replica {
                     };
                     let past = event.parents().iter().all(|parent| {
                         citable.contains(parent)
+                            || self
+                                .citable_settled
+                                .is_some_and(|c| log.precedes(*parent, c))
                             || (!log.contains(*parent)
                                 && (log.stub(*parent).is_some()
                                     || log.witnessed(*parent).is_some()))
                     });
-                    if past && accepts(&self.statuses, &id) {
+                    if past && accepts(log, &self.statuses, &self.opened_space_events, &id) {
                         citable.insert(id);
                         for parent in event.parents() {
                             heads.remove(parent);
@@ -8232,9 +8296,10 @@ impl Replica {
                 .collect(),
         };
         self.appendable = carried_on;
-        let citable = log.citable(|event| accepts(&self.statuses, &event.id()));
+        let (citable, settled) = self.citable_view(log);
         let heads = log.heads_in(&citable).into_iter().collect();
         self.citable = Some((citable, heads));
+        self.citable_settled = settled;
         self.citable_at = (log.placed_count(), log.revision());
         self.walked = self.walk();
         self.load_streams(registry);
@@ -8402,15 +8467,10 @@ impl Replica {
                 // does not accept in full, as one whose order waits for
                 // events a partial replica lacks, is one it cites nothing
                 // at or after either (events.md, "Accepted in full, and
-                // what is cited"): it is fenced as by one it avoids.
+                // what is cited"): it is fenced as by one it avoids. Each
+                // of these opened, so none is held.
                 if facts.chain.is_empty() {
-                    avoided.extend(
-                        facts
-                            .parts
-                            .keys()
-                            .copied()
-                            .filter(|c| !accepts(statuses, c)),
-                    );
+                    avoided.extend(facts.parts.keys().copied().filter(|c| !judged(statuses, c)));
                 }
                 Some(avoided)
                     .filter(|avoided| !avoided.is_empty())
@@ -11999,9 +12059,48 @@ impl Replica {
 
     /// Whether an event is accepted in full and judged (events.md,
     /// "Accepted in full, and what is cited"): valid, or void with a final
-    /// class. Pending, held and dropped events are not.
+    /// class. Pending, held and dropped events are not, nor is a space
+    /// event void as `BadSeal`, or as `BadSignature` with its body not
+    /// opened.
     pub fn accepted(&self, id: &EventId) -> bool {
-        accepts(&self.statuses, id)
+        match &self.log {
+            Some(log) => self.cites(log, id),
+            None => judged(&self.statuses, id),
+        }
+    }
+
+    /// [`accepts`] for this replica: what it cites and counts as heads.
+    fn cites(&self, log: &Log, id: &EventId) -> bool {
+        #[cfg(test)]
+        if self.cites_held_refused_space_events {
+            return judged(&self.statuses, id);
+        }
+        accepts(log, &self.statuses, &self.opened_space_events, id)
+    }
+
+    /// The events this replica may cite (events.md, 3.4 "Accepted in full,
+    /// and what is cited"), and the checkpoint whose past they were made
+    /// over as settled, if any. With a chain in effect, the past of its last
+    /// checkpoint is settled: nothing in it changes a verdict again, and
+    /// the events after the checkpoint are judged in its world, linked only
+    /// to their parents among the events after it (roster.md, 3.15.5 The
+    /// world after a checkpoint). A parent in that past counts as one the
+    /// device may cite, as it does at a replica that forgot that past and
+    /// keeps it as dropped (roster.md, 3.15.6 "Dropped parents"); a held
+    /// event there keeps nothing after the checkpoint out (events.md, 3.4,
+    /// "Through a checkpoint"). A checkpoint that waits for votes is not
+    /// read here: the device cites the one it follows through the fence
+    /// ([`crate::checkpoints::fence`]).
+    fn citable_view(&self, log: &Log) -> (BTreeSet<EventId>, Option<EventId>) {
+        let citable = log.citable(|event| self.cites(log, &event.id()));
+        match self.checkpoints.facts.chain.last() {
+            Some(&c) if log.contains(c) && !citable.contains(&c) && self.cites(log, &c) => {
+                let settled = log.past(c);
+                let citable = log.citable_over(&settled, |event| self.cites(log, &event.id()));
+                (citable, Some(c))
+            }
+            _ => (citable, None),
+        }
     }
 
     /// Holds an event's status back, as a replica that has not judged it
@@ -12048,7 +12147,7 @@ impl Replica {
         let (citable, mut parents) = match &self.citable {
             Some((citable, heads)) if current => (Cow::Borrowed(citable), heads.clone()),
             _ => {
-                let citable = log.citable(|event| self.accepted(&event.id()));
+                let citable = self.citable_view(log).0;
                 let heads = log.heads_in(&citable).into_iter().collect();
                 (Cow::Owned(citable), heads)
             }
@@ -12120,7 +12219,7 @@ impl Replica {
         {
             return heads.iter().copied().collect();
         }
-        let citable = log.citable(|event| self.accepted(&event.id()));
+        let citable = self.citable_view(log).0;
         log.heads_in(&citable)
     }
 
@@ -12137,7 +12236,7 @@ impl Replica {
             Some((citable, _)) if self.citable_at == (log.placed_count(), log.revision()) => {
                 Cow::Borrowed(citable)
             }
-            _ => Cow::Owned(log.citable(|event| self.accepted(&event.id()))),
+            _ => Cow::Owned(self.citable_view(log).0),
         };
         let space = space_events(log, &citable);
         space

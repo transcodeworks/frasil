@@ -367,9 +367,22 @@ verify_hybrid(event), in order:
 - A device cites as parents, and counts as heads, only events it has
   accepted in full and judged by their kind's rules, valid or kept as
   refused, with their past. It never cites an event it holds as pending,
-  `NoHybridKey`, `Sealed`, `BadSeal` or `ExtensionRequired`, nor anything
-  after one. So an event a replica cannot verify never becomes part of
-  anyone's history.
+  `NoHybridKey`, `Sealed`, `BadSeal` or `ExtensionRequired`, nor a space
+  event it holds whose signature fails ([roster.md](roster.md), 3.9 Space
+  events a replica cannot open), nor anything after one, except through a
+  checkpoint (next item). So an event a replica cannot verify never
+  becomes part of anyone's history.
+- **Through a checkpoint.** A device cites a valid checkpoint it follows
+  ([roster.md](roster.md), 3.15.7 Clients, "Following"), whatever the
+  checkpoint's past holds. Once the checkpoint is in effect in its view,
+  that past is settled: nothing in it changes a verdict after the
+  checkpoint (roster.md, 3.15 Checkpoints). The device then cites each
+  event after the checkpoint that it has accepted in full and judged,
+  with its past after the checkpoint; a parent in the checkpoint's past
+  counts as one it may cite, as a parent a replica dropped does
+  (roster.md, 3.15.6, "Dropped parents"). It still names no event it
+  holds in that past as a parent, nor an event of that past that is after
+  one.
 - A device that holds more heads than an event may cite as parents first
   writes anchors over subsets of them, then cites the anchors.
 - A space event the replica cannot open is held (`Sealed`). It is not

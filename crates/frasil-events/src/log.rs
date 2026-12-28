@@ -1655,11 +1655,24 @@ impl Log {
     /// "Citing"). The heads of this view ([`heads_in`](Log::heads_in)) are
     /// what the device cites as parents.
     pub fn citable(&self, accepted: impl Fn(&Event) -> bool) -> BTreeSet<EventId> {
+        self.citable_over(&BTreeSet::new(), accepted)
+    }
+
+    /// [`citable`](Log::citable), where a parent in `settled` counts as
+    /// accepted, as a dropped one does: `settled` is the past of the
+    /// checkpoint in effect, which a replica that forgot it would have
+    /// dropped (roster.md, 3.15.6 "Dropped parents").
+    pub fn citable_over(
+        &self,
+        settled: &BTreeSet<EventId>,
+        accepted: impl Fn(&Event) -> bool,
+    ) -> BTreeSet<EventId> {
         let mut view = BTreeSet::new();
         for &(_, id) in &self.order {
             let event = &self.nodes[&id].event;
             let past_citable = event.parents().iter().all(|parent| {
                 view.contains(parent)
+                    || settled.contains(parent)
                     || (!self.nodes.contains_key(parent)
                         && (self.stub(*parent).is_some()
                             || self.witnesses.contains_key(parent)
