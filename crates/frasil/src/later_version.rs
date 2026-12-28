@@ -13,13 +13,25 @@
 //! so that one is told whatever brought the change: new events, a
 //! checkpoint's record object arriving after its checkpoint, a statement,
 //! a member's level, or a judgement made again.
+//!
+//! The device states the features it implements in each space where it
+//! writes (units.md, 3.11 "Feature statements"): in a `frasil:features`
+//! unit that goes in the commit of its next unit there and just before it,
+//! when the latest statement of its own that the replica holds does not
+//! state them; it repeats the needs that statement names. It looks for
+//! that statement in the units it holds, placed or pending, so a statement
+//! no longer held, as one collected under a `frasil:system` snapshot, is
+//! written again with the next unit.
 
-use crate::device::State;
-use crate::replica::Replica;
+use crate::device::{Engine, State};
+use crate::error::{Error, Result};
+use crate::replica::{ReadStatement, Replica};
 use frasil_crypto::device::DeviceId;
+use frasil_crypto::schemes::Scheme;
 use frasil_events::EventId;
 use frasil_space::Level;
-use frasil_units::features::{self, Feature, Needs, ReadUnit};
+use frasil_units::features::{self, Feature, FeatureStatement, Needs, ReadUnit};
+use frasil_units::types;
 use std::collections::BTreeMap;
 use tokio::sync::broadcast;
 
@@ -65,6 +77,23 @@ pub struct UpdateState {
     /// The administrators' devices whose statements name a missing
     /// feature, ascending.
     pub asked_by: Vec<crate::MemberId>,
+}
+
+/// The features a device of a space states it implements (units.md, 3.11
+/// "Feature statements").
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DeviceFeatures {
+    /// The device.
+    pub device: crate::MemberId,
+    /// Its level in this device's view of the space.
+    pub level: Level,
+    /// The feature numbers (overview.md, 5.6) its latest statement says it
+    /// implements, ascending; `None` when this device holds no statement
+    /// of it, or its latest one says nothing of them. A device states
+    /// nothing until it writes a unit in the space, and a build that writes
+    /// no statements never does.
+    pub stated: Option<Vec<u16>>,
 }
 
 /// What the device tracks of one space: [`UpdateState`] in the engine's
@@ -118,30 +147,39 @@ fn implemented() -> Vec<Feature> {
     .collect()
 }
 
+/// The statements a replica reads (units.md, 3.11 "Feature statements"):
+/// of units it keeps, whatever their verdict, whose content reads.
+fn read_statements(replica: &Replica) -> Vec<ReadStatement> {
+    let Some(log) = replica.log() else {
+        return Vec::new();
+    };
+    replica
+        .feature_statements()
+        .into_iter()
+        .filter_map(|(id, statement)| {
+            let event = log.event(id)?;
+            // A unit the replica keeps, whatever its verdict.
+            replica.status(&id)?;
+            crate::key_sets::kept(replica, event).then_some(statement)
+        })
+        .collect()
+}
+
 /// What a replica's statements and judgement say: whether the space needs a
 /// later version than a build of `implemented`, now or soon.
 pub(crate) fn update_of(replica: &Replica, implemented: &[Feature]) -> Update {
     let now = replica.needs_later_version();
-    let statements = replica.feature_statements();
-    let needs = match replica.log() {
-        Some(log) => Needs::of_read(statements.iter().filter_map(|(id, statement)| {
-            let event = log.event(*id)?;
-            // A unit the replica keeps, whatever its verdict.
-            replica.status(id)?;
-            if !crate::key_sets::kept(replica, event) {
-                return None;
-            }
-            let device = statement.device;
-            Some(ReadUnit {
-                device,
-                seq: statement.seq,
-                needs: &statement.needs,
-                administers: replica.level_of(&device) == Some(Level::Administer),
-                forked: replica.forked(&device),
-            })
-        })),
-        None => Needs::default(),
-    };
+    let statements = read_statements(replica);
+    let needs = Needs::of_read(statements.iter().map(|statement| {
+        let device = statement.device;
+        ReadUnit {
+            device,
+            seq: statement.seq,
+            needs: &statement.needs,
+            administers: replica.level_of(&device) == Some(Level::Administer),
+            forked: replica.forked(&device),
+        }
+    }));
     let (missing, asked_by) = needs.lacking(implemented);
     let need = if now {
         UpdateNeed::Now
@@ -154,6 +192,152 @@ pub(crate) fn update_of(replica: &Replica, implemented: &[Feature]) -> Update {
         need,
         missing,
         asked_by: asked_by.into_iter().collect(),
+    }
+}
+
+/// Of each device that did not fork, key 1 of the latest of `statements`,
+/// by `seq`.
+fn latest_has(
+    replica: &Replica,
+    statements: Vec<ReadStatement>,
+) -> BTreeMap<DeviceId, Option<Vec<Feature>>> {
+    let mut latest: BTreeMap<DeviceId, ReadStatement> = BTreeMap::new();
+    for statement in statements {
+        if replica.forked(&statement.device) {
+            continue;
+        }
+        if latest
+            .get(&statement.device)
+            .is_some_and(|held| held.seq >= statement.seq)
+        {
+            continue;
+        }
+        latest.insert(statement.device, statement);
+    }
+    latest
+        .into_iter()
+        .map(|(device, statement)| (device, statement.has))
+        .collect()
+}
+
+/// The features each device that reaches the space states it implements,
+/// by the statements the replica reads, by device.
+pub(crate) fn device_features_of(replica: &Replica) -> Vec<DeviceFeatures> {
+    let stated = latest_has(replica, read_statements(replica));
+    let mut devices = replica.devices();
+    devices.sort_unstable_by_key(|(device, _)| *device);
+    devices
+        .into_iter()
+        .map(|(device, level)| DeviceFeatures {
+            device: crate::MemberId::from_bytes(device.0),
+            level,
+            stated: stated.get(&device).cloned().flatten(),
+        })
+        .collect()
+}
+
+/// Whether `me` owes a statement of `implemented` in the space: the latest
+/// statement of its own whose unit the replica holds, of any verdict or
+/// pending on a parent, does not state exactly those features. When it
+/// owes one, the needs that latest statement names, which the new
+/// statement repeats: a device's statement of what it implements
+/// withdraws no need.
+fn statement_due(
+    replica: &Replica,
+    me: &DeviceId,
+    implemented: &[Feature],
+) -> Option<Vec<Feature>> {
+    let own = replica
+        .feature_statements()
+        .into_iter()
+        .map(|(_, statement)| statement)
+        .filter(|statement| statement.device == *me)
+        .chain(replica.pending_feature_statements(me))
+        .max_by_key(|statement| statement.seq);
+    match own {
+        Some(statement) if statement.has.as_deref() == Some(implemented) => None,
+        Some(statement) => Some(statement.needs),
+        None => Some(Vec::new()),
+    }
+}
+
+/// A unit that carries this device's feature statement, signed to go in the
+/// commit of its next unit in a space and just before it.
+pub(crate) struct FeaturesUnit {
+    /// The unit, signed.
+    pub(crate) signed: Vec<u8>,
+    /// Its ID.
+    pub(crate) id: EventId,
+}
+
+impl Engine {
+    /// The unit that carries this device's feature statement, signed to go
+    /// just before its next unit in `space`, in the same commit (units.md,
+    /// 3.11 "Feature statements"), if one is due: unless the latest
+    /// statement of its own that the replica holds states the features
+    /// this build implements. It names the needs that statement names, and
+    /// no other. The unit takes `seq`, `prev`, `parents` and
+    /// `cuts` as the next unit would, and `stream_prev` in the system
+    /// stream; that unit follows it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`]; the platform's, for the nonce.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn features_unit(
+        &self,
+        state: &State,
+        space: &EventId,
+        key_reference: &[u8],
+        key: &frasil_keys::derive::Secret,
+        seq: u64,
+        prev: Option<EventId>,
+        parents: &[EventId],
+        cuts: &[EventId],
+        stream_prev: Option<EventId>,
+    ) -> Result<Option<FeaturesUnit>> {
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        let Some(system) = replica.system_stream() else {
+            return Ok(None);
+        };
+        let me = self.device_id();
+        let implemented = state.later.implemented();
+        if !state.later.writes {
+            return Ok(None);
+        }
+        let Some(needs) = statement_due(replica, &me, implemented) else {
+            return Ok(None);
+        };
+        let statement = FeatureStatement {
+            has: Some(implemented.to_vec()),
+            needs,
+        };
+        let mut inner = frasil_units::Inner::new(types::FEATURES, statement.encode());
+        inner.refs = Self::unit_refs(state, space, &me);
+        let draft = frasil_units::unit::Draft {
+            log: *space,
+            seq,
+            prev,
+            parents: parents.to_vec(),
+            scheme: Scheme::Ed25519,
+            stream: system,
+            key_reference: key_reference.to_vec(),
+            stream_prev,
+            objects: Vec::new(),
+            compacts: None,
+            supersedes: Vec::new(),
+        };
+        let signed = draft
+            .write_with_cuts(
+                self.signer(),
+                key,
+                &inner.encode(),
+                &self.platform().nonce::<24>()?,
+                cuts,
+            )
+            .signed;
+        let id = frasil_events::decode(&signed).map_err(Error::class)?.id();
+        Ok(Some(FeaturesUnit { signed, id }))
     }
 }
 
@@ -180,6 +364,9 @@ pub(crate) struct LaterVersions {
     news: broadcast::Sender<LaterNews>,
     /// The features this build implements.
     implemented: Vec<Feature>,
+    /// Whether the device writes its feature statements: always, but in
+    /// tests of what a device that writes none does.
+    writes: bool,
 }
 
 impl LaterVersions {
@@ -189,6 +376,7 @@ impl LaterVersions {
             generation: 0,
             news,
             implemented: implemented(),
+            writes: true,
         }
     }
 
@@ -227,11 +415,19 @@ impl LaterVersions {
         &self.implemented
     }
 
+    /// Makes the device write its feature statements or not: for tests of
+    /// what a device that writes none does.
+    #[cfg(test)]
+    pub(crate) fn write_statements(&mut self, writes: bool) {
+        self.writes = writes;
+    }
+
     /// Counts `feature` as implemented, as a build that has it would.
     #[cfg(test)]
     pub(crate) fn implement(&mut self, feature: Feature) {
         if !self.implemented.contains(&feature) {
             self.implemented.push(feature);
+            self.implemented.sort_unstable();
         }
     }
 }

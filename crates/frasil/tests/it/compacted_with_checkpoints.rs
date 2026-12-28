@@ -933,14 +933,16 @@ async fn a_checkpoint_whose_past_holds_a_collected_tip_is_judged_on_its_whole_pa
         .collect();
     alice.ingest(space, fresh).await.unwrap();
     objects(&bob, &alice, space).await;
-    assert_eq!(holds(&alice, space, &carols).await, [true, false]);
+    // Carol's key-set and feature statement units, of the system stream,
+    // are held; her unit of the document is not.
+    assert_eq!(holds(&alice, space, &carols).await, [true, true, false]);
     let (statuses, _) = judged(&alice, space).await;
     let held = format!("{:?}", statuses[&next]);
     assert!(held.contains("Pending"), "{held}");
     let wanted = alice.read(&space, |r| r.wanted()).await.unwrap();
     assert!(!wanted.is_empty() && wanted.iter().all(|id| gone.contains(id)));
     carry_new(&bob, &alice, space, &gone).await;
-    assert_eq!(holds(&alice, space, &carols).await, [true, true]);
+    assert_eq!(holds(&alice, space, &carols).await, [true, true, true]);
     let (statuses, _) = judged(&alice, space).await;
     assert!(statuses[&next].is_some_and(|status| status.is_valid()));
     alice.acknowledge_checkpoint(space).await.unwrap();

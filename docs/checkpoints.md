@@ -347,6 +347,19 @@ space needs anything reports it first. `Event::NeedsLaterVersion` still
 comes, first, when the state becomes `Now`. A space the device forgets is
 reported no more.
 
+Each device states the features its build implements, by number, in each
+space where it writes: with its next unit there, whenever its latest
+statement there does not state them. `Space::device_features` lists every
+device that reaches the space with its level and `stated`, the numbers of
+its latest statement, or `None` when this device holds no statement of it.
+A device states nothing until it writes a unit in the space, a member at
+`read` never does, and a device of a build that writes no statements
+never does: show `None` as "not confirmed", not as "out of date". A
+device that updated states its earlier features until it writes there
+again. A statement is the device's own claim; it never carries
+the application's version, and it changes nothing a device judges or
+writes.
+
 ### A checkpoint the device keeps out of
 
 A checkpoint can drop this device as an administrator while the device's

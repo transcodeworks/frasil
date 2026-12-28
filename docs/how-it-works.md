@@ -715,15 +715,26 @@ threads").
 
 A `frasil:features` unit of the system stream is a feature statement: the
 features a device implements and those an administrator says the space is
-going to need, by number ([overview.md](spec/overview.md), 5.6). A replica
+going to need, by number ([overview.md](spec/overview.md), 5.6). A device
+writes its own with its next unit in a space, just before it in the same
+commit and after its key-set statement when that goes too, whenever the
+latest statement of its own that it holds there does not state the
+features its build implements: so once in each space where it writes,
+and once more after an update that changes them or if it no longer holds
+its latest. It states what it implements and repeats the needs its latest
+statement names, adding none, and never states its application's version;
+opening a space, and a member at `read`, write
+nothing, and a statement unit is never re-submitted. A replica
 reads, of each device that did not fork, its latest statement by `seq`,
 whatever the unit's verdict, and counts the needs of those that hold
 `administer` in its view; it ignores keys it does not know and content it
 cannot read. A need this build lacks makes `Space::update_state` `Soon`,
 which changes nothing else: no unit is refused, held or delayed because of
-a statement. A replica that knows no feature statements keeps and forwards
-the unit as any unit of the system stream. See [units.md](spec/units.md),
-2.12 and 3.11, and [Checkpoints](checkpoints.md), "Soon and now".
+a statement. `Space::device_features` lists, for each device that reaches
+the space, its level and the features its latest statement states. A
+replica that knows no feature statements keeps and forwards the unit as
+any unit of the system stream. See [units.md](spec/units.md), 2.12 and
+3.11, and [Checkpoints](checkpoints.md), "Soon and now".
 
 ## Writing straight after opening
 

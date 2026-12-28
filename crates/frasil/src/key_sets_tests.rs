@@ -36,14 +36,16 @@ impl Held {
     }
 
     async fn open(&self, key: u8) -> Engine {
-        Engine::open(
+        let engine = Engine::open(
             self.platform(),
             &self.sealed,
             &[key; 32],
             AdapterRegistry::with_builtins(),
         )
         .await
-        .expect("opened again")
+        .expect("opened again");
+        without_feature_statements(&engine).await;
+        engine
     }
 
     /// The number of `key_set` records the store holds.
@@ -54,6 +56,15 @@ impl Held {
     }
 }
 
+/// Stops `engine` writing feature statements, whose units would come
+/// between its key-set statement units and its other units here: the
+/// tests below count and place key-set statements alone (units.md, 3.11
+/// "Feature statements" has the two together).
+async fn without_feature_statements(engine: &Engine) {
+    engine.lock().await.later.write_statements(false);
+}
+
+/// A device that writes no feature statements.
 async fn device(key: u8) -> (Engine, Held) {
     let store = Arc::new(MemoryStore::new());
     let slot = Arc::new(MemorySlot::new());
@@ -69,6 +80,7 @@ async fn device(key: u8) -> (Engine, Held) {
     )
     .await
     .expect("a device");
+    without_feature_statements(&engine).await;
     (
         engine,
         Held {
@@ -1464,12 +1476,13 @@ async fn an_administrators_first_unit_after_a_grant_cites_the_grant() {
 }
 
 /// With more than 256 heads to cite, a device's first unit in a space, and
-/// the statement unit before it, each cite at most 256 parents, and the
-/// write succeeds.
+/// the key-set and feature statement units before it, each cite at most
+/// 256 parents, and the write succeeds.
 #[tokio::test]
 async fn a_first_unit_among_more_than_256_heads_is_written() {
     let (alice, _) = device(1).await;
     let (bob, _) = device(2).await;
+    bob.lock().await.later.write_statements(true);
     let space = alice.create_space().await.unwrap();
     grant(&alice, space, &bob, Level::Write, HistoryMode::WithHistory).await;
     let writer = frasil_crypto::fixtures::FixtureKeys::from_identity_seed(&[7; 32]);
@@ -1498,12 +1511,15 @@ async fn a_first_unit_among_more_than_256_heads_is_written() {
     let doc = bob.new_document().unwrap();
     edit(&bob, space, &doc, "b").await;
     let ours = chain(&bob, &space, bob.device_id()).await;
-    assert_eq!(ours.len(), 2);
-    let (statement, unit) = (&ours[0], &ours[1]);
-    assert_eq!(statement.parents().len(), frasil_events::kind::MAX_PARENTS);
-    assert_eq!(unit.parents().len(), frasil_events::kind::MAX_PARENTS);
-    assert_eq!(unit.prev(), Some(statement.id()));
-    assert!(unit.parents().contains(&statement.id()));
+    assert_eq!(ours.len(), 3);
+    let (statement, features, unit) = (&ours[0], &ours[1], &ours[2]);
+    for event in [statement, features, unit] {
+        assert_eq!(event.parents().len(), frasil_events::kind::MAX_PARENTS);
+    }
+    assert_eq!(features.prev(), Some(statement.id()));
+    assert!(features.parents().contains(&statement.id()));
+    assert_eq!(unit.prev(), Some(features.id()));
+    assert!(unit.parents().contains(&features.id()));
     for id in maximal_space_events(&bob, &space).await {
         assert!(unit.parents().contains(&id));
     }
@@ -1513,11 +1529,14 @@ async fn a_first_unit_among_more_than_256_heads_is_written() {
 }
 
 /// With more than 256 heads to cite and a space event as its `prev`, an
-/// administrator's first unit keeps that space event and its statement
-/// unit among 256 parents: a head that is not a space event leaves.
+/// administrator's first unit keeps that space event and its feature
+/// statement unit among 256 parents, and so does that statement unit with
+/// the key-set statement unit before it: a head that is not a space event
+/// leaves.
 #[tokio::test]
 async fn a_first_unit_after_a_space_event_among_more_than_256_heads_keeps_it() {
     let (alice, _) = device(1).await;
+    alice.lock().await.later.write_statements(true);
     let space = alice.create_space().await.unwrap();
     let writer = frasil_crypto::fixtures::FixtureKeys::from_identity_seed(&[7; 32]);
     alice
@@ -1543,12 +1562,17 @@ async fn a_first_unit_after_a_space_event_among_more_than_256_heads_keeps_it() {
     edit(&alice, space, &doc, "a").await;
     let ours = chain(&alice, &space, alice.device_id()).await;
     let n = ours.len();
-    let (before, statement, unit) = (&ours[n - 3], &ours[n - 2], &ours[n - 1]);
+    let (before, statement, features, unit) =
+        (&ours[n - 4], &ours[n - 3], &ours[n - 2], &ours[n - 1]);
     assert_eq!(before.kind(), kind::SPACE);
-    assert_eq!(statement.parents().len(), frasil_events::kind::MAX_PARENTS);
-    assert_eq!(unit.parents().len(), frasil_events::kind::MAX_PARENTS);
-    assert!(unit.parents().contains(&before.id()));
-    assert!(unit.parents().contains(&statement.id()));
+    for event in [statement, features, unit] {
+        assert_eq!(event.parents().len(), frasil_events::kind::MAX_PARENTS);
+    }
+    for later in [features, unit] {
+        assert!(later.parents().contains(&before.id()));
+    }
+    assert!(features.parents().contains(&statement.id()));
+    assert!(unit.parents().contains(&features.id()));
     for id in maximal_space_events(&alice, &space).await {
         assert!(unit.parents().contains(&id));
     }

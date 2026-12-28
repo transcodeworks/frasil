@@ -47,7 +47,7 @@ use crate::at_rest::Batch;
 use crate::checkpoints::CheckpointPolicy;
 use crate::device::{Engine, State};
 use crate::error::{Error, Result};
-use crate::later_version::UpdateState;
+use crate::later_version::{DeviceFeatures, UpdateState};
 use crate::replica::RotationSecrets;
 use crate::writer::{self, Sealing, SpaceEventPlan, SpacePrincipal};
 use frasil_crypto::device::DeviceId;
@@ -763,34 +763,25 @@ impl Engine {
             }
             let parents = replica.parents(prev);
             let cuts = replica.cuts_for(&parents)?;
-            // Its key-set statement just before it, in the same commit, when
-            // due; never before a list copy (crypto.md, 2.7, "When it is
-            // written").
-            let statement = if late.inner.type_ == frasil_units::types::LIST {
-                None
-            } else {
-                self.key_set_unit(
+            // Its statements just before it, in the same commit, when due;
+            // never before a list copy (crypto.md, 2.7, "When it is
+            // written"; units.md, 3.11 "Feature statements").
+            let (statement, seq, prev, parents) = self
+                .statements(
                     &mut state,
                     &space,
+                    &late.inner.type_,
                     &key_reference,
                     &key,
                     seq,
                     prev,
-                    &parents,
+                    parents,
                     &cuts,
                 )
-                .await?
-            };
+                .await?;
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-            let (seq, prev, parents) = crate::device::after_statement(
-                replica,
-                statement.as_ref().map(|unit| unit.id),
-                seq,
-                prev,
-                parents,
-            );
-            let stream_prev = match &statement {
-                Some(unit) if replica.system_stream() == Some(late.stream) => Some(unit.id),
+            let stream_prev = match statement.last() {
+                Some(id) if replica.system_stream() == Some(late.stream) => Some(id),
                 _ => replica.last_unit_in(&late.stream, &me),
             };
             // Under the `seq` it has after a statement, when one was due.
@@ -801,7 +792,7 @@ impl Engine {
                 .flatten();
             #[cfg(feature = "adapter-loro")]
             if let Some(content) = suggestion {
-                late.inner.content = if statement.is_some() {
+                late.inner.content = if statement.last().is_some() {
                     match crate::documents::suggestion_again(
                         replica,
                         space,
@@ -2050,6 +2041,17 @@ impl Engine {
         Ok(crate::later_version::update_of(replica, state.later.implemented()).public())
     }
 
+    /// The features each device that reaches the space states it
+    /// implements ([`Space::device_features`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    pub async fn device_features(&self, space: &EventId) -> Result<Vec<DeviceFeatures>> {
+        self.read(space, crate::later_version::device_features_of)
+            .await
+    }
+
     /// Takes a peer's `Missing` for events of a space this device starts
     /// from a checkpoint in: the peer truncated them, so each counts as a
     /// dropped parent (roster.md, 3.15.6, "Starting from a checkpoint").
@@ -2156,6 +2158,28 @@ impl Space {
     /// [`Error::UnknownSpace`].
     pub async fn update_state(&self) -> Result<UpdateState> {
         self.device.engine().update_state(&self.id().event()).await
+    }
+
+    /// The features each device that reaches the space states it
+    /// implements, by device: the feature numbers (overview.md, 5.6) of its
+    /// latest feature statement in the space (units.md, 3.11 "Feature
+    /// statements"), and never its application's version. A device writes
+    /// its statement with its next unit in the space whenever the features
+    /// it implements differ from its latest statement there. So a device
+    /// that has written no unit in the space, one that only reads, and
+    /// every build that writes no statements, state nothing (`stated` is
+    /// `None`): say "not confirmed", not "out of date". A device that
+    /// updated states its earlier features until it writes again. A
+    /// statement is a device's own claim, and only informs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`].
+    pub async fn device_features(&self) -> Result<Vec<DeviceFeatures>> {
+        self.device
+            .engine()
+            .device_features(&self.id().event())
+            .await
     }
 }
 

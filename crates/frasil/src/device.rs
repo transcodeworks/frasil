@@ -8878,34 +8878,25 @@ impl Engine {
         let (seq, prev) = Self::next(state, &space, &self.device_id());
         let parents = replica.parents(prev);
         let cuts = replica.cuts_for(&parents)?;
-        // Its key-set statement just before it, in the same commit, when due;
-        // never before a list copy, whose device-list events may be what
-        // makes this device a member (crypto.md, 2.7, "When it is written").
-        let statement = if adapter_type == frasil_units::types::LIST {
-            None
-        } else {
-            self.key_set_unit(
+        // Its statements just before it, in the same commit, when due
+        // (crypto.md, 2.7, "When it is written"; units.md, 3.11 "Feature
+        // statements").
+        let (statement, seq, prev, parents) = self
+            .statements(
                 state,
                 &space,
+                adapter_type,
                 &key_reference,
                 &key,
                 seq,
                 prev,
-                &parents,
+                parents,
                 &cuts,
             )
-            .await?
-        };
+            .await?;
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
-        let (seq, prev, parents) = after_statement(
-            replica,
-            statement.as_ref().map(|unit| unit.id),
-            seq,
-            prev,
-            parents,
-        );
-        let stream_prev = match &statement {
-            Some(unit) if replica.system_stream() == Some(stream) => Some(unit.id),
+        let stream_prev = match statement.last() {
+            Some(id) if replica.system_stream() == Some(stream) => Some(id),
             _ => replica.last_unit_in(&stream, &self.device_id()),
         };
         let refs = Self::unit_refs(state, &space, &self.device_id());
@@ -9002,15 +8993,81 @@ impl Engine {
         Ok(ids)
     }
 
-    /// Commits an own unit, and the unit that carries this device's
-    /// key-set statement just before it when one is due, with its records:
-    /// those of the statement, and its `key_set_written` record, go in the
+    /// This device's statements that go just before its next unit in
+    /// `space`, of type `adapter_type`, in the same commit, each when due:
+    /// its key-set statement (crypto.md, 2.7, "When it is written"), then
+    /// its feature statement (units.md, 3.11 "Feature statements"), each
+    /// the next of its chain after the one before. Neither goes before a
+    /// list copy, whose device-list events may be what makes this device a
+    /// member, nor a feature statement before a unit that is one. Returns
+    /// them, and the `seq`, `prev` and parents the unit then takes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn statements(
+        &self,
+        state: &mut State,
+        space: &EventId,
+        adapter_type: &str,
+        key_reference: &[u8],
+        key: &frasil_keys::derive::Secret,
+        seq: u64,
+        prev: Option<EventId>,
+        parents: Vec<EventId>,
+        cuts: &[EventId],
+    ) -> Result<(Statements, u64, Option<EventId>, Vec<EventId>)> {
+        if adapter_type == frasil_units::types::LIST {
+            return Ok((Statements::default(), seq, prev, parents));
+        }
+        let key_set = self
+            .key_set_unit(state, space, key_reference, key, seq, prev, &parents, cuts)
+            .await?;
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        let (seq, prev, parents) = after_statement(
+            replica,
+            key_set.as_ref().map(|unit| unit.id),
+            seq,
+            prev,
+            parents,
+        );
+        let features = if adapter_type == frasil_units::types::FEATURES {
+            None
+        } else {
+            let stream_prev = match &key_set {
+                Some(unit) => Some(unit.id),
+                None => replica
+                    .system_stream()
+                    .and_then(|system| replica.last_unit_in(&system, &self.device_id())),
+            };
+            self.features_unit(
+                state,
+                space,
+                key_reference,
+                key,
+                seq,
+                prev,
+                &parents,
+                cuts,
+                stream_prev,
+            )?
+        };
+        let (seq, prev, parents) = after_statement(
+            replica,
+            features.as_ref().map(|unit| unit.id),
+            seq,
+            prev,
+            parents,
+        );
+        Ok((Statements { key_set, features }, seq, prev, parents))
+    }
+
+    /// Commits an own unit, and the units that carry this device's
+    /// statements just before it when due, with their records: those of
+    /// the key-set statement, and its `key_set_written` record, go in the
     /// same commit (crypto.md, 2.7, "When it is written", "How often").
     pub(crate) async fn commit_unit(
         &self,
         state: &mut State,
         space: EventId,
-        statement: Option<crate::key_sets::StatementUnit>,
+        statement: Statements,
         signed: &[u8],
         records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
@@ -9026,31 +9083,37 @@ impl Engine {
         &self,
         state: &mut State,
         space: EventId,
-        statement: Option<crate::key_sets::StatementUnit>,
+        statement: Statements,
         signed: &[impl AsRef<[u8]>],
         mut records: Vec<(Table, Vec<u8>, Option<TableValue>)>,
         stored: Vec<crate::snapshots::ObjectPart>,
     ) -> Result<EventId> {
-        let units = signed.iter().map(AsRef::as_ref);
-        let Some(mut statement) = statement else {
-            let events: Vec<&[u8]> = units.collect();
-            return self
-                .commit_own_events(state, space, &events, None, records, stored)
-                .await;
-        };
-        records.push((
-            Table::KeySetWritten,
-            Vec::new(),
-            Some(TableValue::KeySetWritten(statement.statement_seq())),
-        ));
-        records.append(&mut statement.records);
-        let events: Vec<&[u8]> = core::iter::once(statement.signed.as_slice())
-            .chain(units)
-            .collect();
+        let Statements {
+            mut key_set,
+            features,
+        } = statement;
+        if let Some(statement) = &mut key_set {
+            records.push((
+                Table::KeySetWritten,
+                Vec::new(),
+                Some(TableValue::KeySetWritten(statement.statement_seq())),
+            ));
+            records.append(&mut statement.records);
+        }
+        let mut events: Vec<&[u8]> = Vec::with_capacity(signed.len() + 2);
+        if let Some(statement) = &key_set {
+            events.push(&statement.signed);
+        }
+        if let Some(statement) = &features {
+            events.push(&statement.signed);
+        }
+        events.extend(signed.iter().map(AsRef::as_ref));
         let id = self
             .commit_own_events(state, space, &events, None, records, stored)
             .await?;
-        self.key_set_written(state, &space, &statement).await?;
+        if let Some(statement) = &key_set {
+            self.key_set_written(state, &space, statement).await?;
+        }
         Ok(id)
     }
 
@@ -9699,11 +9762,33 @@ fn measured_alike(parts: &UnitParts, content: &[u8]) -> bool {
         && parts.excluded.is_empty()
 }
 
+/// This device's statement units that go just before its next unit in a
+/// space, in the same commit, in chain order: its key-set statement, then
+/// its feature statement, each when due.
+#[derive(Default)]
+pub(crate) struct Statements {
+    /// The unit that carries its key-set statement (crypto.md, 2.7).
+    pub(crate) key_set: Option<crate::key_sets::StatementUnit>,
+    /// The unit that carries its feature statement (units.md, 3.11).
+    pub(crate) features: Option<crate::later_version::FeaturesUnit>,
+}
+
+impl Statements {
+    /// The last of them, which the next unit follows.
+    pub(crate) fn last(&self) -> Option<EventId> {
+        self.features
+            .as_ref()
+            .map(|unit| unit.id)
+            .or_else(|| self.key_set.as_ref().map(|unit| unit.id))
+    }
+}
+
 /// The `seq`, `prev` and parents of an own unit that follows, in the same
-/// commit, another own unit not placed yet: the unit that carries this
-/// device's key-set statement, if one is due (crypto.md, 2.7 Key sets, "Its
-/// place in the chain"), or the unit before it of a change written in
-/// several ([`Engine::write_chain_now`]). `parents` are the earlier unit's.
+/// commit, another own unit not placed yet: a unit that carries this
+/// device's key-set or feature statement, if one is due (crypto.md, 2.7
+/// Key sets, "Its place in the chain"; units.md, 3.11 "Feature
+/// statements"), or the unit before it of a change written in several
+/// ([`Engine::write_chain_now`]). `parents` are the earlier unit's.
 /// That unit is the next one's `prev` and joins its parents; the old
 /// `prev` leaves them unless it is a space event, so every space event the
 /// earlier unit cites stays (units.md, 3.4 What a writer does, item 3).

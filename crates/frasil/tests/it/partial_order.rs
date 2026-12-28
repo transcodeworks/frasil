@@ -31,15 +31,34 @@ async fn signed(engine: &Engine, space: EventId, id: EventId) -> Vec<u8> {
         .unwrap()
 }
 
-/// The unit that carries a device's key-set statement, which its first unit
-/// `first` in a space follows in the same commit (crypto.md, 2.7 Key sets).
-async fn statement_before(engine: &Engine, space: EventId, first: EventId) -> Vec<u8> {
-    let prev = engine
-        .read(&space, |r| r.log().unwrap().event(first).unwrap().prev())
+/// The units that carry a device's key-set and feature statements, which
+/// its first unit `first` in a space follows in the same commit (crypto.md,
+/// 2.7 Key sets; units.md, 3.11 "Feature statements"), in chain order.
+async fn statements_before(engine: &Engine, space: EventId, first: EventId) -> Vec<Vec<u8>> {
+    let ids = engine
+        .read(&space, |r| {
+            let log = r.log().unwrap();
+            let mut ids = Vec::new();
+            let mut at = log.event(first).unwrap().prev();
+            while let Some(id) = at {
+                let event = log.event(id).unwrap();
+                if event.kind() != frasil_events::kind::UNIT {
+                    break;
+                }
+                ids.push(id);
+                at = event.prev();
+            }
+            ids.reverse();
+            ids
+        })
         .await
-        .unwrap()
-        .expect("the statement unit before it");
-    signed(engine, space, prev).await
+        .unwrap();
+    assert!(!ids.is_empty(), "the statement units before it");
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(signed(engine, space, id).await);
+    }
+    out
 }
 
 async fn status(engine: &Engine, space: EventId, id: EventId) -> Option<&'static str> {
@@ -91,11 +110,11 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
         })
         .await
         .unwrap();
-    let carols = statement_before(&carol, space, unit).await;
+    let carols = statements_before(&carol, space, unit).await;
     alice
         .ingest(
             space,
-            vec![carols.clone(), signed(&carol, space, unit).await],
+            [carols.clone(), vec![signed(&carol, space, unit).await]].concat(),
         )
         .await
         .unwrap();
@@ -122,11 +141,14 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
     let ingested = bob
         .ingest(
             space,
-            vec![
+            [
                 carols,
-                signed(&alice, space, unit).await,
-                signed(&alice, space, removal).await,
-            ],
+                vec![
+                    signed(&alice, space, unit).await,
+                    signed(&alice, space, removal).await,
+                ],
+            ]
+            .concat(),
         )
         .await
         .unwrap();
@@ -193,11 +215,11 @@ async fn a_path_proves_what_a_partial_replica_held_pending() {
         "Carol"
     );
     // Beta stays out until Bob opens it; then he reads what he witnessed,
-    // once he holds the unit of the system stream that carries Alice's
-    // key-set statement, which her first unit in Beta follows (crypto.md,
-    // 2.7 Key sets).
+    // once he holds the units of the system stream that carry Alice's
+    // key-set and feature statements, which her first unit in Beta follows
+    // (crypto.md, 2.7 Key sets; units.md, 3.11 "Feature statements").
     assert!(bob.document(&space, &beta.stream()).await.is_err());
-    bob.ingest(space, vec![statement_before(&alice, space, b1).await])
+    bob.ingest(space, statements_before(&alice, space, b1).await)
         .await
         .unwrap();
     bob.hold_stream(space, beta.stream()).await.unwrap();
