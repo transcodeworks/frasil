@@ -593,3 +593,94 @@ async fn a_newcomer_that_starts_from_another_checkpoint_keeps_what_it_reaches() 
         assert_eq!(in_effect(&dave.engine, space).await, Some(c), "{case}");
     }
 }
+
+/// Whether `device`'s store holds an `event` record in state 6 of `id`.
+async fn kept_alone_at_rest(device: &Engine, space: EventId, id: EventId) -> bool {
+    let state = device.lock().await;
+    matches!(
+        state
+            .vault
+            .get(&space.0, frasil_store::Table::Event, &id.0)
+            .await
+            .unwrap(),
+        Some(frasil_store::TableValue::Event(record))
+            if record.state == frasil_store::tables::EventState::KeptAlone
+    )
+}
+
+/// A newcomer holds aside, and its store keeps in state 6, a handed
+/// envelope nothing it holds declares, before and after it opens again.
+/// When it forgets under a later checkpoint, the commit that forgets
+/// deletes that record, and keeps the one of the envelope it keeps; opened
+/// again, it keeps what its store holds (at-rest.md, "Forgetting before a
+/// checkpoint").
+#[tokio::test]
+async fn forgetting_deletes_the_record_of_an_envelope_it_lets_go() {
+    let alice = Device::with_key(1).await.engine;
+    let erin = Device::with_key(6).await.engine;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    super::write(&alice, space, &doc, "0").await.unwrap();
+    alice
+        .grant_device(
+            space,
+            erin.public_keys().clone(),
+            Level::Read,
+            WITH_HISTORY,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let grant = last_space_event(&alice, space).await;
+    alice.propose_checkpoint(space).await.unwrap();
+    let c = in_effect(&alice, space).await.expect("in effect");
+    let mut dave = Device::new().await;
+    let admitting = alice
+        .grant_device(
+            space,
+            dave.engine.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    dave.engine.follow(space).await;
+    dave.engine
+        .adopt_snapshot(
+            space,
+            &with_handed(&snapshot.signed, &alice, &grant),
+            snapshot.parts(),
+        )
+        .await
+        .unwrap();
+    let lost = BTreeSet::from([grant.id()]);
+    serve_but(&alice, &dave.engine, space, &lost).await;
+    let aside = dave
+        .engine
+        .read(&space, move |replica| replica.checkpoints_held_aside())
+        .await
+        .unwrap();
+    assert!(dave.kept(space).await.is_empty());
+    assert!(aside.contains(&grant.id()));
+    assert!(kept_alone_at_rest(&dave.engine, space, grant.id()).await);
+    dave.reopen().await;
+    assert!(dave.kept(space).await.is_empty());
+    assert!(kept_alone_at_rest(&dave.engine, space, grant.id()).await);
+    serve_but(&alice, &dave.engine, space, &lost).await;
+    alice.acknowledge_checkpoint(space).await.unwrap();
+    alice.propose_checkpoint(space).await.unwrap();
+    super::write(&alice, space, &doc, " 1").await.unwrap();
+    let next = in_effect(&alice, space).await.expect("in effect");
+    serve_but(&alice, &dave.engine, space, &lost).await;
+    assert_eq!(in_effect(&dave.engine, space).await, Some(next));
+    super::durable(&dave.engine, space).await;
+    assert!(dave.engine.forget_before_checkpoint(space).await.unwrap() > 0);
+    assert_eq!(dave.kept(space).await, BTreeSet::from([c]));
+    assert!(!kept_alone_at_rest(&dave.engine, space, grant.id()).await);
+    assert!(kept_alone_at_rest(&dave.engine, space, c).await);
+    dave.reopen().await;
+    assert_eq!(dave.kept(space).await, BTreeSet::from([c]));
+    assert!(!kept_alone_at_rest(&dave.engine, space, grant.id()).await);
+}

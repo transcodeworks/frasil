@@ -498,6 +498,58 @@ fn a_space_event_rests_only_on_a_confirmed_stub() {
     assert_eq!(log.add_stub(Stub { id: other, ..stub }), vec![later.id()]);
 }
 
+/// A stub of an event the log holds in full, pending on a parent, is
+/// confirmed by it only when it carries exactly the cuts the event
+/// declares (units.md, "Placing against stubs"): one carrying none or part
+/// of them confirms nothing.
+#[test]
+fn a_stub_confirmed_by_its_event_carries_all_its_cuts() {
+    let founder = signer(1);
+    let writer = signer(2);
+    let g = genesis(&founder);
+    let missing = EventId([0x68; 32]);
+    let mut cuts = vec![EventId([0x69; 32]), EventId([0x6a; 32])];
+    cuts.sort();
+    let held = decode(
+        &Envelope {
+            kind: kind::UNIT,
+            log: Some(g.id()),
+            ed: *writer.identity_key(),
+            kc: *writer.kc(),
+            seq: 2,
+            prev: Some(missing),
+            parents: vec![missing],
+            cuts: cuts.clone(),
+            body: b"held".to_vec(),
+            scheme: Scheme::Ed25519,
+        }
+        .sign(&writer),
+    )
+    .unwrap();
+    for (carried, confirms) in [
+        (Vec::new(), false),
+        (cuts.clone(), true),
+        (vec![cuts[0]], false),
+        (vec![cuts[1]], false),
+    ] {
+        let mut log = Log::new(g.clone()).unwrap();
+        assert!(matches!(log.place(held.clone()), Ok(Placement::Pending(_))));
+        log.add_stub_unconfirmed(Stub {
+            id: held.id(),
+            author: *writer.device_id(),
+            seq: 2,
+            height: 2,
+            kind: kind::UNIT,
+            cuts: frasil_events::Cuts::new(&carried).unwrap_or_default(),
+        });
+        assert_eq!(
+            log.is_stub_confirmed(held.id()),
+            confirms,
+            "carrying {carried:?}"
+        );
+    }
+}
+
 #[test]
 fn a_pending_unit_places_on_its_own_stubs_only_provisionally() {
     let founder = signer(1);

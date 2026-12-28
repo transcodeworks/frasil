@@ -1627,6 +1627,12 @@ collect(cancelled, stable, seen, now, T):
   events"): a replica places what names that unit against the stub
   ([units.md](units.md), 3.9, "Confirming heights"). A unit kept so stays
   replaced: its objects go with the cover's.
+- A peer collects by a snapshot unit only where each stub of it matches
+  the event it stands for, as [units.md](units.md), 3.9, compares them,
+  and where the peer does not read that a stubbed event hands down none
+  of the cuts it declares ([units.md](units.md), 2.10 Stubs). For that
+  reading it counts every space event but a genesis as a checkpoint, and
+  it reads only from the envelopes and stubs it holds.
 - The cover leaves usage at the snapshot unit's first sight, except each
   unit of it the peer keeps as an event alone, which counts while the peer
   keeps it. The cover counts again if a restore cancels the collection. A

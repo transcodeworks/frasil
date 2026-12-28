@@ -117,9 +117,10 @@ pub struct Stub {
     pub height: u64,
     /// The event's kind.
     pub kind: u8,
-    /// The cuts the event declares (events.md, 3.11 Cuts), which a stub of
-    /// an event that declares any carries as its last element; a parent
-    /// held as a stub contributes them to its children's cuts.
+    /// The cuts the stub carries as its last element (units.md, "Stubs"):
+    /// those the event declares, in a snapshot unit's stub; in a space
+    /// snapshot's, those it hands down. A parent held as a stub gives them
+    /// to its children's cuts (events.md, 3.11 Cuts).
     pub cuts: Cuts,
 }
 
@@ -255,6 +256,10 @@ pub struct Log {
     /// The events placed beside a stub of their own ID since the last
     /// [`Log::take_placed_beside_stubs`], in the order placed.
     pub(crate) beside_stubs: Vec<EventId>,
+    /// Where the cuts of each held event come from, as the log holds its
+    /// past: what the cuts check reads to tell what an event hands down
+    /// (events.md, 3.11 Cuts), kept in memory only.
+    pub(crate) lineage: crate::cuts::Lineage,
 }
 
 /// The outcome of an ML-DSA-65 half checked under the keys that hash to its
@@ -369,6 +374,7 @@ impl Log {
             dropped_heights: BTreeMap::new(),
             notes_beside_stubs: false,
             beside_stubs: Vec::new(),
+            lineage: crate::cuts::Lineage::default(),
         };
         log.insert(genesis);
         Ok(log)
@@ -873,9 +879,10 @@ impl Log {
     /// Keeps the envelope of a checkpoint beyond the events the log places
     /// and witnesses (events.md, 3.11 Cuts, "Ordering needs envelopes"): a
     /// replica keeps the envelope of every checkpoint its kept checkpoint's
-    /// cuts reach after it forgets the events around them (roster.md,
-    /// 3.15.6 Forgetting, and starting from a checkpoint), and a newcomer
-    /// keeps those a space snapshot hands it (units.md, "The space
+    /// cuts reach, and of every checkpoint of the forgotten past that an
+    /// event it keeps declares, after it forgets the events around them
+    /// (roster.md, 3.15.6 Forgetting, and starting from a checkpoint), and a
+    /// newcomer keeps those a space snapshot hands it (units.md, "The space
     /// snapshot", key 14). The cuts check reads them to order checkpoints;
     /// a kept envelope is never placed, cited or judged here. A checkpoint
     /// the replica dropped stays dropped beside its envelope

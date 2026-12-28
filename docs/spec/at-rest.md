@@ -477,8 +477,10 @@ device reads them from the tips and nowhere else.
   list checkpoint in effect lets it forget (section 3.4), so a pin only
   grows from the kept checkpoint on.
 - State 6 marks an event a log that forgot keeps without judging it: in a
-  space, the envelope of a checkpoint its kept checkpoint's cuts reach,
-  kept as the signed event, and a unit a partial replica witnesses that
+  space, the envelope of a checkpoint its kept checkpoint's cuts reach, or
+  of another checkpoint of the forgotten past that it keeps
+  ([roster.md](roster.md), section 3.15.6, "What must be kept"), kept as
+  the signed event, and a unit a partial replica witnesses that
   an event it holds rests on, until the unit is placed and its judged
   record replaces it, or nothing it holds rests on it any longer, whether
   or not its stream is released, or a full replica opens the store and
@@ -829,8 +831,13 @@ record as missing.
   `event` record of every event it forgets; puts a `dropped` record of
   origin 1 for each, with its kind, and, in a space, with its height
   (key 3) exactly when it is a parent of an event the log keeps of the
-  kept checkpoint's past; and marks state 6 on each event it keeps alone.
-  A checkpoint it forgets and keeps the envelope of has both: its `event`
+  kept checkpoint's past; marks state 6 on each event it keeps alone; and
+  deletes the `event` record in state 6 of each envelope it does not keep,
+  so that its store holds in state 6 exactly the envelopes it keeps. A
+  device tells, as it opens a space's log, that it forgot the log's past
+  by key 7 beside a `dropped` record of origin 1; it then keeps every
+  envelope its store holds in state 6, by no other rule. A checkpoint it forgets and
+  keeps the envelope of has both: its `event`
   record, in state 6, and its `dropped` record, with key 3 as for any
   event it forgets.
   A stub the log holds of the kept checkpoint's past that a kept event
@@ -854,8 +861,8 @@ record as missing.
   ([events.md](events.md), "Placement and order"), so that it keeps the
   height it was judged at. Height alone is kept: a dropped `prev` is not
   checked against its chain again, and nothing else reads a dropped
-  event. A device that reads the envelope of a checkpoint its kept
-  checkpoint's cuts reach, in a log whose past it forgot, and no `dropped`
+  event. A device that reads the envelope of a checkpoint it keeps, in a
+  log whose past it forgot, and no `dropped`
   record of it, places what cites it as on a dropped parent without key 3.
   A unit of that past that the device collected and that reaches
   it again ([roster.md](roster.md), section 3.15.6, "What a replica
@@ -876,10 +883,13 @@ record as missing.
   each, so that after a restart it places the events that cite them as
   before and never fetches them again. It puts an `event` record in
   state 6 for each envelope the snapshot hands it. A device that opens a
-  space's log keeps, of the envelopes in state 6, those its kept
-  checkpoint's cuts reach, once it holds that checkpoint
-  ([roster.md](roster.md), section 3.15.6, "Starting from a checkpoint");
-  the record of one it does not keep may remain. Its list holdings follow
+  space's log with key 7 and no `dropped` record of origin 1, whose past
+  it has not forgotten, keeps, of the envelopes in state 6, those the rule
+  for starting from a checkpoint keeps
+  ([roster.md](roster.md), section 3.15.6, "Starting from a checkpoint"),
+  and holds the others aside; their records remain. One that starts again
+  from another checkpoint deletes, in the commit that adopts it, the
+  `event` record in state 6 of each envelope it lets go. Its list holdings follow
   the lists' own rule below.
 - **Lists after a list checkpoint.** A device that holds a person's list
   from a list checkpoint on keeps in that list's log: `state` key 7, the

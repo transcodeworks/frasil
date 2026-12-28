@@ -232,9 +232,11 @@ pub struct SnapshotCheckpoint {
     /// opens that object alone ([`record_object_key`](crate::record::record_object_key)).
     pub record_key: [u8; 32],
     /// Key 14: the signed envelopes of the checkpoints key 12's cuts
-    /// reach, each a byte string, strictly ascending by event ID; possibly
-    /// empty. The newcomer keeps them to order cuts (events.md, 3.11 Cuts,
-    /// "Ordering needs envelopes").
+    /// reach, and of the checkpoints of its past that an event or a stub
+    /// the sender holds declares, or that an envelope of this key declares,
+    /// each a byte string, strictly ascending by event ID; possibly empty.
+    /// The newcomer keeps of them what a replica that forgot under key 12's
+    /// checkpoint keeps (events.md, 3.11 Cuts, "Ordering needs envelopes").
     pub cut_chain: Vec<Vec<u8>>,
 }
 

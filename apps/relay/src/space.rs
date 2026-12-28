@@ -444,6 +444,49 @@ pub(crate) struct Space {
     /// The record objects the skeleton cuts it holds name (peers.md,
     /// "Skeleton cuts", key 5 `record`), by locator.
     pub records: BTreeSet<Locator>,
+    /// The snapshot units the peer declined to collect by, with the state
+    /// of the log it declined them in ([`Declined`]).
+    pub declined: Declined,
+    /// How many readings of what a unit hands down the peer made for this
+    /// space since it read it from its records ([`Space::hands_down_none`]).
+    pub cut_readings: u64,
+}
+
+/// The snapshot units a peer declined to collect by (peers.md,
+/// "Collection"), and the log they were declined over. The decision rests
+/// on the log alone: the covers its index computes, each stub against the
+/// event it stands for, and what each stubbed unit hands down, read from
+/// the events, stubs and kept envelopes the log holds. So a sweep takes it
+/// as made while the log is as it was, and decides again once the log
+/// changes in any way: an event placed, taken back or removed, a stub, a
+/// witness or a kept envelope added, a copy replaced or a signature
+/// checked ([`Log::placed_count`], [`Log::taken_back`], [`Log::revision`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Declined {
+    stamp: Option<(u64, u64, usize)>,
+    snapshots: BTreeSet<EventId>,
+}
+
+impl Declined {
+    /// The log's state as the decisions rest on it.
+    fn stamp_of(log: &Log) -> (u64, u64, usize) {
+        (log.revision(), log.taken_back(), log.placed_count())
+    }
+
+    /// Whether `snapshot` was declined over the log in state `stamp`.
+    fn holds(&self, stamp: (u64, u64, usize), snapshot: EventId) -> bool {
+        self.stamp == Some(stamp) && self.snapshots.contains(&snapshot)
+    }
+
+    /// Adds the snapshot units declined over the log in state `stamp`,
+    /// letting go of those declined over another.
+    fn add(&mut self, stamp: (u64, u64, usize), snapshots: Vec<EventId>) {
+        if self.stamp != Some(stamp) {
+            self.snapshots.clear();
+            self.stamp = Some(stamp);
+        }
+        self.snapshots.extend(snapshots);
+    }
 }
 
 /// What a space opens under: the operator's `credential_cap` (peers.md,
@@ -506,6 +549,8 @@ impl Space {
             truncated: None,
             kept_requests: BTreeSet::new(),
             records: BTreeSet::new(),
+            declined: Declined::default(),
+            cut_readings: 0,
         })
     }
 
@@ -1547,7 +1592,15 @@ impl Space {
     /// are the stream past its parents fix, and its stubs match the events
     /// they stand for. Checked before the first collection, which the
     /// journal keeps, so a later pass collects again what is stored again.
-    fn cover_holds(&self, snapshot: EventId, stream: StreamId, compacts: &Compacts) -> bool {
+    /// The readings of what stubbed units hand down go to `pass`, which
+    /// one sweep shares.
+    fn cover_holds(
+        &self,
+        snapshot: EventId,
+        stream: StreamId,
+        compacts: &Compacts,
+        pass: &mut frasil_events::cuts::Pass,
+    ) -> bool {
         if self.collected.contains(&snapshot) {
             return true;
         }
@@ -1561,10 +1614,33 @@ impl Space {
             &stream,
         );
         expected == compacts.covers
-            && compacts
-                .stubs
-                .iter()
-                .all(|stub| frasil_units::compaction::check_stub(&self.log, stub).is_ok())
+            && compacts.stubs.iter().all(|stub| {
+                frasil_units::compaction::check_stub(&self.log, stub).is_ok()
+                    && !self.hands_down_none(stub.id, pass)
+            })
+    }
+
+    /// Whether the peer reads that a unit it holds hands down none of the
+    /// cuts it declares (peers.md, "Collection"): read with every space
+    /// event but a genesis counted as a checkpoint, under which no unit
+    /// hands down less than under the checkpoints a member opened, so a
+    /// stub of such a unit stands for one that hands down nothing. False
+    /// while the reading waits, and where it rests on a parent the peer
+    /// does not hold, such as one it truncated: such a parent is read as
+    /// giving all the unit declares. The reading is the peer's alone: it is
+    /// never kept with the log, whose readings another reader makes, but
+    /// in `pass`, which the log does not change under within one sweep.
+    fn hands_down_none(&self, id: EventId, pass: &mut frasil_events::cuts::Pass) -> bool {
+        let Some(event) = self.log.event(id) else {
+            return false;
+        };
+        if event.cuts().is_empty() {
+            return false;
+        }
+        let every_space_event =
+            |event: &Event| Some(event.kind() == kind::SPACE && !event.parents().is_empty());
+        frasil_events::cuts::hands_down_in(pass, &PeerHeld(&self.log), &every_space_event, id)
+            .is_ok_and(|handed| handed.is_empty())
     }
 
     /// The snapshot units a stored restore names.
@@ -2034,9 +2110,13 @@ impl Space {
                 reclaims.push(*stream);
             }
         }
-        // Snapshot units.
+        // Snapshot units. One declined over the log as it is stays declined;
+        // each reading of what a unit hands down is made once a sweep.
         let cancelled = self.cancelled_snapshots();
         let mut collects = Vec::new();
+        let stamp = Declined::stamp_of(&self.log);
+        let mut newly = Vec::new();
+        let mut pass = frasil_events::cuts::Pass::new();
         for (&snapshot, unit) in &self.units {
             let Some(compacts) = &unit.compacts else {
                 continue;
@@ -2049,10 +2129,15 @@ impl Space {
                 &now,
                 timeout,
             );
-            if decision == Collection::Collect {
+            if decision == Collection::Collect && !self.declined.holds(stamp, snapshot) {
                 let cover = self.cover(unit.stream, compacts);
-                if !cover.is_empty() && self.cover_holds(snapshot, unit.stream, compacts) {
+                if cover.is_empty() {
+                    continue;
+                }
+                if self.cover_holds(snapshot, unit.stream, compacts, &mut pass) {
                     collects.push((snapshot, cover));
+                } else {
+                    newly.push(snapshot);
                 }
             }
         }
@@ -2075,6 +2160,8 @@ impl Space {
         drop(cuts);
         drop(pre);
         drop(skeleton);
+        self.declined.add(stamp, newly);
+        self.cut_readings += pass.readings_made() as u64;
         self.outcomes.extend(outcomes);
         // Carry out what changes no event: credentials requests.
         for (id, body) in &executes {
@@ -2479,6 +2566,28 @@ pub(crate) fn object_bytes(record: &ObjectRecord) -> u64 {
 pub(crate) fn holds_reserved_key(event: &frasil_events::Event) -> bool {
     StorageBody::read(event.unverified_body())
         .is_err_and(|class| class.shared() == Some(frasil_base::ErrorClass::ExtensionRequired))
+}
+
+/// What a peer holds, as its one-way reading of what a unit hands down
+/// reads it ([`Space::hands_down_none`]): the log's events, kept envelopes
+/// and stubs. A parent the log neither holds nor stubs is read as giving
+/// all a unit declares, whether the peer truncated it or never held it; a
+/// checkpoint whose envelope it lacks holds the reading back; and the
+/// readings are made afresh, never kept in the log.
+struct PeerHeld<'a>(&'a frasil_events::Log);
+
+impl frasil_events::HeldEnvelopes for PeerHeld<'_> {
+    fn held_envelope(&self, id: EventId) -> Option<&Event> {
+        frasil_events::HeldEnvelopes::held_envelope(self.0, id)
+    }
+
+    fn kept_envelope(&self, id: EventId) -> Option<&Event> {
+        frasil_events::HeldEnvelopes::kept_envelope(self.0, id)
+    }
+
+    fn stub_cuts(&self, id: EventId) -> Option<frasil_events::Cuts> {
+        frasil_events::HeldEnvelopes::stub_cuts(self.0, id)
+    }
 }
 
 #[cfg(test)]

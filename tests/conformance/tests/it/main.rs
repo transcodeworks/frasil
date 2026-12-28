@@ -79,6 +79,7 @@ mod client_welcome_policy;
 mod client_welcome_requests;
 mod client_write_ready;
 mod collected_chains;
+mod collected_stubs;
 mod deposit_tokens;
 mod device_identity;
 mod device_mailboxes;

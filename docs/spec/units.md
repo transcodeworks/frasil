@@ -357,11 +357,23 @@ stub = CBOR array [event ID (bytes(32)), author (bytes(32)), seq (>= 1),
 - A stub in a space snapshot adds a sixth element, the unit's stream (bytes(16), not all zero), so that a newcomer knows which
   stream a stubbed unit belonged to. A snapshot unit's stubs have five
   elements before any cuts; they are all of its own stream.
-- A stub of an event that declares cuts ([events.md](events.md), "Cuts")
-  adds them as its last element, an array of 1 to 4 event IDs, strictly
-  ascending: the sixth element of a snapshot unit's stub, the seventh of a
-  space snapshot's. A stub of an event that declares none has no such
-  element. So a snapshot unit's stub has five or six elements, and a space
+- A stub carries the cuts its event declares ([events.md](events.md),
+  3.11 Cuts). A snapshot unit lists a stub only of a unit that hands down
+  every cut it declares (events.md, 3.11, "What a parent gives"); a
+  compactor lists none of a unit that hands down none of them, nor of one
+  whose reading waits: for the envelope of a checkpoint, or for the body of
+  a space event the compactor holds and has not opened, which it cannot
+  yet tell from a checkpoint. Such a unit stays held as an event (section
+  3.7). A stub a compactor copies from an earlier
+  snapshot unit (section 3.5, item 3), of an event it does not hold,
+  carries what it carries there.
+- A space snapshot's stub and a log entry's carry instead the cuts their
+  unit hands down: all it declares, or none (section 3.10, "The base and
+  its stubs").
+- A stub with cuts adds them as its last element, an array of 1 to 4
+  event IDs, strictly ascending: the sixth element of a snapshot unit's
+  stub, the seventh of a space snapshot's. A stub that carries none has no
+  such element. So a snapshot unit's stub has five or six elements, and a space
   snapshot's, a log entry's or a copy entry's (section 2.12) six or seven;
   any other count, a last element that is not such an array where one is
   optional, or one where a stream belongs, is `Malformed`.
@@ -387,7 +399,7 @@ scheme-2 signature over `"frasil/space-snapshot/v1" || snapshot`.
 | 11 | `system_stream` | bytes(16): the space's system stream ID |
 | 12 | `checkpoint` | bytes(32): the checkpoint in effect at the base, the last of its chain ([roster.md](roster.md), "Checkpoints"); absent when none is |
 | 13 | `record_key` | bytes(32): the object key of that checkpoint's record object, which opens that object alone ([roster.md](roster.md), "The record object"); present exactly with key 12 |
-| 14 | `cut_chain` | array of signed events: the checkpoints key 12's cuts reach, each a byte string that decodes as an event of kind 2 ([events.md](events.md)), strictly ascending by event ID; present only with key 12, possibly empty |
+| 14 | `cut_chain` | array of signed events: the checkpoints key 12's cuts reach, and each checkpoint of key 12's past that an event or a stub the sender holds declares, or that an envelope of key 14 declares (section 3.10), each a byte string that decodes as an event of kind 2 ([events.md](events.md)), strictly ascending by event ID; present only with key 12, possibly empty |
 | 15 | `placed` | array of 1 to 4,096 event IDs, strictly ascending: the events of key 7 whose own copy, a `frasil:list` unit, is in the past of the base, so at its place ([roster.md](roster.md), section 3.11, "A list at an event's place"); absent when there are none |
 
 Keys 1 to 9 and 11 are present; keys 5 to 9 may be empty arrays. Key 13
@@ -811,10 +823,12 @@ Compaction is the adapter's; Frasil carries the declaration. A compactor:
    it (section 3.7, "A snapshot that turns void"), while `excluded` has
    room for all of those.
 3. **Lists the boundary stubs:** every unit of the cover that is a parent
-   of an event in its view outside the cover, `s` included, and every stub
-   of an earlier snapshot unit in the cover that is still such a parent.
-   Earlier stubs that nothing outside the cover names are dropped, so stubs
-   do not grow with history.
+   of an event in its view outside the cover, `s` included, or of a unit of
+   the cover it lists no stub of that is such a parent in turn, and every
+   stub of an earlier snapshot unit in the cover that is still such a
+   parent. It lists a stub only of a unit that stands for it (section
+   2.10). Earlier stubs that nothing outside the cover names are dropped,
+   so stubs do not grow with history.
 4. **Lists every object the state still references** in `objects`, its
    snapshot object included, so that compaction keeps them referenced.
 5. **Compacts in smaller steps** when a stream has more writers or stubs
@@ -835,8 +849,11 @@ answered `Missing` for them.
 
 **Checking.** A replica that holds the stream past of `s`, as events or as
 signed stubs, checks that `covers` is exactly the writers' stream frontiers
-of that past, that each stub matches the event it stands for, and that the
-state includes the cover less `excluded`. A replica that holds the units
+of that past, that each stub matches the event it stands for, its cuts
+those the event declares, that each such event it holds hands down every
+cut it declares (section 2.10), and that the state includes the cover less
+`excluded`. While its reading of what such an event hands down waits, it
+cannot check the snapshot unit, and collects nothing by it. A replica that holds the units
 checks the last by rebuilding from them and comparing what the adapter can
 compare; one that cannot rebuild trusts the compactor for it. A check that
 fails is reported (`BadCompaction`); the replica never uses that snapshot
@@ -1032,7 +1049,9 @@ hold live ([ext-libraries.md](ext-libraries.md)), and the snapshot's state
 stands for its content (section 3.6, "Using"). A replica also keeps the
 units of the cover it rests on that no signed stub stands for (above). A
 peer keeps its own stub of each parent of such a unit that it collects,
-for its own placement, so that it serves the unit.
+for its own placement, so that it serves the unit. Where a snapshot unit
+it stores carries a stub of that parent, the peer keeps that stub as its
+own, so that the two are equal (section 3.9).
 
 **A checkpoint's past.** A replica may collect units of a checkpoint's
 past, or forget part of it ([roster.md](roster.md), section 3.15.6); either
@@ -1303,7 +1322,10 @@ heights and canonical order as a replica that holds the event would.
   `seq`, height, kind and the cuts the stub carries with the cuts the
   event declares (none when the stub carries none). A mismatch is `BadStub`: the replica uses the event and
   reports the stub's signer. Once it places the event, it computes again
-  the heights of the events it placed on the stub.
+  the heights of the events it placed on the stub. A stub of its base is
+  compared as "A base" says, below. That a stubbed event hands down what
+  it declares is part of checking its snapshot unit (section 3.6), not of
+  this comparison.
 - Two stubs that disagree for one ID hold every event that has that ID as a
   parent pending, until the replica holds the event itself.
 - **A stub is never evidence.** Chain checks read a stub's author and `seq`
@@ -1360,14 +1382,16 @@ judges only events after it, and space events, which it holds in full.
   ([admission.md](admission.md), 3.11 The newcomer's snapshot), gives way
   to the stub in the same way: it stays decided, as its stub, and what was
   placed on it stays placed, on the stub, at the stub's height. A stub
-  whose author, `seq` or cuts differ from the unit's contradicts the base,
-  as below; its height is not compared. A stub that gives the unit another
+  whose author or `seq` differs from the unit's, or that carries cuts and
+  not exactly those the unit declares, contradicts the base, as below; its
+  height is not compared. A stub that gives the unit another
   kind is not taken, and the unit stays placed ("Of units only", below).
   The stored unit reaches the replica after its base when the device opens
   again, so it holds the same before a restart and after it.
 - **Provisional.** The base stands until something the newcomer later holds
-  contradicts it: a unit a base stub names whose author, `seq`, kind or
-  cuts differ from the stub's, or a stub of the same event, differing from it,
+  contradicts it: a unit a base stub names whose author, `seq` or kind
+  differs from the stub's, or whose stub carries cuts and not exactly
+  those the unit declares, or a stub of the same event, differing from it,
   that a carrier named in `Missing` holds (section 3.14, step 4). The newcomer
   checks each as it arrives, whether or not it asked for it, and however
   it then holds the unit: left out, placed, or witnessed (section 3.15). A
@@ -1439,9 +1463,10 @@ judges only events after it, and space events, which it holds in full.
     checkpoint ([roster.md](roster.md), section 3.15.6), whether it forgot
     that past or started after it: a stub is before the kept checkpoint when
     that checkpoint's record places the stub's author at the stub's `seq`
-    and the kept checkpoint's cuts reach every checkpoint the stub's cuts
-    declare. A unit before the kept checkpoint that reaches the device
-    anyway is not placed, and stays decided, as its stub.
+    and the kept checkpoint's cuts reach every cut the stub carries, which
+    are those its unit hands down (section 2.10). A unit before the kept
+    checkpoint that reaches the device anyway is not placed, and stays
+    decided, as its stub.
   - A unit that arrives for such a stub is placed only where the device
     holds a key that opens it: the content key its key reference names
     ([keys.md](keys.md), section 3.15; in a restricted space, the key of its
@@ -1564,18 +1589,26 @@ granted space that admitted it from now on start from a space snapshot.
   pseudonyms' keys ([peers.md](peers.md), "Skeleton cuts"). The body keys, lists and fork evidence below are then those of
   the events that follow it, and the lists of the persons its record and
   those events name. Of the envelopes of key 14, it keeps those the
-  checkpoint's cuts reach once it holds the checkpoint, and no other, and
-  counts none of them before. It takes the checkpoint as its kept
-  checkpoint once it is in effect in what it holds after it, and until
-  then holds the space as pending ([roster.md](roster.md), section
-  3.15.6).
+  checkpoint's cuts reach once it holds the checkpoint, and each other
+  that may be a checkpoint, is not after the checkpoint, and is declared
+  by an event or a stub it holds or by an envelope it keeps, once it holds
+  that declarer; it keeps no other, and counts none of them before. These
+  are the envelopes a replica that forgot under that checkpoint, holding
+  the same events, keeps ([roster.md](roster.md), section 3.15.6, "What
+  must be kept" and "Starting from a checkpoint"). It
+  takes the checkpoint as its kept checkpoint once it is in effect in
+  what it holds after it, and until then holds the space as pending
+  ([roster.md](roster.md), section 3.15.6).
 - **The base and its stubs.** `base` is the sender's heads. `stubs` holds a
   stub of every unit in the past of the base that the newcomer will not hold
   in full and that is a parent of an event it will hold: a space event, a
   storage event, an anchor, an event of the base, or an event of the
   sender's view after the base. This space's space events, storage events
   and anchors are not in the snapshot; the newcomer fetches them, by kind or
-  as parents by ID.
+  as parents by ID. A stub of a space snapshot carries the cuts its unit
+  hands down, all it declares or none (section 2.10). The sender lists no
+  stub of a unit whose reading of that waits; the newcomer fetches such a
+  unit as a parent by ID.
 - **Stubs of the sender's own base.** A sender that itself started from a
   space snapshot holds some of this space's units only as stubs of its base
   (section 3.9, "A base"). It carries each such stub as its base holds it,

@@ -757,6 +757,13 @@ pub struct Replica {
     secrets: BTreeMap<EventId, RotationSecrets>,
     states: BTreeMap<RotationSet, Secret>,
     statuses: BTreeMap<EventId, Status>,
+    /// For each ID that an event held as void declares in its cuts, the
+    /// void events that declare it, noted as each verdict is set
+    /// ([`note_void_cuts`]): a unit that arrives named there makes the
+    /// refresh judge the view again (events.md, 3.11 Cuts). An entry for an
+    /// event no longer held or no longer void may remain; the lookup reads
+    /// the verdict again.
+    void_cuts: BTreeMap<EventId, BTreeSet<EventId>>,
     unresolved: Option<RosterClass>,
     roster: Roster,
     policy: Policy,
@@ -1231,6 +1238,10 @@ pub struct Replica {
     /// ([`Replica::collected_past_under_a_valid_snapshot`]).
     administer_named: BTreeMap<EventId, BTreeSet<DeviceId>>,
     unopened: BTreeSet<EventId>,
+    /// The space events this replica holds and has not read the body of:
+    /// whether one is a checkpoint, a reading of what an event that names
+    /// it hands down waits to tell ([`Replica::checkpoint_reader`]).
+    pub(crate) unread_bodies: BTreeSet<EventId>,
     /// Whether the roster of the last resolution waited for heights: no
     /// event holds the replica back for judgement meanwhile, as it signs
     /// only as the founder (units.md, 3.15 Partial replicas, "Keeping what
@@ -1691,6 +1702,7 @@ impl Replica {
             secrets: BTreeMap::new(),
             states: BTreeMap::new(),
             statuses: BTreeMap::new(),
+            void_cuts: BTreeMap::new(),
             unresolved: None,
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             administrator_authors: BTreeSet::new(),
@@ -1835,6 +1847,7 @@ impl Replica {
             administering: BTreeSet::new(),
             administer_named: BTreeMap::new(),
             unopened: BTreeSet::new(),
+            unread_bodies: BTreeSet::new(),
             for_heights: false,
             unjudged_placed: BTreeMap::new(),
             allowances: crate::unjudged::Allowances::default(),
@@ -2425,7 +2438,7 @@ impl Replica {
     }
 
     /// The checkpoint this replica keeps, placed or not yet.
-    fn kept_checkpoint_id(&self) -> Option<EventId> {
+    pub(crate) fn kept_checkpoint_id(&self) -> Option<EventId> {
         self.checkpoints
             .kept
             .as_ref()
@@ -4637,9 +4650,10 @@ impl Replica {
     /// checkpoint this replica keeps (roster.md, 3.15.6): the replica
     /// forgot that past, or started after it, and asks for nothing of it.
     /// Read from the stub as [`Self::placed_in_forgotten_past`] reads a
-    /// unit's envelope: the kept checkpoint's record places the author at
-    /// that `seq`, and every checkpoint the cuts declare is one the kept
-    /// checkpoint's cuts reach. The log's own order cannot tell it, where
+    /// unit from its parents: the kept checkpoint's record places the
+    /// author at that `seq`, and the kept checkpoint's cuts reach every cut
+    /// the stub carries, which are those the unit's parents gave it
+    /// (units.md, 2.10 Stubs). The log's own order cannot tell it, where
     /// the replica holds none of the events that cite the unit.
     fn before_kept_checkpoint(&self, id: &EventId) -> bool {
         let (Some(log), Some(kept)) = (self.log.as_ref(), self.kept_checkpoint_id()) else {
@@ -6891,6 +6905,19 @@ impl Replica {
                     if world.log.log().stub(*id).is_some() {
                         return None;
                     }
+                    // An event held as void that declares this one in its
+                    // cuts: whether it follows the checkpoint in effect is
+                    // read through the event that arrived, so which void it
+                    // is named is read again (events.md, 3.11 Cuts).
+                    if self.void_cuts.get(id).is_some_and(|declaring| {
+                        declaring.iter().any(|held| {
+                            self.statuses
+                                .get(held)
+                                .is_some_and(|status| !status.is_valid())
+                        })
+                    }) {
+                        return None;
+                    }
                     if world
                         .tips
                         .get(event.author())
@@ -6912,6 +6939,7 @@ impl Replica {
         let mut previous = if fast.is_some() {
             BTreeMap::new()
         } else {
+            self.void_cuts.clear();
             std::mem::take(&mut self.statuses)
         };
         let mut carried_on: Option<Appendable> = None;
@@ -7050,6 +7078,7 @@ impl Replica {
                 ) else {
                     // Not to be resumed: the view is judged again whole.
                     fast = None;
+                    self.void_cuts.clear();
                     previous = std::mem::take(&mut self.statuses);
                     continue;
                 };
@@ -7092,6 +7121,7 @@ impl Replica {
                 // graph does.
                 for id in &added {
                     if let Some(status) = judged.status(*id) {
+                        note_void_cuts(&mut self.void_cuts, log.event(*id), status);
                         self.statuses.insert(*id, *status);
                         if status.is_valid() {
                             self.valid.insert(*id);
@@ -7174,6 +7204,7 @@ impl Replica {
                 // reads space events, which are as they were.
                 for id in &added {
                     if let Some(status) = space.status(*id) {
+                        note_void_cuts(&mut self.void_cuts, log.event(*id), status);
                         self.statuses.insert(*id, *status);
                         if status.is_valid() {
                             self.valid.insert(*id);
@@ -7471,6 +7502,16 @@ impl Replica {
             // The skeleton reads the whole view the replica holds.
             let skeleton_view = whole.as_ref().unwrap_or(&space);
             (self.administer_named, self.unopened) = administer_named(skeleton_view, log);
+            self.unread_bodies = self
+                .unopened
+                .iter()
+                .copied()
+                .filter(|id| {
+                    log.event(*id).is_some_and(|event| {
+                        frasil_events::Checkpoints::is_checkpoint(skeleton_view, event).is_none()
+                    })
+                })
+                .collect();
             self.application
                 .clone_from(&space.screened().genesis().descriptor.application);
             self.descriptor = Some((
@@ -7540,6 +7581,7 @@ impl Replica {
                     if index == 0
                         && let Some(status) = view.status(*id)
                     {
+                        note_void_cuts(&mut self.void_cuts, log.event(*id), status);
                         self.statuses.insert(*id, *status);
                     }
                     if view.opened(*id).is_some() {
@@ -8057,6 +8099,7 @@ impl Replica {
             }
             if let Some(judgement) = &judgement {
                 for (id, status) in &judgement.statuses {
+                    note_void_cuts(&mut self.void_cuts, log.event(*id), status);
                     self.statuses.insert(*id, *status);
                 }
                 self.valid = self
@@ -9272,6 +9315,7 @@ impl Replica {
             })
             .collect();
         candidates.sort_by_key(|(id, ..)| (self.log.as_ref().and_then(|log| log.height(*id)), *id));
+        let reader = self.checkpoint_reader();
         for (id, stream, compacts, excluded, parents) in candidates {
             if self.oversized_states.contains(&compacts.object) {
                 self.bad_compactions.insert(id);
@@ -9290,11 +9334,18 @@ impl Replica {
             let Some(unit) = log.event(id).and_then(|e| Unit::from_event(e.clone()).ok()) else {
                 continue;
             };
-            let checked = crate::compaction::check(log, &unit, &parents);
-            if checked == Some(false) {
-                self.bad_compactions.insert(id);
-                continue;
-            }
+            let checked = match crate::compaction::check(log, &reader, &unit, &parents) {
+                Some(crate::compaction::Checked::Failed) => {
+                    self.bad_compactions.insert(id);
+                    continue;
+                }
+                // The replica holds the past and cannot check yet: it keeps
+                // the candidate, rebuilds from the units it holds, and
+                // collects nothing by it (units.md, 3.6, "Checking").
+                Some(crate::compaction::Checked::Waits) => continue,
+                Some(crate::compaction::Checked::Passed) => Some(true),
+                None => None,
+            };
             let of = |x: EventId| crate::compaction::stream_of(log, x);
             let mut cover: BTreeSet<[u8; 32]> =
                 frasil_units::compaction::cover_set(log, of, &compacts.covers, &stream)
@@ -9430,6 +9481,7 @@ impl Replica {
     /// over the states of its space snapshot's stream entry it stood on, as
     /// at open ([`StreamRuntime::fall_back`]).
     fn check_unchecked_snapshots(&mut self) {
+        let reader = self.checkpoint_reader();
         let Some(log) = self.log.as_ref() else {
             return;
         };
@@ -9442,10 +9494,10 @@ impl Replica {
             let Ok(unit) = Unit::from_event(event.clone()) else {
                 continue;
             };
-            match crate::compaction::check(log, &unit, event.parents()) {
-                Some(true) => passed.push(*id),
-                Some(false) => failed.push(*id),
-                None => {}
+            match crate::compaction::check(log, &reader, &unit, event.parents()) {
+                Some(crate::compaction::Checked::Passed) => passed.push(*id),
+                Some(crate::compaction::Checked::Failed) => failed.push(*id),
+                Some(crate::compaction::Checked::Waits) | None => {}
             }
         }
         for id in passed {
@@ -10923,6 +10975,7 @@ impl Replica {
             return None;
         }
         let record = self.checkpoints.records.get(&c)?.clone();
+        let known = self.known_checkpoints();
         let log = self.log.as_ref()?;
         let genesis = log.id();
         let checkpoint = log.event(c)?;
@@ -11145,13 +11198,83 @@ impl Replica {
                 .filter(|(_, id)| !new.contains(*id) && new.pending_event(*id).is_some())
                 .map(|(_, id)| *id),
         );
+        // An envelope it holds, keeps, or holds aside of what a snapshot
+        // handed it.
+        let envelope = |id: &EventId| {
+            log.event(*id)
+                .or_else(|| log.kept_envelope_of(*id))
+                .or_else(|| self.checkpoints.handed.get(id))
+        };
         for id in &reached {
-            if let Some(event) = log.event(*id).or_else(|| log.kept_envelope_of(*id))
+            if let Some(event) = envelope(id)
                 && !kept.contains(id)
             {
                 let _ = new.keep_envelope(event.clone());
             }
         }
+        // And the envelope of each checkpoint of that past that an event or
+        // stub it keeps declares, or an envelope it keeps, the checkpoint's
+        // cuts reaching it or not: a dropped parent of that event gave it
+        // (events.md, 3.11 Cuts, "A parent the party dropped"), and
+        // ordering below a kept envelope reads it (roster.md, 3.15.6,
+        // "What must be kept"). Of those a snapshot handed it, which it
+        // cannot open, the sender vouched that each is a checkpoint of that
+        // past.
+        let candidate = |id: &EventId| {
+            !kept.contains(id)
+                && !reached.contains(id)
+                && (known.contains(id)
+                    || self
+                        .checkpoints
+                        .handed
+                        .get(id)
+                        .is_some_and(frasil_events::cuts::may_be_checkpoint))
+        };
+        let mut named: BTreeSet<EventId> = kept
+            .iter()
+            .filter_map(|id| log.event(*id))
+            .flat_map(|event| event.cuts().iter().copied())
+            .chain(
+                stubs
+                    .values()
+                    .filter(|stub| !orphan(&stub.id))
+                    .flat_map(|stub| stub.cuts.iter().copied().collect::<Vec<_>>()),
+            )
+            .chain(
+                new.kept_envelopes()
+                    .flat_map(|event| event.cuts().iter().copied()),
+            )
+            .collect();
+        let mut declared: BTreeSet<EventId> = BTreeSet::new();
+        loop {
+            let more: Vec<EventId> = named
+                .iter()
+                .filter(|id| candidate(id) && !declared.contains(*id))
+                .copied()
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for id in more {
+                declared.insert(id);
+                if let Some(event) = envelope(&id) {
+                    named.extend(event.cuts().iter().copied());
+                    let _ = new.keep_envelope(event.clone());
+                }
+            }
+        }
+        // What it kept or held aside before and keeps no more it lets go
+        // of: its store then holds only what it keeps, which it reads back
+        // as kept (at-rest.md, "Forgetting before a checkpoint").
+        let before: Vec<EventId> = log
+            .kept_envelopes()
+            .map(Event::id)
+            .chain(self.checkpoints.handed.keys().copied())
+            .collect();
+        let let_go: Vec<EventId> = before
+            .into_iter()
+            .filter(|id| new.kept_envelope_of(*id).is_none())
+            .collect();
         // What each dropped event's `dropped` record keeps: its kind, and
         // for a parent of a kept event its height; a stub dropped as such a
         // parent, the same from the stub.
@@ -11188,6 +11311,8 @@ impl Replica {
         // What it placed again was checked as the old log placed it.
         new.note_placed_beside_stubs();
         self.log = Some(new);
+        self.checkpoints.handed.clear();
+        self.checkpoints.released.extend(let_go);
         // A log made anew: its placed events are counted from the start.
         *lock(&self.feature_units) = FeatureUnits::default();
         self.waiting.extend(lost);
@@ -11233,9 +11358,10 @@ impl Replica {
     /// Starts from the checkpoint a space snapshot names (roster.md, 3.15.6,
     /// "Starting from a checkpoint"; units.md, "The space snapshot", keys
     /// 12 to 14): the replica keeps the envelopes of the checkpoints its
-    /// cuts reach, reads its record with the object key handed over, and
-    /// takes it as its kept checkpoint once it is in effect in what it holds
-    /// after it.
+    /// cuts reach and of those of its past that an event, stub or envelope
+    /// it holds or keeps declares ([`Self::take_handed`]), reads its record
+    /// with the object key handed over, and takes it as its kept checkpoint
+    /// once it is in effect in what it holds after it.
     /// Takes at load the checkpoint a newcomer started from, by its
     /// `state` key 7 (at-rest.md, "Starting from a checkpoint"): kept once
     /// its record reads with the record key restored beside it.
@@ -11251,18 +11377,27 @@ impl Replica {
         envelopes: Vec<Event>,
     ) {
         // A replica that started from another checkpoint, and has not
-        // forgotten since, kept envelopes by that checkpoint's cuts: it
-        // holds them aside again, and keeps those this checkpoint's cuts
-        // reach ([`Self::take_handed`]). What a log that forgot keeps, it
-        // held itself.
-        if self.checkpoints.kept_id != Some(checkpoint)
-            && !self.forgot_some()
-            && let Some(log) = self.log.as_mut()
-        {
-            let kept: Vec<EventId> = log.kept_envelopes().map(Event::id).collect();
-            for id in kept {
-                if let Some(event) = log.drop_kept_envelope(id) {
-                    self.checkpoints.handed.insert(id, event);
+        // forgotten since, kept envelopes by what that checkpoint's snapshot
+        // handed it: it lets go of them and of those it held aside, and
+        // keeps of this snapshot's envelopes those a replica that forgot
+        // under this checkpoint keeps ([`Self::take_handed`]). What the
+        // earlier sender vouched for was that checkpoint's past. What a log
+        // that forgot keeps, it held itself.
+        let handed: BTreeSet<EventId> = envelopes.iter().map(Event::id).collect();
+        if self.checkpoints.kept_id != Some(checkpoint) && !self.forgot_some() {
+            if let Some(log) = self.log.as_mut() {
+                let kept: Vec<EventId> = log.kept_envelopes().map(Event::id).collect();
+                for id in kept {
+                    if log.drop_kept_envelope(id).is_some() && !handed.contains(&id) {
+                        self.checkpoints.released.insert(id);
+                    }
+                }
+            }
+            let aside: Vec<EventId> = self.checkpoints.handed.keys().copied().collect();
+            for id in aside {
+                if !handed.contains(&id) {
+                    self.checkpoints.handed.remove(&id);
+                    self.checkpoints.released.insert(id);
                 }
             }
         }
@@ -11270,20 +11405,30 @@ impl Replica {
         self.checkpoints
             .object_keys
             .insert(checkpoint, Zeroizing::new(record_key));
+        for id in &handed {
+            self.checkpoints.released.remove(id);
+        }
         self.checkpoints
             .handed
             .extend(envelopes.into_iter().map(|event| (event.id(), event)));
         self.take_handed();
     }
 
-    /// Keeps, of the envelopes a space snapshot handed over or the store
-    /// kept, those the cuts of the checkpoint the replica starts from or
-    /// forgot under reach, once it holds that checkpoint, and lets go of the
-    /// others: the envelopes a replica that forgot under that checkpoint
-    /// keeps (roster.md, 3.15.6, "Starting from a checkpoint"). Until then,
-    /// and while it lacks the envelope of a checkpoint those cuts reach,
-    /// which it fetches, it holds them aside, and the cuts check counts none
-    /// of them.
+    /// Keeps, of the envelopes a space snapshot handed over, or the store
+    /// kept of one, those a replica that forgot under the same checkpoint,
+    /// holding the same events, keeps (roster.md, 3.15.6, "What must be
+    /// kept" and "Starting from a checkpoint"): once it holds that
+    /// checkpoint, those its cuts reach, and each other that may be a
+    /// checkpoint, is not that checkpoint nor after it, and is declared by
+    /// an event or stub the replica holds or by an envelope it keeps. The
+    /// snapshot's sender vouches that each envelope it hands is a
+    /// checkpoint of that checkpoint's past, which the replica cannot open.
+    /// One that is after the checkpoint, is the checkpoint or may be no
+    /// checkpoint it lets go of. Until it holds the checkpoint, while it
+    /// lacks the envelope of a checkpoint those cuts reach, which it
+    /// fetches, and while nothing it holds or keeps declares one those cuts
+    /// do not reach, it holds them aside, and the cuts check counts none of
+    /// them; so it does one whose place it cannot tell yet.
     pub(crate) fn take_handed(&mut self) {
         if self.checkpoints.handed.is_empty() {
             return;
@@ -11305,9 +11450,92 @@ impl Replica {
         let Ok(reached) = frasil_events::cuts::reach(&held, checkpoint.cuts()) else {
             return;
         };
+        // The checkpoints of its past the cuts do not reach, as far as the
+        // replica can tell: those not after it.
+        let mut unreached: BTreeMap<EventId, Option<bool>> = BTreeMap::new();
+        for event in self.checkpoints.handed.values() {
+            let id = event.id();
+            if reached.contains(&id) || id == c || !frasil_events::cuts::may_be_checkpoint(event) {
+                continue;
+            }
+            unreached.insert(id, frasil_events::cuts::follows(&held, event, c).ok());
+        }
+        // Those an event or stub it holds declares, or an envelope it keeps
+        // or keeps now: a dropped parent of such an event gave it, and
+        // ordering below a kept envelope reads it.
+        let mut declared: BTreeSet<EventId> = BTreeSet::new();
+        if unreached.values().any(|after| *after == Some(false)) {
+            let candidate = |id: &EventId| unreached.get(id) == Some(&Some(false));
+            let mut named: BTreeSet<EventId> = held
+                .held
+                .events()
+                .flat_map(|event| event.cuts().iter().copied())
+                .chain(
+                    held.held
+                        .stubs()
+                        .flat_map(|stub| stub.cuts.iter().copied().collect::<Vec<_>>()),
+                )
+                .chain(
+                    held.held
+                        .kept_envelopes()
+                        .flat_map(|event| event.cuts().iter().copied()),
+                )
+                .chain(
+                    reached
+                        .iter()
+                        .filter_map(|id| self.checkpoints.handed.get(id))
+                        .flat_map(|event| event.cuts().iter().copied()),
+                )
+                .collect();
+            loop {
+                let more: Vec<EventId> = named
+                    .iter()
+                    .filter(|id| candidate(id) && !declared.contains(*id))
+                    .copied()
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                for id in more {
+                    declared.insert(id);
+                    if let Some(event) = self.checkpoints.handed.get(&id) {
+                        named.extend(event.cuts().iter().copied());
+                    }
+                }
+            }
+        }
+        // Whether each envelope is kept: `Some(true)` for one the cuts reach
+        // or one of the checkpoint's past so declared, `Some(false)` for one
+        // after it or that is no checkpoint, `None` while its place waits
+        // for an envelope or nothing declares it.
+        let keeps: BTreeMap<EventId, Option<bool>> = self
+            .checkpoints
+            .handed
+            .keys()
+            .map(|&id| {
+                let keep = if reached.contains(&id) {
+                    Some(true)
+                } else {
+                    match unreached.get(&id) {
+                        None | Some(Some(true)) => Some(false),
+                        Some(Some(false)) if declared.contains(&id) => Some(true),
+                        Some(_) => None,
+                    }
+                };
+                (id, keep)
+            })
+            .collect_map();
         for (id, event) in std::mem::take(&mut self.checkpoints.handed) {
-            if reached.contains(&id) {
-                let _ = log.keep_envelope(event);
+            match keeps.get(&id).copied().flatten() {
+                Some(true) => {
+                    let _ = log.keep_envelope(event);
+                }
+                Some(false) => {
+                    self.checkpoints.released.insert(id);
+                }
+                None => {
+                    self.checkpoints.handed.insert(id, event);
+                }
             }
         }
     }
@@ -11337,7 +11565,8 @@ impl Replica {
     /// What the log's `state` record keeps of its checkpoints beside key 7
     /// (`frasil_store::checkpoint_state`): the record object keys a
     /// snapshot handed over, every event the replica dropped, and the
-    /// envelopes of the checkpoints its kept checkpoint's cuts reach.
+    /// envelopes it keeps of checkpoints of its forgotten past, with those
+    /// it holds aside.
     pub(crate) fn checkpoint_state(&self) -> frasil_store::checkpoint_state::CheckpointState {
         use frasil_store::checkpoint_state::Dropped;
         use frasil_store::tables::DroppedOrigin;
@@ -11347,6 +11576,14 @@ impl Replica {
             .iter()
             .map(|(c, key)| (c.0, frasil_store::tables::Secret::new(**key)))
             .collect();
+        // The envelopes held aside, by a log that has not forgotten: a log
+        // that forgot keeps at rest only what it keeps, which it reads back
+        // as kept ([`Self::restore_checkpoint_state`]).
+        let aside = self
+            .checkpoints
+            .handed
+            .values()
+            .filter(|_| !self.forgot_some());
         // An event held as a stub was dropped by this device, with its
         // kind; one without was answered `Missing` (at-rest.md, the
         // `dropped` table).
@@ -11371,7 +11608,7 @@ impl Replica {
                     })
                     .collect(),
                 log.kept_envelopes()
-                    .chain(self.checkpoints.handed.values())
+                    .chain(aside)
                     .map(Event::signed)
                     .collect(),
             ),
@@ -11381,7 +11618,7 @@ impl Replica {
                 self.checkpoints
                     .envelopes
                     .iter()
-                    .chain(self.checkpoints.handed.values())
+                    .chain(aside)
                     .map(Event::signed)
                     .collect(),
             ),
@@ -11412,6 +11649,32 @@ impl Replica {
             dropped,
             kept_envelopes,
         }
+    }
+
+    /// The envelopes the replica holds aside, uncounted
+    /// ([`Held::handed`](crate::checkpoints::Held::handed)).
+    #[cfg(test)]
+    pub(crate) fn checkpoints_held_aside(&self) -> BTreeSet<EventId> {
+        self.checkpoints.handed.keys().copied().collect()
+    }
+
+    /// The envelopes whose `event` records in state 6 the store deletes:
+    /// those the replica let go of ([`Held::released`](crate::checkpoints::Held::released)),
+    /// unless it keeps or holds aside one again.
+    pub(crate) fn released_envelopes(&self) -> BTreeSet<EventId> {
+        let kept = |id: &EventId| {
+            self.checkpoints.handed.contains_key(id)
+                || self
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.kept_envelope_of(*id).is_some())
+        };
+        self.checkpoints
+            .released
+            .iter()
+            .filter(|id| !kept(id))
+            .copied()
+            .collect()
     }
 
     /// Takes, at load, what the log's `state` record keeps of its
@@ -11450,14 +11713,28 @@ impl Replica {
         self.checkpoints
             .restored_dropped
             .extend(restored.dropped.into_iter().map(|d| EventId(d.id)));
-        // The envelopes the store keeps are held aside until the log holds
-        // its kept checkpoint, whose cuts tell which of them it keeps
-        // ([`Self::take_handed`]): all of them, for a log that forgot, and
-        // of those a snapshot handed, the ones that checkpoint reaches.
-        self.checkpoints
-            .handed
-            .extend(envelopes.into_iter().map(|event| (event.id(), event)));
-        self.take_handed();
+        // A log that forgot, which key 7 beside a `dropped` record of
+        // origin 1 tells, keeps every envelope the store keeps, as it kept
+        // them: its store holds no envelope it does not keep (at-rest.md,
+        // "Forgetting before a checkpoint"). A log that started from a
+        // checkpoint and has not forgotten since holds the envelopes a
+        // snapshot handed aside until it holds that checkpoint, and keeps
+        // those a replica that forgot under it keeps ([`Self::take_handed`]).
+        if forgot && self.forgot_some() {
+            match self.log.as_mut() {
+                Some(log) => {
+                    for event in envelopes {
+                        let _ = log.keep_envelope(event);
+                    }
+                }
+                None => self.checkpoints.envelopes.extend(envelopes),
+            }
+        } else {
+            self.checkpoints
+                .handed
+                .extend(envelopes.into_iter().map(|event| (event.id(), event)));
+            self.take_handed();
+        }
         // A checkpoint this device dropped and keeps the envelope of is a
         // dropped parent of the events it keeps of that past, which are
         // placed on it (roster.md, 3.15.6, "What must be kept"). A store
@@ -13909,6 +14186,12 @@ mod key_ring_tests;
 #[cfg(test)]
 mod base_tests;
 
+#[cfg(test)]
+mod kept_envelopes_tests;
+
+#[cfg(test)]
+mod stub_listing_tests;
+
 #[cfg(all(test, feature = "adapter-loro"))]
 mod validity_seed_tests;
 
@@ -13980,13 +14263,42 @@ fn stable_snapshot_units(space: &Space<'_>, units: &[OpenedUnit], stable: &mut B
 #[cfg(test)]
 mod following_state_tests;
 
-/// Whether a base stub and the unit it names differ in author, `seq`, kind
-/// or cuts: a stub that contradicts its base (units.md, 3.9 Placing against
-/// stubs, "A base"). A unit's height is not compared: the replica holds no
-/// past below the base to compute it from.
+/// Notes in `index` the cuts an event declares while its verdict is void,
+/// and takes its notes back once it is valid ([`Replica::refresh`],
+/// events.md, 3.11 Cuts): what a fast refresh reads to tell that a unit it
+/// adds is named in the cuts of a void event.
+fn note_void_cuts(
+    index: &mut BTreeMap<EventId, BTreeSet<EventId>>,
+    event: Option<&Event>,
+    status: &Status,
+) {
+    let Some(event) = event else {
+        return;
+    };
+    for cut in event.cuts() {
+        if status.is_valid() {
+            if let Some(declaring) = index.get_mut(cut) {
+                declaring.remove(&event.id());
+                if declaring.is_empty() {
+                    index.remove(cut);
+                }
+            }
+        } else {
+            index.entry(*cut).or_default().insert(event.id());
+        }
+    }
+}
+
+/// Whether a base stub and the unit it names differ in author, `seq` or
+/// kind, or the stub carries a cut the unit does not declare: a stub that
+/// contradicts its base (units.md, 3.9 Placing against stubs, "A base"). A
+/// stub carries the cuts its unit hands down, which the replica cannot
+/// read without the unit's past, so a declared cut the stub leaves out
+/// contradicts nothing. A unit's height is not compared: the replica holds
+/// no past below the base to compute it from.
 fn stub_differs(stub: &UnitStub, event: &Event) -> bool {
     stub.author != *event.author()
         || stub.seq != event.seq()
         || stub.kind != event.kind()
-        || stub.cuts.as_slice() != event.cuts()
+        || !(stub.cuts.is_empty() || stub.cuts.as_slice() == event.cuts())
 }

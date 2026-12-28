@@ -605,11 +605,19 @@ pub(crate) struct Held {
     /// placed.
     pub envelopes: Vec<Event>,
     /// The envelopes a space snapshot handed over (units.md, "The space
-    /// snapshot", key 14), or the store kept, held uncounted until the
-    /// replica holds its kept checkpoint: it then keeps those that
-    /// checkpoint's cuts reach and no other (roster.md, 3.15.6, "Starting
-    /// from a checkpoint"; [`crate::replica::Replica::take_handed`]).
+    /// snapshot", key 14), or the store kept of one, held uncounted until
+    /// the replica can tell which it keeps: those its kept checkpoint's
+    /// cuts reach, and those of that checkpoint's past that an event, stub
+    /// or envelope it keeps declares (roster.md, 3.15.6, "Starting from a
+    /// checkpoint"; [`crate::replica::Replica::take_handed`]).
     pub handed: BTreeMap<EventId, Event>,
+    /// Envelopes the replica neither keeps nor holds aside any more: those
+    /// an earlier snapshot handed it when it starts from another
+    /// checkpoint, those it lets go of, and those it held aside or kept
+    /// and does not keep when it forgets. Their `event` records in state 6
+    /// are deleted, so that the store holds what the replica keeps
+    /// (at-rest.md, "Starting from a checkpoint").
+    pub released: BTreeSet<EventId>,
     /// The IDs of dropped events read at load, taken once the log's events
     /// are placed ([`crate::replica::Replica::take_restored_dropped`]).
     pub restored_dropped: Vec<EventId>,
@@ -2155,16 +2163,116 @@ impl crate::replica::Replica {
         {
             return Ok(Vec::new());
         }
-        let mut known = facts.ids();
-        known.extend(log.kept_envelopes().map(Event::id));
+        log.cuts_for(&self.known_checkpoints(), parents)
+            .map_err(|wanted| {
+                if wanted.iter().any(|id| parents.contains(id)) {
+                    crate::Error::NotAllowed("the device waits for a parent of the event it signs")
+                } else {
+                    crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
+                }
+            })
+    }
+
+    /// The checkpoints this replica knows: those it opened, and those it
+    /// keeps the envelope of.
+    pub(crate) fn known_checkpoints(&self) -> BTreeSet<EventId> {
+        let mut known = self.checkpoints.facts.ids();
+        if let Some(log) = self.log() {
+            known.extend(log.kept_envelopes().map(Event::id));
+        }
         known.extend(self.checkpoints.kept.as_ref().map(|kept| kept.checkpoint));
-        log.cuts_for(&known, parents).map_err(|wanted| {
-            if wanted.iter().any(|id| parents.contains(id)) {
-                crate::Error::NotAllowed("the device waits for a parent of the event it signs")
-            } else {
-                crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
-            }
-        })
+        known
+    }
+
+    /// Which space events are checkpoints, as this replica reads what an
+    /// event hands down to stub it or to check a stub of it (units.md, 2.10
+    /// Stubs, and 3.6, "Checking"): those it knows
+    /// ([`Self::known_checkpoints`]), and none of the others but a space
+    /// event it holds whose body it has not read, on which that reading
+    /// waits. It holds its own copy, so the replica may change meanwhile,
+    /// and keeps what it reads each event to hand down while the log does
+    /// not change ([`ReplicaCheckpoints::hands_down`]).
+    pub(crate) fn checkpoint_reader(&self) -> ReplicaCheckpoints {
+        ReplicaCheckpoints {
+            known: self.known_checkpoints(),
+            unread: self.unread_bodies.clone(),
+            pass: core::cell::RefCell::default(),
+        }
+    }
+
+    /// Whether an event this replica holds hands down every cut it
+    /// declares, as it reads it with [`Self::checkpoint_reader`]
+    /// (events.md, 3.11 Cuts): `Some(true)` for one that does or declares
+    /// none, `Some(false)` for one that hands down none of them, `None`
+    /// while that reading waits. A snapshot unit lists a stub only of an
+    /// event that hands them down (units.md, 2.10 Stubs); a space snapshot
+    /// stubs one that hands down none with no cuts, and no event whose
+    /// reading waits (3.10).
+    #[cfg(test)]
+    pub(crate) fn hands_down_all(&self, event: &Event) -> Option<bool> {
+        self.checkpoint_reader().hands_down_all(self.log()?, event)
+    }
+}
+
+/// Which space events are checkpoints, as a replica reads them
+/// ([`crate::replica::Replica::checkpoint_reader`]).
+pub(crate) struct ReplicaCheckpoints {
+    known: BTreeSet<EventId>,
+    unread: BTreeSet<EventId>,
+    /// What this reader read each event to hand down, while the log stays
+    /// as it was read: one compaction, one check or one space snapshot
+    /// reads each event once ([`frasil_events::cuts::Pass`]).
+    pass: core::cell::RefCell<frasil_events::cuts::Pass>,
+}
+
+impl ReplicaCheckpoints {
+    /// What an event `log` holds hands down, as this reader reads it
+    /// ([`frasil_events::cuts::hands_down`]), each event read once while
+    /// `log` does not change.
+    ///
+    /// # Errors
+    ///
+    /// As [`frasil_events::cuts::hands_down`]: what the reading waits for.
+    pub(crate) fn hands_down(
+        &self,
+        log: &frasil_events::Log,
+        id: EventId,
+    ) -> Result<Vec<EventId>, Vec<EventId>> {
+        frasil_events::cuts::hands_down_in(&mut self.pass.borrow_mut(), log, self, id)
+    }
+
+    /// Whether an event `log` holds hands down every cut it declares
+    /// (events.md, 3.11 Cuts): `Some(true)` for one that does or declares
+    /// none, `Some(false)` for one that hands down none of them, `None`
+    /// while that reading waits. A snapshot unit lists a stub only of an
+    /// event that hands them down (units.md, 2.10 Stubs); a space snapshot
+    /// stubs one that hands down none with no cuts, and no event whose
+    /// reading waits (3.10).
+    pub(crate) fn hands_down_all(&self, log: &frasil_events::Log, event: &Event) -> Option<bool> {
+        if event.cuts().is_empty() {
+            return Some(true);
+        }
+        self.hands_down(log, event.id())
+            .ok()
+            .map(|handed| !handed.is_empty())
+    }
+
+    /// How many readings of what an event hands down this reader made.
+    #[cfg(test)]
+    pub(crate) fn readings_made(&self) -> usize {
+        self.pass.borrow().readings_made()
+    }
+}
+
+impl frasil_events::Checkpoints for ReplicaCheckpoints {
+    fn is_checkpoint(&self, event: &Event) -> Option<bool> {
+        if self.known.contains(&event.id()) {
+            Some(true)
+        } else if self.unread.contains(&event.id()) {
+            None
+        } else {
+            Some(false)
+        }
     }
 }
 

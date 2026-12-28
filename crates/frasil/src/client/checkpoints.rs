@@ -1137,6 +1137,7 @@ impl Engine {
             return Ok(0);
         };
         let checkpoints = replica.checkpoint_state();
+        let released = replica.released_envelopes();
         let rotation_keys = replica.drop_rotation_keys(&forgotten.dropped);
         if !state.vault.is_memory_only(&space.0) {
             let mut batch = Batch::default();
@@ -1165,6 +1166,10 @@ impl Engine {
                 &deleted,
             )
             .await?;
+            // What it held aside or kept and keeps no more, in the same
+            // commit.
+            crate::device::delete_released_envelopes(&state.vault, &mut batch, &space.0, &released)
+                .await?;
             // Each kept unit's record with what was frozen of it, in the
             // same commit (at-rest.md, keys 6 to 8).
             if let Some(replica) = state.replicas.get(&space) {
@@ -1218,23 +1223,26 @@ impl Engine {
         if state.vault.is_memory_only(&space.0) || !state.vault.has_log(&space.0) {
             return Ok(());
         }
-        let Some(checkpoints) = state
+        let Some((checkpoints, released)) = state
             .replicas
             .get(&space)
-            .map(crate::replica::Replica::checkpoint_state)
+            .map(|replica| (replica.checkpoint_state(), replica.released_envelopes()))
         else {
             return Ok(());
         };
         let mut batch = Batch::default();
-        if !crate::device::put_checkpoint_records(
+        let put = crate::device::put_checkpoint_records(
             &state.vault,
             &mut batch,
             &space.0,
             &checkpoints,
             &BTreeSet::new(),
         )
-        .await?
-        {
+        .await?;
+        let deleted =
+            crate::device::delete_released_envelopes(&state.vault, &mut batch, &space.0, &released)
+                .await?;
+        if !put && !deleted {
             return Ok(());
         }
         state.vault.commit(batch).await
