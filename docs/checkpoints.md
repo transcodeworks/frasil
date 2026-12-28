@@ -96,6 +96,22 @@ for its vote as for any administrator that has not voted, until the
 member is excused, for example removed or marked dormant. Admit
 administrators with history.
 
+A device proposes no checkpoint whose record would give an administrator
+no slot while the space's skeleton holds one for it, as for an
+administrator admitted, or raised to administer again, since the
+checkpoint in effect (`propose_checkpoint` fails with
+`Error::NotAllowed`), and it votes for no such checkpoint that another
+device proposed. `Space::checkpoints` lists, for each pending checkpoint,
+the administrators its record leaves out (`slots_left_out` in Rust). A
+device that follows such a checkpoint, the one that proposed it for
+example, does not remove or demote those administrators, or mark them
+dormant, while it waits (`Error::NotAllowed`). A space with an
+administrator admitted, or raised to administer again, since its last
+checkpoint takes no further checkpoint while that administrator
+administers. With the automatic policy the device proposes none and
+reports no error: `Space::checkpoints` then lists no pending checkpoint
+while `roster_events_since` grows.
+
 ### What a device keeps of the past
 
 A device that forgets what came before a checkpoint keeps, for each unit of

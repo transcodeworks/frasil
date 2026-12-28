@@ -7427,6 +7427,7 @@ impl Engine {
         }
         refuses_from_now_on(replica, &changes)?;
         reserved_capabilities(replica, &changes)?;
+        marks_no_left_out_dormant(replica, &changes)?;
         // A client signs no grant of a space that would, in its own view,
         // close a cycle or pass the depth (roster.md, 3.3 Grants of spaces
         // and effective membership).
@@ -7886,6 +7887,24 @@ impl Engine {
         let salt = *self.shared.platform.draw::<32>()?;
         let c = twin_commitment(&me, plan.seq, &twin_secret(&plan.body_key(&me)), &salt);
         let effect = if let Some(lowered) = administers.lowers.first() {
+            // While the checkpoint this device follows waits for votes and
+            // its record leaves out the lowered administrator's slot, the
+            // device lowers no such administrator (roster.md, 3.15.7, "A
+            // record that leaves out an administrator's slot").
+            let facts = replica.checkpoint_facts();
+            if let Some(following) = facts.following
+                && facts.pending.iter().any(|p| p.checkpoint == following)
+                && administers.lowers.iter().any(|lowered| {
+                    facts
+                        .left_out
+                        .get(&following)
+                        .is_some_and(|devices| devices.contains(lowered))
+                })
+            {
+                return Err(Error::NotAllowed(
+                    "the checkpoint this device follows waits for votes and its record gives this administrator no slot: it is not lowered or removed while that checkpoint waits",
+                ));
+            }
             let slot = replica
                 .slot_of(lowered)
                 .map(|info| info.slot)
@@ -10006,6 +10025,44 @@ fn reserved_capabilities(replica: &Replica, changes: &[Change]) -> Result<()> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// roster.md, 3.15.7, "A record that leaves out an administrator's slot":
+/// while the checkpoint this device follows waits for votes, the device
+/// extends `frasil.dormant` to no administrator whose slot that
+/// checkpoint's record leaves out, as it removes and lowers none
+/// (`Engine::sign_twin`). A change that carries the capability over from
+/// the state the member holds now marks nothing.
+fn marks_no_left_out_dormant(replica: &Replica, changes: &[Change]) -> Result<()> {
+    let facts = replica.checkpoint_facts();
+    let Some(left_out) = facts
+        .following
+        .filter(|following| facts.pending.iter().any(|p| p.checkpoint == *following))
+        .and_then(|following| facts.left_out.get(&following))
+    else {
+        return Ok(());
+    };
+    let marks = changes.iter().any(|change| {
+        let Some(member) = change.member else {
+            return false;
+        };
+        member.kind == frasil_space::MemberType::Device
+            && left_out.contains(&DeviceId(member.id))
+            && change.capabilities.iter().flatten().any(|capability| {
+                capability.name == frasil_space::checkpoint::DORMANT
+                    && capability.mode == frasil_space::CapabilityMode::Extends
+                    && !replica
+                        .roster()
+                        .state(&member)
+                        .is_some_and(|state| state.capabilities.contains(capability))
+            })
+    });
+    if marks {
+        return Err(Error::NotAllowed(
+            "the checkpoint this device follows waits for votes and its record gives this administrator no slot: it is not marked dormant while that checkpoint waits",
+        ));
     }
     Ok(())
 }

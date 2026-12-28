@@ -4860,6 +4860,15 @@ impl Replica {
         self.slots.by_device.get(device)
     }
 
+    /// The device whose administrator slot `slot` is in the merged view.
+    pub(crate) fn slot_device(&self, slot: frasil_peers::body::SlotId) -> Option<DeviceId> {
+        self.slots
+            .by_device
+            .iter()
+            .find(|(_, info)| info.slot == slot)
+            .map(|(device, _)| *device)
+    }
+
     /// The pseudonym enrolled in a slot, if any.
     pub(crate) fn enrolled(&self, slot: &frasil_peers::body::SlotId) -> Option<DeviceId> {
         self.slots.enrolled.get(slot).copied()

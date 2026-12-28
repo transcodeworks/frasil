@@ -299,6 +299,14 @@ pub(crate) struct Facts {
     /// Pending checkpoints that wait for this device whose record it cannot
     /// derive yet: it waits for other logs before it votes.
     pub unsure: BTreeSet<EventId>,
+    /// Each pending checkpoint whose record leaves out an administrator's
+    /// slot ([`slots_left_out`]), with those administrators, read from its
+    /// record and its cut (roster.md, 3.15.7, "A record that leaves out an
+    /// administrator's slot").
+    pub left_out: BTreeMap<EventId, BTreeSet<DeviceId>>,
+    /// Those of `left_out` that wait for this device: it never votes for
+    /// them, and builds on none of them.
+    pub left_out_refused: BTreeSet<EventId>,
     /// Checkpoints this device never builds on, contested for it (roster.md,
     /// 3.15.7, "Contested checkpoints"; `Checkpointed::contest`): none that
     /// its own events already follow.
@@ -518,16 +526,108 @@ pub(crate) struct Walked {
     pub kept: BTreeSet<EventId>,
 }
 
+/// The administrators of a checkpoint's record that it gives no `slot`
+/// entry (roster.md, 2.8, key 13) although the skeleton its `slot` entries
+/// read holds a slot for them (roster.md, 3.15.5, Skeleton): a slot of its
+/// cut, with `slots`, that no entry names and that `slot_device` maps to
+/// such an administrator. A client proposes no checkpoint for which this is
+/// not empty, and votes for none (roster.md, 3.15.7, "A record that leaves
+/// out an administrator's slot").
+pub(crate) fn slots_left_out(
+    record: &Record,
+    slots: &[frasil_peers::body::SlotEntry],
+    slot_device: impl Fn(frasil_peers::body::SlotId) -> Option<DeviceId>,
+) -> BTreeSet<DeviceId> {
+    let without = without_slot(record);
+    if without.is_empty() {
+        return BTreeSet::new();
+    }
+    let named: BTreeSet<frasil_peers::body::SlotId> =
+        frasil_space::checkpoint::record_slots(record)
+            .into_iter()
+            .flatten()
+            .map(|named| named.slot)
+            .collect();
+    slots
+        .iter()
+        .map(|entry| entry.slot)
+        .filter(|slot| !named.contains(slot))
+        .filter_map(slot_device)
+        .filter(|device| without.contains(device))
+        .collect()
+}
+
+/// The administrators a record gives no `slot` entry (roster.md, 2.8,
+/// key 13).
+fn without_slot(record: &Record) -> BTreeSet<DeviceId> {
+    record
+        .members
+        .iter()
+        .filter(|entry| {
+            entry.member.kind == frasil_space::MemberType::Device
+                && entry.level == frasil_space::Level::Administer
+                && entry.slot.is_none()
+        })
+        .map(|entry| DeviceId(entry.member.id))
+        .collect()
+}
+
+/// [`slots_left_out`] for the checkpoint `c` the log holds with its cut and
+/// its record: a slot of the cut maps to the device whose entry in the
+/// record of `c`'s predecessor names it, else to the device the roster
+/// event whose twin made it grants `administer` at the slot's index, as
+/// `space` reads that event ([`crate::skeleton::grantee`]). It reads the
+/// checkpoint's own record and cut, never the current roster.
+fn left_out_of(
+    log: &Log,
+    space: &Space<'_>,
+    c: EventId,
+    record: &Record,
+    previous: Option<&Record>,
+) -> BTreeSet<DeviceId> {
+    if without_slot(record).is_empty() {
+        return BTreeSet::new();
+    }
+    let Some(cut) = log
+        .event(c)
+        .and_then(frasil_peers::skeleton::named_twin)
+        .and_then(|cut| log.event(cut))
+        .and_then(frasil_peers::cut::read_cut)
+    else {
+        return BTreeSet::new();
+    };
+    let before: BTreeMap<frasil_peers::body::SlotId, DeviceId> = previous
+        .into_iter()
+        .flat_map(|record| &record.members)
+        .filter_map(|entry| {
+            let slot = entry.slot.as_ref()?;
+            let index = u8::try_from(slot.index).ok()?;
+            Some((
+                frasil_peers::body::SlotId::new(slot.commitment, index, slot.maker),
+                DeviceId(entry.member.id),
+            ))
+        })
+        .collect();
+    slots_left_out(record, &cut.slots, |slot| {
+        before
+            .get(&slot)
+            .copied()
+            .or_else(|| crate::skeleton::grantee(space, log, slot))
+    })
+}
+
 impl Facts {
     /// The checkpoints this device builds on no event of: those it
     /// withholds itself from, those whose record differs from its own
     /// derivation, those whose record it cannot derive yet, and those it
     /// waits to vote for until a peer it reaches holds their cut, other
-    /// than the one it follows.
+    /// than the one it follows, and those whose record leaves out an
+    /// administrator's slot.
     pub fn avoided(&self) -> BTreeSet<EventId> {
         let mut out = self.withheld.clone();
         out.extend(self.unsure.iter().copied());
         out.extend(self.refused());
+        out.extend(self.left_out_refused.iter().copied());
         out.extend(
             self.unacknowledged
                 .iter()
@@ -578,6 +678,13 @@ impl Facts {
 /// what a device of a later version would sign, for tests.
 #[cfg(test)]
 pub(crate) static LATER_RECORD_KEY: std::sync::Mutex<BTreeSet<DeviceId>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// The devices that propose a checkpoint whose record leaves out an
+/// administrator's slot, as a client without the rule of roster.md, 3.15.7,
+/// "A record that leaves out an administrator's slot", may, for tests.
+#[cfg(test)]
+pub(crate) static LEAVES_SLOTS_OUT: std::sync::Mutex<BTreeSet<DeviceId>> =
     std::sync::Mutex::new(BTreeSet::new());
 
 /// The devices whose next checkpoint records leave out their last member:
@@ -1679,6 +1786,26 @@ pub(crate) fn judge(
             }
         }
     }
+    // A pending checkpoint whose record leaves out an administrator's slot
+    // (roster.md, 3.15.7, "A record that leaves out an administrator's
+    // slot"), read from its record and its cut: this device never votes
+    // for one that waits for it.
+    let mut left_out = BTreeMap::new();
+    let mut left_out_refused = BTreeSet::new();
+    for p in &pending {
+        let Some(record) = read.get(&p.checkpoint) else {
+            continue;
+        };
+        let previous = record.previous.and_then(|previous| read.get(&previous));
+        let devices = left_out_of(log, plain, p.checkpoint, record, previous.map(|r| &**r));
+        if devices.is_empty() {
+            continue;
+        }
+        if p.waiting.iter().any(|w| w.device == *me) {
+            left_out_refused.insert(p.checkpoint);
+        }
+        left_out.insert(p.checkpoint, devices);
+    }
     // Contested checkpoints (roster.md, 3.15.7, "Contested checkpoints"):
     // a device never cites or votes for a pending checkpoint that hears it,
     // nor one whose author or kept administrator its own view lowers by a
@@ -1750,6 +1877,7 @@ pub(crate) fn judge(
         .iter()
         .filter(|(_, agrees)| !**agrees)
         .map(|(c, _)| *c)
+        .chain(left_out_refused.iter().copied())
         .collect();
     // A pending checkpoint whose cut a peer the device reaches does not hold
     // yet, for an administrator: the device votes for it by no event until
@@ -2028,6 +2156,8 @@ pub(crate) fn judge(
         proposal,
         agreement,
         unsure,
+        left_out,
+        left_out_refused,
         withheld,
         concurrent,
         contests,

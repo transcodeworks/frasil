@@ -243,6 +243,41 @@ pub(crate) fn derive_slots(space: &Space<'_>, log: &Log, previous: &Slots) -> Sl
     slots
 }
 
+/// The device a slot made by a twin was granted to (peers.md, "The
+/// skeleton"): the one the roster event whose twin made it grants
+/// `administer` at the slot's index, as `space` reads that event: the valid
+/// one that names the twin, as [`derive_slots`] reads it, else any that
+/// names it. None for the root's slot, for a slot whose commitment is not
+/// its maker's, and while `space` does not hold that roster event opened.
+pub(crate) fn grantee(space: &Space<'_>, log: &Log, slot: SlotId) -> Option<DeviceId> {
+    let Some(StorageBody::Change {
+        twin: c,
+        effect: ChangeEffect::Grants(_),
+        ..
+    }) = log.event(slot.maker).and_then(storage_body)
+    else {
+        return None;
+    };
+    if c != slot.reference.commitment {
+        return None;
+    }
+    let naming = space.view().iter().copied().filter(|&id| {
+        space
+            .opened(id)
+            .is_some_and(|opened| opened.visible.twin == Some(slot.maker.0))
+    });
+    let event = naming
+        .clone()
+        .find(|id| space.valid_roster().contains(id))
+        .or_else(|| naming.clone().next())?;
+    let opened = space.opened(event)?;
+    let roster = space.roster_at(&space.place_of(event));
+    administer_changes(opened.changes(), &roster)
+        .grants
+        .get(usize::from(slot.reference.index))
+        .copied()
+}
+
 /// The pseudonym enrolled in each administrator slot, as the skeleton's
 /// resolution reads the log (peers.md, 3.13 What replicas check: replicas
 /// run it over the same storage events as the peer). Only an enrolment

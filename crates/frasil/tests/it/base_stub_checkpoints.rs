@@ -274,6 +274,15 @@ fn refused_over_base(result: &frasil::Result<EventId>) -> bool {
     matches!(result, Err(Error::NotAllowed(why)) if why.contains("before this device's base"))
 }
 
+/// Whether a proposal was refused because its record would give an
+/// administrator no slot entry while the skeleton holds a slot for it
+/// (roster.md, 3.15.7, "A record that leaves out an administrator's
+/// slot"): Dave, admitted as an administrator after the checkpoint in
+/// effect.
+fn refused_for_a_slot(result: &frasil::Result<EventId>) -> bool {
+    matches!(result, Err(Error::NotAllowed(why)) if why.contains("cannot name it"))
+}
+
 /// roster.md, 3.15.7, "Proposing": an administrator admitted "from now on"
 /// does not propose the first checkpoint over a stub of its base, and asks
 /// for nothing on its account.
@@ -301,11 +310,18 @@ async fn a_member_from_a_base_does_not_propose_a_later_checkpoint_over_its_base_
 }
 
 /// The control: admitted "with history", Dave holds Bob's edit, proposes,
-/// and Alice and Carol take his checkpoint.
+/// and Alice and Carol take his checkpoint. With a checkpoint in effect
+/// before he was admitted, the next record would give him no slot entry:
+/// he proposes none.
 #[tokio::test]
 async fn a_member_with_history_proposes_and_full_replicas_take_it() {
     for after_one in [false, true] {
         let s = scene(Dave::Administrator, HistoryMode::WithHistory, after_one).await;
+        if after_one {
+            let proposed = s.dave.engine.propose_checkpoint(s.space).await;
+            assert!(refused_for_a_slot(&proposed), "{proposed:?}");
+            continue;
+        }
         let c = s.dave.engine.propose_checkpoint(s.space).await.unwrap();
         for other in [&s.alice, &s.carol] {
             carry(&s.dave.engine, &other.engine, s.space).await;
@@ -349,11 +365,18 @@ async fn a_member_from_a_base_holds_the_first_checkpoint_pending_not_refused() {
 
 /// The same for a checkpoint with a predecessor in effect at Dave, whose
 /// window holds Bob's edit: held, not `BadCheckpoint`, before and after
-/// Dave opens again.
+/// Dave opens again. Where Dave administers, admitted after that
+/// predecessor, the next record would give him no slot entry: Alice
+/// proposes none.
 #[tokio::test]
 async fn a_member_from_a_base_holds_a_later_checkpoint_pending_not_refused() {
     for dave_is in [Dave::Administrator, Dave::Writer] {
         let s = scene(dave_is, HistoryMode::FromNowOn, true).await;
+        if matches!(dave_is, Dave::Administrator) {
+            let proposed = s.alice.engine.propose_checkpoint(s.space).await;
+            assert!(refused_for_a_slot(&proposed), "{proposed:?}");
+            continue;
+        }
         let c = s.alice_proposes().await;
         assert!(valid(&s.alice.engine, s.space, c).await);
         assert!(valid(&s.carol.engine, s.space, c).await);
@@ -469,8 +492,11 @@ async fn a_member_from_a_base_judges_the_held_checkpoint_again_once_it_holds_the
 /// roster.md, 3.15.7, "Proposing": a stub of the base that precedes the
 /// checkpoint in effect is outside the next record's window. Bob's edit
 /// lies before Alice's checkpoint and Dave's base; Bob's next edit, after
-/// both, names it as its `prev`. Dave proposes, and the replicas that hold
-/// every event take his checkpoint.
+/// both, names it as its `prev`. Dave's base does not stop his proposal:
+/// it is refused only later, at the record's slot entries, as he was
+/// admitted as an administrator after that checkpoint and the next record
+/// would give him no slot entry (3.15.7, "A record that leaves out an
+/// administrator's slot").
 #[tokio::test]
 async fn a_member_from_a_base_proposes_over_a_base_stub_before_the_checkpoint_in_effect() {
     let alice = Device::create(1).await;
@@ -542,11 +568,6 @@ async fn a_member_from_a_base_proposes_over_a_base_stub_before_the_checkpoint_in
         .await
         .unwrap();
     assert!(stub && holds_next);
-    let c = dave.engine.propose_checkpoint(space).await.unwrap();
-    for other in [&alice, &carol] {
-        carry(&dave.engine, &other.engine, space).await;
-    }
-    for at in [&alice, &carol, &dave] {
-        assert!(valid(&at.engine, space, c).await);
-    }
+    let proposed = dave.engine.propose_checkpoint(space).await;
+    assert!(refused_for_a_slot(&proposed), "{proposed:?}");
 }
