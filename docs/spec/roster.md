@@ -2347,7 +2347,8 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   place against it is not known yet: the record reads that unit's height
   and tip, which it holds no past to derive. It does not ask for such a
   unit, as its base stops it there, and proposes once it holds every such
-  unit.
+  unit. It proposes no checkpoint whose record leaves out an
+  administrator's slot (below).
 - **Voting.** An administrator's client that judges a checkpoint valid
   votes promptly, by any event after it (an anchor if it has nothing to
   write), unless it holds a concurrent checkpoint it has voted for, and
@@ -2355,13 +2356,41 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   derives: it first fetches the granted spaces' logs and the lists that
   the key events of the checkpoint's past wait on, and one whose entries
   differ from its own it never votes for, and lists for the
-  administrator. One that judges it void, or holds it (`Sealed`,
-  `ExtensionRequired`), does not cite it. In a space with a skeleton, it
+  administrator. Nor does it vote for one whose record leaves out an
+  administrator's slot (below). One that judges it void, or holds it
+  (`Sealed`, `ExtensionRequired`), does not cite it. In a space with a skeleton, it
   votes only once each always-on peer of the space that it reaches has
   acknowledged the checkpoint's cut (at once when it reaches none), and with its pseudonym too, by a skeleton event
   after the checkpoint ([peers.md](peers.md), "The administrator's
   duties"): the peer counts the pseudonym's vote where replicas count the
   device's.
+- **A record that leaves out an administrator's slot.** A client
+  proposes no checkpoint, and votes for none, whose record gives no `slot`
+  entry (section 2.8, key 13) to an administrator of that record for which
+  the skeleton its `slot` entries read (section 3.15.5, Skeleton: the
+  skeleton after the predecessor's cut, or the one from the root without a
+  predecessor) holds a slot that is in. Nor does it propose one with a
+  `slot` entry that the cut it would sign fails at step 9 of section
+  3.15.2 (section 3.15.8, "Twins and the skeleton"). For such a proposal
+  it signs nothing, neither the cut nor the checkpoint, and tells the
+  application. A waiting checkpoint whose record leaves out such a slot
+  and that waits for its vote it builds on no event of, as one whose
+  record it refuses ("Following"); of every waiting checkpoint it tells
+  the application which administrators the record leaves out. It reads
+  this from the waiting checkpoint's own record and cut, never from its
+  current roster: a slot of the cut that no entry names maps to the
+  device whose entry in the predecessor's record names it, else to the
+  device the roster event whose twin made the slot grants `administer` at
+  the slot's index ([peers.md](peers.md), section 3.10), so an
+  administrator its view has removed since still counts. A device that
+  follows such a checkpoint while it waits for votes, as its author and a
+  device whose own events already follow it do, does not remove an
+  administrator whose slot the record leaves out, lower it below
+  `administer` or extend `frasil.dormant` to it while the checkpoint
+  waits: it signs neither the roster event nor a twin for it, and tells
+  the application why. These are rules for clients alone: no verdict of
+  section 3.15.2, and nothing a replica or a peer accepts, depends on
+  them.
 - **Work concurrent with a checkpoint.** A client whose units become late
   re-submits them (section 3.14). Accepted edits made over a unit that
   became late are out of the document at every replica until the late
