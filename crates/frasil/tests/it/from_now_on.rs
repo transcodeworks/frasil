@@ -1424,10 +1424,11 @@ async fn stopped_at_base(device: &Engine, space: EventId, units: &[EventId]) -> 
 /// roster.md, 3.15.7, "Proposing": a newcomer that administers, started
 /// from Alice's snapshot after her checkpoint, holds the units before its
 /// base as stubs it never collected, and an event after the checkpoint, the
-/// grant that admits it, names one. It proposes the next checkpoint all the
-/// same.
+/// grant that admits it, names one that follows the checkpoint. The next
+/// record counts that unit, which it cannot, so it does not propose; and
+/// since its base stops it there, it does not ask for the unit either.
 #[tokio::test]
-async fn a_newcomer_that_administers_proposes_over_its_base_stubs() {
+async fn a_newcomer_that_administers_does_not_propose_over_its_base_stubs() {
     let alice = device().await;
     let bob = device().await;
     let space = alice.create_space().await.unwrap();
@@ -1492,5 +1493,30 @@ async fn a_newcomer_that_administers_proposes_over_its_base_stubs() {
             .unwrap(),
         Some(Level::Administer)
     );
-    bob.propose_checkpoint(space).await.unwrap();
+    let proposed = bob.propose_checkpoint(space).await;
+    assert!(
+        matches!(&proposed, Err(Error::NotAllowed(why)) if why.contains("before this device's base")),
+        "{proposed:?}"
+    );
+    let units: Vec<EventId> = alice
+        .events(&space)
+        .await
+        .iter()
+        .filter_map(|signed| frasil_events::decode(signed).ok())
+        .filter(|event| event.kind() == kind::UNIT)
+        .map(|event| event.id())
+        .collect();
+    let stubbed: Vec<EventId> = bob
+        .read(&space, move |r| {
+            let log = r.log().expect("the device holds the log");
+            units
+                .iter()
+                .copied()
+                .filter(|id| log.stub(*id).is_some() && !log.contains(*id))
+                .collect()
+        })
+        .await
+        .unwrap();
+    assert!(!stubbed.is_empty());
+    assert!(stopped_at_base(&bob, space, &stubbed).await);
 }

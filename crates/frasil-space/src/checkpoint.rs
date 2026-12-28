@@ -738,6 +738,12 @@ pub struct Checkpointed<'a> {
     /// The collected events in the past of checkpoints this judgement held
     /// for them ([`Self::past_wanted`]).
     past_wanted: RefCell<BTreeSet<EventId>>,
+    /// The events the replica holds only as stubs of the base it started
+    /// from ([`Self::set_based`]).
+    based: Option<&'a BTreeSet<EventId>>,
+    /// The checkpoints this judgement held for such a stub, or for a
+    /// predecessor it held so ([`Self::set_based`]).
+    held_for_base: RefCell<BTreeSet<EventId>>,
 }
 
 impl core::fmt::Debug for Checkpointed<'_> {
@@ -777,6 +783,8 @@ impl<'a> Checkpointed<'a> {
             on_more: RefCell::default(),
             collected: None,
             past_wanted: RefCell::default(),
+            based: None,
+            held_for_base: RefCell::default(),
         }
     }
 
@@ -807,6 +815,22 @@ impl<'a> Checkpointed<'a> {
     /// for them ([`Self::set_collected`]): the replica asks for them.
     pub fn past_wanted(&self) -> BTreeSet<EventId> {
         self.past_wanted.borrow().clone()
+    }
+
+    /// Takes the events the replica holds only as stubs of the base it
+    /// started from, a space snapshot's (units.md, 3.9, "A base"). A
+    /// checkpoint with a predecessor `p`, an event of whose past in `p`'s
+    /// world names such a stub that does not precede `p`, is not judged on
+    /// what is left: a replica that holds that unit counts it in the
+    /// record's tips and heights, and this one cannot. It is held
+    /// (`Pending`), and asks for nothing, since a base stops the replica
+    /// there; it is judged again as what the replica holds changes
+    /// (roster.md, 3.15.2, "A replica that started from a base"). One
+    /// without a predecessor whose past names such a stub is held the same
+    /// way, its past not whole; and so is one whose predecessor is held on
+    /// that account, instead of `BadCheckpoint` for a predecessor not valid.
+    pub fn set_based(&mut self, based: &'a BTreeSet<EventId>) {
+        self.based = Some(based);
     }
 
     /// Whether `c` is a checkpoint judged valid on its whole past of which
@@ -1835,6 +1859,12 @@ impl<'a> Checkpointed<'a> {
                     self.past_wanted
                         .borrow_mut()
                         .extend(self.collected_in(&whole, None));
+                    // One whose past names a stub of the replica's base
+                    // holds a successor too (roster.md, 3.15.2, "A replica
+                    // that started from a base").
+                    if self.based_in(&whole, None) {
+                        self.held_for_base.borrow_mut().insert(c);
+                    }
                     return Err(ErrorClass::Pending.into());
                 }
                 self.plain(&past)
@@ -1862,6 +1892,13 @@ impl<'a> Checkpointed<'a> {
                     return Err(SpaceClass::CheckpointPending.into());
                 }
                 if !self.validity(p).is_valid() {
+                    // A predecessor held for a stub of the replica's base
+                    // holds this one too: it is not known void (roster.md,
+                    // 3.15.2, "A replica that started from a base").
+                    if self.held_for_base.borrow().contains(&p) {
+                        self.held_for_base.borrow_mut().insert(c);
+                        return Err(ErrorClass::Pending.into());
+                    }
                     return Err(SpaceClass::BadCheckpoint.into());
                 }
                 let mut held = self.past_in_world(p, c).map_err(pending)?;
@@ -1872,8 +1909,22 @@ impl<'a> Checkpointed<'a> {
                 // here short of the one derived on the whole past: held
                 // until it arrives again.
                 let missing = self.collected_in(&held, Some(p));
+                // So would a stub of the replica's base there, the
+                // checkpoint's own parents included: held, asking for
+                // nothing (roster.md, 3.15.2, "A replica that started from
+                // a base"). One held on both accounts holds its successor
+                // as one held on this account alone does.
+                let mut window = held.clone();
+                window.insert(c);
+                let based = self.based_in(&window, Some(p));
+                if based {
+                    self.held_for_base.borrow_mut().insert(c);
+                }
                 if !missing.is_empty() {
                     self.past_wanted.borrow_mut().extend(missing);
+                    return Err(ErrorClass::Pending.into());
+                }
+                if based {
                     return Err(ErrorClass::Pending.into());
                 }
                 if held
@@ -2146,6 +2197,28 @@ impl<'a> Checkpointed<'a> {
                     && p.is_none_or(|p| self.follows(*parent, p) == Ok(true))
             })
             .collect()
+    }
+
+    /// Whether an event of `held` names as a parent a stub of the
+    /// replica's base ([`Self::set_based`]) that it does not hold, and,
+    /// when there is a `p`, that is not known to precede `p`: a stub whose
+    /// place against `p` is not known yet counts.
+    fn based_in(&self, held: &BTreeSet<EventId>, p: Option<EventId>) -> bool {
+        let Some(based) = self.based else {
+            return false;
+        };
+        if based.is_empty() {
+            return false;
+        }
+        let log = self.log();
+        held.iter()
+            .filter_map(|&id| log.event(id))
+            .flat_map(|event| event.parents().iter().copied())
+            .any(|parent| {
+                based.contains(&parent)
+                    && !log.contains(parent)
+                    && p.is_none_or(|p| self.follows(parent, p) != Ok(false))
+            })
     }
 
     /// `x`'s past in `c`'s world: what it reaches through events that
@@ -2890,7 +2963,10 @@ impl<'a> Checkpointed<'a> {
             }
             // Judged apart, so that what it cannot tell leaves no verdict
             // behind.
-            let apart = Checkpointed::new(self.inputs, self.kept.clone());
+            let mut apart = Checkpointed::new(self.inputs, self.kept.clone());
+            if let Some(based) = self.based {
+                apart.set_based(based);
+            }
             let after: BTreeSet<EventId> = held
                 .iter()
                 .copied()

@@ -1512,12 +1512,27 @@ judges only events after it, and space events, which it holds in full.
     of that past it kept waits as at a replica without a base, and its
     parents are asked for as any missing parent. Entitled again, it asks
     for them again and releases those stubs the same way.
+- **Checkpoints over its past.** A checkpoint's record counts, in its
+  tips and heights, every unit of the checkpoint's past
+  ([roster.md](roster.md), section 3.15.3), and the newcomer holds a unit
+  before its base only as a stub, so it cannot derive a record whose
+  past after its predecessor holds one. It does not propose such a checkpoint
+  ([roster.md](roster.md), section 3.15.7, "Proposing"), and holds one
+  another member proposes (`Pending`), never refuses it on that ground
+  ([roster.md](roster.md), section 3.15.2, "A replica that started from a
+  base"). It asks for nothing on that account: the base stops it there
+  ("Where it stops"). It decides such a checkpoint once it holds every
+  such unit, as a device entitled to the space's past comes to ("Entitled
+  to the past"). Until then it waits on that checkpoint, and nothing
+  short of the units ends the wait.
 - **What a lying sender achieves.** It can give units in the past of the
   base false heights, so shift the canonical order among the events the
   newcomer places on them, the space events included; false cuts, so
   change whether an event after a checkpoint that cites such a unit is
   void at the newcomer (`MixedCut`, `BadCuts`, [roster.md](roster.md),
-  section 3.15.1); and it can withhold. It cannot make the newcomer place
+  section 3.15.1), and whether the newcomer holds or judges a checkpoint
+  whose past names such a unit ("Checkpoints over its past"); and it can
+  withhold. It cannot make the newcomer place
   an event it does not hold in full, other than a unit of the past of the
   base, nor forge an event or a signature, nor reach any other replica
   but through the newcomer's own snapshots: a newcomer that later sends

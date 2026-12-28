@@ -1753,6 +1753,29 @@ section 3.15.5 resolves it.
   nothing past the checkpoint before, proposes nothing after it, and
   what it writes from then on counts as late (`Late`) at the replicas
   that keep the checkpoint.
+- **A replica that started from a base** ([units.md](units.md), section
+  3.9, "A base") holds the units before its base as stubs. A checkpoint
+  with predecessor `p` is held (`Pending`) at that replica, once step 2
+  finds `p` valid, when the checkpoint, or an event of its past in `p`'s
+  world, names as a parent a stub of that base whose cuts reach `p`, or
+  whose place against `p` is not known yet (section 3.15.1): the record
+  counts that unit's tip and heights (section 3.15.3), and the replica
+  cannot, so a record that differs from what it derives proves nothing
+  against the checkpoint. A stub whose cuts do not reach `p` is outside
+  `p`'s world and holds nothing. A checkpoint without a predecessor whose
+  past names any stub of the base is held there the same way: its past is
+  not whole at that replica. A checkpoint whose predecessor is held there
+  on either account is held too, instead of `BadCheckpoint` at step 2
+  for a predecessor that is not valid: the replica does not know it void.
+  The replica asks for nothing on that account, as its base stops it
+  there, and judges such a checkpoint again as what it holds changes:
+  once it holds every such unit, as a device entitled to the space's past
+  comes to, it decides as a replica that holds every event. Until then it
+  waits on that checkpoint: it does not vote for it nor follow it, and
+  where it administers and the checkpoint waits for its vote, the
+  checkpoint waits as for any administrator that has not voted, until
+  that vote is excused (section 3.15.4). A replica that holds every
+  event of the past never meets this case.
 - `CheckpointPending` is final: it reads the checkpoint's own past and
   the verdicts of checkpoints in it, which never change. A client that
   made one too early proposes again once the checkpoint it waited for is
@@ -2286,6 +2309,14 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   it was to propose, it asks for each such event, as for a missing parent,
   and for what those rest on that it collected too, and proposes once it
   holds them again. While no replica serves one, it does not propose.
+  Likewise a device that started from a base ([units.md](units.md),
+  section 3.9, "A base") does not propose while an event after the last
+  checkpoint in effect, or any event while none is in effect, names as a
+  parent a stub of its base whose cuts reach that checkpoint, or whose
+  place against it is not known yet: the record reads that unit's height
+  and tip, which it holds no past to derive. It does not ask for such a
+  unit, as its base stops it there, and proposes once it holds every such
+  unit.
 - **Voting.** An administrator's client that judges a checkpoint valid
   votes promptly, by any event after it (an anchor if it has nothing to
   write), unless it holds a concurrent checkpoint it has voted for, and

@@ -155,9 +155,11 @@ impl Engine {
     /// [`Error::NotAllowed`] unless this device administers the space and
     /// holds an enrolled pseudonym in its slot, while a checkpoint waits for
     /// votes, while this device lacks an event after the last checkpoint in
-    /// effect that it collected (it asks for each at the next sync), or
-    /// while the record of the past is not known (a key or another log it
-    /// reads is missing);
+    /// effect that it collected (it asks for each at the next sync), while
+    /// an event after that checkpoint names a unit from before the base
+    /// this device started from, which it holds only as a stub and does
+    /// not ask for, or while the record of the past is not known (a key or
+    /// another log it reads is missing);
     /// [`Error::SyncBeforeWriting`]; the store's.
     pub async fn propose_checkpoint(&self, space: EventId) -> Result<EventId> {
         // A device granted `administer` signs the cut in its own slot, so
@@ -190,6 +192,14 @@ impl Engine {
             if lacks {
                 return Err(Error::NotAllowed(
                     "this device collected events the next checkpoint's record reads: it fetches them first",
+                ));
+            }
+            // A device that started from a base holds the units before it
+            // as stubs, and derives no record that reads them as a replica
+            // that holds them does (roster.md, 3.15.7, "Proposing").
+            if replica.rests_on_base_after_checkpoint() {
+                return Err(Error::NotAllowed(
+                    "the next checkpoint's record reads units from before this device's base, which it holds only as stubs",
                 ));
             }
         }
