@@ -2120,7 +2120,7 @@ impl Engine {
                 state.erasing.insert(space, residue);
                 continue;
             }
-            replica.place(events);
+            replica.place_stored(events);
             replica.take_restored_dropped();
             // A partial replica keeps the streams it holds units of, and
             // its first resolution, below, is a partial replica's.
@@ -2128,6 +2128,11 @@ impl Engine {
             if self.is_partial() {
                 replica.make_partial();
             }
+            // Everything the store keeps is back: what still waits is what
+            // the replica cannot place, and only that counts within the
+            // pending limits (events.md, "Placement and order"), in
+            // whatever order the store read the events.
+            replica.limit_pending();
             state.replicas.insert(space, replica);
             state.outboxes.insert(space, outbox);
             state.pseudonyms.insert(space, pseudonyms);
@@ -4955,6 +4960,17 @@ impl Engine {
             return Err(Error::NotAllowed(
                 "the event would build on a checkpoint this device does not accept",
             ));
+        }
+        // While so much of its own chain waits that the pending limits would
+        // drop an event as it is signed, the device lost events it signed:
+        // it syncs before it signs there (events.md, "Restored devices sync
+        // before writing").
+        if state
+            .replicas
+            .get(&space)
+            .is_some_and(|replica| replica.would_drop(&event))
+        {
+            return Err(Error::SyncBeforeWriting);
         }
         let id = event.id();
         let mut batch = Batch {

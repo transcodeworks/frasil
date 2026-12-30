@@ -38,6 +38,11 @@ pub enum Error {
     /// The device was restored, and has not synced this log since, so it
     /// must not sign there yet (at-rest.md, "After a restore"; events.md,
     /// "Restored devices sync before writing").
+    ///
+    /// So is a device that lacks an event of its own in the space and holds
+    /// as many later ones as it keeps waiting for it (1,024): the write
+    /// would be dropped. It goes through once the device fetched what it
+    /// lacks. Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, and the
     /// space has not rotated since: it writes nothing there until it has

@@ -62,7 +62,7 @@ use frasil_units::stream::{StreamId, content_check};
 use frasil_units::unit::{KeyringKeys, StateKey, UnitKeys};
 use frasil_units::{Unit, UnitError};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -1571,7 +1571,11 @@ impl Replica {
     /// authors no record names before others; of an author, its greatest
     /// `seq` first. A dropped event is fetched again when an event the
     /// replica holds names it.
-    fn limit_pending(&mut self) {
+    ///
+    /// It is judged once every event at hand was placed, at load every one
+    /// the store keeps with what they rest on: an event that waits only for
+    /// one read after it is no event the replica cannot place.
+    pub(crate) fn limit_pending(&mut self) {
         let mut by_author: BTreeMap<DeviceId, Vec<(u64, EventId, usize)>> = BTreeMap::new();
         let (mut count, mut bytes) = (0usize, 0usize);
         for event in self
@@ -1641,6 +1645,24 @@ impl Replica {
         }
     }
 
+    /// Whether [`limit_pending`](Self::limit_pending) would drop the next
+    /// event of an author's chain as soon as it is placed: the event before
+    /// it is not placed, and as many of that author's events wait already
+    /// as the replica keeps, all of a smaller `seq`.
+    pub(crate) fn would_drop(&self, next: &Event) -> bool {
+        let Some(log) = &self.log else {
+            return false;
+        };
+        if next.prev().is_none_or(|prev| log.contains(prev)) {
+            return false;
+        }
+        let waiting = log
+            .pending()
+            .filter(|event| event.author() == next.author())
+            .count();
+        waiting >= MAX_PENDING_PER_AUTHOR
+    }
+
     /// The events dropped by [`limit_pending`](Self::limit_pending) since
     /// the last call, whose records the device deletes.
     pub(crate) fn take_dropped_pending(&mut self) -> Vec<EventId> {
@@ -1659,10 +1681,31 @@ impl Replica {
     /// Places events (events.md, "Placement and order"): a genesis of
     /// this space starts the log; events that arrive before it wait.
     /// Returns the IDs of the events this call placed, and the parents the
-    /// replica now waits for.
+    /// replica now waits for. The events may come in any order: what still
+    /// waits once all of them were placed is kept within the pending limits
+    /// ([`limit_pending`](Self::limit_pending)).
     pub fn place(&mut self, events: Vec<Event>) -> (Vec<EventId>, Vec<EventId>) {
+        let placed = self.place_all(events);
+        self.limit_pending();
+        (placed, self.wanted())
+    }
+
+    /// Places, at load, the events the store keeps, in whatever order it
+    /// read them, and drops none of them: some may rest on the parents this
+    /// replica dropped, which the load takes next
+    /// ([`take_restored_dropped`](Self::take_restored_dropped)). The load
+    /// judges the pending limits after those
+    /// ([`limit_pending`](Self::limit_pending)).
+    pub(crate) fn place_stored(&mut self, events: Vec<Event>) {
+        self.place_all(events);
+    }
+
+    /// Places events, and the staged ones after a genesis, dropping none.
+    /// Returns the IDs of those placed.
+    fn place_all(&mut self, events: Vec<Event>) -> Vec<EventId> {
         let mut placed = Vec::new();
-        for event in events {
+        let mut events = VecDeque::from(events);
+        while let Some(event) = events.pop_front() {
             if event.is_genesis() {
                 if event.id() != self.space || self.log.is_some() {
                     continue;
@@ -1705,9 +1748,9 @@ impl Replica {
                     }
                     Err(_) => continue,
                 }
-                let staged = std::mem::take(&mut self.staged);
-                let (more, _) = self.place(staged.into_values().collect());
-                placed.extend(more);
+                // Those that came before the genesis, with the rest of
+                // these: some may wait for an event that comes after it.
+                events.extend(std::mem::take(&mut self.staged).into_values());
                 continue;
             }
             if event.log_id() != self.space {
@@ -1791,8 +1834,7 @@ impl Replica {
             placed.extend(log.confirm_held());
         }
         placed.extend(self.place_on_own_stubs());
-        self.limit_pending();
-        (placed, self.wanted())
+        placed
     }
 
     // -- Partial replicas (units.md, "Partial replicas")
