@@ -64,7 +64,7 @@ impl Ordered {
     /// Loses the largest record first written since `mark`: after one
     /// write, the event it signed.
     async fn lose_since(&self, mark: u64) {
-        self.lose(&[mark..self.mark()]).await;
+        self.lose(std::slice::from_ref(&(mark..self.mark()))).await;
     }
 
     /// Loses the largest record first written in each of these ranges.
