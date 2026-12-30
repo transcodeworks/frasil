@@ -2350,14 +2350,23 @@ impl crate::replica::Replica {
         {
             return Ok(Vec::new());
         }
-        log.cuts_for(&self.known_checkpoints(), parents)
-            .map_err(|wanted| {
-                if wanted.iter().any(|id| parents.contains(id)) {
-                    crate::Error::NotAllowed("the device waits for a parent of the event it signs")
-                } else {
-                    crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
-                }
-            })
+        // Read as the judgement reads them: a space event the replica has
+        // not opened may be a checkpoint, and the answer waits for it.
+        #[cfg_attr(not(test), expect(unused_mut))]
+        let mut reader = self.checkpoint_reader();
+        #[cfg(test)]
+        if self.cites_held_refused_space_events {
+            reader.unread.clear();
+        }
+        log.cuts_for(&reader, parents).map_err(|wanted| {
+            if wanted.iter().any(|id| self.unread_bodies.contains(id)) {
+                crate::Error::NotAllowed("the device waits for a space event it has not opened")
+            } else if wanted.iter().any(|id| parents.contains(id)) {
+                crate::Error::NotAllowed("the device waits for a parent of the event it signs")
+            } else {
+                crate::Error::NotAllowed("the device waits for the envelopes of checkpoints")
+            }
+        })
     }
 
     /// The checkpoints this replica knows: those it opened, and those it

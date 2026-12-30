@@ -12717,25 +12717,62 @@ impl Replica {
     /// checkpoint down to the device's own events (events.md, 3.11 Cuts).
     /// A valid unit, space event or storage event that follows one is
     /// cited as any other, since what members wrote on it rests on it.
+    ///
+    /// Nor does it cite an event that follows a space event it holds and
+    /// has not opened, whatever the event's verdict (roster.md, 3.9, "Body
+    /// keys of states no delivery reaches"): it cannot tell what such an
+    /// event hands down, so it could not declare the cuts of an event that
+    /// cites it.
     pub(crate) fn passes_over(&self, log: &Log, id: EventId) -> bool {
         let beside = self.passed_over_beside();
-        !beside.is_empty()
-            && crate::checkpoints::reaches_avoided(log, beside, &[id]).is_some()
+        if beside.is_empty() {
+            return false;
+        }
+        let unopened = self.unopened_beside(log);
+        if crate::checkpoints::reaches_avoided(log, &unopened, &[id]).is_some() {
+            return true;
+        }
+        crate::checkpoints::reaches_avoided(log, &beside, &[id]).is_some()
             && !(self.statuses.get(&id).is_some_and(Status::is_valid)
                 && log.event(id).is_some_and(|event| {
                     event.kind() != kind::ANCHOR && !kind::is_ignorable(event.kind())
                 }))
     }
 
-    /// The checkpoints concurrent with the one this device follows, beside
-    /// which it passes over events ([`Self::passes_over`]).
-    fn passed_over_beside(&self) -> &BTreeSet<EventId> {
+    /// The space events this replica holds and has not opened that the
+    /// checkpoint it follows does not reach: one of that checkpoint's past
+    /// is settled with it (events.md, "Accepted in full, and what is
+    /// cited", "Through a checkpoint").
+    fn unopened_beside(&self, log: &Log) -> BTreeSet<EventId> {
+        #[cfg(test)]
+        if self.cites_held_refused_space_events {
+            return BTreeSet::new();
+        }
+        let following = self.checkpoints.facts.following;
+        self.unread_bodies
+            .iter()
+            .copied()
+            .filter(|&id| {
+                following.is_none_or(|c| {
+                    crate::checkpoints::reaches_avoided(log, &BTreeSet::from([id]), &[c]).is_none()
+                })
+            })
+            .collect()
+    }
+
+    /// The checkpoints concurrent with the one this device follows, and
+    /// the space events it has not opened ([`Self::unopened_beside`]),
+    /// beside which it passes over events ([`Self::passes_over`]).
+    fn passed_over_beside(&self) -> BTreeSet<EventId> {
         #[cfg(test)]
         if CITES_WHAT_IT_PASSES_OVER.with(std::cell::Cell::get) {
-            static NONE: BTreeSet<EventId> = BTreeSet::new();
-            return &NONE;
+            return BTreeSet::new();
         }
-        &self.checkpoints.facts.concurrent
+        let mut beside = self.checkpoints.facts.concurrent.clone();
+        if let Some(log) = self.log.as_ref() {
+            beside.extend(self.unopened_beside(log));
+        }
+        beside
     }
 
     /// Whether `id` is an event the device may cite in the place of a head:
@@ -12754,7 +12791,7 @@ impl Replica {
         let log = self.log.as_ref()?;
         let (citable, heads) = self.citable.as_ref()?;
         let avoid = self.checkpoints.facts.avoided();
-        let concurrent = self.passed_over_beside().clone();
+        let concurrent = self.passed_over_beside();
         if avoid.is_empty() && concurrent.is_empty() {
             return None;
         }
@@ -12813,7 +12850,7 @@ impl Replica {
                 Some(walked)
                     if current
                         && walked.avoid == avoided
-                        && walked.concurrent == *concurrent
+                        && walked.concurrent == concurrent
                         && walked.space == space =>
                 {
                     Cow::Borrowed(&walked.kept)

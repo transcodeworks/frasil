@@ -672,3 +672,103 @@ async fn a_device_whose_own_event_follows_a_concurrent_checkpoint_keeps_declarin
     let next = write(&alice, space, &doc, "d").await;
     assert_eq!(cuts_of(&alice, space, next).await, (both, true));
 }
+
+/// Bob, whom Alice grants `write` with history after her checkpoint took
+/// effect, holds everything she holds.
+async fn newcomer(alice: &Engine, space: EventId) -> Engine {
+    let (bob, _) = device(2).await;
+    alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    carry(alice, &bob, space).await;
+    bob
+}
+
+/// Whether `device` opened the space event `id`.
+async fn opened(device: &Engine, space: EventId, id: EventId) -> bool {
+    device
+        .read(&space, |replica| !replica.unread_bodies.contains(&id))
+        .await
+        .unwrap()
+}
+
+/// Bob joins after Alice's checkpoint took effect and holds, unopened, the
+/// checkpoint concurrent with it: it is sealed under a state no delivery
+/// reaches him. He cites no event that follows it, so his unit declares
+/// the checkpoint in effect alone and is valid at Alice and at his own
+/// device. Once Alice hands him its body key he opens it, and writes on.
+#[tokio::test]
+async fn a_device_cites_no_event_that_follows_a_space_event_it_has_not_opened() {
+    let Concurrent {
+        alice,
+        space,
+        doc,
+        won,
+        others,
+        ..
+    } = concurrent(1).await;
+    let beside = others[0];
+    let void = void_on(&alice, space, won, beside, 9).await;
+    let bob = newcomer(&alice, space).await;
+    assert_eq!(in_effect(&bob, space).await, Some(won));
+    assert!(!opened(&bob, space, beside).await);
+    assert!(!cites(&bob, space, void).await);
+    assert!(!cites(&bob, space, beside).await);
+
+    let first = write(&bob, space, &doc, "c").await;
+    assert_eq!(cuts_of(&bob, space, first).await, (vec![won], true));
+    carry(&bob, &alice, space).await;
+    assert_eq!(cuts_of(&alice, space, first).await, (vec![won], true));
+    assert_eq!(text(&alice, space, &doc).await, "abc");
+    assert_eq!(text(&bob, space, &doc).await, "abc");
+
+    alice.publish_body_keys(space, &[beside]).await.unwrap();
+    carry(&alice, &bob, space).await;
+    assert!(opened(&bob, space, beside).await);
+    assert!(!cites(&bob, space, void).await);
+    let second = write(&bob, space, &doc, "d").await;
+    assert_eq!(cuts_of(&bob, space, second).await, (vec![won], true));
+    carry(&bob, &alice, space).await;
+    assert_eq!(cuts_of(&alice, space, second).await, (vec![won], true));
+    assert_eq!(text(&alice, space, &doc).await, "abcd");
+}
+
+/// A device that would cite such an event all the same signs nothing: the
+/// cuts of its event wait for the space event it has not opened, as they
+/// do where it judges the event, and the write says so.
+#[tokio::test]
+async fn a_device_signs_no_event_whose_cuts_wait_for_a_space_event_it_has_not_opened() {
+    let Concurrent {
+        alice,
+        space,
+        doc,
+        won,
+        others,
+        ..
+    } = concurrent(1).await;
+    let void = void_on(&alice, space, won, others[0], 9).await;
+    let bob = newcomer(&alice, space).await;
+    CITES_WHAT_IT_PASSES_OVER.with(|cites| cites.set(true));
+    assert!(cites(&bob, space, void).await);
+    let refused = bob
+        .edit_document(space, &doc, |doc| {
+            doc.get_text("body").insert(0, "c").unwrap();
+        })
+        .await;
+    CITES_WHAT_IT_PASSES_OVER.with(|cites| cites.set(false));
+    assert!(matches!(
+        refused,
+        Err(crate::Error::NotAllowed(
+            "the device waits for a space event it has not opened"
+        ))
+    ));
+    carry(&bob, &alice, space).await;
+    assert_eq!(text(&alice, space, &doc).await, "ab");
+}
