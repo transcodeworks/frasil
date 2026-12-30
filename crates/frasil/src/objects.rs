@@ -2345,6 +2345,7 @@ impl Engine {
                 .filter(|locator| replica.holds_object(locator))
                 .collect()
         };
+        let any_arrived = !arrived.is_empty();
         let (awaited, streams, records) = {
             let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
             // Blob feeds hear of each.
@@ -2396,7 +2397,18 @@ impl Engine {
                 }
             }
         }
-        if awaited.is_some() || streams || records {
+        // A snapshot that arrives once the device is open is found as it is
+        // at open (at-rest.md, 2.8 Held objects).
+        let missing = any_arrived
+            && state
+                .replicas
+                .get(&space)
+                .is_some_and(Replica::snapshot_missing);
+        let found = missing && Self::recover_snapshot(&mut state, space).await?;
+        if found {
+            Self::fill_wanted(&mut state, &space).await?;
+        }
+        if awaited.is_some() || streams || records || found {
             let reading = self.read_timeline(&mut state).await?;
             Box::pin(self.settle_one(&mut state, space, Vec::new(), reading)).await?;
         }
