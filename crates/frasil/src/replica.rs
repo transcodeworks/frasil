@@ -484,13 +484,53 @@ struct CachedReader<'a, K> {
     reads: &'a UnitReads,
     keys: &'a K,
     system: Option<StreamId>,
+    /// The list copies the log holds, found when first asked for: the log
+    /// and the keys do not change while this reader reads them.
+    copies: std::sync::OnceLock<ListCopies<'a>>,
+}
+
+/// The units of a log that carry list events, and where each counts as
+/// placed.
+struct ListCopies<'a> {
+    /// The units, with the list events each carries, in the log's order.
+    units: Vec<(EventId, Vec<Event>)>,
+    /// The units, then the kept checkpoint and the base's heads: the events
+    /// a copy counts from.
+    roots: Vec<EventId>,
+    /// Which of `roots` are before each event.
+    pasts: frasil_events::MarkedPasts<'a>,
+}
+
+impl<K: UnitKeys> CachedReader<'_, K> {
+    fn copies(&self) -> &ListCopies<'_> {
+        self.copies.get_or_init(|| {
+            let units: Vec<_> = self
+                .log
+                .events()
+                .map(|event| (event.id(), frasil_space::UnitBodies::list_copy(self, event)))
+                .filter(|(_, carried)| !carried.is_empty())
+                .collect();
+            let roots: Vec<EventId> = units
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(self.forgotten)
+                .chain(self.base.iter().flat_map(|base| base.heads.iter().copied()))
+                .collect();
+            ListCopies {
+                units,
+                pasts: self.log.pasts_of(roots.iter().copied()),
+                roots,
+            }
+        })
+    }
 }
 
 impl<K: UnitKeys> frasil_space::UnitBodies for CachedReader<'_, K> {
     fn held_list_copies(&self, _log: &Log) -> Vec<Event> {
-        self.log
-            .events()
-            .flat_map(|event| self.list_copy(event))
+        self.copies()
+            .units
+            .iter()
+            .flat_map(|(_, carried)| carried.iter().cloned())
             .collect()
     }
 
@@ -505,24 +545,25 @@ impl<K: UnitKeys> frasil_space::UnitBodies for CachedReader<'_, K> {
     }
 
     fn list_events_at(&self, _log: &Log, event: EventId) -> Option<Vec<EventId>> {
-        let mut events: Vec<_> = self
-            .log
-            .events()
-            .filter(|copy| {
-                copy.id() == event
-                    || self.log.precedes(copy.id(), event)
-                    || (self.frozen.contains_key(&copy.id())
-                        && self
-                            .forgotten
-                            .is_some_and(|root| root == event || self.log.precedes(root, event)))
+        let copies = self.copies();
+        // Which of the roots are `event` or before it.
+        let mut at = copies.pasts.before(event);
+        for (at, root) in at.iter_mut().zip(&copies.roots) {
+            *at |= *root == event;
+        }
+        let (units, rest) = at.split_at(copies.units.len());
+        let (forgotten, heads) = rest.split_at(usize::from(self.forgotten.is_some()));
+        let mut events: Vec<EventId> = copies
+            .units
+            .iter()
+            .zip(units)
+            .filter(|((copy, _), at)| {
+                **at || (forgotten == [true] && self.frozen.contains_key(copy))
             })
-            .flat_map(|copy| self.list_copy(copy).into_iter().map(|e| e.id()))
+            .flat_map(|((_, carried), _)| carried.iter().map(Event::id))
             .collect();
         if let Some(base) = self.base
-            && base
-                .heads
-                .iter()
-                .any(|head| *head == event || self.log.precedes(*head, event))
+            && heads.contains(&true)
         {
             events.extend(base.lists.iter().copied());
         }
@@ -6395,6 +6436,7 @@ impl Replica {
             reads: &scratch,
             keys: &unit_keys,
             system: self.system_stream,
+            copies: std::sync::OnceLock::new(),
         };
         let mut others = OtherLogs::none().with_keys(held.keys);
         for list in held.lists.values() {
@@ -7031,6 +7073,7 @@ impl Replica {
                 reads: &self.unit_reads,
                 keys: &unit_keys,
                 system: self.system_stream,
+                copies: std::sync::OnceLock::new(),
             };
             let mut others = OtherLogs::none().with_keys(held.keys);
             for list in held.lists.values() {
@@ -10482,18 +10525,20 @@ impl Replica {
             .as_ref()
             .map(|base| base.lists.clone())
             .unwrap_or_default();
+        // Each head's past is walked once, however many copies there are.
+        let pasts: Vec<_> = heads.iter().map(|head| log.ancestry(*head)).collect();
+        let at_base =
+            |id: EventId| heads.contains(&id) || pasts.iter().any(|past| past.includes(id));
+        let forgotten = self
+            .checkpoints
+            .kept
+            .as_ref()
+            .is_some_and(|kept| at_base(kept.checkpoint));
         for (copy, inner) in lock(&self.unit_reads.opened).iter() {
             if inner.type_ != frasil_units::types::LIST {
                 continue;
             }
-            if !heads.iter().any(|head| {
-                copy == head
-                    || log.precedes(*copy, *head)
-                    || (self.frozen_content.contains_key(copy)
-                        && self.checkpoints.kept.as_ref().is_some_and(|kept| {
-                            kept.checkpoint == *head || log.precedes(kept.checkpoint, *head)
-                        }))
-            }) {
+            if !(at_base(*copy) || (forgotten && self.frozen_content.contains_key(copy))) {
                 continue;
             }
             if log
@@ -14233,6 +14278,9 @@ mod checkpoint_cache_tests;
 
 #[cfg(all(test, feature = "adapter-loro"))]
 mod forget_content_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod list_places_tests;
 
 #[cfg(all(test, feature = "adapter-loro"))]
 mod withhold_tests;

@@ -151,9 +151,10 @@ pub trait UnitBodies {
     /// and list events supplied at a newcomer's base. `None` is reserved
     /// for abstract histories that place every held list event before the log.
     fn list_events_at(&self, log: &Log, event: EventId) -> Option<Vec<EventId>> {
+        let before = log.ancestry(event);
         Some(
             log.events()
-                .filter(|copy| copy.id() == event || log.precedes(copy.id(), event))
+                .filter(|copy| copy.id() == event || before.includes(copy.id()))
                 .flat_map(|copy| self.list_copy(copy).into_iter().map(|e| e.id()))
                 .collect(),
         )
