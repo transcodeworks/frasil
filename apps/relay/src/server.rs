@@ -92,10 +92,11 @@ pub(crate) const LIBRARY_USAGE_PATH: &str = "/frasil/p1/libraries/{library}/usag
 
 /// `GET /frasil/p1/libraries/{library}/usage`, with
 /// `Authorization: Bearer <operator token>`: `{"library", "used_bytes",
-/// "quota_bytes", "spaces"}`. Refused `not_authorized` (403) while the
-/// peer has no operator token, `unauthorized` (401) without the token,
-/// and `not_found` (404) for a library the peer does not know. Per-author
-/// usage never leaves through it.
+/// "quota_bytes", "spaces", "marks"}`, where `marks` is the usage of the
+/// spaces attached with a marked ticket, by mark. Refused `not_authorized`
+/// (403) while the peer has no operator token, `unauthorized` (401) without
+/// the token, and `not_found` (404) for a library the peer does not know.
+/// Per-author usage never leaves through it.
 async fn library_usage(
     State(shared): State<Arc<Shared>>,
     Path(library): Path<String>,
@@ -121,13 +122,7 @@ async fn library_usage(
         return (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();
     }
     match crate::libraries::library_usage(&shared, &id).await {
-        Some(usage) => axum::Json(json!({
-            "library": id.as_str(),
-            "used_bytes": usage.used_bytes,
-            "quota_bytes": usage.quota_bytes,
-            "spaces": usage.spaces,
-        }))
-        .into_response(),
+        Some(usage) => axum::Json(usage.json(&id)).into_response(),
         None => reason(StatusCode::NOT_FOUND, "not_found"),
     }
 }
