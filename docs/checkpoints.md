@@ -8,7 +8,7 @@ made. A **checkpoint** fixes the membership at one point of the log. Its
 record says who the members are and what each may do there. Once every
 administrator has written something after it, it takes effect: nothing
 before it changes any verdict again, and every member may forget what came
-before it and start from it. A person's device list has checkpoints of its
+before it, and a newcomer may start from it. A person's device list has checkpoints of its
 own, which work the same way for the person's devices. See
 [roster.md](spec/roster.md), "Checkpoints", and
 [identity.md](spec/identity.md), "List checkpoints". For the design rationale,
@@ -24,11 +24,14 @@ An application does not need to call anything. By default:
   their turn, so that one checkpoint is proposed rather than several;
 - every other administrator's device votes for it by writing anything
   after it, and writes an empty event when it has nothing else to write;
-- once the checkpoint is in effect, each device forgets what came before it,
-  in memory and at rest, unless a space it holds grants this one, or did,
-  or is restricted under it: that space judges what members wrote there
-  through this one by the roster they had then, so the device keeps this
-  space's past. It also waits while it asks for document units it
+- each device keeps the whole history: it forgets what came before a
+  checkpoint in effect only when the application turns forgetting on
+  ([The policy](#the-policy));
+- once the checkpoint is in effect, a device with forgetting on forgets
+  what came before it, in memory and at rest, unless a space it holds
+  grants this one, or did, or is restricted under it: that space judges
+  what members wrote there through this one by the roster they had then,
+  so the device keeps this space's past. It also waits while it asks for document units it
   collected under a snapshot that turned void, or while a snapshot made
   after the checkpoint stands for units of that past it collected and a
   checkpoint waiting for votes, or one that another device administering
@@ -447,21 +450,25 @@ in Swift and Kotlin) changes it later:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `propose` | on | Whether an administrator's device proposes checkpoints by itself, and a device proposes them for its person's device list. Off, the application proposes with `Space::propose_checkpoint` (`space.proposeCheckpoint()`) and `Device::propose_list_checkpoint`, or never. |
-| `forget` | on | Whether the device forgets what came before a checkpoint once it is in effect. Off, it keeps the whole history. A space that a space the device holds grants, or granted, or is restricted under, keeps its history either way. |
+| `forget` | off | Whether the device forgets what came before a checkpoint once it is in effect, in a space and in its person's device list. Off, it keeps the whole history. A space that a space the device holds grants, or granted, or is restricted under, keeps its history either way. |
 | `roster_events` (`rosterEvents`) | 1,024 (`PROPOSE_AT_ROSTER_EVENTS`) | How many membership changes, or device-list events, since the last checkpoint call for the next one. |
 | `frame_bytes` (`frameBytes`) | 4 MiB (`PROPOSE_AT_FRAME_BYTES`) | How many bytes of frame events since the last checkpoint call for the next one. |
 
-In Rust, build a policy from `CheckpointPolicy::AUTOMATIC` (the default) or
-`CheckpointPolicy::MANUAL` (no proposals), with `.proposing(on)`,
-`.forgetting(on)` and `.proposing_at(roster_events, frame_bytes)`. In the
-browser package, fields left out take their default. A threshold of 0
-counts as 1.
+In Rust, build a policy from `CheckpointPolicy::KEEPING` (the default:
+proposes, forgets nothing), `CheckpointPolicy::AUTOMATIC` (proposes and
+forgets) or `CheckpointPolicy::MANUAL` (no proposals, forgets), with
+`.proposing(on)`, `.forgetting(on)` and
+`.proposing_at(roster_events, frame_bytes)`. In the browser package,
+fields left out take their default, so `{ forget: true }` turns forgetting
+on; in Swift and Kotlin, `CheckpointPolicy(forget: true)` does. A threshold
+of 0 counts as 1.
 
 The device's upkeep starts as it opens, and its first pass reads the policy
-at once. Give a policy other than the default with `Options::checkpoint_policy`:
-set with `Device::set_checkpoint_policy` after the open, it may come after a
-first pass that forgets under the default, and a device does not take back
-what it forgot. The policy is not stored, so give it at each open. The
+at once. The default forgets nothing, so forgetting can be turned on with
+`Options::checkpoint_policy` or with `Device::set_checkpoint_policy` after
+the open. A device that opened with forgetting on and is set to keep after
+the open may already have forgotten, and a device does not take back what
+it forgot. The policy is not stored, so give it at each open. The
 browser package and the Swift and Kotlin bindings take no policy at open:
 their devices set it with `setCheckpointPolicy` after the open.
 

@@ -552,8 +552,9 @@ brings it back anyway.
 
 Membership history grows with every change. A checkpoint fixes the
 membership at one point of a space's log; once every administrator has
-written after it, it takes effect, and members forget what came before it.
-Devices propose, vote for and forget under checkpoints by themselves,
+written after it, it takes effect, and members may forget what came before
+it. Devices propose and vote for checkpoints by themselves, and forget
+what came before one only when the application turns forgetting on,
 whether or not the space has an always-on peer: members carry what a
 checkpoint needs to each other. A few outcomes need a person: a checkpoint
 waiting for an administrator who will not return, which a member that

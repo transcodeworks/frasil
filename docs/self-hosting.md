@@ -402,8 +402,9 @@ otherwise, and says which variable is out of range.
 
 ### Checkpoints
 
-Devices fix a space's membership at a checkpoint from time to time and then
-forget what came before it ([Checkpoints](checkpoints.md)). The peer keeps
+Devices fix a space's membership at a checkpoint from time to time and,
+when the application turns forgetting on, forget what came before it
+([Checkpoints](checkpoints.md)). The peer keeps
 that past for `FRASIL_CUT_RETENTION` after the checkpoint takes effect at
 the peer, 30 days by default and 0 to 365 days, so that a device that was
 away can still fetch what it missed, then deletes it and frees its space in
