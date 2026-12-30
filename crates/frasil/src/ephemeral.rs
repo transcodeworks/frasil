@@ -15,6 +15,16 @@
 //!   the application ([`Engine::subscribe_ephemeral`]).
 //! - **Connections** carry each frame in an `Ephemeral` message, lossy, on
 //!   every admitted member attach of its space.
+//! - **Held values.** The ephemeral slot values the device holds of other
+//!   senders are read by name and stream ([`Engine::ephemeral_values`]).
+//!   Each change to them, a value set or let go, is announced with the
+//!   slots it touched and what caused it ([`Engine::subscribe_held`]): an
+//!   accepted or refused frame, a closed connection, a relaying peer's
+//!   `Gone`, a roster change that ends the sender's membership, or a space
+//!   no longer followed. A roster change drops the values of every sender
+//!   whose membership it ends in this device's view at once, with no
+//!   further frame of that sender (ext-ephemeral.md, 3.6 "Membership
+//!   against the current view").
 
 use crate::at_rest::Batch;
 use crate::device::{Engine, State};
@@ -68,13 +78,89 @@ pub struct EphemeralReceived {
     pub leave: bool,
 }
 
+/// An ephemeral slot of another sender in a space: its sender, name and
+/// stream.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EphemeralSlot {
+    /// The sender's device ID.
+    pub sender: DeviceId,
+    /// The name.
+    pub name: String,
+    /// The stream it narrows to, if any.
+    pub stream: Option<[u8; 16]>,
+}
+
+impl From<SlotKey> for EphemeralSlot {
+    fn from(key: SlotKey) -> Self {
+        Self {
+            sender: key.sender,
+            name: key.name,
+            stream: key.stream,
+        }
+    }
+}
+
+/// One sender's value of an ephemeral slot, as this device holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EphemeralValue {
+    /// The sender's device ID.
+    pub sender: DeviceId,
+    /// The value: never empty, since empty data clears a slot.
+    pub data: Vec<u8>,
+}
+
+/// The values held under one name and stream of a space, with the number
+/// of the last change to the held values that they reflect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EphemeralValues {
+    /// The [`EphemeralChange::seq`] of the last change made before the
+    /// read, 0 before any: a change with a higher one came after it.
+    pub seq: u64,
+    /// One per sender, in device ID order.
+    pub values: Vec<EphemeralValue>,
+}
+
+/// What changed the ephemeral slot values this device holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ChangeCause {
+    /// A frame, accepted or refused: a value set, cleared by empty data or
+    /// a `frasil/leave`, forgotten under a sender's newer run or for room,
+    /// or a sender's values dropped when its frame shows its membership
+    /// ended.
+    Frame,
+    /// The connection that delivered the values closed.
+    Closed,
+    /// A relaying peer's `Gone` named the origin they came with.
+    Gone,
+    /// A refresh of this device's view put the sender out of the space: a
+    /// roster change ended its membership, or its chain forked.
+    Roster,
+    /// The device no longer follows the space.
+    Forgotten,
+}
+
+/// A change to the ephemeral slot values this device holds of a space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EphemeralChange {
+    /// The space.
+    pub space: EventId,
+    /// The change's number at this device while it runs: one more than the
+    /// last change's, in every space, from 1.
+    pub seq: u64,
+    /// What caused it.
+    pub cause: ChangeCause,
+    /// The slots whose value is new, in key order.
+    pub set: Vec<EphemeralSlot>,
+    /// The slots whose value this device no longer holds, in key order.
+    pub dropped: Vec<EphemeralSlot>,
+}
+
 /// The device's ephemeral state while it runs.
 pub(crate) struct EphemeralState {
     counters: Counters,
-    #[cfg_attr(
-        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
-        allow(dead_code)
-    )]
     replay: ReplayState,
     slots: BTreeMap<EventId, LiveSlots>,
     outgoing: broadcast::Sender<(EventId, Vec<u8>)>,
@@ -87,6 +173,10 @@ pub(crate) struct EphemeralState {
     /// The key reference this device's live slots were last sealed under,
     /// by space: they are published again once the state changes.
     slots_sealed_under: BTreeMap<EventId, Vec<u8>>,
+    /// Changes to the held values.
+    changes: broadcast::Sender<EphemeralChange>,
+    /// The last change's number.
+    seq: u64,
 }
 
 impl EphemeralState {
@@ -94,16 +184,55 @@ impl EphemeralState {
     /// receiver nonces its senders published go (ext-ephemeral.md, "Epoch,
     /// counter and replay").
     pub(crate) fn forget_space(&mut self, space: &EventId) {
-        self.replay.drop_space(&space.0);
+        let dropped = self.replay.drop_space(&space.0);
+        self.note(*space, ChangeCause::Forgotten, Vec::new(), dropped);
         self.their_nonces.retain(|(of, _), _| of != space);
+    }
+
+    /// Announces a change to the values held of a space, if any.
+    fn note(
+        &mut self,
+        space: EventId,
+        cause: ChangeCause,
+        set: Vec<SlotKey>,
+        dropped: Vec<SlotKey>,
+    ) {
+        if set.is_empty() && dropped.is_empty() {
+            return;
+        }
+        self.seq += 1;
+        let mut set: Vec<EphemeralSlot> = set.into_iter().map(EphemeralSlot::from).collect();
+        set.sort_unstable();
+        let mut dropped: Vec<EphemeralSlot> =
+            dropped.into_iter().map(EphemeralSlot::from).collect();
+        dropped.sort_unstable();
+        dropped.dedup();
+        let _ = self.changes.send(EphemeralChange {
+            space,
+            seq: self.seq,
+            cause,
+            set,
+            dropped,
+        });
+    }
+
+    /// Announces values dropped across spaces, one change per space.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    fn note_dropped(&mut self, cause: ChangeCause, dropped: Vec<SlotKey>) {
+        let mut by_space: BTreeMap<[u8; 32], Vec<SlotKey>> = BTreeMap::new();
+        for key in dropped {
+            by_space.entry(key.space).or_default().push(key);
+        }
+        for (space, keys) in by_space {
+            self.note(EventId(space), cause, Vec::new(), keys);
+        }
     }
 }
 
 /// The receiver's view of its own state, for the checks.
-#[cfg_attr(
-    not(any(feature = "server", feature = "iroh", feature = "server-socket")),
-    allow(dead_code)
-)]
 struct Viewing<'a> {
     state: &'a State,
     own: DeviceId,
@@ -271,6 +400,8 @@ impl Engine {
                 nonces: BTreeMap::new(),
                 their_nonces: BTreeMap::new(),
                 slots_sealed_under: BTreeMap::new(),
+                changes: broadcast::channel(256).0,
+                seq: 0,
             });
         }
         state.ephemeral.as_mut().ok_or(Error::Class("Missing"))
@@ -284,6 +415,50 @@ impl Engine {
     pub async fn subscribe_ephemeral(&self) -> Result<broadcast::Receiver<EphemeralReceived>> {
         let mut state = self.lock().await;
         Ok(self.ephemeral_state(&mut state).await?.received.subscribe())
+    }
+
+    /// Changes to the ephemeral slot values this device holds, as they
+    /// happen. A receiver that lags misses changes; it reads the values
+    /// again ([`Engine::ephemeral_values`]), and a change whose
+    /// [`EphemeralChange::seq`] is not above the read's came before it.
+    ///
+    /// # Errors
+    ///
+    /// The store's, on the first use.
+    pub async fn subscribe_held(&self) -> Result<broadcast::Receiver<EphemeralChange>> {
+        let mut state = self.lock().await;
+        Ok(self.ephemeral_state(&mut state).await?.changes.subscribe())
+    }
+
+    /// The values this device holds now of other senders' ephemeral slots
+    /// in a space under one name and stream, one per sender, in device ID
+    /// order (ext-ephemeral.md, "Epoch, counter and replay"). A slot
+    /// narrowed to a stream and one that is not are apart. Values arrive
+    /// on connections that admit the space; none are held before the
+    /// channel's first use.
+    pub async fn ephemeral_values(
+        &self,
+        space: EventId,
+        name: &str,
+        stream: Option<[u8; 16]>,
+    ) -> EphemeralValues {
+        let state = self.lock().await;
+        let Some(ephemeral) = state.ephemeral.as_ref() else {
+            return EphemeralValues::default();
+        };
+        let mut values: Vec<EphemeralValue> = ephemeral
+            .replay
+            .values_named(&space.0, name, stream)
+            .map(|(sender, data)| EphemeralValue {
+                sender: *sender,
+                data: data.to_vec(),
+            })
+            .collect();
+        values.sort_unstable_by_key(|value| value.sender);
+        EphemeralValues {
+            seq: ephemeral.seq,
+            values,
+        }
     }
 
     /// Outer frames this device sends, by space, for its connections.
@@ -333,7 +508,25 @@ impl Engine {
         targets: &[DeviceId],
         data: &[u8],
     ) -> Result<()> {
-        self.send_targeted(space, name, targets, data).await
+        self.send_targeted(space, name, None, targets, data).await
+    }
+
+    /// [`Engine::send_ephemeral_to`], narrowed to a stream, as
+    /// [`Engine::send_ephemeral`] narrows an untargeted message
+    /// (ext-ephemeral.md, "The inner map").
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::send_ephemeral`].
+    pub async fn send_ephemeral_to_stream(
+        &self,
+        space: EventId,
+        name: &str,
+        stream: Option<[u8; 16]>,
+        targets: &[DeviceId],
+        data: &[u8],
+    ) -> Result<()> {
+        self.send_targeted(space, name, stream, targets, data).await
     }
 
     /// Marks names fresh-only at this device (ext-ephemeral.md, "Freshness
@@ -443,13 +636,14 @@ impl Engine {
         &self,
         space: EventId,
         name: &str,
+        stream: Option<[u8; 16]>,
         targets: &[DeviceId],
         data: &[u8],
     ) -> Result<()> {
         let mut targets = targets.to_vec();
         targets.sort_unstable();
         targets.dedup();
-        self.send_frame(space, name, None, Some(targets), data, false)
+        self.send_frame(space, name, stream, Some(targets), data, false)
             .await
     }
 
@@ -539,7 +733,8 @@ impl Engine {
     pub(crate) async fn ephemeral_closed(&self, connection: u64) {
         let mut state = self.lock().await;
         if let Some(ephemeral) = state.ephemeral.as_mut() {
-            ephemeral.replay.drop_connection(connection);
+            let dropped = ephemeral.replay.drop_connection(connection);
+            ephemeral.note_dropped(ChangeCause::Closed, dropped);
         }
     }
 
@@ -558,7 +753,54 @@ impl Engine {
     ) {
         let mut state = self.lock().await;
         if let Some(ephemeral) = state.ephemeral.as_mut() {
-            ephemeral.replay.drop_gone(&space.0, connection, origin);
+            let dropped = ephemeral.replay.drop_gone(&space.0, connection, origin);
+            ephemeral.note(space, ChangeCause::Gone, Vec::new(), dropped);
+        }
+    }
+
+    /// Drops the ephemeral slots of every sender whose membership has ended
+    /// in this device's current view, or whose chain has forked there:
+    /// called once a replica is refreshed, so that a roster change takes
+    /// them at once, with no further frame of the sender (ext-ephemeral.md,
+    /// 3.6 "Membership against the current view"). A sender that cannot be
+    /// judged keeps them.
+    pub(crate) fn drop_ended_senders(&self, state: &mut State) {
+        let Some(ephemeral) = state.ephemeral.as_ref() else {
+            return;
+        };
+        let fresh_only = std::collections::BTreeSet::new();
+        let view = Viewing {
+            state: &*state,
+            own: self.device_id(),
+            registry: self.registry(),
+            fresh_only: &fresh_only,
+        };
+        let ended: Vec<([u8; 32], DeviceId)> = ephemeral
+            .replay
+            .holders()
+            .filter(|(space, sender)| {
+                matches!(
+                    view.member(space, sender),
+                    Membership::MembershipEnded | Membership::Forked | Membership::NotAMember
+                )
+            })
+            .map(|(space, sender)| (*space, *sender))
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        let Some(ephemeral) = state.ephemeral.as_mut() else {
+            return;
+        };
+        let mut by_space: BTreeMap<[u8; 32], Vec<SlotKey>> = BTreeMap::new();
+        for (space, sender) in ended {
+            by_space
+                .entry(space)
+                .or_default()
+                .extend(ephemeral.replay.drop_sender(&space, &sender));
+        }
+        for (space, dropped) in by_space {
+            ephemeral.note(EventId(space), ChangeCause::Roster, Vec::new(), dropped);
         }
     }
 
@@ -593,6 +835,7 @@ impl Engine {
                 .ok_or(Error::Class("Missing"))?
                 .replay,
         );
+        let mut dropped = Vec::new();
         let accepted = {
             let view = Viewing {
                 state: &state,
@@ -600,11 +843,18 @@ impl Engine {
                 registry: &registry,
                 fresh_only: &fresh_only,
             };
-            frasil_ephemeral::receive(outer, &space.0, &view, &mut replay)
+            frasil_ephemeral::receive_noting(outer, &space.0, &view, &mut replay, &mut dropped)
         };
         let ephemeral = state.ephemeral.as_mut().ok_or(Error::Class("Missing"))?;
         ephemeral.replay = replay;
-        let accepted = accepted.map_err(|refusal| Error::class(refusal.class))?;
+        let accepted = match accepted {
+            Ok(accepted) => accepted,
+            Err(refusal) => {
+                ephemeral.note(space, ChangeCause::Frame, Vec::new(), dropped);
+                return Err(Error::class(refusal.class));
+            }
+        };
+        let mut set = Vec::new();
         if accepted.delivered == Delivered::SlotValue {
             let key = SlotKey {
                 space: space.0,
@@ -613,7 +863,12 @@ impl Engine {
                 stream: accepted.inner.stream,
             };
             ephemeral.replay.set_delivery(&key, delivery);
+            // A value that takes the place of one of an older run is new,
+            // not let go.
+            dropped.retain(|gone| *gone != key);
+            set.push(key);
         }
+        ephemeral.note(space, ChangeCause::Frame, set, dropped);
         // A sender's receiver nonce, for the fresh entries this device
         // adds when it targets the sender: Frasil's own, not the
         // application's.
@@ -646,8 +901,9 @@ impl Engine {
     }
 }
 
-/// A restricted space's sender judged against its parent (ext-ephemeral.md,
-/// 3.6 "Membership against the current view").
+/// A restricted space's sender judged against its parent, and the values
+/// held of a sender as the view changes (ext-ephemeral.md, 3.6 "Membership
+/// against the current view").
 #[cfg(all(test, feature = "ext-restricted-spaces"))]
 mod tests {
     use super::*;
@@ -713,5 +969,110 @@ mod tests {
         );
         // In the parent itself, the removal has ended his membership too.
         assert_ne!(standing(&alice, p, &bob.device_id()).await, Membership::In);
+    }
+
+    async fn join(member: &Engine, from: &Engine, space: EventId) {
+        member.follow(space).await;
+        member
+            .ingest(space, from.events(&space).await)
+            .await
+            .unwrap();
+    }
+
+    /// Bob sets `cursor` in a space, and Alice takes its frame as a
+    /// connection would hand it to her.
+    async fn cursor_held(bob: &Engine, alice: &Engine, space: EventId) {
+        let mut frames = bob.ephemeral_outgoing().await.unwrap();
+        bob.send_ephemeral(space, "cursor", None, b"v", true)
+            .await
+            .unwrap();
+        while let Ok((of, frame)) = frames.try_recv() {
+            if of == space {
+                let delivery = Delivery {
+                    connection: 7,
+                    origin: None,
+                };
+                let _ = alice.receive_ephemeral(space, &frame, delivery).await;
+            }
+        }
+        assert_eq!(cursors(alice, space).await, 1);
+    }
+
+    async fn cursors(at: &Engine, space: EventId) -> usize {
+        at.ephemeral_values(space, "cursor", None)
+            .await
+            .values
+            .len()
+    }
+
+    /// The `Roster` changes announced so far that dropped a `cursor`, by
+    /// space.
+    fn roster_drops(changes: &mut broadcast::Receiver<EphemeralChange>) -> Vec<EventId> {
+        let mut spaces = Vec::new();
+        while let Ok(change) = changes.try_recv() {
+            if change.cause == ChangeCause::Roster
+                && change.dropped.iter().any(|slot| slot.name == "cursor")
+            {
+                spaces.push(change.space);
+            }
+        }
+        spaces
+    }
+
+    #[tokio::test]
+    async fn a_sender_still_in_keeps_its_values_and_a_removed_one_loses_them() {
+        let alice = device(1).await;
+        let bob = device(2).await;
+        let carol = device(3).await;
+        let p = alice.create_space().await.unwrap();
+        grant(&alice, p, &bob).await;
+        join(&bob, &alice, p).await;
+        let mut changes = alice.subscribe_held().await.unwrap();
+        cursor_held(&bob, &alice, p).await;
+        // Refreshes that leave Bob in keep his value: another space, and
+        // another member of this one.
+        let other = alice.create_space().await.unwrap();
+        grant(&alice, other, &carol).await;
+        grant(&alice, p, &carol).await;
+        assert_eq!(cursors(&alice, p).await, 1);
+        // Read is enough: a demotion keeps it.
+        alice
+            .set_level(
+                p,
+                MemberRef::device(bob.device_id()),
+                frasil_space::Level::Read,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cursors(&alice, p).await, 1);
+        assert!(roster_drops(&mut changes).is_empty());
+        // His removal takes it, with no frame of his.
+        alice
+            .remove(p, MemberRef::device(bob.device_id()))
+            .await
+            .unwrap();
+        assert_eq!(cursors(&alice, p).await, 0);
+        assert_eq!(roster_drops(&mut changes), vec![p]);
+    }
+
+    #[tokio::test]
+    async fn a_removal_from_the_parent_takes_the_values_held_in_a_restricted_space() {
+        let alice = device(1).await;
+        let bob = device(2).await;
+        let p = alice.create_space().await.unwrap();
+        grant(&alice, p, &bob).await;
+        let f = alice.create_restricted(p).await.unwrap();
+        grant(&alice, f, &bob).await;
+        join(&bob, &alice, p).await;
+        join(&bob, &alice, f).await;
+        let mut changes = alice.subscribe_held().await.unwrap();
+        cursor_held(&bob, &alice, f).await;
+        // Bob is removed from the parent; F's own roster still grants him.
+        alice
+            .remove(p, MemberRef::device(bob.device_id()))
+            .await
+            .unwrap();
+        assert_eq!(cursors(&alice, f).await, 0);
+        assert_eq!(roster_drops(&mut changes), vec![f]);
     }
 }

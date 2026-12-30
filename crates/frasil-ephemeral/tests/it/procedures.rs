@@ -320,20 +320,66 @@ fn a_frame_that_shows_the_senders_membership_ended_drops_its_slots() {
     // Unjudgeable keeps them: the receiver fetches the missing log.
     view.standing.set(Membership::Unjudgeable);
     let (_, next) = sealed(&inner(Kind::Message, "com.example.m", 4, b""));
-    let refused = frasil_ephemeral::receive(&next, &SPACE, &view, &mut replay).unwrap_err();
+    let mut dropped = Vec::new();
+    let refused = frasil_ephemeral::receive_noting(&next, &SPACE, &view, &mut replay, &mut dropped)
+        .unwrap_err();
     assert_eq!(
         (refused.step, refused.class),
         (12, EphemeralClass::Unjudgeable)
     );
     assert_eq!(replay.held_by(&SPACE, &sender), 3);
-    // MembershipEnded forgets them, and raises the floor past them.
+    assert!(dropped.is_empty());
+    // MembershipEnded forgets them, and raises the floor past them; the
+    // refusal names the values it let go.
     view.standing.set(Membership::MembershipEnded);
-    let refused = frasil_ephemeral::receive(&next, &SPACE, &view, &mut replay).unwrap_err();
+    let refused = frasil_ephemeral::receive_noting(&next, &SPACE, &view, &mut replay, &mut dropped)
+        .unwrap_err();
     assert_eq!(
         (refused.step, refused.class),
         (12, EphemeralClass::MembershipEnded)
     );
+    let names: Vec<&str> = dropped.iter().map(|key| key.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["com.example.s1", "com.example.s2", "com.example.s3"]
+    );
+    assert!(dropped.iter().all(|key| key.sender == sender));
     assert_eq!(replay.held_by(&SPACE, &sender), 0);
     assert_eq!(replay.values().count(), 0);
     assert_eq!(replay.floor(&SPACE, &sender), (1, 3));
+}
+
+#[test]
+fn a_frame_names_the_values_it_lets_go() {
+    let view = OneSender {
+        standing: std::cell::Cell::new(frasil_ephemeral::Membership::In),
+    };
+    let sender = signatory().device_id();
+    let key = |name: &str| SlotKey {
+        space: SPACE,
+        sender,
+        name: name.to_owned(),
+        stream: None,
+    };
+    let mut replay = ReplayState::new();
+    let mut take = |frame: Inner| {
+        let (_, bytes) = sealed(&frame);
+        let mut dropped = Vec::new();
+        frasil_ephemeral::receive_noting(&bytes, &SPACE, &view, &mut replay, &mut dropped).unwrap();
+        dropped
+    };
+    assert_eq!(take(inner(Kind::Slot, "com.example.a", 1, b"x")), vec![]);
+    assert_eq!(take(inner(Kind::Slot, "com.example.b", 2, b"y")), vec![]);
+    assert_eq!(take(inner(Kind::Slot, "com.example.c", 3, b"z")), vec![]);
+    // Empty data clears its own slot.
+    assert_eq!(
+        take(inner(Kind::Slot, "com.example.c", 4, b"")),
+        vec![key("com.example.c")]
+    );
+    // A leave clears the rest.
+    assert_eq!(
+        take(inner(Kind::Message, LEAVE, 5, b"")),
+        vec![key("com.example.a"), key("com.example.b")]
+    );
+    assert_eq!(take(inner(Kind::Message, "com.example.m", 6, b"")), vec![]);
 }

@@ -50,6 +50,7 @@ pub use inner::{Inner, Kind};
 pub use membership::Membership;
 pub use receive::{
     Accepted, AdapterCheck, CheckContext, Delivered, Refusal, SpaceKind, View, receive,
+    receive_noting,
 };
 
 frasil_base::error_classes! {
