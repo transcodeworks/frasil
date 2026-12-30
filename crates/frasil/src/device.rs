@@ -1648,7 +1648,9 @@ impl Engine {
     /// Whether this device may write in its documents in a space: always,
     /// unless it was restored and has not synced the space since
     /// (at-rest.md, "After a restore"), or it follows the space only to
-    /// check a welcome. A replica whose space event waits again still writes
+    /// check a welcome, or it lacks events it signed there itself
+    /// ([`check_own_chain`](Self::check_own_chain)). A replica whose space
+    /// event waits again still writes
     /// there ([`may_sign`](Self::may_sign)).
     pub(crate) async fn may_write(&self, space: &EventId) -> bool {
         Self::check_may_write_units(&*self.lock().await, space).is_ok()
@@ -6472,12 +6474,51 @@ impl Engine {
     /// # Errors
     ///
     /// [`Error::UnknownSpace`] for a space being checked;
-    /// [`Error::SyncBeforeWriting`] after a restore.
+    /// [`Error::SyncBeforeWriting`] after a restore, or while the device
+    /// lacks events it signed there
+    /// ([`check_own_chain`](Self::check_own_chain)).
     pub(crate) fn check_may_write_units(state: &State, space: &EventId) -> Result<()> {
         if state.hidden(space) {
             return Err(Error::UnknownSpace);
         }
         if !state.vault.head().may_sign(&space.0) {
+            return Err(Error::SyncBeforeWriting);
+        }
+        Self::check_own_chain(state, space)
+    }
+
+    /// Whether the next event this device signs in a space would be kept: a
+    /// device that lost events it signed there signs none until it fetched
+    /// them (events.md, 3.8 "Restored devices sync before writing"). It
+    /// lost its last one where the replica holds it in no form and nobody
+    /// acknowledged it, since that event may be nowhere, and no event that
+    /// names it would ever be placed. One that was acknowledged, as every
+    /// one the device collected, another holds: an event may wait for it
+    /// (units.md, 3.7 Collecting, "A device's own last event"). And it lost
+    /// one before where so many of its events wait that the pending limits
+    /// (events.md, 3.2 "Placement and order") would drop one more, counted
+    /// as the largest there is, whatever the size of the next.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SyncBeforeWriting`].
+    fn check_own_chain(state: &State, space: &EventId) -> Result<()> {
+        let Some(replica) = state.replicas.get(space) else {
+            return Ok(());
+        };
+        let Some(me) = replica.own_author() else {
+            return Ok(());
+        };
+        let (seq, prev) = Self::next(state, space, &me);
+        let nowhere = prev.is_some_and(|prev| {
+            replica.lacks(prev)
+                && state
+                    .outboxes
+                    .get(space)
+                    .is_some_and(|outbox| outbox.holds(&prev))
+        });
+        let largest = (seq, EventId([0; 32]), kind::MAX_SIGNED_EVENT_BYTES);
+        if nowhere || replica.would_drop(me, prev, &[largest]) {
             return Err(Error::SyncBeforeWriting);
         }
         Ok(())
@@ -6824,17 +6865,20 @@ impl Engine {
                 }
             }
         }
-        // While so much of its own chain waits that the pending limits would
-        // drop an event as it is signed, the device lost events it signed:
-        // it syncs before it signs there (events.md, 3.8 "Restored devices
-        // sync before writing").
-        if state
-            .replicas
-            .get(&space)
-            .is_some_and(|replica| replica.would_drop(&events))
+        // An event the pending limits would drop as it is signed, the device
+        // does not sign ([`check_own_chain`](Self::check_own_chain)).
+        if let Some(first) = events.first()
+            && let Some(replica) = state.replicas.get(&space)
         {
-            return Err(Error::SyncBeforeWriting);
+            let next: Vec<_> = events
+                .iter()
+                .map(|event| (event.seq(), event.id(), event.signed_len()))
+                .collect();
+            if replica.would_drop(*first.author(), first.prev(), &next) {
+                return Err(Error::SyncBeforeWriting);
+            }
         }
+        Self::check_own_chain(state, &space)?;
         let id = event.id();
         let mut batch = Batch {
             signs: true,

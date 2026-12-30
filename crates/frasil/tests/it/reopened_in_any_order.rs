@@ -53,6 +53,30 @@ fn mixed(seed: u64, value: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+impl Ordered {
+    /// How many addresses were written so far.
+    fn mark(&self) -> u64 {
+        self.written.lock().unwrap().len() as u64
+    }
+
+    /// Loses the largest record first written since `mark`: after one
+    /// write, the event it signed.
+    async fn lose_since(&self, mark: u64) {
+        let records = self.inner.scan(&[]).await.unwrap();
+        let lost = {
+            let written = self.written.lock().unwrap();
+            records
+                .into_iter()
+                .filter(|(address, _)| written[address] >= mark)
+                .max_by_key(|(_, record)| record.len())
+                .unwrap()
+                .0
+        };
+        let commit = Commit::new(Vec::new(), vec![lost]);
+        assert!(self.inner.commit(&commit).await.unwrap());
+    }
+}
+
 impl Store for Ordered {
     fn get<'a>(&'a self, address: &'a [u8]) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         self.inner.get(address)
@@ -225,9 +249,40 @@ async fn grant(by: &Engine, space: EventId, to: DeviceKeys, level: Level) {
     .unwrap();
 }
 
+/// `size` characters that do not compress.
+fn noise(seed: u64, size: usize) -> String {
+    (0..size as u64)
+        .map(|at| char::from(b'!' + u8::try_from(mixed(seed, at) % 90).unwrap()))
+        .collect()
+}
+
+/// The device signs nothing in the space, and says so however it is asked.
+async fn refuses(device: &Engine, space: EventId, words: &str) {
+    let before = held(device, space).await;
+    let doc = device.new_document().unwrap();
+    let refused = device
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, words).unwrap();
+        })
+        .await;
+    assert_eq!(refused.unwrap_err(), Error::SyncBeforeWriting);
+    assert!(
+        !device.may_sign(&space).await,
+        "no more ready than it writes"
+    );
+    assert_eq!(held(device, space).await, before);
+}
+
 async fn carry(from: &Engine, to: &Engine, space: EventId) {
     to.follow(space).await;
-    to.ingest(space, from.events(&space).await).await.unwrap();
+    // The first two events alone, so that the store has them as the oldest
+    // it wrote: `Order::SecondLast` then holds back what all others rest on.
+    let mut events = from.events(&space).await;
+    let rest = events.split_off(events.len().min(2));
+    for event in events {
+        to.ingest(space, vec![event]).await.unwrap();
+    }
+    to.ingest(space, rest).await.unwrap();
 }
 
 /// More events of one author than the limit for one.
@@ -494,16 +549,95 @@ async fn a_device_signs_no_event_it_would_drop() {
     let (_, waiting) = held(&alice, space).await;
     assert_eq!(waiting, MAX_PENDING_PER_AUTHOR);
     let other = alice.new_document().unwrap();
-    let refused = alice
-        .edit_document(space, &other, |d| {
-            d.get_text("body").insert(0, "new").unwrap();
-        })
-        .await;
-    assert_eq!(refused.unwrap_err(), Error::SyncBeforeWriting);
+    refuses(&alice, space, "new").await;
 
     alice.ingest(space, copy).await.unwrap();
     assert_eq!(held(&alice, space).await, whole);
     append(&alice, space, &other, "new").await;
     let alice = opens_whole(alice, &at, space, &doc).await;
     assert_eq!(text(&alice, space, &other).await, "new");
+}
+
+/// A device that signed an event its store no longer holds, which nobody
+/// acknowledged: its next event would name one that may be nowhere, and wait
+/// for ever. It signs none, also once it synced with a member that holds
+/// all that came before, until the event is back.
+#[tokio::test]
+async fn a_device_whose_last_event_is_nowhere_signs_none() {
+    Replica::pause_refresh_checks(true);
+    let (alice, at) = Stored::create(1).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    append(&alice, space, &doc, "a").await;
+    append(&alice, space, &doc, "b").await;
+    let before = alice.events(&space).await;
+    let mark = at.store.mark();
+    append(&alice, space, &doc, "c").await;
+    let copy = alice.events(&space).await;
+    drop(alice);
+    at.store.lose_since(mark).await;
+
+    let alice = at.open(Order::OldestFirst).await;
+    assert_eq!(held(&alice, space).await.0.len(), before.len());
+    refuses(&alice, space, "new").await;
+    alice.ingest(space, before).await.unwrap();
+    assert_eq!(held(&alice, space).await.1, 0, "nothing waits");
+    refuses(&alice, space, "new").await;
+
+    alice.ingest(space, copy).await.unwrap();
+    assert!(alice.may_sign(&space).await);
+    append(&alice, space, &doc, "d").await;
+    assert_eq!(text(&alice, space, &doc).await, "abcd");
+}
+
+/// The limit on the bytes that wait counts for the device's own next event
+/// as the limit on their number does.
+#[tokio::test]
+async fn a_device_signs_no_event_past_the_bytes_that_wait() {
+    const SIZE: usize = 900_000;
+    Replica::pause_refresh_checks(true);
+    let (alice, at) = Stored::create(1).await;
+    let space = alice.create_space().await.unwrap();
+    let mark = at.store.mark();
+    for seed in 0..=(MAX_PENDING_BYTES / SIZE) as u64 {
+        let doc = alice.new_document().unwrap();
+        append(&alice, space, &doc, &noise(seed, SIZE)).await;
+        if seed == 0 {
+            at.store.lose_since(mark).await;
+        }
+    }
+    drop(alice);
+    let alice = at.open(Order::OldestFirst).await;
+    let (_, waiting) = held(&alice, space).await;
+    assert!(
+        waiting > 60 && waiting < MAX_PENDING_PER_AUTHOR,
+        "{waiting}"
+    );
+    refuses(&alice, space, &noise(1_000, SIZE)).await;
+}
+
+/// The limit on all the events that wait counts too, where the device's own
+/// are the most of them.
+#[tokio::test]
+async fn a_device_signs_no_event_past_the_number_that_wait() {
+    Replica::pause_refresh_checks(true);
+    let (alice, at) = Stored::create(1).await;
+    let space = alice.create_space().await.unwrap();
+    let authors = 8;
+    let others = chains(&alice, space, authors, 1_001, 16).await;
+    let doc = alice.new_document().unwrap();
+    let mark = at.store.mark();
+    append(&alice, space, &doc, "x").await;
+    at.store.lose_since(mark).await;
+    for _ in 0..1_010 {
+        append(&alice, space, &doc, "x").await;
+    }
+    drop(alice);
+    let alice = at.open(Order::OldestFirst).await;
+    // Each chain but its first event, on which the rest wait.
+    for chain in others.chunks(1_001) {
+        alice.ingest(space, chain[1..].to_vec()).await.unwrap();
+    }
+    assert_eq!(held(&alice, space).await.1, MAX_PENDING_EVENTS);
+    refuses(&alice, space, "new").await;
 }

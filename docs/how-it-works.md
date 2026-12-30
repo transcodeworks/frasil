@@ -772,6 +772,14 @@ In the browser package these are `space.isWriteReady()`,
 `waitWriteReady(withinMs)` and `observeWriteReady(listener)`. The device
 may read, and receive changes, the whole time; only its own writes wait.
 
+All of these also say `false`, or wait, in a space where the device's store
+lost events the device signed itself, so that it would not keep the next one:
+its last event there, which nobody had acknowledged, or an earlier one with
+nearly as many waiting after it as a device keeps. Writes fail with
+`SyncBeforeWriting` until a peer or a member hands the events over. Where none
+holds them, the device cannot write there again and takes part as a new device.
+`Event::WriteReady` does not report this.
+
 A device that holds only some of a space's streams receives units of the
 other streams only as checked witnesses. It keeps at rest those that its
 removals, key rotations and other space events rest on, those a space

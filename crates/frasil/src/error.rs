@@ -61,10 +61,14 @@ pub enum Error {
     /// has; a change of members asked through [`Space`](crate::Space) waits
     /// a few seconds for that before it fails.
     ///
-    /// And any write in a space where the device lacks an event of its own
-    /// and holds as many later ones as it keeps waiting for it (1,024): the
-    /// write would be dropped. It goes through once the device fetched what
-    /// it lacks. Nothing was signed.
+    /// And any write in a space where the device lacks events it signed
+    /// itself, and would not keep the next: its last one, which nobody
+    /// acknowledged, or one before with nearly as many of its events, or
+    /// bytes, waiting after it as it keeps. It writes there again only once
+    /// a peer or a member handed over what it lacks. Where none holds that,
+    /// it never does, and takes part again as a new device.
+    /// [`Space::is_write_ready`](crate::Space::is_write_ready) is `false`
+    /// meanwhile. Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, or of a
     /// checkpoint in effect of a space it grants, and the space has not

@@ -2836,6 +2836,12 @@ impl Replica {
         self.own_last = Some((author, seq, id));
     }
 
+    /// The author of this device's own events in the space, if it had
+    /// signed any there as it loaded the space.
+    pub(crate) fn own_author(&self) -> Option<DeviceId> {
+        self.own_last.map(|(author, _, _)| author)
+    }
+
     /// This device's own last event in the space, which the next event it
     /// signs names as `prev`, while the replica holds it neither placed,
     /// pending nor witnessed, keeps no stub for it and has not dropped it,
@@ -2846,12 +2852,7 @@ impl Replica {
     pub(crate) fn own_last_lacking(&self) -> Option<EventId> {
         let (author, seq, id) = self.own_last?;
         let log = self.log.as_ref()?;
-        let lacking = !log.contains(id)
-            && !log.is_pending(id)
-            && log.witnessed(id).is_none()
-            && log.stub(id).is_none()
-            && !log.is_dropped(id)
-            && !self.base_stubs(&id);
+        let lacking = self.lacks(id);
         let later = log
             .latest(&author)
             .and_then(|latest| log.event(latest))
@@ -3153,6 +3154,21 @@ impl Replica {
     /// the store keeps with what they rest on: an event that waits only for
     /// one read after it is no event the replica cannot place.
     pub(crate) fn limit_pending(&mut self) {
+        for id in self.past_limits(DeviceId([0; 32]), &[]) {
+            if self.staged.remove(&id).is_none()
+                && let Some(log) = &mut self.log
+            {
+                log.drop_pending(id);
+            }
+            self.awaiting_stubs.remove(&id);
+            self.dropped_pending.push(id);
+        }
+    }
+
+    /// The events [`limit_pending`](Self::limit_pending) drops, were these
+    /// events of `author`, each given by its `seq`, ID and size, waiting
+    /// too.
+    fn past_limits(&self, author: DeviceId, more: &[(u64, EventId, usize)]) -> Vec<EventId> {
         let mut by_author: BTreeMap<DeviceId, Vec<(u64, EventId, usize)>> = BTreeMap::new();
         let (mut count, mut bytes) = (0usize, 0usize);
         for event in self
@@ -3188,13 +3204,20 @@ impl Replica {
             count += 1;
             bytes = bytes.saturating_add(size);
         }
+        if !more.is_empty() {
+            by_author.entry(author).or_default().extend(more);
+            count += more.len();
+            bytes = more
+                .iter()
+                .fold(bytes, |bytes, (_, _, size)| bytes.saturating_add(*size));
+        }
         let within = count <= MAX_PENDING_EVENTS
             && bytes <= MAX_PENDING_BYTES
             && by_author
                 .values()
                 .all(|events| events.len() <= MAX_PENDING_PER_AUTHOR);
         if within {
-            return;
+            return Vec::new();
         }
         let named: BTreeSet<DeviceId> = by_author
             .keys()
@@ -3230,33 +3253,41 @@ impl Replica {
             count -= 1;
             bytes = bytes.saturating_sub(size);
         }
-        for id in dropped {
-            if self.staged.remove(&id).is_none()
-                && let Some(log) = &mut self.log
-            {
-                log.drop_pending(id);
-            }
-            self.awaiting_stubs.remove(&id);
-            self.dropped_pending.push(id);
-        }
+        dropped
     }
 
-    /// Whether [`limit_pending`](Self::limit_pending) would drop the next
-    /// events of one author's chain as soon as they are placed: the event
-    /// before them is not placed, and as many of that author's events wait
-    /// already as the replica keeps, all of a smaller `seq`.
-    pub(crate) fn would_drop(&self, next: &[Event]) -> bool {
-        let (Some(log), Some(first)) = (&self.log, next.first()) else {
+    /// Whether [`limit_pending`](Self::limit_pending) would drop one of the
+    /// next events of an author's chain, each given by its `seq`, ID and
+    /// size, as soon as they are placed: `prev`, before the first of them,
+    /// waits itself or is not held, so that they wait.
+    pub(crate) fn would_drop(
+        &self,
+        author: DeviceId,
+        prev: Option<EventId>,
+        next: &[(u64, EventId, usize)],
+    ) -> bool {
+        let Some(log) = &self.log else {
             return false;
         };
-        if first.prev().is_none_or(|prev| log.contains(prev)) {
+        if !prev.is_some_and(|prev| log.is_pending(prev) || self.lacks(prev)) {
             return false;
         }
-        let waiting = log
-            .pending()
-            .filter(|event| event.author() == first.author() && !self.keeps_waiting(event.id()))
-            .count();
-        waiting + next.len() > MAX_PENDING_PER_AUTHOR
+        let dropped = self.past_limits(author, next);
+        next.iter().any(|(_, id, _)| dropped.contains(id))
+    }
+
+    /// Whether the replica holds an event in no form: neither placed,
+    /// pending nor witnessed, with no stub for it, and not one it dropped
+    /// before a checkpoint.
+    pub(crate) fn lacks(&self, id: EventId) -> bool {
+        self.log.as_ref().is_some_and(|log| {
+            !log.contains(id)
+                && !log.is_pending(id)
+                && log.witnessed(id).is_none()
+                && log.stub(id).is_none()
+                && !log.is_dropped(id)
+                && !self.base_stubs(&id)
+        })
     }
 
     /// The events dropped by [`limit_pending`](Self::limit_pending) since

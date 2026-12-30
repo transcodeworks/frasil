@@ -421,7 +421,8 @@ impl Space {
     /// Observes whether this device may write in the space as far as a
     /// restore goes, as [`Space::is_write_ready`] says: `false` while a
     /// device opened as restored has not synced the space, then `true`
-    /// once it has. It changes at most once while the device is open.
+    /// once it has; and `false` while the device lacks events it signed there
+    /// itself.
     /// Every observer of the space shares one reader.
     pub fn observe_write_ready(&self) -> Observed<bool> {
         self.device.observed(
