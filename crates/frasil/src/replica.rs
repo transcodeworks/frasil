@@ -685,6 +685,14 @@ pub struct Replica {
     /// Events dropped to keep within the limits on what the replica holds
     /// of events it cannot place, whose records the device deletes.
     dropped_pending: Vec<EventId>,
+    /// At a partial replica, the events its store held as placed when the
+    /// device opened: their records are never deleted as those of events it
+    /// cannot place, since what they rest on may be a witness, which the
+    /// store does not keep.
+    placed_at_rest: BTreeSet<EventId>,
+    /// The author of this device's own events in the space, if it had
+    /// signed any there as it loaded the space.
+    own_author: Option<DeviceId>,
     /// Whether chunks stay in the store once kept, rather than in memory:
     /// unless the log is kept in memory only.
     chunks_at_rest: bool,
@@ -1178,6 +1186,8 @@ impl Replica {
             unlocated: BTreeMap::new(),
             forgotten_objects: Vec::new(),
             dropped_pending: Vec::new(),
+            placed_at_rest: BTreeSet::new(),
+            own_author: None,
             chunks_at_rest: true,
             wanted_at_rest: BTreeSet::new(),
             pending_streams: Vec::new(),
@@ -1576,6 +1586,21 @@ impl Replica {
     /// the store keeps with what they rest on: an event that waits only for
     /// one read after it is no event the replica cannot place.
     pub(crate) fn limit_pending(&mut self) {
+        for id in self.past_limits(DeviceId([0; 32]), &[]) {
+            if self.staged.remove(&id).is_none()
+                && let Some(log) = &mut self.log
+            {
+                log.drop_pending(id);
+            }
+            self.awaiting_stubs.remove(&id);
+            self.dropped_pending.push(id);
+        }
+    }
+
+    /// The events [`limit_pending`](Self::limit_pending) drops, were these
+    /// events of `author`, each given by its `seq`, ID and size, waiting
+    /// too.
+    fn past_limits(&self, author: DeviceId, more: &[(u64, EventId, usize)]) -> Vec<EventId> {
         let mut by_author: BTreeMap<DeviceId, Vec<(u64, EventId, usize)>> = BTreeMap::new();
         let (mut count, mut bytes) = (0usize, 0usize);
         for event in self
@@ -1592,13 +1617,20 @@ impl Replica {
             count += 1;
             bytes = bytes.saturating_add(size);
         }
+        if !more.is_empty() {
+            by_author.entry(author).or_default().extend(more);
+            count += more.len();
+            bytes = more
+                .iter()
+                .fold(bytes, |bytes, (_, _, size)| bytes.saturating_add(*size));
+        }
         let within = count <= MAX_PENDING_EVENTS
             && bytes <= MAX_PENDING_BYTES
             && by_author
                 .values()
                 .all(|events| events.len() <= MAX_PENDING_PER_AUTHOR);
         if within {
-            return;
+            return Vec::new();
         }
         let named: BTreeSet<DeviceId> = by_author
             .keys()
@@ -1634,39 +1666,70 @@ impl Replica {
             count -= 1;
             bytes = bytes.saturating_sub(size);
         }
-        for id in dropped {
-            if self.staged.remove(&id).is_none()
-                && let Some(log) = &mut self.log
-            {
-                log.drop_pending(id);
-            }
-            self.awaiting_stubs.remove(&id);
-            self.dropped_pending.push(id);
-        }
+        dropped
     }
 
-    /// Whether [`limit_pending`](Self::limit_pending) would drop the next
-    /// event of an author's chain as soon as it is placed: the event before
-    /// it is not placed, and as many of that author's events wait already
-    /// as the replica keeps, all of a smaller `seq`.
-    pub(crate) fn would_drop(&self, next: &Event) -> bool {
+    /// Whether [`limit_pending`](Self::limit_pending) would drop one of the
+    /// next events of an author's chain, each given by its `seq`, ID and
+    /// size, as soon as they are placed: `prev`, before the first of them,
+    /// waits itself or is not held, so that they wait.
+    pub(crate) fn would_drop(
+        &self,
+        author: DeviceId,
+        prev: Option<EventId>,
+        next: &[(u64, EventId, usize)],
+    ) -> bool {
         let Some(log) = &self.log else {
             return false;
         };
-        if next.prev().is_none_or(|prev| log.contains(prev)) {
+        if !prev.is_some_and(|prev| log.is_pending(prev) || self.lacks(prev)) {
             return false;
         }
-        let waiting = log
-            .pending()
-            .filter(|event| event.author() == next.author())
-            .count();
-        waiting >= MAX_PENDING_PER_AUTHOR
+        let dropped = self.past_limits(author, next);
+        next.iter().any(|(_, id, _)| dropped.contains(id))
+    }
+
+    /// Whether the replica holds an event in no form: neither placed,
+    /// pending nor witnessed, with no stub for it, and not one it dropped
+    /// before a checkpoint.
+    pub(crate) fn lacks(&self, id: EventId) -> bool {
+        self.log.as_ref().is_some_and(|log| {
+            !log.contains(id)
+                && !log.is_pending(id)
+                && log.witnessed(id).is_none()
+                && log.stub(id).is_none()
+                && !log.is_dropped(id)
+                && !self
+                    .base
+                    .as_ref()
+                    .is_some_and(|base| base.stubs.contains_key(&id))
+        })
     }
 
     /// The events dropped by [`limit_pending`](Self::limit_pending) since
     /// the last call, whose records the device deletes.
     pub(crate) fn take_dropped_pending(&mut self) -> Vec<EventId> {
-        std::mem::take(&mut self.dropped_pending)
+        let mut dropped = std::mem::take(&mut self.dropped_pending);
+        dropped.retain(|id| !self.placed_at_rest.contains(id));
+        dropped
+    }
+
+    /// Takes, at load, the events a partial replica's store holds as placed,
+    /// whose records it never deletes for a pending limit.
+    #[cfg(feature = "partial-replicas")]
+    pub(crate) fn note_placed_at_rest(&mut self, placed: BTreeSet<EventId>) {
+        self.placed_at_rest = placed;
+    }
+
+    /// Notes, at load, the author of this device's own events.
+    pub(crate) fn note_own_author(&mut self, author: DeviceId) {
+        self.own_author = Some(author);
+    }
+
+    /// The author of this device's own events in the space, if it had
+    /// signed any there as it loaded the space.
+    pub(crate) fn own_author(&self) -> Option<DeviceId> {
+        self.own_author
     }
 
     /// An event the replica holds, placed or pending.

@@ -397,7 +397,13 @@ impl Space {
     /// signs in a space only once it has fetched its own newest events
     /// there from a peer or a member (at-rest.md, 3.6 "After a restore";
     /// events.md, 3.8 "Restored devices sync before writing"); until then
-    /// every write fails with [`Error::SyncBeforeWriting`]. The device's
+    /// every write fails with [`Error::SyncBeforeWriting`].
+    ///
+    /// Also `false` while the device lacks events it signed there itself, so
+    /// that it would not keep the next one: the last one, which nobody
+    /// acknowledged, or one before with nearly as many waiting after it as
+    /// the device keeps. It turns `true` once a peer or a member handed them
+    /// over, and stays `false` where none holds them. The device's
     /// level is a separate question: see [`Space::level`].
     pub async fn is_write_ready(&self) -> bool {
         self.device.engine().may_sign(&self.id.event()).await
