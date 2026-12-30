@@ -604,12 +604,21 @@ def read_value(table: int, item: bytes, value: bytes, log_id: bytes | None):
     if table == T_DROPPED:
         # Key 3, the height of a dropped parent of an event the log keeps of
         # its kept checkpoint's past, only with origin 1 (events.md,
-        # "Placement and order").
-        m = _map(value, {1, 2, 3}, {1})
+        # "Placement and order"). Key 4, what the event gives an event that
+        # names it as a parent, as the device read it when it dropped it:
+        # 0 to 4 event IDs, strictly ascending, only with origin 1
+        # (events.md, 3.11 Cuts, "A parent the replica dropped").
+        m = _map(value, {1, 2, 3, 4}, {1})
         if m[1] not in (D_HELD, D_MISSING) or (2 in m) != (m[1] == D_HELD) \
                 or (2 in m and not (is_uint(m[2]) and m[2] <= 255)) \
                 or (3 in m and (m[1] != D_HELD or not is_uint(m[3]) or m[3] < 1)):
             raise SpecError("Malformed")
+        if 4 in m:
+            gave = m[4]
+            if m[1] != D_HELD or not isinstance(gave, list) or len(gave) > 4 \
+                    or not all(is_bytes(x) and len(x) == 32 for x in gave) \
+                    or any(a >= b for a, b in zip(gave, gave[1:])):
+                raise SpecError("Malformed")
         return m
     if table == T_KEY:
         if item[0] == K_RECORD:
@@ -1712,6 +1721,22 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
         note="events.md, \"Placement and order\": the height of a dropped parent of an event "
              "the log keeps of its kept checkpoint's past, so that the kept event is placed at "
              "the height it was judged at; author and seq are not kept")
+    gave_cut = example("at-rest/space/dropped-gave-cut")
+    add("a dropped space event that gives nothing, with its record", T_DROPPED,
+        example("at-rest/space/dropped-gave-none"), cbor({1: D_HELD, 2: 1, 4: []}), space,
+        label="dropped/gave-none",
+        note="events.md, 3.11 Cuts, \"A parent the replica dropped\": key 4, what the event "
+             "gives an event that names it as a parent, as the device read it when it dropped "
+             "it; empty for one that hands down nothing")
+    add("a dropped event that a kept event cites, with its height and what it gave",
+        T_DROPPED, example("at-rest/space/dropped-gave"),
+        cbor({1: D_HELD, 2: 4, 3: 41, 4: [gave_cut]}), space, label="dropped/gave",
+        note="events.md, 3.11 Cuts: the cuts it hands down, all it declares")
+    dropped_cp = example("at-rest/space/dropped-checkpoint")
+    add("a dropped checkpoint, which gives itself", T_DROPPED, dropped_cp,
+        cbor({1: D_HELD, 2: 1, 4: [dropped_cp]}), space, label="dropped/checkpoint",
+        note="events.md, 3.11 Cuts: a checkpoint gives itself, and what it declares is "
+             "reached through its envelope, which the device keeps")
     add("a parent a peer answered Missing for, at a newcomer", T_DROPPED,
         example("at-rest/space/missing"), cbor({1: D_MISSING}), space, label="dropped/missing",
         note="roster.md, \"Starting from a checkpoint\": counted as dropped")
@@ -1959,6 +1984,25 @@ def at_rest_vectors(persons: dict | None = None) -> dict:
              "key 3 is a dropped parent's height, from 1, and only with origin 1"),
             ("a dropped record with height 0", T_DROPPED, cbor({1: D_HELD, 2: 1, 3: 0}),
              "height-0", "key 3 is a dropped parent's height, from 1, and only with origin 1"),
+            ("a dropped record of origin 2 with what it gave", T_DROPPED,
+             cbor({1: D_MISSING, 4: []}), "missing-gave", "key 4 only with origin 1"),
+            ("a dropped record whose gift is not an array", T_DROPPED,
+             cbor({1: D_HELD, 2: 1, 4: example("at-rest/space/dropped-gave-cut")}),
+             "gave-not-array", "key 4 is an array of event IDs"),
+            ("a dropped record that gave five IDs", T_DROPPED,
+             cbor({1: D_HELD, 2: 1, 4: sorted(example(f"at-rest/space/gave/{n}")
+                                              for n in range(5))}),
+             "gave-five", "key 4 holds at most 4 event IDs"),
+            ("a dropped record whose gift is not ascending", T_DROPPED,
+             cbor({1: D_HELD, 2: 1, 4: sorted((example(f"at-rest/space/gave/{n}")
+                                               for n in range(2)), reverse=True)}),
+             "gave-unsorted", "key 4 is strictly ascending"),
+            ("a dropped record whose gift names an ID twice", T_DROPPED,
+             cbor({1: D_HELD, 2: 1, 4: [example("at-rest/space/gave/0")] * 2}),
+             "gave-twice", "key 4 is strictly ascending"),
+            ("a dropped record whose gift holds a short ID", T_DROPPED,
+             cbor({1: D_HELD, 2: 1, 4: [example("at-rest/space/gave/0")[:31]]}),
+             "gave-short", "key 4's elements are 32-byte event IDs"),
             ("a retention record of an unknown state", T_RETENTION, cbor({1: 4, 2: 86400}),
              "retention-state", "state 1 is kept, state 2 cached and state 3 put"),
             ("a put object's retention record with a last read", T_RETENTION,
@@ -2771,6 +2815,12 @@ def self_test() -> None:
         "a log record of an unknown kind": "Malformed",
         "a dropped record of origin 2 with a height": "Malformed",
         "a dropped record with height 0": "Malformed",
+        "a dropped record of origin 2 with what it gave": "Malformed",
+        "a dropped record whose gift is not an array": "Malformed",
+        "a dropped record that gave five IDs": "Malformed",
+        "a dropped record whose gift is not ascending": "Malformed",
+        "a dropped record whose gift names an ID twice": "Malformed",
+        "a dropped record whose gift holds a short ID": "Malformed",
         "a retention record of an unknown state": "Malformed",
         "a kept object's retention record with a last read": "Malformed",
         "a put object's retention record with a last read": "Malformed",

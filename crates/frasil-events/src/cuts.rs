@@ -37,13 +37,16 @@
 //!   backs their cuts cannot be read.
 //! - **A parent the party dropped** after a checkpoint took effect
 //!   ([`HeldEnvelopes::dropped`]) is in that checkpoint's past, so all it
-//!   could give is a checkpoint that one reaches: it gives each cut the
-//!   event declares whose envelope the party keeps alone, and nothing
-//!   else, and the check never waits for it (roster.md, 3.15.6 Forgetting,
-//!   and starting from a checkpoint). An event after the checkpoint is
-//!   given such a cut by its other parents as well, which reach it; an
-//!   event on a branch beside the checkpoint is given it by no parent the
-//!   party holds. A newcomer counts as dropped a parent a peer answers
+//!   could give is a checkpoint of that past. As the party drops an event
+//!   it records what that event gives an event that names it as a parent,
+//!   read as above from what it holds then ([`HeldEnvelopes::dropped_gave`]):
+//!   the event itself for a checkpoint, otherwise the cuts it hands down.
+//!   A parent it dropped gives exactly what it recorded, whenever the
+//!   event that names it arrives. One it dropped without such a record
+//!   gives each cut the event declares whose envelope the party keeps
+//!   alone, and nothing else. The check never waits for a dropped parent
+//!   (roster.md, 3.15.6 Forgetting, and starting from a checkpoint). A
+//!   newcomer counts as dropped, without a record, a parent a peer answers
 //!   `Missing` for.
 //! - **The wait ends.** A checkpoint a placed event is or hands down is in
 //!   that event's causal past, so the party holds it, dropped it, or
@@ -52,7 +55,8 @@
 //!   "Ordering needs envelopes"; roster.md, 3.15.6, "Envelopes it
 //!   fetches"). Only what a placed event hands down settles so: what a
 //!   witnessed event, a kept envelope or a stub gives still waits for what
-//!   it names.
+//!   it names, but for the kept envelope of a checkpoint the party dropped
+//!   with a record, which it placed before it dropped it.
 //! - **What is read once.** Where each held event's cuts come from does not
 //!   change as other events arrive, so a [`Log`] keeps it in memory and the
 //!   check reads it once per event, not by walking the log; only whether
@@ -199,11 +203,24 @@ pub trait HeldEnvelopes {
     /// kept checkpoint, and keeps only its ID (roster.md, 3.15.6
     /// Forgetting, and starting from a checkpoint), or, as a newcomer,
     /// fetched it and was answered `Missing` by a peer that truncated it.
-    /// Such a parent contributes no cuts and never holds the check pending.
+    /// Such a parent gives what the party recorded for it
+    /// ([`HeldEnvelopes::dropped_gave`]) and never holds the check pending.
     /// False by default.
     fn dropped(&self, id: EventId) -> bool {
         let _ = id;
         false
+    }
+
+    /// What a parent the party dropped gives an event that names it, as
+    /// the party recorded it when it dropped it (events.md, 3.11 Cuts, "A
+    /// parent the replica dropped"; at-rest.md, the `dropped` table, key
+    /// 4): the parent itself, for a checkpoint, otherwise the cuts it
+    /// hands down, none when it gives nothing. `None` for an event the
+    /// party did not drop, and for one it dropped without that record, such
+    /// as one a peer answered `Missing` for. None by default.
+    fn dropped_gave(&self, id: EventId) -> Option<Cuts> {
+        let _ = id;
+        None
     }
 
     /// Whether the party placed this event (events.md, 3.2 Placement and
@@ -256,6 +273,10 @@ impl HeldEnvelopes for Log {
         self.is_dropped(id)
     }
 
+    fn dropped_gave(&self, id: EventId) -> Option<Cuts> {
+        Log::dropped_gave(self, id)
+    }
+
     /// A placed event whose parents are each placed or dropped: one placed
     /// on a stub or a witness rests on a past the log does not hold, and
     /// its declarations still wait for what they name.
@@ -300,6 +321,10 @@ impl<T: HeldEnvelopes + ?Sized> HeldEnvelopes for &T {
         (**self).dropped(id)
     }
 
+    fn dropped_gave(&self, id: EventId) -> Option<Cuts> {
+        (**self).dropped_gave(id)
+    }
+
     fn placed(&self, id: EventId) -> bool {
         (**self).placed(id)
     }
@@ -339,6 +364,10 @@ impl<H: HeldEnvelopes + ?Sized> HeldEnvelopes for WithKept<'_, H> {
 
     fn dropped(&self, id: EventId) -> bool {
         self.held.dropped(id)
+    }
+
+    fn dropped_gave(&self, id: EventId) -> Option<Cuts> {
+        self.held.dropped_gave(id)
     }
 
     fn placed(&self, id: EventId) -> bool {
@@ -400,6 +429,16 @@ pub fn may_be_checkpoint(event: &Event) -> bool {
     event.kind() == kind::SPACE && !event.is_genesis()
 }
 
+/// Whether what an event declares is settled: the party placed it
+/// ([`HeldEnvelopes::placed`]), or dropped it and recorded what it gives
+/// ([`HeldEnvelopes::dropped_gave`]), which it does only of an event it
+/// placed. A cut such an event declares whose envelope the party neither
+/// holds nor keeps then reaches nothing (events.md, 3.11 Cuts, "Ordering
+/// needs envelopes").
+fn settles(held: &(impl HeldEnvelopes + ?Sized), id: EventId) -> bool {
+    held.placed(id) || held.dropped_gave(id).is_some()
+}
+
 /// A walk of the cuts from some checkpoints: what it reached, and the
 /// reached checkpoints whose envelope the party neither holds nor keeps,
 /// below which it could not go.
@@ -426,7 +465,7 @@ fn walk(held: &(impl HeldEnvelopes + ?Sized), cuts: &[EventId], settled: bool) -
         }
         match held.envelope(cut) {
             Some(event) => {
-                let below = held.placed(cut);
+                let below = settles(held, cut);
                 stack.extend(
                     event
                         .cuts()
@@ -500,7 +539,7 @@ pub fn at_or_before(
     let Some(later) = held.envelope(y) else {
         return Err(vec![y]);
     };
-    reaches(held, later.cuts(), held.placed(y), x)
+    reaches(held, later.cuts(), settles(held, y), x)
 }
 
 /// Whether checkpoints `x` and `y` are concurrent: neither is at or before
@@ -598,7 +637,7 @@ fn maximal_settled(
         .iter()
         .map(|&y| {
             let walk = match held.envelope(y) {
-                Some(event) => Some(walk(held, event.cuts(), held.placed(y))),
+                Some(event) => Some(walk(held, event.cuts(), settles(held, y))),
                 None if settled.contains(&y) || held.dropped(y) => Some(Walk {
                     reached: BTreeSet::new(),
                     missing: BTreeSet::new(),
@@ -652,7 +691,8 @@ fn maximal_settled(
 /// when it is a checkpoint, and each cut it hands down ([`hands_down`]). A
 /// parent held only as a stub gives the cuts its stub carries, a kept
 /// checkpoint envelope all it declares, and a parent the party dropped
-/// nothing. A writer sets [`Envelope::cuts`](crate::Envelope::cuts) to them.
+/// what it recorded for it, or nothing without a record. A writer sets
+/// [`Envelope::cuts`](crate::Envelope::cuts) to them.
 ///
 /// # Errors
 ///
@@ -687,7 +727,9 @@ pub fn expected(
 /// What gives a cut is read from the event's parents as the party holds
 /// them: a parent held as a stub gives the cuts its stub carries, a kept
 /// checkpoint envelope gives itself and all it declares, and a parent the
-/// party dropped gives nothing. An event one of whose parents the party
+/// party dropped gives what it recorded for it ([`HeldEnvelopes::dropped_gave`]),
+/// and without a record each cut the event declares whose envelope the
+/// party keeps alone. An event one of whose parents the party
 /// neither holds, keeps, stubs nor dropped, as a partial replica holds a
 /// witness, hands down all it declares. An event the party does not hold
 /// hands down nothing.
@@ -725,13 +767,72 @@ pub fn hands_down_in(
     }
 }
 
+/// What an event the party does not hold would hand down, were it held
+/// beside what the party holds ([`hands_down`]): what a replica records for
+/// an event of the past it forgot that reaches it again and that it drops
+/// as it arrives (events.md, 3.11 Cuts, "A parent the replica dropped"),
+/// read from its envelope and from what the party holds of its parents.
+///
+/// # Errors
+///
+/// As [`hands_down`].
+pub fn hands_down_beside(
+    held: &(impl HeldEnvelopes + ?Sized),
+    checkpoints: &(impl Checkpoints + ?Sized),
+    event: &Event,
+) -> Result<Vec<EventId>, Vec<EventId>> {
+    let beside = Beside { held, event };
+    hands_down(&beside, checkpoints, event.id())
+}
+
+/// What a party holds, and one event beside it: a reading through it is
+/// kept in no log.
+struct Beside<'a, H: ?Sized> {
+    held: &'a H,
+    event: &'a Event,
+}
+
+impl<H: HeldEnvelopes + ?Sized> HeldEnvelopes for Beside<'_, H> {
+    fn held_envelope(&self, id: EventId) -> Option<&Event> {
+        if id == self.event.id() {
+            Some(self.event)
+        } else {
+            self.held.held_envelope(id)
+        }
+    }
+
+    fn kept_envelope(&self, id: EventId) -> Option<&Event> {
+        self.held.kept_envelope(id)
+    }
+
+    fn stub_cuts(&self, id: EventId) -> Option<Cuts> {
+        self.held.stub_cuts(id)
+    }
+
+    fn dropped(&self, id: EventId) -> bool {
+        id != self.event.id() && self.held.dropped(id)
+    }
+
+    fn dropped_gave(&self, id: EventId) -> Option<Cuts> {
+        if id == self.event.id() {
+            None
+        } else {
+            self.held.dropped_gave(id)
+        }
+    }
+
+    fn placed(&self, id: EventId) -> bool {
+        id != self.event.id() && self.held.placed(id)
+    }
+}
+
 /// Whether what an event's parents give it rests on a parent the party
 /// does not hold whole: one of its parents is held only as a stub, kept
 /// only as an envelope, dropped or not held at all, or is an event whose
 /// reading of what it hands down rests on such a parent in turn
 /// ([`hands_down`]). A replica that forgot reads such an event's cuts from
-/// what it keeps of its past, which cannot tell every checkpoint a
-/// dropped parent gave (roster.md, 3.15.6, "A rival").
+/// what it keeps of its past, the record of a dropped parent included, and
+/// not from the parents themselves (roster.md, 3.15.6, "A rival").
 pub fn given_rests_on_what_is_not_held(
     held: &(impl HeldEnvelopes + ?Sized),
     checkpoints: &(impl Checkpoints + ?Sized),
@@ -754,13 +855,15 @@ pub fn given_rests_on_what_is_not_held_in(
     })
 }
 
-/// The cuts an event declares that a parent the party dropped gave it
-/// (roster.md, 3.15.6 Forgetting, and starting from a checkpoint): what
-/// such a parent gave is a checkpoint of the forgotten past, whose
-/// envelope the party keeps alone when an event it keeps declares it, so
-/// each cut the event declares that is such an envelope is one. An ID the
-/// party merely dropped is none: a unit's, or one that names no
-/// checkpoint. None for an event no parent of which the party dropped.
+/// The cuts an event declares that a parent the party dropped, and
+/// recorded nothing for, gave it (roster.md, 3.15.6 Forgetting, and
+/// starting from a checkpoint): what such a parent gave is a checkpoint of
+/// the forgotten past, whose envelope the party keeps alone when an event
+/// it keeps declares it, so each cut the event declares that is such an
+/// envelope is one. An ID the party merely dropped is none: a unit's, or
+/// one that names no checkpoint. None for an event each parent of which
+/// the party holds, keeps, stubs, or dropped with a record
+/// ([`HeldEnvelopes::dropped_gave`]), which gives what it says.
 fn of_the_forgotten_past<'a>(
     held: &'a (impl HeldEnvelopes + ?Sized),
     event: &'a Event,
@@ -770,6 +873,7 @@ fn of_the_forgotten_past<'a>(
             && held.stub_cuts(parent).is_none()
             && held.kept_envelope(parent).is_none()
             && held.dropped(parent)
+            && held.dropped_gave(parent).is_none()
     });
     event.cuts().iter().copied().filter(move |&cut| {
         lost && held.held_envelope(cut).is_none() && held.kept_envelope(cut).is_some()
@@ -806,6 +910,14 @@ fn given(
                     found.extend(cuts.iter().copied());
                     continue;
                 }
+                // A dropped parent is in the kept checkpoint's past and is
+                // never waited for: it gives what the party recorded for it
+                // as it dropped it, whether or not the party keeps its
+                // envelope.
+                if let Some(gave) = held.dropped_gave(parent) {
+                    found.extend(gave.iter().copied());
+                    continue;
+                }
                 match held.kept_envelope(parent) {
                     // A replica that forgot keeps the envelope of a
                     // checkpoint and of nothing else, and no longer holds
@@ -820,9 +932,9 @@ fn given(
                         found.extend(event.cuts().iter().copied());
                         continue;
                     }
-                    // A dropped parent is in the kept checkpoint's past:
-                    // it gives nothing the other parents do not reach, and
-                    // is never waited for.
+                    // A parent dropped without a record is never waited
+                    // for either, and gives nothing here
+                    // ([`of_the_forgotten_past`]).
                     None if held.dropped(parent) => continue,
                     None => {
                         wanted.insert(parent);
@@ -1099,6 +1211,8 @@ impl<'a, 'p> Store<'a, 'p> {
                 provisional = true;
                 if let Some(stub) = held.stub_cuts(parent) {
                     given.extend(stub.iter().copied().filter(|cut| cuts.contains(cut)));
+                } else if let Some(gave) = held.dropped_gave(parent) {
+                    given.extend(gave.iter().copied().filter(|cut| cuts.contains(cut)));
                 } else if let Some(kept) = held.kept_envelope(parent) {
                     given.extend(
                         kept.cuts()
@@ -1178,6 +1292,8 @@ impl<'a, 'p> Store<'a, 'p> {
                     }
                 } else if let Some(stub) = held.stub_cuts(parent) {
                     from.extend(stub.iter().copied());
+                } else if let Some(gave) = held.dropped_gave(parent) {
+                    from.extend(gave.iter().copied());
                 } else if let Some(kept) = held.kept_envelope(parent) {
                     from.extend(kept.cuts().iter().copied().chain([parent]));
                 }
@@ -1739,6 +1855,208 @@ mod tests {
         assert!(!forgot.is_dropped(before.id()));
         let back = Log::decode_state(&forgot.encode_state()).unwrap();
         assert_eq!(back.dropped_ids().collect::<Vec<_>>(), [c1.id()]);
+    }
+
+    /// A parent the party dropped gives what the party recorded for it as
+    /// it dropped it (events.md, 3.11 Cuts, "A parent the replica
+    /// dropped"): a checkpoint it gave counts for the event that names it,
+    /// whether or not the party keeps that checkpoint's envelope, and an ID
+    /// it did not give is void there, whether or not the party keeps that
+    /// checkpoint's envelope for another reason. The log's state keeps the
+    /// record, and an event held again is no longer recorded.
+    #[test]
+    fn a_dropped_parent_gives_what_was_recorded_for_it() {
+        let mut b = Builder::new();
+        let c1 = b.add(kind::SPACE, &[], &[]);
+        let giver = b.add(kind::UNIT, &[], &[c1.id()]);
+        let checkpoints: BTreeSet<EventId> = [c1.id()].into();
+        assert_eq!(
+            hands_down(&b.log, &checkpoints, giver.id()),
+            Ok(vec![c1.id()])
+        );
+        // Other authors' first events: a checkpoint beside them, and
+        // events on `giver`.
+        let sign = |n: u8, parents: &[EventId], cuts: &[EventId], kind: u8| {
+            let other = Signer::from_seeds(&[n; 32], &[n.wrapping_add(100); 32], None);
+            let envelope = Envelope {
+                kind,
+                log: Some(b.log.id()),
+                ed: *other.identity_key(),
+                kc: *other.kc(),
+                seq: 1,
+                prev: None,
+                parents: parents.to_vec(),
+                cuts: cuts.to_vec(),
+                body: vec![n],
+                scheme: if kind == kind::UNIT {
+                    Scheme::Ed25519
+                } else {
+                    Scheme::Hybrid
+                },
+            };
+            crate::decode(&envelope.sign(&other)).unwrap()
+        };
+        let c2 = sign(1, &[b.log.id()], &[], kind::SPACE);
+        let on_giver = sign(2, &[giver.id()], &[c1.id()], kind::UNIT);
+        let claims = sign(3, &[giver.id()], &[c2.id()], kind::UNIT);
+        let both: BTreeSet<EventId> = [c1.id(), c2.id()].into();
+        // A replica that forgot: it dropped `giver` and `c1`, keeps no
+        // envelope of `c1` and keeps that of `c2`.
+        let mut forgot = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(forgot.keep_envelope(c2.clone()).unwrap());
+        assert!(!forgot.record_dropped_gave(giver.id(), Cuts::of(&giver)));
+        assert!(forgot.mark_dropped(giver.id()));
+        assert!(forgot.mark_dropped(c1.id()));
+        assert!(forgot.record_dropped_gave(giver.id(), Cuts::of(&giver)));
+        assert!(!forgot.record_dropped_gave(giver.id(), Cuts::of(&giver)));
+        assert!(forgot.record_dropped_gave(c1.id(), Cuts::new(&[c1.id()]).unwrap()));
+        assert_eq!(forgot.dropped_gave(giver.id()), Some(Cuts::of(&giver)));
+        assert_eq!(forgot.dropped_gave(b.log.id()), None);
+        for event in [&on_giver, &claims] {
+            assert!(matches!(
+                forgot.place(event.clone()).unwrap(),
+                Placement::Placed(_)
+            ));
+        }
+        assert_eq!(forgot.check_cuts(&both, &on_giver), CutsCheck::Correct);
+        assert_eq!(forgot.check_cuts(&both, &claims), CutsCheck::Bad);
+        assert_eq!(hands_down(&forgot, &both, on_giver.id()), Ok(vec![c1.id()]));
+        assert_eq!(hands_down(&forgot, &both, claims.id()), Ok(Vec::new()));
+        // A writer on `giver`, and on the dropped checkpoint itself.
+        assert_eq!(forgot.cuts_for(&both, &[giver.id()]), Ok(vec![c1.id()]));
+        assert_eq!(forgot.cuts_for(&both, &[c1.id()]), Ok(vec![c1.id()]));
+        // As a full replica reads them.
+        let mut full = b.log.clone();
+        for event in [&c2, &on_giver, &claims] {
+            full.place(event.clone()).unwrap();
+        }
+        assert_eq!(full.check_cuts(&both, &on_giver), CutsCheck::Correct);
+        assert_eq!(full.check_cuts(&both, &claims), CutsCheck::Bad);
+        // An event that hands down nothing is recorded to give nothing.
+        let none = Cuts::NONE;
+        let mut quiet = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(quiet.keep_envelope(c2.clone()).unwrap());
+        assert!(quiet.mark_dropped(giver.id()));
+        assert!(quiet.record_dropped_gave(giver.id(), none));
+        let silent = sign(4, &[giver.id()], &[], kind::UNIT);
+        let named = sign(5, &[giver.id()], &[c2.id()], kind::UNIT);
+        for event in [&silent, &named] {
+            quiet.place(event.clone()).unwrap();
+        }
+        assert_eq!(quiet.check_cuts(&both, &silent), CutsCheck::Correct);
+        assert_eq!(quiet.check_cuts(&both, &named), CutsCheck::Bad);
+        // The state keeps each record.
+        let back = Log::decode_state(&forgot.encode_state()).unwrap();
+        assert_eq!(back.dropped_gave(giver.id()), Some(Cuts::of(&giver)));
+        assert_eq!(back.dropped_gave(c1.id()), Cuts::new(&[c1.id()]));
+        assert_eq!(back.encode_state(), forgot.encode_state());
+        assert_eq!(back.check_cuts(&both, &on_giver), CutsCheck::Correct);
+        let back = Log::decode_state(&quiet.encode_state()).unwrap();
+        assert_eq!(back.dropped_gave(giver.id()), Some(none));
+        // Held again, it is no longer dropped, nor recorded.
+        forgot.witness(giver.clone()).unwrap();
+        assert_eq!(forgot.dropped_gave(giver.id()), None);
+        let back = Log::decode_state(&forgot.encode_state()).unwrap();
+        assert_eq!(back.dropped_gave(giver.id()), None);
+        assert_eq!(back.dropped_gave(c1.id()), Cuts::new(&[c1.id()]));
+    }
+
+    /// The envelope a replica keeps of a checkpoint it dropped and recorded
+    /// settles what it declares, as the checkpoint did while it was placed
+    /// (events.md, 3.11 Cuts, "Ordering needs envelopes"): an ID it
+    /// declares that the replica neither holds, keeps nor dropped reaches
+    /// nothing, so that an event given that checkpoint is checked at once,
+    /// as where the checkpoint is held.
+    #[test]
+    fn a_dropped_checkpoint_the_replica_recorded_settles_what_it_declares() {
+        let b = Builder::new();
+        let genesis = b.log.id();
+        let sign = |n: u8, parents: &[EventId], cuts: &[EventId], kind: u8| {
+            let other = Signer::from_seeds(&[n; 32], &[n.wrapping_add(100); 32], None);
+            let envelope = Envelope {
+                kind,
+                log: Some(genesis),
+                ed: *other.identity_key(),
+                kc: *other.kc(),
+                seq: 1,
+                prev: None,
+                parents: parents.to_vec(),
+                cuts: cuts.to_vec(),
+                body: vec![n],
+                scheme: if kind == kind::UNIT {
+                    Scheme::Ed25519
+                } else {
+                    Scheme::Hybrid
+                },
+            };
+            crate::decode(&envelope.sign(&other)).unwrap()
+        };
+        // `m` declares an ID that names no event; `u` hides it from `c`;
+        // `e` is given both checkpoints, and `f` is written on `e`.
+        let unknown = EventId([0x5a; 32]);
+        let m = sign(1, &[genesis], &[unknown], kind::SPACE);
+        let u = sign(2, &[m.id()], &[], kind::UNIT);
+        let c = sign(3, &[u.id()], &[], kind::SPACE);
+        let mut both = vec![c.id(), m.id()];
+        both.sort_unstable();
+        let e = sign(4, &[m.id(), c.id()], &both, kind::UNIT);
+        let f = sign(5, &[e.id()], &both, kind::UNIT);
+        let checkpoints: BTreeSet<EventId> = [m.id(), c.id()].into();
+        let mut full = b.log.clone();
+        for event in [&m, &u, &c, &e, &f] {
+            full.place(event.clone()).unwrap();
+        }
+        // Forgot under `c`: it dropped `m` and `u` with their records, and
+        // keeps the envelope of `m`, which a record names.
+        let mut forgot = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(forgot.mark_dropped(m.id()));
+        assert!(forgot.record_dropped_gave(m.id(), Cuts::new(&[m.id()]).unwrap()));
+        assert!(forgot.keep_envelope(m.clone()).unwrap());
+        assert!(forgot.mark_dropped(u.id()));
+        assert!(forgot.record_dropped_gave(u.id(), Cuts::NONE));
+        for event in [&c, &e, &f] {
+            forgot.place(event.clone()).unwrap();
+        }
+        for event in [&c, &e, &f] {
+            assert_eq!(full.check_cuts(&checkpoints, event), CutsCheck::Correct);
+            assert_eq!(forgot.check_cuts(&checkpoints, event), CutsCheck::Correct);
+        }
+        assert_eq!(at_or_before(&forgot, unknown, m.id()), Ok(true));
+        assert_eq!(at_or_before(&forgot, c.id(), m.id()), Ok(false));
+        // Kept without a record, as a store written before the record, its
+        // declarations wait for what they name.
+        let mut unrecorded = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(unrecorded.mark_dropped(m.id()));
+        assert!(unrecorded.keep_envelope(m.clone()).unwrap());
+        assert_eq!(
+            at_or_before(&unrecorded, c.id(), m.id()),
+            Err(vec![unknown])
+        );
+    }
+
+    /// An event of the forgotten past that reaches a replica again is
+    /// recorded as it is dropped from its envelope and what the replica
+    /// holds of its parents ([`hands_down_beside`]).
+    #[test]
+    fn an_event_dropped_as_it_arrives_is_read_beside_what_is_held() {
+        let mut b = Builder::new();
+        let c1 = b.add(kind::SPACE, &[], &[]);
+        let giver = b.add(kind::UNIT, &[], &[c1.id()]);
+        let unit = b.add(kind::UNIT, &[], &[c1.id()]);
+        let checkpoints: BTreeSet<EventId> = [c1.id()].into();
+        let mut forgot = Log::new(b.log.genesis().clone()).unwrap();
+        assert!(forgot.mark_dropped(giver.id()));
+        assert!(forgot.mark_dropped(c1.id()));
+        assert!(forgot.record_dropped_gave(giver.id(), Cuts::of(&giver)));
+        assert_eq!(
+            hands_down_beside(&forgot, &checkpoints, &unit),
+            Ok(vec![c1.id()])
+        );
+        assert!(!forgot.contains(unit.id()));
+        assert_eq!(
+            hands_down(&b.log, &checkpoints, unit.id()),
+            Ok(vec![c1.id()])
+        );
     }
 
     /// A replica that forgot no longer holds the body of a checkpoint it

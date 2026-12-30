@@ -286,6 +286,7 @@ mod tests {
                     origin: DroppedOrigin::Held {
                         kind: 1,
                         height: None,
+                        gave: None,
                     },
                 },
                 Dropped {
@@ -297,6 +298,26 @@ mod tests {
                     origin: DroppedOrigin::Held {
                         kind: 2,
                         height: Some(11),
+                        gave: None,
+                    },
+                },
+                Dropped {
+                    id: [6; 32],
+                    origin: DroppedOrigin::Held {
+                        kind: 1,
+                        height: None,
+                        gave: Some(frasil_events::Cuts::NONE),
+                    },
+                },
+                Dropped {
+                    id: [7; 32],
+                    origin: DroppedOrigin::Held {
+                        kind: 4,
+                        height: Some(3),
+                        gave: frasil_events::Cuts::new(&[
+                            frasil_events::EventId([1; 32]),
+                            frasil_events::EventId([2; 32]),
+                        ]),
                     },
                 },
             ],
@@ -350,5 +371,57 @@ mod tests {
             ]),
         );
         assert!(read(&Value::Map(map).encode()).is_err());
+    }
+
+    /// Key 4, what the event gives an event that names it, is 0 to 4
+    /// event IDs, strictly ascending, with origin 1 alone; a record
+    /// without it, as written before it, reads as recording nothing, and
+    /// is written again to the same bytes.
+    #[test]
+    fn a_dropped_record_carries_what_its_event_gave_with_origin_1() {
+        let read = |value: &[u8]| TableValue::read(Table::Dropped, &[5; 32], value, None);
+        let id = |n: u8| Value::from([n; 32]);
+        let record = |origin: u64, gave: Option<Value>| {
+            let mut map = frasil_base::cbor::Map::new();
+            map.insert(1, Value::Unsigned(origin));
+            if origin == 1 {
+                map.insert(2, Value::Unsigned(1));
+            }
+            if let Some(gave) = gave {
+                map.insert(4, gave);
+            }
+            Value::Map(map).encode()
+        };
+        let gave = |value: &[u8]| match read(value) {
+            Ok(TableValue::Dropped(DroppedOrigin::Held { gave, .. })) => Ok(gave),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(gave(&record(1, None)), Ok(None));
+        assert_eq!(
+            gave(&record(1, Some(Value::Array(Vec::new())))),
+            Ok(Some(frasil_events::Cuts::NONE))
+        );
+        let four: Vec<Value> = (1..=4).map(id).collect();
+        let read_four = gave(&record(1, Some(Value::Array(four)))).unwrap().unwrap();
+        assert_eq!(read_four.len(), 4);
+        for value in [
+            record(1, None),
+            record(1, Some(Value::Array(Vec::new()))),
+            record(1, Some(Value::Array(vec![id(1), id(2)]))),
+        ] {
+            assert_eq!(&read(&value).unwrap().encode()[..], &value[..]);
+        }
+        for refused in [
+            record(2, Some(Value::Array(Vec::new()))),
+            record(1, Some(id(1))),
+            record(1, Some(Value::Array((1..=5).map(id).collect()))),
+            record(1, Some(Value::Array(vec![id(2), id(1)]))),
+            record(1, Some(Value::Array(vec![id(1), id(1)]))),
+            record(1, Some(Value::Array(vec![Value::from([1u8; 31])]))),
+            record(1, Some(Value::Array(vec![Value::Unsigned(1)]))),
+        ] {
+            assert!(read(&refused).is_err());
+        }
     }
 }

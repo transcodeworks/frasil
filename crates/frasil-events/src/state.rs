@@ -8,7 +8,7 @@
 //! ```text
 //! state   = [1, id, witnessed, [* node], [* stub], [* witness],
 //!            [* [id, [* id]]], [* [event, [* id]]], ? [* event], ? [+ id],
-//!            ? [+ [id, height]]]
+//!            ? [* [id, height]], ? [+ [id, [* cut]]]]
 //! node    = [event, height, exact, signature, [* child]]
 //! witness = [event, height, exact]
 //! stub    = [id, author, seq, height, kind, disputed, ? [+ cut]]
@@ -33,8 +33,12 @@
 //! ninth when the tenth is, or when there is one kept envelope, and it is
 //! empty only when the tenth is present. The eleventh holds the heights
 //! kept of dropped events ([`Log::mark_dropped_at`]), strictly ascending by
-//! ID, each among the tenth's IDs and from 1; it is present exactly when
-//! there is one.
+//! ID, each among the tenth's IDs and from 1; it is present when there is
+//! one or when the twelfth is, and empty only when the twelfth is present.
+//! The twelfth holds what each dropped event gives an event that names it
+//! ([`Log::record_dropped_gave`]), strictly ascending by ID, each among the
+//! tenth's IDs, its cuts 0 to 4 IDs strictly ascending; it is present
+//! exactly when there is one.
 //!
 //! An event's map is its envelope's one encoding, which is the map that
 //! [`decode`](crate::decode()) read when the event arrived, so the state
@@ -191,7 +195,14 @@ impl Log {
             )
             .sum();
         let mut out = Vec::with_capacity(size + 128);
-        let items = if !self.dropped_heights.is_empty() {
+        let gave: Vec<(&EventId, &Cuts)> = self
+            .dropped
+            .iter()
+            .filter_map(|(id, gave)| gave.as_ref().map(|gave| (id, gave)))
+            .collect();
+        let items = if !gave.is_empty() {
+            12
+        } else if !self.dropped_heights.is_empty() {
             11
         } else if !self.dropped.is_empty() {
             10
@@ -254,14 +265,22 @@ impl Log {
             }
         }
         if items >= 10 {
-            ids(&mut out, self.dropped.iter());
+            ids(&mut out, self.dropped.keys());
         }
-        if items == 11 {
+        if items >= 11 {
             cbor::array_head(&mut out, self.dropped_heights.len());
             for (id, height) in &self.dropped_heights {
                 cbor::array_head(&mut out, 2);
                 cbor::bytes(&mut out, &id.0);
                 cbor::unsigned(&mut out, *height);
+            }
+        }
+        if items == 12 {
+            cbor::array_head(&mut out, gave.len());
+            for (id, gave) in gave {
+                cbor::array_head(&mut out, 2);
+                cbor::bytes(&mut out, &id.0);
+                ids(&mut out, gave.iter());
             }
         }
         out
@@ -273,7 +292,7 @@ impl Log {
     pub fn decode_state(bytes: &[u8]) -> Option<Self> {
         let mut reader = Reader::new(bytes);
         let items = reader.array_len().ok()?;
-        if !(8..=11).contains(&items) || reader.unsigned().ok()? != VERSION {
+        if !(8..=12).contains(&items) || reader.unsigned().ok()? != VERSION {
             return None;
         }
         let id = read_id(&mut reader)?;
@@ -297,7 +316,7 @@ impl Log {
             taken_back: 0,
             verdicts: crate::log::HybridVerdicts::default(),
             kept: BTreeMap::new(),
-            dropped: BTreeSet::new(),
+            dropped: BTreeMap::new(),
             dropped_heights: BTreeMap::new(),
             notes_beside_stubs: false,
             beside_stubs: Vec::new(),
@@ -503,11 +522,11 @@ impl Log {
             {
                 return None;
             }
-            log.dropped = dropped.into_iter().collect();
+            log.dropped = dropped.into_iter().map(|id| (id, None)).collect();
         }
-        if items == 11 {
+        if items >= 11 {
             let count = reader.array_len().ok()?;
-            if count == 0 {
+            if count == 0 && items == 11 {
                 return None;
             }
             for _ in 0..count {
@@ -517,7 +536,7 @@ impl Log {
                 let dropped = read_id(&mut reader)?;
                 let height = reader.unsigned().ok()?;
                 if height == 0
-                    || !log.dropped.contains(&dropped)
+                    || !log.dropped.contains_key(&dropped)
                     || log
                         .dropped_heights
                         .last_key_value()
@@ -526,6 +545,25 @@ impl Log {
                     return None;
                 }
                 log.dropped_heights.insert(dropped, height);
+            }
+        }
+        if items == 12 {
+            let count = reader.array_len().ok()?;
+            if count == 0 {
+                return None;
+            }
+            let mut last = None;
+            for _ in 0..count {
+                if reader.array_len().ok()? != 2 {
+                    return None;
+                }
+                let dropped = read_id(&mut reader)?;
+                let gave = Cuts::new(&read_ids(&mut reader, true)?)?;
+                if last.is_some_and(|last| last >= dropped) {
+                    return None;
+                }
+                last = Some(dropped);
+                *log.dropped.get_mut(&dropped)? = Some(gave);
             }
         }
         reader.finish().ok()?;

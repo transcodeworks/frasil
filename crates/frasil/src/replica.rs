@@ -1507,6 +1507,30 @@ fn judged(statuses: &BTreeMap<EventId, Status>, id: &EventId) -> bool {
     }
 }
 
+/// What an event the log holds gives an event that names it as a parent,
+/// as the replica records it when it drops the event (events.md, 3.11
+/// Cuts, "A parent the replica dropped"; at-rest.md, the `dropped` table,
+/// key 4): the event itself when it is a checkpoint, otherwise the cuts it
+/// hands down, none when it hands down nothing. None while that reading
+/// waits, as for a space event whose body the replica has not opened: the
+/// replica then records nothing for it.
+fn gave_on_dropping(
+    log: &Log,
+    reader: &crate::checkpoints::ReplicaCheckpoints,
+    id: EventId,
+) -> Option<frasil_events::Cuts> {
+    let event = log.event(id)?;
+    if frasil_events::cuts::may_be_checkpoint(event) {
+        match frasil_events::Checkpoints::is_checkpoint(reader, event) {
+            Some(true) => return frasil_events::Cuts::new(&[id]),
+            Some(false) => {}
+            None => return None,
+        }
+    }
+    let handed = reader.hands_down(log, id).ok()?;
+    frasil_events::Cuts::new(&handed)
+}
+
 /// A replica's last resolution, kept for a refresh after which only
 /// content units were placed (see `Replica::appended_units`).
 struct Appendable {
@@ -2544,16 +2568,27 @@ impl Replica {
         if copies.is_empty() {
             return Vec::new();
         }
+        // What each gives an event that names it, read while it is held
+        // (events.md, 3.11 Cuts, "A parent the replica dropped").
+        let reader = self.checkpoint_reader();
+        let gave: BTreeMap<EventId, frasil_events::Cuts> = copies
+            .iter()
+            .filter_map(|(id, _)| gave_on_dropping(log, &reader, *id).map(|gave| (*id, gave)))
+            .collect_map();
         let Some(log) = self.log.as_mut() else {
             return Vec::new();
         };
         for (id, height) in &copies {
             log.drop_placed(*id, *height);
+            if let Some(read) = gave.get(id) {
+                log.record_dropped_gave(*id, *read);
+            }
             self.checkpoints.dropped_origins.insert(
                 *id,
                 frasil_store::tables::DroppedOrigin::Held {
                     kind: kind::UNIT,
                     height: *height,
+                    gave: gave.get(id).copied(),
                 },
             );
         }
@@ -3370,10 +3405,14 @@ impl Replica {
                         for (id, origin) in &self.checkpoints.dropped_origins {
                             if let frasil_store::tables::DroppedOrigin::Held {
                                 height: Some(height),
+                                gave,
                                 ..
                             } = origin
                             {
                                 log.mark_dropped_at(*id, *height);
+                                if let Some(gave) = gave {
+                                    log.record_dropped_gave(*id, *gave);
+                                }
                             }
                         }
                         for event in std::mem::take(&mut self.checkpoints.envelopes) {
@@ -3482,13 +3521,32 @@ impl Replica {
             // 3.15.6, "What a replica forgot").
             if self.of_the_forgotten_past(&event) {
                 let id = event.id();
+                // What it gives an event that names it, read from its
+                // envelope and what the log holds of its parents, unless it
+                // was recorded before (events.md, 3.11 Cuts, "A parent the
+                // replica dropped").
+                let read = match (self.checkpoints.dropped_origins.get(&id), self.log.as_ref()) {
+                    (Some(frasil_store::tables::DroppedOrigin::Held { gave, .. }), _) => *gave,
+                    (None, Some(log)) => {
+                        let reader = self.checkpoint_reader();
+                        frasil_events::cuts::hands_down_beside(log, &reader, &event)
+                            .ok()
+                            .and_then(|cuts| frasil_events::Cuts::new(&cuts))
+                    }
+                    _ => None,
+                };
                 if let Some(log) = &mut self.log {
-                    placed.extend(log.drop_parent(id));
+                    log.mark_dropped(id);
+                    if let Some(read) = read {
+                        log.record_dropped_gave(id, read);
+                    }
+                    placed.extend(log.release_dropped(id));
                 }
                 self.checkpoints.dropped_origins.entry(id).or_insert(
                     frasil_store::tables::DroppedOrigin::Held {
                         kind: event.kind(),
                         height: None,
+                        gave: read,
                     },
                 );
                 self.dropped_unstored = true;
@@ -11220,6 +11278,22 @@ impl Replica {
         if dropped.is_empty() {
             return None;
         }
+        // What each event it drops gives an event that names it as a parent,
+        // as it reads it now, for every event it drops (events.md, 3.11
+        // Cuts, "A parent the replica dropped"; at-rest.md, the `dropped`
+        // table, key 4): the event itself for a checkpoint, otherwise the
+        // cuts it hands down. None where that reading waits. What it
+        // recorded of an event it dropped before stays as it is.
+        let reader = self.checkpoint_reader();
+        let mut gave: BTreeMap<EventId, frasil_events::Cuts> = log
+            .dropped_ids()
+            .filter_map(|id| log.dropped_gave(id).map(|gave| (id, gave)))
+            .collect_map();
+        for &id in &dropped {
+            if let Some(read) = gave_on_dropping(log, &reader, id) {
+                gave.insert(id, read);
+            }
+        }
         let mut new = Log::new(log.genesis().clone()).ok()?;
         let mut order: Vec<(u64, EventId)> = kept
             .iter()
@@ -11292,6 +11366,14 @@ impl Replica {
                     new.mark_dropped_at(*parent, height);
                     heights.insert(*parent, height);
                 }
+            }
+        }
+        // A stub dropped as such a parent gives the cuts it carries, as it
+        // gave them before (events.md, 3.11 Cuts, "A parent held as a
+        // stub").
+        for id in heights.keys() {
+            if let Some(stub) = stubs.get(id) {
+                gave.insert(*id, stub.cuts);
             }
         }
         // A partial replica's witnesses stay witnessed, each dropped parent
@@ -11380,6 +11462,10 @@ impl Replica {
                 new.kept_envelopes()
                     .flat_map(|event| event.cuts().iter().copied()),
             )
+            // And each checkpoint a dropped event is recorded to give, so
+            // that ordering what such a parent gives reads its envelope
+            // (roster.md, 3.15.6, "What must be kept").
+            .chain(gave.values().flat_map(|gave| gave.iter().copied()))
             .collect();
         let mut declared: BTreeSet<EventId> = BTreeSet::new();
         loop {
@@ -11421,6 +11507,7 @@ impl Replica {
                     frasil_store::tables::DroppedOrigin::Held {
                         kind: stub.kind,
                         height: Some(*height),
+                        gave: Some(stub.cuts),
                     },
                 );
             }
@@ -11434,6 +11521,7 @@ impl Replica {
                 frasil_store::tables::DroppedOrigin::Held {
                     kind,
                     height: heights.get(id).copied(),
+                    gave: gave.get(id).copied(),
                 },
             );
         }
@@ -11443,6 +11531,9 @@ impl Replica {
             self.verified.remove(id);
             self.first_sight.remove(id);
             self.opened_bodies.remove(id);
+        }
+        for (id, read) in &gave {
+            new.record_dropped_gave(*id, *read);
         }
         // What it placed again was checked as the old log placed it.
         new.note_placed_beside_stubs();
@@ -11738,6 +11829,7 @@ impl Replica {
                                     DroppedOrigin::Held {
                                         kind: stub.kind,
                                         height: None,
+                                        gave: None,
                                     }
                                 })
                             }),
@@ -11773,6 +11865,7 @@ impl Replica {
                             |stub| DroppedOrigin::Held {
                                 kind: stub.kind,
                                 height: None,
+                                gave: None,
                             },
                         )
                     }),
@@ -11885,6 +11978,7 @@ impl Replica {
                     entry.insert(frasil_store::tables::DroppedOrigin::Held {
                         kind: kind::SPACE,
                         height: None,
+                        gave: None,
                     });
                     self.checkpoints.restored_dropped.push(id);
                 }
@@ -11932,6 +12026,15 @@ impl Replica {
                 }) => log.mark_dropped_at(id, *height),
                 _ => log.mark_dropped(id),
             };
+            // What its record says it gives (at-rest.md, the `dropped`
+            // table, key 4); a record without it gives as a parent dropped
+            // without that record does (events.md, 3.11 Cuts).
+            if let Some(frasil_store::tables::DroppedOrigin::Held {
+                gave: Some(gave), ..
+            }) = self.checkpoints.dropped_origins.get(&id)
+            {
+                log.record_dropped_gave(id, *gave);
+            }
         }
         let mut placed = Vec::new();
         for id in ids {

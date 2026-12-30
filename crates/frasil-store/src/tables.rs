@@ -10,7 +10,8 @@ use frasil_base::ErrorClass;
 use frasil_base::cbor::{self, KeyRules, Map, UnknownKeys, Value};
 use frasil_base::time::Reading;
 use frasil_crypto::device::DeviceId;
-use frasil_events::envelope::{KEY_LOG, event_id};
+use frasil_events::Cuts;
+use frasil_events::envelope::{EventId, KEY_LOG, event_id};
 use frasil_keys::RotationSet;
 use zeroize::Zeroizing;
 
@@ -1055,8 +1056,8 @@ pub enum KeyValue {
 
 /// Why a log holds a `dropped` record (at-rest.md, the `dropped` table).
 ///
-/// The record is `{1: origin, 2: kind, 3: height}`: key 2 exactly with
-/// origin 1, key 3 only with origin 1, and from 1.
+/// The record is `{1: origin, 2: kind, 3: height, 4: gave}`: key 2 exactly
+/// with origin 1, keys 3 and 4 only with origin 1, key 3 from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DroppedOrigin {
     /// Origin 1: the device held the event and dropped it; the kind of its
@@ -1071,6 +1072,13 @@ pub enum DroppedOrigin {
         /// at. Author and `seq` are not kept: a dropped `prev` is not
         /// checked against its chain again.
         height: Option<u64>,
+        /// Key 4: what the event gives an event that names it as a parent,
+        /// in a space's log, as the device read it when it dropped it
+        /// (events.md, 3.11 Cuts, "A parent the replica dropped"): the
+        /// event's own ID alone for a checkpoint, otherwise the cuts it
+        /// hands down, none when it gives nothing. `None` where the device
+        /// recorded nothing for it: a parent dropped without that record.
+        gave: Option<Cuts>,
     },
     /// Origin 2: a peer answered `Missing` for it when the device fetched
     /// it as a parent, at a device that started from a checkpoint.
@@ -2544,7 +2552,7 @@ impl TableValue {
             }
             Table::Host => Self::Host(value.to_vec()),
             Table::Dropped => {
-                let map = map_with(value, &[1], &[2, 3])?;
+                let map = map_with(value, &[1], &[2, 3, 4])?;
                 let origin = match map[&1].as_unsigned()? {
                     1 => {
                         let kind = map.get(&2).ok_or(malformed)?.as_unsigned()?;
@@ -2552,12 +2560,27 @@ impl TableValue {
                         if height == Some(0) {
                             return Err(malformed);
                         }
+                        // Key 4: 0 to 4 event IDs, strictly ascending.
+                        let gave = match map.get(&4) {
+                            Some(gave) => {
+                                let ids: Vec<EventId> =
+                                    ascending_ids(gave)?.into_iter().map(EventId).collect();
+                                Some(Cuts::new(&ids).ok_or(malformed)?)
+                            }
+                            None => None,
+                        };
                         DroppedOrigin::Held {
                             kind: u8::try_from(kind).map_err(|_| malformed)?,
                             height,
+                            gave,
                         }
                     }
-                    2 if !map.contains_key(&2) && !map.contains_key(&3) => DroppedOrigin::Missing,
+                    2 if !map.contains_key(&2)
+                        && !map.contains_key(&3)
+                        && !map.contains_key(&4) =>
+                    {
+                        DroppedOrigin::Missing
+                    }
                     _ => return Err(malformed),
                 };
                 Self::Dropped(origin)
@@ -2878,10 +2901,14 @@ impl TableValue {
             Self::Dropped(origin) => {
                 let mut map = Map::new();
                 map.insert(1, origin.code().into());
-                if let DroppedOrigin::Held { kind, height } = origin {
+                if let DroppedOrigin::Held { kind, height, gave } = origin {
                     map.insert(2, u64::from(*kind).into());
                     if let Some(height) = height {
                         map.insert(3, Value::Unsigned(*height));
+                    }
+                    if let Some(gave) = gave {
+                        let ids: Vec<[u8; 32]> = gave.iter().map(|id| id.0).collect();
+                        map.insert(4, ids_value(&ids));
                     }
                 }
                 Value::Map(map).encode()

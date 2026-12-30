@@ -312,6 +312,13 @@ impl HeldEnvelopes for Envelopes<'_> {
         HeldEnvelopes::dropped(self.log, id) || self.kept.dropped(id)
     }
 
+    /// What the replica recorded a parent it dropped to give, by the log's
+    /// record or what it keeps beside it (events.md, 3.11 Cuts, "A parent
+    /// the replica dropped").
+    fn dropped_gave(&self, id: EventId) -> Option<cuts::Cuts> {
+        HeldEnvelopes::dropped_gave(self.log, id).or_else(|| self.kept.dropped_gave(id))
+    }
+
     /// An event the log placed: an ID it or a declared cut names that the
     /// replica neither holds, keeps nor dropped reaches nothing
     /// (roster.md, 3.15.6, "Envelopes it fetches").

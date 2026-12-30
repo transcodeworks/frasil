@@ -383,6 +383,122 @@ async fn kept_events_keep_their_heights_on_dropped_parents() {
     );
 }
 
+/// What a device recorded each dropped event to give, with the height it
+/// kept of it, by ID.
+async fn dropped_records(
+    device: &Engine,
+    space: &EventId,
+) -> Vec<(EventId, Option<u64>, Option<frasil_events::Cuts>)> {
+    device
+        .read(space, |r| {
+            let log = r.log().expect("a log");
+            log.dropped_ids()
+                .map(|id| (id, log.dropped_height(id), log.dropped_gave(id)))
+                .collect()
+        })
+        .await
+        .expect("a space")
+}
+
+/// A device that forgets under its second checkpoint records what each
+/// event it drops gives an event that names it as a parent (events.md,
+/// 3.11 Cuts, "A parent the replica dropped"; at-rest.md, the `dropped`
+/// table, key 4): the first checkpoint gives itself, an event after it
+/// hands it down, and one before it gives nothing. Its store holds each
+/// record: opened again, the device reads the same, and writes on.
+async fn a_device_reads_back_what_each_dropped_event_gave(platform: impl Fn() -> Platform) {
+    let registry = AdapterRegistry::with_builtins();
+    let (alice, sealed) = Engine::create(platform(), &[3; 32], registry.clone())
+        .await
+        .unwrap();
+    alice.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));
+    let carol = device().await;
+    let bob = device().await;
+    let space = alice.create_space().await.unwrap();
+    grant(&alice, &carol, space, Level::Write).await;
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "one").await;
+    let first = alice.propose_checkpoint(space).await.unwrap();
+    // Her pseudonym votes too, so that she may propose the next.
+    alice.acknowledge_checkpoint(space).await.unwrap();
+    assert_eq!(in_effect(&alice, &space).await, Some(first.0));
+    write(&alice, space, &doc, " two").await;
+    grant(&alice, &bob, space, Level::Read).await;
+    write(&alice, space, &doc, " three").await;
+    let second = alice.propose_checkpoint(space).await.unwrap();
+    assert_eq!(in_effect(&alice, &space).await, Some(second.0));
+    let content = text(&alice.document(&space, &doc.stream()).await.unwrap());
+    durable(&alice, space).await;
+    assert!(alice.forget_before_checkpoint(space).await.unwrap() > 0);
+
+    let forgot = dropped_records(&alice, &space).await;
+    let gave = |id: EventId| {
+        forgot
+            .iter()
+            .find(|(dropped, _, _)| *dropped == id)
+            .and_then(|(_, _, gave)| *gave)
+    };
+    assert!(
+        forgot.iter().all(|(_, _, gave)| gave.is_some()),
+        "every dropped event has its record"
+    );
+    assert_eq!(
+        gave(first).as_deref(),
+        Some(&[first][..]),
+        "a checkpoint gives itself"
+    );
+    assert!(
+        forgot
+            .iter()
+            .any(|(id, _, gave)| *id != first && gave.as_deref() == Some(&[first][..])),
+        "an event after the first checkpoint hands it down"
+    );
+    assert!(
+        forgot
+            .iter()
+            .any(|(_, _, gave)| gave.is_some_and(|gave| gave.is_empty())),
+        "an event before it gives nothing"
+    );
+    drop(alice);
+
+    let alice = Engine::open(platform(), &sealed, &[3; 32], registry)
+        .await
+        .unwrap();
+    assert_eq!(
+        dropped_records(&alice, &space).await,
+        forgot,
+        "opened again"
+    );
+    write(&alice, space, &doc, " five").await;
+    assert_eq!(
+        text(&alice.document(&space, &doc.stream()).await.unwrap()),
+        format!("{content} five")
+    );
+}
+
+#[tokio::test]
+async fn a_device_reads_back_what_each_dropped_event_gave_from_memory() {
+    let platform = Platform::memory();
+    a_device_reads_back_what_each_dropped_event_gave(move || platform.clone()).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_device_reads_back_what_each_dropped_event_gave_from_sqlite() {
+    use frasil_store::{DeviceBoundSlot, MemorySlot};
+    use std::sync::Arc;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("frasil-dropped-gave-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("store.sqlite");
+    let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
+    a_device_reads_back_what_each_dropped_event_gave(move || {
+        Platform::sqlite(&path, slot.clone()).unwrap()
+    })
+    .await;
+}
+
 /// Carol edits while Alice, the only administrator, checkpoints: her unit
 /// is late, and she sends it again after the checkpoint, once. Returns
 /// Alice, the space, the document and the re-submission.

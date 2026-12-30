@@ -1682,6 +1682,7 @@ impl Engine {
                     &TableValue::Dropped(frasil_store::tables::DroppedOrigin::Held {
                         kind: frasil_events::kind::DEVICE_LIST,
                         height: None,
+                        gave: None,
                     }),
                 )?;
             }
