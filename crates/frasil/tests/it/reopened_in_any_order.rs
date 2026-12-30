@@ -9,7 +9,7 @@
 use frasil::advanced::outbox::Acknowledger;
 use frasil::advanced::replica::{MAX_PENDING_BYTES, MAX_PENDING_EVENTS, MAX_PENDING_PER_AUTHOR};
 use frasil::advanced::{AdapterRegistry, Engine, MemorySlot, MemoryStore, Platform, Replica};
-use frasil::{CheckpointPolicy, Error};
+use frasil::{CheckpointPolicy, Device, Error, Options, SpaceId};
 use frasil_crypto::schemes::{Scheme, Signer};
 use frasil_events::envelope::Envelope;
 use frasil_events::{EventId, kind};
@@ -18,7 +18,9 @@ use frasil_store::Store;
 use frasil_store::store::{BoxFuture, Commit, Records, StoreError};
 use frasil_units::stream::Opening;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The order a store reads its records back in.
 #[derive(Clone, Copy, Debug)]
@@ -62,17 +64,26 @@ impl Ordered {
     /// Loses the largest record first written since `mark`: after one
     /// write, the event it signed.
     async fn lose_since(&self, mark: u64) {
+        self.lose(&[mark..self.mark()]).await;
+    }
+
+    /// Loses the largest record first written in each of these ranges.
+    async fn lose(&self, ranges: &[Range<u64>]) {
         let records = self.inner.scan(&[]).await.unwrap();
         let lost = {
             let written = self.written.lock().unwrap();
-            records
-                .into_iter()
-                .filter(|(address, _)| written[address] >= mark)
-                .max_by_key(|(_, record)| record.len())
-                .unwrap()
-                .0
+            let largest = |range: &Range<u64>| {
+                records
+                    .iter()
+                    .filter(|(address, _)| range.contains(&written[address]))
+                    .max_by_key(|(_, record)| record.len())
+                    .unwrap()
+                    .0
+                    .clone()
+            };
+            ranges.iter().map(largest).collect()
         };
-        let commit = Commit::new(Vec::new(), vec![lost]);
+        let commit = Commit::new(Vec::new(), lost);
         assert!(self.inner.commit(&commit).await.unwrap());
     }
 }
@@ -640,4 +651,103 @@ async fn a_device_signs_no_event_past_the_number_that_wait() {
     }
     assert_eq!(held(&alice, space).await.1, MAX_PENDING_EVENTS);
     refuses(&alice, space, "new").await;
+}
+
+/// A store as one that lost an early event of a device's own was left by a
+/// device that went on writing past the limit: as many of its events wait as
+/// it keeps, and of the 800 it signed after them none is stored. A member
+/// then hands over all that was written before the loss. Each write shows,
+/// or is refused: none is said to be written and never shows.
+#[tokio::test]
+async fn no_write_is_lost_after_a_store_lost_many() {
+    const BEFORE: usize = 300;
+    const EARLY: usize = 100;
+    const AFTER: usize = 800;
+    Replica::pause_refresh_checks(true);
+    let (alice, at) = Stored::create(1).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    let mut marks = vec![at.store.mark()];
+    let mut copy = Vec::new();
+    for count in 1..=EARLY + 1 + MAX_PENDING_PER_AUTHOR + AFTER {
+        append(&alice, space, &doc, "x").await;
+        marks.push(at.store.mark());
+        if count == BEFORE {
+            copy = alice.events(&space).await;
+        }
+    }
+    let kept = held(&alice, space).await.0.len() - AFTER;
+    drop(alice);
+    let lost: Vec<Range<u64>> = marks.windows(2).map(|pair| pair[0]..pair[1]).collect();
+    at.store.lose(&lost[EARLY..=EARLY]).await;
+    at.store.lose(&lost[lost.len() - AFTER..]).await;
+
+    let alice = at.open(Order::Shuffled(1)).await;
+    let (_, waiting) = held(&alice, space).await;
+    assert_eq!(waiting, MAX_PENDING_PER_AUTHOR);
+    refuses(&alice, space, "new").await;
+    alice.ingest(space, copy).await.unwrap();
+    let (placed, waiting) = held(&alice, space).await;
+    assert_eq!((placed.len(), waiting), (kept, 0), "all but the last 800");
+
+    // The document it had, and new ones.
+    let mut docs = vec![doc];
+    docs.extend((0..3).map(|_| alice.new_document().unwrap()));
+    for doc in &docs {
+        let written = alice
+            .edit_document(space, doc, |d| {
+                d.get_text("body").insert(0, "new").unwrap();
+            })
+            .await;
+        match written {
+            Ok(id) => {
+                assert!(held(&alice, space).await.0.contains(&id));
+                assert!(text(&alice, space, doc).await.contains("new"));
+            }
+            Err(error) => assert_eq!(error, Error::SyncBeforeWriting),
+        }
+    }
+    refuses(&alice, space, "new").await;
+}
+
+/// What an application asks before it writes says the same as the write: not
+/// while the device lacks an event of its own, and yes, told to whoever
+/// waits or observes, once a member handed the event over.
+#[tokio::test]
+async fn write_readiness_follows_the_devices_own_events() {
+    Replica::pause_refresh_checks(true);
+    let (engine, at) = Stored::create(1).await;
+    let id = engine.create_space().await.unwrap();
+    let doc = engine.new_document().unwrap();
+    append(&engine, id, &doc, "a").await;
+    let mark = at.store.mark();
+    append(&engine, id, &doc, "b").await;
+    let copy = engine.events(&id).await;
+    drop(engine);
+    at.store.lose_since(mark).await;
+
+    let engine = at.open(Order::OldestFirst).await;
+    let device = Device::from_engine(engine.clone(), Options::new()).unwrap();
+    let space = device.space(SpaceId::from_bytes(id.0)).await.unwrap();
+    let mut observed = space.observe_write_ready();
+    assert_eq!(observed.ready().await.as_deref(), Some(&false));
+    assert!(!space.is_write_ready().await);
+    let waited = space.wait_write_ready(Duration::from_millis(100)).await;
+    assert_eq!(waited, Err(Error::SyncBeforeWriting));
+    refuses(&engine, id, "new").await;
+
+    let (waited, ()) = tokio::join!(space.wait_write_ready(Duration::from_secs(60)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        engine.ingest(id, copy).await.unwrap();
+    });
+    waited.unwrap();
+    assert!(space.is_write_ready().await);
+    let told = tokio::time::timeout(Duration::from_secs(60), async {
+        while observed.ready().await.as_deref() != Some(&true) {
+            observed.changed().await.unwrap();
+        }
+    });
+    told.await.expect("the observer is told");
+    append(&engine, id, &doc, "c").await;
+    assert_eq!(text(&engine, id, &doc).await, "abc");
 }
