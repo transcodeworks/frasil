@@ -6,10 +6,10 @@
 //! for an event read later.
 #![cfg(feature = "adapter-loro")]
 
-use frasil::CheckpointPolicy;
 use frasil::advanced::outbox::Acknowledger;
 use frasil::advanced::replica::{MAX_PENDING_BYTES, MAX_PENDING_EVENTS, MAX_PENDING_PER_AUTHOR};
 use frasil::advanced::{AdapterRegistry, Engine, MemorySlot, MemoryStore, Platform, Replica};
+use frasil::{CheckpointPolicy, Error};
 use frasil_crypto::schemes::{Scheme, Signer};
 use frasil_events::envelope::Envelope;
 use frasil_events::{EventId, kind};
@@ -31,6 +31,9 @@ enum Order {
     OldestFirst,
     /// An order drawn from a seed.
     Shuffled(u64),
+    /// The order they were first written in, without the hundredth of a
+    /// long table: a store that lost an event early in a space.
+    OneLost,
 }
 
 /// A store that reads its records back in an order the test chooses, where
@@ -68,6 +71,11 @@ impl Store for Ordered {
                     if let Some(second) = records.len().checked_sub(2) {
                         let second = records.remove(second);
                         records.push(second);
+                    }
+                }
+                Order::OneLost => {
+                    if records.len() > MAX_PENDING_PER_AUTHOR {
+                        records.remove(99);
                     }
                 }
                 Order::Shuffled(seed) => {
@@ -463,4 +471,39 @@ async fn a_long_history_arrives_in_any_order() {
     }
     assert_eq!(held(&carol, space).await, (whole, 0), "in pages");
     assert!(rounds > 1, "the limits still hold for what arrives");
+}
+
+/// A device whose store lost one of its own events, on which more of them
+/// rest than it keeps waiting: it signs nothing it would drop at once, and
+/// says that it must sync. Once a copy came back, the space is whole and it
+/// writes again.
+#[tokio::test]
+async fn a_device_signs_no_event_it_would_drop() {
+    Replica::pause_refresh_checks(true);
+    let (alice, at) = Stored::create(1).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    for _ in 0..MANY {
+        append(&alice, space, &doc, "x").await;
+    }
+    let whole = held(&alice, space).await;
+    let copy = alice.events(&space).await;
+    drop(alice);
+
+    let alice = at.open(Order::OneLost).await;
+    let (_, waiting) = held(&alice, space).await;
+    assert_eq!(waiting, MAX_PENDING_PER_AUTHOR);
+    let other = alice.new_document().unwrap();
+    let refused = alice
+        .edit_document(space, &other, |d| {
+            d.get_text("body").insert(0, "new").unwrap();
+        })
+        .await;
+    assert_eq!(refused.unwrap_err(), Error::SyncBeforeWriting);
+
+    alice.ingest(space, copy).await.unwrap();
+    assert_eq!(held(&alice, space).await, whole);
+    append(&alice, space, &other, "new").await;
+    let alice = opens_whole(alice, &at, space, &doc).await;
+    assert_eq!(text(&alice, space, &other).await, "new");
 }

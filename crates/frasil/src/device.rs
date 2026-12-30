@@ -6824,6 +6824,17 @@ impl Engine {
                 }
             }
         }
+        // While so much of its own chain waits that the pending limits would
+        // drop an event as it is signed, the device lost events it signed:
+        // it syncs before it signs there (events.md, 3.8 "Restored devices
+        // sync before writing").
+        if state
+            .replicas
+            .get(&space)
+            .is_some_and(|replica| replica.would_drop(&events))
+        {
+            return Err(Error::SyncBeforeWriting);
+        }
         let id = event.id();
         let mut batch = Batch {
             signs: true,

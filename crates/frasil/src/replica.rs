@@ -3241,6 +3241,24 @@ impl Replica {
         }
     }
 
+    /// Whether [`limit_pending`](Self::limit_pending) would drop the next
+    /// events of one author's chain as soon as they are placed: the event
+    /// before them is not placed, and as many of that author's events wait
+    /// already as the replica keeps, all of a smaller `seq`.
+    pub(crate) fn would_drop(&self, next: &[Event]) -> bool {
+        let (Some(log), Some(first)) = (&self.log, next.first()) else {
+            return false;
+        };
+        if first.prev().is_none_or(|prev| log.contains(prev)) {
+            return false;
+        }
+        let waiting = log
+            .pending()
+            .filter(|event| event.author() == first.author() && !self.keeps_waiting(event.id()))
+            .count();
+        waiting + next.len() > MAX_PENDING_PER_AUTHOR
+    }
+
     /// The events dropped by [`limit_pending`](Self::limit_pending) since
     /// the last call, whose records the device deletes.
     pub(crate) fn take_dropped_pending(&mut self) -> Vec<EventId> {

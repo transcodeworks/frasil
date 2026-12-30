@@ -59,7 +59,12 @@ pub enum Error {
     /// too. The device fetches what that change rests on by itself, from a
     /// peer or a member that holds it, and the call goes through once it
     /// has; a change of members asked through [`Space`](crate::Space) waits
-    /// a few seconds for that before it fails. Nothing was signed.
+    /// a few seconds for that before it fails.
+    ///
+    /// And any write in a space where the device lacks an event of its own
+    /// and holds as many later ones as it keeps waiting for it (1,024): the
+    /// write would be dropped. It goes through once the device fetched what
+    /// it lacks. Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, or of a
     /// checkpoint in effect of a space it grants, and the space has not
