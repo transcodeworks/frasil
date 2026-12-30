@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1](https://github.com/transcodeworks/frasil/compare/v0.2.0...v0.2.1) (2026-12-30)
+
+
+### Bug fixes
+
+* **deps:** serde_json 1.0.157, serde 1.0.230 and the loro crates held in 0.2 ([#236](https://github.com/transcodeworks/frasil/issues/236)) ([699bdd9](https://github.com/transcodeworks/frasil/commit/699bdd9a1ff9599f90091870eb75cf91ccc6c31b))
+* **events:** a device opens a space whole, and writes nothing it would lose ([#237](https://github.com/transcodeworks/frasil/issues/237)) ([fc214e2](https://github.com/transcodeworks/frasil/commit/fc214e29cb7ad5223205ccc1808e10c5953bcf87))
+* **snapshots:** a device that joined from now on reads its documents after a restart ([#241](https://github.com/transcodeworks/frasil/issues/241)) ([547266c](https://github.com/transcodeworks/frasil/commit/547266cc00a1969993477e2c442a3b25159d48d4))
+
 ## [0.2.0](https://github.com/transcodeworks/frasil/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 
