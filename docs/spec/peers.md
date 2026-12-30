@@ -157,8 +157,10 @@ A **standing entry** of a cut is the array `[slot reference, order,
 dormant, pseudonym]`, one for the administrator slot that each
 administrator of the checkpoint's record holds there (its member entry's
 key 13), and one for the most senior slot made for each member the
-checkpoint hears ([roster.md](roster.md), section 3.15.4), which is out. A
-member with no such slot has no entry:
+checkpoint hears ([roster.md](roster.md), section 3.15.4), which is out in
+the skeleton the record's `slot` entries read (roster.md, section 2.8,
+"Slot entries"); in the first form after a predecessor that skeleton
+holds no slot that is out. A member with no such slot has no entry:
 
 - `order`, from 1, is the entry's place among the entries, sorted by the
   rank of each one's member, highest first, then by its seniority, most
@@ -1774,8 +1776,8 @@ afresh from it.
   entry's is; and the standing entries are exactly those the record gives
   (section 2.4): one per administrator with a `slot` entry, naming that
   slot, and one per member the record hears, naming the most senior slot
-  made for it, out in the skeleton of the checkpoint's past, if there is
-  one, each with the order and `dormant` the record's ranks, seniorities,
+  made for it, out in the skeleton the record's `slot` entries read
+  (roster.md, section 2.8, "Slot entries"), if there is one, each with the order and `dormant` the record's ranks, seniorities,
   capabilities and grants give. Else `BadTwin`. The cut's other slots, planted ones and
   those whose disown section 3.13 deems justified (such as a slot whose
   roster event a concurrent removal voided), are slots no `slot` entry
