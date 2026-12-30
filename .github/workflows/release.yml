@@ -7,8 +7,11 @@ name: Release
 # npm and container jobs below are skipped. RELEASING.md lists the one-time
 # registry setup that comes first.
 #
+# This is the workflow of the 0.2 branch: fixes for 0.2 merge into release/0.2,
+# and its releases come from there, while main goes on to the next version.
+#
 # release-please (release-please-config.json) keeps a release pull request
-# open against main, built from the conventional commits since the last
+# open against release/0.2, built from the conventional commits since the last
 # release: one version for every crate, the npm package and the image, and
 # one CHANGELOG.md. Merging it tags vX.Y.Z and publishes, in this run:
 #
@@ -24,7 +27,7 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: [release/0.2]
 
 concurrency:
   group: ${{ github.workflow }}
@@ -50,6 +53,7 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          target-branch: release/0.2
 
   crates:
     needs: release-please

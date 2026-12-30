@@ -5,6 +5,14 @@ crates.io, `@frasil/client` on npm, and the `frasil-relay` container image
 on the GitHub Container Registry. The version is before 1.0, so a breaking
 change raises the minor version.
 
+## Releases of 0.2
+
+This is the `release/0.2` branch, made from `v0.2.0`. A fix for 0.2 merges
+here, and `release.yml` works as below with `release/0.2` in place of `main`.
+The `crates-io` and `npm` environments must allow the branch
+(Settings > Environments > Deployment branches). A push here publishes no
+`edge` image; a release still moves `latest`.
+
 ## How a release happens
 
 1. Pull requests merge into `main` with conventional titles

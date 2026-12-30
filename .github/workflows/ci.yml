@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [release/0.2]
   pull_request:
   # A merge queue, when the repository uses one: the queued change runs
   # every job, as a push to main does.
