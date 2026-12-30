@@ -310,6 +310,97 @@ impl Ancestry<'_> {
     }
 }
 
+/// Which of a few events are before each event of a log, from
+/// [`Log::pasts_of`]: what each event's past holds of them is worked out
+/// once, from what its parents' pasts hold.
+#[derive(Debug)]
+pub struct MarkedPasts<'a> {
+    log: &'a Log,
+    /// The events asked about, each with its places in what the caller gave;
+    /// those without a height are before nothing.
+    marks: BTreeMap<EventId, Vec<usize>>,
+    /// How many places there are.
+    len: usize,
+    /// The held events looked at so far, with the places before each, one
+    /// bit each: an event whose past holds what a parent's does shares it.
+    pasts: std::sync::Mutex<BTreeMap<EventId, std::sync::Arc<[u64]>>>,
+}
+
+impl MarkedPasts<'_> {
+    /// For each of the events asked about, in the order given,
+    /// [`Log::precedes`]`(earlier, later)`.
+    pub fn before(&self, later: EventId) -> Vec<bool> {
+        if self.marks.is_empty() || self.log.height(later).is_none() {
+            return vec![false; self.len];
+        }
+        let past = self.past(later);
+        (0..self.len)
+            .map(|place| past[place / 64] >> (place % 64) & 1 == 1)
+            .collect()
+    }
+
+    /// The places before `later`, over the held events: nothing for one the
+    /// log does not hold, as [`Log::precedes`] walks no further there.
+    fn past(&self, later: EventId) -> std::sync::Arc<[u64]> {
+        let mut pasts = self
+            .pasts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let none: std::sync::Arc<[u64]> = vec![0; self.len.div_ceil(64)].into();
+        let mut stack = vec![later];
+        while let Some(&current) = stack.last() {
+            if pasts.contains_key(&current) {
+                stack.pop();
+                continue;
+            }
+            let Some(event) = self.log.held_event(current) else {
+                pasts.insert(current, none.clone());
+                stack.pop();
+                continue;
+            };
+            // Its parents first: a chain of parents never comes back to an
+            // event, whose ID is the hash of what names them.
+            let before = stack.len();
+            stack.extend(
+                event
+                    .parents()
+                    .iter()
+                    .filter(|parent| !pasts.contains_key(parent)),
+            );
+            if stack.len() > before {
+                continue;
+            }
+            stack.pop();
+            let mut past = none.clone();
+            for parent in event.parents() {
+                past = joined(past, &pasts[parent]);
+                if let Some(places) = self.marks.get(parent) {
+                    let mut with = past.to_vec();
+                    for place in places {
+                        with[place / 64] |= 1 << (place % 64);
+                    }
+                    past = joined(past, &with.into());
+                }
+            }
+            pasts.insert(current, past);
+        }
+        pasts[&later].clone()
+    }
+}
+
+/// The places in either, sharing one of the two when it holds them all.
+fn joined(a: std::sync::Arc<[u64]>, b: &std::sync::Arc<[u64]>) -> std::sync::Arc<[u64]> {
+    let holds =
+        |all: &[u64], some: &[u64]| all.iter().zip(some).all(|(all, some)| some & !all == 0);
+    if holds(&a, b) {
+        a
+    } else if holds(b, &a) {
+        b.clone()
+    } else {
+        a.iter().zip(b.iter()).map(|(a, b)| a | b).collect()
+    }
+}
+
 /// Shows nothing of what is remembered: a log that remembers more is the
 /// same log.
 impl std::fmt::Debug for HybridVerdicts {
@@ -1484,6 +1575,27 @@ impl Log {
             }
         }
         Ancestry { log: self, ids }
+    }
+
+    /// Which of `earlier` [`precedes`](Log::precedes) finds before each
+    /// event it is asked about, for a caller that asks about a few events
+    /// before many: each event of the log is looked at once, however many
+    /// are asked about.
+    pub fn pasts_of(&self, earlier: impl IntoIterator<Item = EventId>) -> MarkedPasts<'_> {
+        let mut marks: BTreeMap<EventId, Vec<usize>> = BTreeMap::new();
+        let mut len = 0;
+        for id in earlier {
+            if self.height(id).is_some() {
+                marks.entry(id).or_default().push(len);
+            }
+            len += 1;
+        }
+        MarkedPasts {
+            log: self,
+            marks,
+            len,
+            pasts: std::sync::Mutex::default(),
+        }
     }
 
     /// Whether `earlier` is proven before `later` (units.md, "Partial

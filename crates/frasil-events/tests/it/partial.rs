@@ -4,7 +4,7 @@
 use frasil_crypto::schemes::{Scheme, Signer};
 use frasil_events::envelope::{Envelope, EventId};
 use frasil_events::kind;
-use frasil_events::{Event, EventClass, Log, Placement, check_path, decode};
+use frasil_events::{Cuts, Event, EventClass, Log, Placement, Stub, check_path, decode};
 
 fn signer(n: u8) -> Signer {
     Signer::from_seeds(&[n; 32], &[n.wrapping_add(50); 32], None)
@@ -370,19 +370,89 @@ fn a_stub_taken_back_leaves_what_rests_on_witnesses_placed() {
     assert_eq!(log.height(h.r.id()), Some(4));
 }
 
-/// [`Log::ancestry`] answers each pair among `ids` as [`Log::precedes`]
-/// does.
+/// A number below `n`, from a small generator the seed drives.
+fn draw(state: &mut u64, n: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    usize::try_from(*state >> 33).unwrap() % n
+}
+
+/// Random histories of four authors, each held in part: of each event the
+/// replica places it, holds a stub of it, witnesses it, knows it dropped or
+/// holds nothing, and they come in any order. A log with no witness, which
+/// tells order by heights, and one with witnesses answer alike however
+/// order is asked for.
+#[test]
+fn every_way_of_asking_for_order_agrees_on_random_histories() {
+    let signers: Vec<Signer> = (1..5).map(signer).collect();
+    for seed in 1..=60u64 {
+        let state = &mut (seed * 0x9e37_79b9);
+        let g = genesis(&signers[0], b"genesis");
+        let mut whole = Log::new(g.clone()).unwrap();
+        let mut all = vec![g.clone()];
+        let mut tips = [None; 4];
+        for _ in 0..40 {
+            let author = draw(state, 4);
+            let (seq, prev) = tips[author].map_or((1, None), |(seq, id)| (seq + 1, Some(id)));
+            let parents: Vec<EventId> = (0..=draw(state, 3))
+                .map(|_| all[draw(state, all.len())].id())
+                .collect();
+            let made = event(&signers[author], kind::UNIT, g.id(), seq, prev, &parents);
+            tips[author] = Some((seq, made.id()));
+            whole.place(made.clone()).unwrap();
+            all.push(made);
+        }
+        let mut log = Log::new(g.clone()).unwrap();
+        let mut rest = all[1..].to_vec();
+        while !rest.is_empty() {
+            let made = rest.swap_remove(draw(state, rest.len()));
+            match draw(state, 12) {
+                0 => {
+                    log.add_stub(Stub {
+                        id: made.id(),
+                        author: *made.author(),
+                        seq: made.seq(),
+                        height: whole.height(made.id()).unwrap(),
+                        kind: made.kind(),
+                        cuts: Cuts::NONE,
+                    });
+                }
+                1 if seed % 2 == 0 => {
+                    log.witness(made).unwrap();
+                }
+                2 => {
+                    log.drop_parent(made.id());
+                }
+                3 => {}
+                _ => {
+                    log.place(made).unwrap();
+                }
+            }
+        }
+        let ids: Vec<EventId> = all.iter().map(Event::id).collect();
+        ancestry_agrees(&log, &ids);
+        ancestry_agrees(&whole, &[]);
+    }
+}
+
+/// [`Log::ancestry`] and [`Log::pasts_of`] answer each pair among `ids` as
+/// [`Log::precedes`] does.
 fn ancestry_agrees(log: &Log, extra: &[EventId]) {
     let mut ids = log.canonical();
     ids.extend_from_slice(extra);
+    let pasts = log.pasts_of(ids.iter().copied());
     for &later in &ids {
         let ancestry = log.ancestry(later);
-        for &earlier in &ids {
+        let before = pasts.before(later);
+        for (&earlier, before) in ids.iter().zip(before) {
+            let precedes = log.precedes(earlier, later);
             assert_eq!(
                 ancestry.includes(earlier),
-                log.precedes(earlier, later),
+                precedes,
                 "{earlier:?} before {later:?}"
             );
+            assert_eq!(before, precedes, "{earlier:?} before {later:?}");
         }
     }
 }
