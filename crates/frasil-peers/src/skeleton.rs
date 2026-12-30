@@ -1492,6 +1492,14 @@ impl<'a> Skeleton<'a> {
             .collect()
     }
 
+    /// A slot of the cut this skeleton starts from: its entry there and
+    /// the device ID of the pseudonym that entry enrols, if any. `None` for
+    /// any other slot, and in a skeleton from the root.
+    pub fn cut_entry(&self, slot: SlotId) -> Option<(&SlotEntry, Option<DeviceId>)> {
+        let (entry, enrolled) = self.base.as_ref()?.slots.get(&slot)?;
+        Some((entry, *enrolled))
+    }
+
     /// An administrator slot's seniority: `(epoch, height, hash, maker)`. A
     /// slot of the cut a world starts from keeps the one its entry gives.
     pub fn seniority(&self, slot: SlotId) -> Option<Seniority> {

@@ -3068,6 +3068,27 @@ impl<'a> Space<'a> {
         })
     }
 
+    /// Every administrator slot of the merged skeleton this resolution
+    /// read, in or out, with the device it was made for, if any (peers.md,
+    /// "What replicas check"): in a checkpoint's world, a slot of the cut
+    /// maps as the record's `slot` entries say. Empty when this replica
+    /// does not check twins.
+    pub fn slot_devices(&self) -> Vec<(frasil_peers::body::SlotId, Option<DeviceId>)> {
+        let Some(skeleton) = &self.skeleton else {
+            return Vec::new();
+        };
+        let valid = self.valid_roster.clone();
+        self.with_judge(|judge| {
+            let facts = Facts::new(judge, valid);
+            let checks = TwinChecks::new(skeleton, &facts);
+            skeleton
+                .merged()
+                .keys()
+                .map(|&slot| (slot, checks.slot_device(slot)))
+                .collect()
+        })
+    }
+
     /// The device an administrator slot of `skeleton` was made for, by the
     /// roster events this resolution opened (peers.md, "What replicas
     /// check"): what [`Self::administrator_slots`] reads, for a skeleton

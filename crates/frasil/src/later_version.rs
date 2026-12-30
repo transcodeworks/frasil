@@ -141,6 +141,7 @@ fn implemented() -> Vec<Feature> {
             cfg!(feature = "ext-unhosted-spaces"),
             features::UNHOSTED_SPACES,
         ),
+        (true, features::ADMINISTRATOR_SLOTS),
     ]
     .into_iter()
     .filter_map(|(built, feature)| built.then_some(feature))

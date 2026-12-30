@@ -585,6 +585,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "space_checkpoint_record_forms"
+path = "fuzz_targets/space_checkpoint_record_forms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "identity_list_record"
 path = "fuzz_targets/identity_list_record.rs"
 test = false

@@ -26,6 +26,7 @@ mod keygraph_checkpoint;
 mod keygraph_fenced;
 mod partial;
 mod recipients;
+mod record_forms;
 mod refused;
 mod standing;
 mod twins;

@@ -356,6 +356,7 @@ fn a_replica_that_forgets_keeps_an_envelope_an_event_it_keeps_declares() {
             tips: BTreeMap::new(),
             forks: BTreeMap::new(),
             heard: Vec::new(),
+            uses: Vec::new(),
         }),
     );
     assert!(f.forget_past(&BTreeSet::new()).is_some());
@@ -444,6 +445,7 @@ fn about_to_forget(s: &Scene) -> Replica {
             tips: BTreeMap::new(),
             forks: BTreeMap::new(),
             heard: Vec::new(),
+            uses: Vec::new(),
         }),
     );
     f

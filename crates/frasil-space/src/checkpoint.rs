@@ -451,6 +451,43 @@ struct Excusal {
 /// checkpoint hears (peers.md, "Storage events").
 type OutSlot = (frasil_peers::derive::Seniority, SlotId, Option<EventId>);
 
+/// A slot of a world's cut that is in there and that no entry of its
+/// checkpoint's record names (roster.md, 2.8, "Slot entries", "An author
+/// with no slot").
+#[derive(Debug, Clone)]
+struct UnnamedSlot {
+    slot: SlotId,
+    seniority: frasil_peers::derive::Seniority,
+    /// Its rank in the cut.
+    rank: u8,
+    /// The pseudonym enrolled in it in the world's skeleton.
+    enrolled: Option<DeviceId>,
+    /// The pseudonym the cut enrols in it.
+    at_cut: Option<DeviceId>,
+}
+
+/// The form a record is derived in (roster.md, 2.8, "The two forms"): its
+/// `uses`, empty for the first form, and for "An author with no slot" the
+/// checkpoint's author and the pseudonym that signs its cut.
+#[derive(Debug, Clone, Default)]
+pub struct RecordForm {
+    /// Key 10.
+    pub uses: Vec<u16>,
+    /// The checkpoint's author and the pseudonym that signs its cut.
+    pub claim: Option<(DeviceId, DeviceId)>,
+}
+
+impl RecordForm {
+    /// The first form.
+    pub fn first() -> Self {
+        Self::default()
+    }
+
+    fn reads_skeleton_after(&self) -> bool {
+        self.uses.contains(&crate::checkpoint_record::FEATURE_SLOTS)
+    }
+}
+
 /// What a resolution of a view gives the checkpoint rules: owned, so that
 /// it outlives the log a world builds.
 #[derive(Debug)]
@@ -474,6 +511,17 @@ struct Outcome {
     /// is out in that skeleton, with its seniority: what a heard member's
     /// standing entry names (peers.md, "Storage events").
     out_slots: BTreeMap<DeviceId, OutSlot>,
+    /// In a checkpoint's world, the slots of its own skeleton, the skeleton
+    /// after the cut over the skeleton events after it, the most senior
+    /// made for each device that is in: what a record in the second form
+    /// with feature 4 whose predecessor is that checkpoint names in key 13
+    /// (roster.md, 2.8, "Slot entries"). Empty outside a world.
+    slots_after: BTreeMap<DeviceId, (frasil_peers::derive::Seniority, SlotEntry)>,
+    /// The same skeleton's most senior slot of each device that is out.
+    out_after: BTreeMap<DeviceId, OutSlot>,
+    /// The slots of the cut that are in there and that no entry of the
+    /// checkpoint's record names: what "An author with no slot" reads.
+    unnamed: Vec<UnnamedSlot>,
     /// Each invite key in, or out only by valid successors, with what its
     /// successors in the view say of it (roster.md, 2.8).
     invites: Vec<InviteFact>,
@@ -523,6 +571,120 @@ struct SpaceFact {
     named: BTreeSet<EventId>,
 }
 
+/// The slots of a checkpoint world's own skeleton, read by a record in the
+/// second form with feature 4 (roster.md, 2.8, "Slot entries"): the most
+/// senior slot made for each device that is in, the most senior that is
+/// out, and the cut's slots that are in and that the record names for no
+/// device. Empty outside a world, or without a skeleton.
+#[allow(clippy::type_complexity)]
+fn after_cut_slots(
+    space: &Space<'_>,
+) -> (
+    BTreeMap<DeviceId, (frasil_peers::derive::Seniority, SlotEntry)>,
+    BTreeMap<DeviceId, OutSlot>,
+    Vec<UnnamedSlot>,
+) {
+    let (Some(world), Some(skeleton)) = (space.world(), space.skeleton()) else {
+        return Default::default();
+    };
+    let mut found: BTreeMap<DeviceId, (frasil_peers::derive::Seniority, SlotId)> = BTreeMap::new();
+    let mut out: BTreeMap<DeviceId, (frasil_peers::derive::Seniority, SlotId)> = BTreeMap::new();
+    let mut unnamed = Vec::new();
+    for (slot, device) in space.slot_devices() {
+        let (Some(state), Some(seniority)) =
+            (skeleton.merged().get(&slot), skeleton.seniority(slot))
+        else {
+            continue;
+        };
+        match device {
+            Some(device) => {
+                let into = if state.is_in { &mut found } else { &mut out };
+                if into.get(&device).is_none_or(|(held, _)| seniority < *held) {
+                    into.insert(device, (seniority, slot));
+                }
+            }
+            None => {
+                if let Some((entry, at_cut)) = skeleton.cut_entry(slot)
+                    && state.is_in
+                    && !world.cut_slots.contains_key(&slot)
+                {
+                    unnamed.push(UnnamedSlot {
+                        slot,
+                        seniority,
+                        rank: entry.rank,
+                        enrolled: state.enrolled,
+                        at_cut,
+                    });
+                }
+            }
+        }
+    }
+    let found = found
+        .into_iter()
+        .map(|(device, (seniority, slot))| {
+            let enrolled = skeleton.merged().get(&slot).and_then(|s| s.enrolled);
+            (device, (seniority, slot_entry(slot, enrolled)))
+        })
+        .collect_map();
+    let out = out
+        .into_iter()
+        .map(|(device, (seniority, slot))| {
+            let enrolled = frasil_peers::cut::enrolment_of(skeleton, slot);
+            (device, (seniority, slot, enrolled))
+        })
+        .collect_map();
+    (found, out, unnamed)
+}
+
+/// A record's `slot` entry for `slot`, the pseudonym enrolled in it named
+/// by its device ID, or empty bytes.
+fn slot_entry(slot: SlotId, enrolled: Option<DeviceId>) -> SlotEntry {
+    SlotEntry {
+        commitment: slot.reference.commitment,
+        index: u64::from(slot.reference.index),
+        maker: slot.maker,
+        pseudonym: enrolled.map(|p| p.0.to_vec()).unwrap_or_default(),
+    }
+}
+
+/// The `slot` entry of a record in the second form with feature 4 for an
+/// administrator (roster.md, 2.8, "Slot entries"): the most senior slot
+/// made for it in the skeleton after the predecessor's cut, `found`; and
+/// for the checkpoint's author, when the predecessor's record gives it, an
+/// administrator there, no entry, also each slot of the cut that is in, no
+/// entry names, enrols there and at the cut the pseudonym that signs the
+/// checkpoint's cut, and whose rank is the author's rank there ("An author
+/// with no slot").
+fn author_slot(
+    outcome: &Outcome,
+    before: Option<&Record>,
+    member: &MemberRef,
+    found: Option<(frasil_peers::derive::Seniority, SlotEntry)>,
+    claim: Option<(DeviceId, DeviceId)>,
+) -> Option<SlotEntry> {
+    let claimed = claim
+        .filter(|(author, _)| author.0 == member.id)
+        .and_then(|(_, pseudonym)| {
+            let prior = before?.entry(member)?;
+            if prior.level != Level::Administer || prior.slot.is_some() {
+                return None;
+            }
+            let rank = prior.rank?;
+            outcome
+                .unnamed
+                .iter()
+                .filter(|u| {
+                    u.rank == rank && u.enrolled == Some(pseudonym) && u.at_cut == Some(pseudonym)
+                })
+                .min_by(|a, b| a.seniority.cmp(&b.seniority))
+                .map(|u| (u.seniority, slot_entry(u.slot, u.enrolled)))
+        });
+    match (found, claimed) {
+        (Some(a), Some(b)) => Some(if b.0 < a.0 { b.1 } else { a.1 }),
+        (a, b) => a.or(b).map(|(_, entry)| entry),
+    }
+}
+
 impl Outcome {
     fn of(space: &Space<'_>, genesis_counts: bool) -> Self {
         let genesis = space.log().id();
@@ -565,6 +727,7 @@ impl Outcome {
         } else {
             (BTreeMap::new(), BTreeMap::new())
         };
+        let (slots_after, out_after, unnamed) = after_cut_slots(space);
         // Every author of the view, by the keys any source gives: what the
         // checkpoint's signature is checked under (roster.md, 3.15.2, step 3).
         for &id in &view {
@@ -627,6 +790,9 @@ impl Outcome {
             raised_after,
             slots,
             out_slots,
+            slots_after,
+            out_after,
+            unnamed,
             statuses,
             roster: space.roster().clone(),
             policy: *space.policy(),
@@ -2065,7 +2231,10 @@ impl<'a> Checkpointed<'a> {
                 SpaceClass::BadCheckpoint.into()
             }
         };
-        let derived = self.record_of(&world, previous).ok_or_else(differs)?;
+        let form = self.form_of(c).ok_or_else(differs)?;
+        let derived = self
+            .record_of(&world, previous, &form)
+            .ok_or_else(differs)?;
         let record = match state {
             RecordState::Summary(summary) => {
                 if derived.compared_digest() != summary.compared_digest {
@@ -2310,11 +2479,17 @@ impl<'a> Checkpointed<'a> {
     /// predecessor's tips, invite statuses and space entries count as its
     /// world's root holds them. `None` when a device member's or invite
     /// key's keys are not held.
-    fn record_of(&self, outcome: &Outcome, previous: Option<EventId>) -> Option<Record> {
+    fn record_of(
+        &self,
+        outcome: &Outcome,
+        previous: Option<EventId>,
+        form: &RecordForm,
+    ) -> Option<Record> {
         let before = match previous {
             None => None,
             Some(p) => Some(self.record(p)?),
         };
+        let after = previous.is_some() && form.reads_skeleton_after();
         let earlier = |member: &MemberRef| before.as_ref().and_then(|r| r.entry(member));
         let mut members = Vec::new();
         for (member, state) in outcome.roster.members_in() {
@@ -2326,14 +2501,24 @@ impl<'a> Checkpointed<'a> {
                 _ => None,
             };
             let device = DeviceId(member.id);
-            let slot = (member.kind == MemberType::Device && state.level == Level::Administer)
-                .then(|| {
-                    outcome
-                        .slots
-                        .slot(&device)
-                        .or_else(|| self.inputs.slots?.slot(&device))
-                })
-                .flatten();
+            let administrator =
+                member.kind == MemberType::Device && state.level == Level::Administer;
+            let slot = match (administrator, after) {
+                (false, _) => None,
+                // The second form with feature 4 (roster.md, 2.8, "Slot
+                // entries"): the skeleton after the predecessor's cut.
+                (true, true) => author_slot(
+                    outcome,
+                    before.as_deref(),
+                    member,
+                    outcome.slots_after.get(&device).cloned(),
+                    form.claim,
+                ),
+                (true, false) => outcome
+                    .slots
+                    .slot(&device)
+                    .or_else(|| self.inputs.slots?.slot(&device)),
+            };
             let mut entry = MemberEntry::of(*member, state, keys, slot);
             if member.kind == MemberType::Space {
                 let fact = outcome.spaces.get(&EventId(member.id));
@@ -2424,6 +2609,7 @@ impl<'a> Checkpointed<'a> {
             tips,
             forks: outcome.forks.clone(),
             heard,
+            uses: form.uses.clone(),
         })
     }
 
@@ -2451,8 +2637,18 @@ impl<'a> Checkpointed<'a> {
         past: &BTreeSet<EventId>,
         previous: Option<EventId>,
     ) -> Option<Record> {
+        self.record_naming_in(past, previous, &RecordForm::first())
+    }
+
+    /// [`Self::record_naming`] in `form` (roster.md, 2.8, "The two forms").
+    pub fn record_naming_in(
+        &self,
+        past: &BTreeSet<EventId>,
+        previous: Option<EventId>,
+        form: &RecordForm,
+    ) -> Option<Record> {
         let outcome = self.outcome_naming(past, previous)?;
-        self.record_of(&outcome, previous)
+        self.record_of(&outcome, previous, form)
     }
 
     /// The resolution a record over `past` naming `previous` reads: `past`
@@ -2479,6 +2675,24 @@ impl<'a> Checkpointed<'a> {
         }
     }
 
+    /// The form checkpoint `c`'s record is in, and with feature 4 its
+    /// author and the pseudonym that signs its cut (roster.md, 2.8, "The
+    /// two forms"): what its record of the past is derived in. `None` while
+    /// its record is not read.
+    fn form_of(&self, c: EventId) -> Option<RecordForm> {
+        let uses = match self.record_state(c) {
+            RecordState::Read(record) => record.uses.clone(),
+            RecordState::Summary(summary) => summary.uses.clone(),
+            _ => return None,
+        };
+        let log = self.log();
+        let event = log.event(c)?;
+        let claim = frasil_peers::skeleton::named_twin(event)
+            .and_then(|cut| log.event(cut))
+            .map(|cut| (*event.author(), *cut.author()));
+        Some(RecordForm { uses, claim })
+    }
+
     /// roster.md, 3.15.7 "Voting": whether checkpoint `c`'s record equals,
     /// byte for byte and with its space members' keys 18 to 20, the record
     /// this replica derives from `c`'s past. An administrator's client votes
@@ -2494,7 +2708,10 @@ impl<'a> Checkpointed<'a> {
             return None;
         }
         let part = self.checkpoint_part(c)??;
-        let derived = self.record_for(&self.log().past(c))?;
+        let past = self.log().past(c);
+        let previous = self.judge(&past).chain.last().copied();
+        let form = self.form_of(c)?;
+        let derived = self.record_naming_in(&past, previous, &form)?;
         Some(derived.record_digest() == part.digest)
     }
 
@@ -3392,6 +3609,9 @@ fn unusable(view: &BTreeSet<EventId>, class: RosterClass) -> Outcome {
         needs_later_rules: false,
         slots: BTreeMap::new(),
         out_slots: BTreeMap::new(),
+        slots_after: BTreeMap::new(),
+        out_after: BTreeMap::new(),
+        unnamed: Vec::new(),
         invites: Vec::new(),
         spaces: BTreeMap::new(),
         excusals: Vec::new(),

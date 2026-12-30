@@ -127,7 +127,7 @@ pub use change::{Change, Op};
 pub use checkpoint::{
     AdministratorSlots, AuthorityKey, Checkpointed, Contest, Earlier, FrozenUnit,
     Inputs as CheckpointInputs, Judged, Kept, KeyWorld, LateRequest, Lowered, Lowering, Placement,
-    RecordObject, RecordObjects, RequestState, StandingEntry, Waiting,
+    RecordForm, RecordObject, RecordObjects, RequestState, StandingEntry, Waiting,
 };
 pub use checkpoint_record::{
     HeardMember, InviteStatus, MemberEntry, Record, RecordNotice, SlotEntry,

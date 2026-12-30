@@ -509,7 +509,16 @@ impl<'s> Judge<'s> {
         valid: &BTreeSet<EventId>,
     ) -> Result<(), RosterClass> {
         let roster = self.places.roster(place);
-        let changes = administer_changes(self.changes(event), &roster);
+        let mut changes = administer_changes(self.changes(event), &roster);
+        // "A lowering without a slot" (roster.md, 3.8) reads the skeleton
+        // only for an event that lowers an administrator in a world whose
+        // record uses feature 4.
+        let facts = (!changes.lowers.is_empty()
+            && self.world.is_some_and(|world| world.slots_feature))
+        .then(|| Facts::new(self, valid.clone()));
+        if let Some(facts) = &facts {
+            facts.drop_slotless(event, &mut changes);
+        }
         let named = self
             .screened
             .opened(event)
@@ -518,7 +527,7 @@ impl<'s> Judge<'s> {
         if !changes.changes_administration() {
             return Ok(());
         }
-        let facts = Facts::new(self, valid.clone());
+        let facts = facts.unwrap_or_else(|| Facts::new(self, valid.clone()));
         TwinChecks::new(skeleton, &facts)
             .check(event)
             .map_err(|failure| failure.class().into())
@@ -809,9 +818,38 @@ pub struct Facts<'j, 's> {
     /// judge holds, so places read from those pasts.
     valid_in_pasts: bool,
     administration: AdministrationMemo,
+    /// Set while [`Self::drop_slotless`] reads which device each slot was
+    /// made for: that reads the grants of the roster event that made it,
+    /// which the rule never changes, so the changes read meanwhile are
+    /// those the event makes before the rule.
+    dropping: std::cell::Cell<bool>,
 }
 
 impl<'j, 's> Facts<'j, 's> {
+    /// roster.md, 3.8, "A lowering without a slot": in the world of a
+    /// checkpoint whose record uses feature 4, a removal or demotion of a
+    /// device at `administer` for which the skeleton holds no slot made for
+    /// it, in or out, among the cut's slots and those made by skeleton
+    /// events in `event`'s past, does not change who administers. Such a
+    /// device leaves `changes.lowers`.
+    fn drop_slotless(&self, event: EventId, changes: &mut AdministerChanges) {
+        let (Some(world), Some(skeleton)) = (self.judge.world, self.judge.skeleton) else {
+            return;
+        };
+        if !world.slots_feature || changes.lowers.is_empty() || self.dropping.get() {
+            return;
+        }
+        self.dropping.set(true);
+        let checks = TwinChecks::new(skeleton, self);
+        changes.lowers.retain(|device| {
+            skeleton.merged().keys().any(|&slot| {
+                (world.cut_slots.contains_key(&slot) || self.judge.log.precedes(slot.maker, event))
+                    && checks.slot_device(slot) == Some(*device)
+            })
+        });
+        self.dropping.set(false);
+    }
+
     /// The roster's facts over `valid`, the genesis and valid roster events.
     pub fn new(judge: &'j Judge<'s>, valid: BTreeSet<EventId>) -> Self {
         let administration = {
@@ -839,6 +877,7 @@ impl<'j, 's> Facts<'j, 's> {
             valid,
             valid_in_pasts,
             administration,
+            dropping: std::cell::Cell::new(false),
         }
     }
 
@@ -897,7 +936,9 @@ impl RosterFacts for Facts<'_, '_> {
                 lowers: Vec::new(),
             };
         }
-        administer_changes(self.judge.changes(event), &self.roster_at(event))
+        let mut changes = administer_changes(self.judge.changes(event), &self.roster_at(event));
+        self.drop_slotless(event, &mut changes);
+        changes
     }
 
     fn grant_ranks(&self, event: EventId) -> Vec<u8> {

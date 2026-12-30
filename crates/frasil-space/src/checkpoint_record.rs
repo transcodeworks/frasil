@@ -7,12 +7,17 @@
 //! |---|---|---|
 //! | 1 | `version` | 1 |
 //! | 2 | `epoch` | 1 for a checkpoint whose past has none in effect; otherwise one more than its predecessor's |
-//! | 3 | `previous` | bytes(32): the predecessor; present exactly when `epoch` > 1 |
+//! | 3 | `previous` | bytes(32): the predecessor; in the second form, an array holding that one value; present exactly when `epoch` > 1 |
 //! | 4 | `members` | member entries, strictly ascending by the bytes of their member references |
 //! | 5 | `policy` | bytes: the merged space policy |
 //! | 6 | `tips` | `[author, seq, event ID]`, strictly ascending by author |
 //! | 7 | `forks` | `[author, seq]`, strictly ascending by author |
 //! | 8 | `heard` | `[device, [epoch, height, grant], rank, Ed25519, ML-DSA-65, X-Wing]`, strictly ascending by device ID: each member the checkpoint hears (roster.md, 3.15.4); present exactly when there are some |
+//! | 10 | `uses` | 1 to 16 feature numbers, strictly ascending: the features the checkpoint is judged by; present exactly in the second form |
+//!
+//! A record with key 10 is in the second form, any other in the first
+//! (roster.md, 2.8, "The two forms"). The forms differ in key 3 and in what
+//! the `slot` entries read ("Slot entries").
 //!
 //! `members` holds one entry per member in at the merged roster of the
 //! checkpoint's past, and one per invite key out only by valid successors
@@ -90,6 +95,38 @@ pub mod key {
     pub const FORKS: u64 = 7;
     /// `heard`: the members the checkpoint hears.
     pub const HEARD: u64 = 8;
+    /// `uses`: the features of a record in the second form.
+    pub const USES: u64 = 10;
+}
+
+/// Feature 4, administrator slots after a checkpoint (overview.md, 5.6):
+/// the `slot` entries of a record in the second form that uses it read the
+/// skeleton after the predecessor's cut (roster.md, 2.8, "Slot entries"),
+/// and its world lowers an administrator with no slot without a twin
+/// (roster.md, 3.8, "A lowering without a slot").
+pub const FEATURE_SLOTS: u16 = 4;
+
+/// The features whose use in a checkpoint record this implementation
+/// defines (roster.md, 2.8, "The two forms").
+pub const RECORD_FEATURES: &[u16] = &[FEATURE_SLOTS];
+
+/// The most features a record's `uses` names.
+pub const MAX_USES: usize = 16;
+
+/// Whether `uses` names a feature whose use in a record this implementation
+/// does not define, which holds the record (roster.md, 2.8, step 3): an
+/// unsigned integer from 1 to 65,535 that is not in [`RECORD_FEATURES`].
+pub fn names_later_feature(feature: u64) -> bool {
+    (1..=u64::from(u16::MAX)).contains(&feature)
+        && !RECORD_FEATURES
+            .iter()
+            .any(|&known| u64::from(known) == feature)
+}
+
+/// Whether a record key is reserved for a later document: key 9 and every
+/// key from 11 (roster.md, 2.8, "Reserved record keys").
+pub fn reserved_record_key(key: u64) -> bool {
+    key == RESERVED_RECORD_KEY || key > key::USES
 }
 
 /// A member entry's keys.
@@ -138,22 +175,32 @@ pub mod member_key {
     pub const RANK: u64 = 21;
 }
 
-/// The first record key reserved for later documents (roster.md, 2.8 The
-/// checkpoint record, "Reserved record keys").
+/// A record key reserved for later documents and never given a meaning
+/// (roster.md, 2.8 The checkpoint record, "Reserved record keys"); every key
+/// from 11 is reserved too.
 pub const RESERVED_RECORD_KEY: u64 = 9;
 /// The first member-entry key reserved for later documents.
 pub const RESERVED_MEMBER_KEY: u64 = 22;
 /// The first member type reserved for later documents, in a record.
 pub const RESERVED_MEMBER_TYPE: u64 = 4;
 
-/// Step 3 of reading a record: whether it uses a record key from 9, a
-/// member-entry key from 22 or a member reference of a type from 4, which
-/// later documents define. Read before any other check of the record: of
-/// `members`, only what is a list of maps, and of an entry's key 1, only a
-/// list whose first element is an unsigned integer.
+/// Step 3 of reading a record: whether it uses record key 9 or a key from
+/// 11, a key 10 naming a feature whose use in a record this implementation
+/// does not define, a member-entry key from 22 or a member reference of a
+/// type from 4, which later documents define. Read before any other check
+/// of the record: of `members`, only what is a list of maps, of an entry's
+/// key 1, only a list whose first element is an unsigned integer, and of
+/// key 10, only a list's unsigned integers.
 #[cfg(any(test, feature = "oracle"))]
 fn uses_later_document(map: &Map) -> bool {
-    if map.keys().any(|&k| k >= RESERVED_RECORD_KEY) {
+    if map.keys().any(|&k| reserved_record_key(k)) {
+        return true;
+    }
+    if let Some(Value::Array(uses)) = map.get(&key::USES)
+        && uses
+            .iter()
+            .any(|f| matches!(f, Value::Unsigned(f) if names_later_feature(*f)))
+    {
         return true;
     }
     let Some(Value::Array(members)) = map.get(&key::MEMBERS) else {
@@ -174,9 +221,11 @@ fn uses_later_document(map: &Map) -> bool {
 
 /// What a replica reads of a record that a later document's key or member
 /// type holds (roster.md, 2.8, step 3): its `epoch` and its `previous`,
-/// from keys 2 and 3 alone, as the record's table types them, without
-/// reading the rest. `None` when either does not read so, or `previous` is
-/// not present exactly when `epoch` is above 1.
+/// from keys 2 and 3 alone, as the first form types them, without reading
+/// the rest. `None` when either does not read so, or `previous` is not
+/// present exactly when `epoch` is above 1: a record in the second form
+/// with a predecessor, whose key 3 is an array, runs no step (roster.md,
+/// 3.15.2, "A record held for a later document's key").
 pub fn read_link(data: &[u8]) -> Option<(u64, Option<EventId>)> {
     let value = cbor::decode(data).ok()?;
     let map = value.as_map().ok()?;
@@ -187,6 +236,36 @@ pub fn read_link(data: &[u8]) -> Option<(u64, Option<EventId>)> {
         .transpose()
         .ok()?;
     (epoch >= 1 && previous.is_some() == (epoch > 1)).then_some((epoch, previous))
+}
+
+/// Key 10 (roster.md, 2.8, "The two forms"): 1 to 16 feature numbers, each
+/// from 1 to 65,535, strictly ascending. Else `Malformed`.
+pub(crate) fn read_uses(value: &Value) -> Result<Vec<u16>, SpaceClass> {
+    let items = value.as_array()?;
+    if items.is_empty() || items.len() > MAX_USES {
+        return Err(malformed());
+    }
+    let mut out: Vec<u16> = Vec::with_capacity(items.len());
+    for item in items {
+        let feature = u16::try_from(item.as_unsigned()?).map_err(|_| malformed())?;
+        if feature == 0 || out.last().is_some_and(|&last| last >= feature) {
+            return Err(malformed());
+        }
+        out.push(feature);
+    }
+    Ok(out)
+}
+
+/// Key 3 in the form key 10 gives it: bytes(32) in the first form, an array
+/// of one bytes(32) in the second. Else `Malformed`.
+pub(crate) fn read_previous(value: &Value, second: bool) -> Result<EventId, SpaceClass> {
+    if !second {
+        return Ok(EventId(value.as_byte_array::<32>()?));
+    }
+    match value.as_array()? {
+        [only] => Ok(EventId(only.as_byte_array::<32>()?)),
+        _ => Err(malformed()),
+    }
 }
 
 /// `claims` 0: the invite admits a device.
@@ -942,9 +1021,48 @@ pub struct Record {
     /// Key 8: the members the checkpoint hears, strictly ascending by
     /// device ID; empty when the key is absent.
     pub heard: Vec<HeardMember>,
+    /// Key 10: the features the checkpoint is judged by, strictly
+    /// ascending; empty in the first form, which has no key 10 (roster.md,
+    /// 2.8, "The two forms").
+    pub uses: Vec<u16>,
 }
 
 impl Record {
+    /// Whether the record is in the second form and uses `feature`.
+    pub fn uses(&self, feature: u16) -> bool {
+        self.uses.contains(&feature)
+    }
+
+    /// Whether the `slot` entries read the skeleton after the predecessor's
+    /// cut over the skeleton events after it, or from the root without a
+    /// predecessor (roster.md, 2.8, "Slot entries"): every record but one
+    /// in the first form with a predecessor, whose entries are the
+    /// predecessor's.
+    pub fn reads_skeleton_after(&self) -> bool {
+        self.previous.is_none() || self.uses(FEATURE_SLOTS)
+    }
+
+    /// Key 3 as the record's form writes it.
+    fn previous_value(&self) -> Option<Value> {
+        let previous = Value::Bytes(self.previous?.0.to_vec());
+        Some(if self.uses.is_empty() {
+            previous
+        } else {
+            Value::Array(vec![previous])
+        })
+    }
+
+    fn uses_value(&self) -> Option<Value> {
+        (!self.uses.is_empty()).then(|| {
+            Value::Array(
+                self.uses
+                    .iter()
+                    .map(|&f| Value::Unsigned(u64::from(f)))
+                    .collect(),
+            )
+        })
+    }
+
     /// Whether an event by `author` at `seq` lies in the checkpoint's past
     /// by this record alone: the author's chain there reaches its tip, so
     /// an event up to that tip and below the author's fork point there is
@@ -967,8 +1085,8 @@ impl Record {
         let mut map = Map::new();
         map.insert(key::VERSION, Value::Unsigned(VERSION));
         map.insert(key::EPOCH, Value::Unsigned(self.epoch));
-        if let Some(previous) = self.previous {
-            map.insert(key::PREVIOUS, Value::Bytes(previous.0.to_vec()));
+        if let Some(previous) = self.previous_value() {
+            map.insert(key::PREVIOUS, previous);
         }
         map.insert(
             key::MEMBERS,
@@ -1008,6 +1126,9 @@ impl Record {
                 key::HEARD,
                 Value::Array(heard.into_iter().map(HeardMember::to_value).collect()),
             );
+        }
+        if let Some(uses) = self.uses_value() {
+            map.insert(key::USES, uses);
         }
         Value::Map(map).encode()
     }
@@ -1058,16 +1179,18 @@ impl Record {
         let mut head = Vec::new();
         cbor::map_head(
             &mut head,
-            6 + usize::from(self.previous.is_some()) + usize::from(!self.heard.is_empty()),
+            6 + usize::from(self.previous.is_some())
+                + usize::from(!self.heard.is_empty())
+                + usize::from(!self.uses.is_empty()),
         );
         hash.update(&head);
         for (key, value) in [(1, VERSION), (2, self.epoch)] {
             hash_value(&mut hash, &Value::Unsigned(key));
             hash_value(&mut hash, &Value::Unsigned(value));
         }
-        if let Some(previous) = self.previous {
+        if let Some(previous) = self.previous_value() {
             hash_value(&mut hash, &Value::Unsigned(3));
-            hash_value(&mut hash, &Value::Bytes(previous.0.to_vec()));
+            hash_value(&mut hash, &previous);
         }
         hash_value(&mut hash, &Value::Unsigned(4));
         head.clear();
@@ -1120,6 +1243,10 @@ impl Record {
             for row in heard {
                 hash_value(&mut hash, &row.to_value());
             }
+        }
+        if let Some(uses) = self.uses_value() {
+            hash_value(&mut hash, &Value::Unsigned(key::USES));
+            hash_value(&mut hash, &uses);
         }
         hash.finish()
     }
@@ -1174,9 +1301,9 @@ impl Record {
             key::FORKS,
         ];
         if !required.iter().all(|k| map.contains_key(k))
-            || !map
-                .keys()
-                .all(|k| required.contains(k) || *k == key::PREVIOUS || *k == key::HEARD)
+            || !map.keys().all(|k| {
+                required.contains(k) || *k == key::PREVIOUS || *k == key::HEARD || *k == key::USES
+            })
         {
             return Err(malformed());
         }
@@ -1184,10 +1311,15 @@ impl Record {
         if epoch < 1 || map.contains_key(&key::PREVIOUS) != (epoch > 1) {
             return Err(malformed());
         }
+        let uses = map.get(&key::USES).map(read_uses).transpose()?;
         let previous = map
             .get(&key::PREVIOUS)
-            .map(|value| value.as_byte_array::<32>().map(EventId))
+            .map(|value| read_previous(value, uses.is_some()))
             .transpose()?;
+        let uses = uses.unwrap_or_default();
+        if epoch == 1 && uses.contains(&FEATURE_SLOTS) {
+            return Err(malformed());
+        }
         let policy_bytes = map[&key::POLICY].as_bytes()?;
         let mut members = Vec::new();
         let mut raws = Vec::new();
@@ -1278,6 +1410,7 @@ impl Record {
             tips,
             forks,
             heard,
+            uses,
         })
     }
 
@@ -1473,7 +1606,185 @@ mod tests {
                 rank: 200,
                 keys: Arc::new(device(6)),
             }],
+            uses: Vec::new(),
         }
+    }
+
+    /// `record` in the second form with `uses`, at epoch 2.
+    fn second_form(uses: &[u16]) -> Record {
+        Record {
+            epoch: 2,
+            previous: Some(EventId([9; 32])),
+            uses: uses.to_vec(),
+            ..record()
+        }
+    }
+
+    /// The record's map with `edit` applied, encoded.
+    fn edited(record: &Record, edit: impl FnOnce(&mut Map)) -> Vec<u8> {
+        let Value::Map(mut map) = cbor::decode(&record.encode()).unwrap() else {
+            unreachable!()
+        };
+        edit(&mut map);
+        Value::Map(map).encode()
+    }
+
+    fn streamed(
+        data: &[u8],
+        mode: crate::record_stream::RecordMode,
+    ) -> crate::record_stream::ReadRecord {
+        use crate::record_stream::{RecordSink, RecordStream};
+        let mut stream = RecordStream::new(mode);
+        stream.feed(data);
+        match stream.finish() {
+            Ok(read) => read,
+            Err(_) => panic!("the record reads"),
+        }
+    }
+
+    /// roster.md, 2.8, "The two forms": key 10 names the features a record
+    /// uses, key 3 is then an array of one ID, and both readers give the
+    /// record back in its one encoding.
+    #[test]
+    fn a_record_in_the_second_form_reads_back_in_its_one_encoding() {
+        use crate::record_stream::{ReadRecord, RecordMode};
+        let record = second_form(&[FEATURE_SLOTS]);
+        let encoded = record.encode();
+        let value = cbor::decode(&encoded).unwrap();
+        let map = value.as_map().unwrap();
+        assert_eq!(
+            map.get(&key::PREVIOUS),
+            Some(&Value::Array(vec![Value::Bytes(vec![9; 32])]))
+        );
+        assert_eq!(
+            map.get(&key::USES),
+            Some(&Value::Array(vec![Value::Unsigned(4)]))
+        );
+        let read = Record::read(&encoded).unwrap();
+        assert_eq!((read.epoch, read.previous), (2, record.previous));
+        assert_eq!(read.uses, vec![FEATURE_SLOTS]);
+        assert_eq!(read.encode(), encoded);
+        assert!(read.uses(FEATURE_SLOTS) && read.reads_skeleton_after());
+        assert_eq!(read.record_digest(), digest(&encoded));
+        let ReadRecord::Built(built) = streamed(&encoded, RecordMode::Build) else {
+            unreachable!()
+        };
+        assert_eq!(built, read);
+        let ReadRecord::Summary(summary) = streamed(&encoded, RecordMode::Summary) else {
+            unreachable!()
+        };
+        assert_eq!(summary.uses, vec![FEATURE_SLOTS]);
+        assert_eq!(summary.previous, record.previous);
+        assert_eq!(summary.compared_digest, record.compared_digest());
+        // The first form with a predecessor reads that predecessor's cut.
+        let first = Record {
+            uses: Vec::new(),
+            ..record
+        };
+        assert!(!first.reads_skeleton_after());
+        assert!(!first.encode().is_empty());
+        assert_eq!(
+            read_link(&first.encode()),
+            Some((2, Some(EventId([9; 32]))))
+        );
+    }
+
+    /// What both readers give `data`: the whole-record reader's result,
+    /// which the stream, built and summarised, agrees with.
+    fn both(data: &[u8]) -> Result<Record, SpaceClass> {
+        use crate::record_stream::{ReadRecord, RecordFault, RecordMode, RecordSink, RecordStream};
+        let want = Record::read(data);
+        for mode in [RecordMode::Build, RecordMode::Summary] {
+            let mut stream = RecordStream::new(mode);
+            stream.feed(data);
+            match (stream.finish(), &want) {
+                (Ok(ReadRecord::Built(record)), Ok(read)) => assert_eq!(&record, read),
+                (Ok(ReadRecord::Summary(summary)), Ok(read)) => {
+                    assert_eq!(summary.uses, read.uses);
+                }
+                (Err(RecordFault::Class(class)), Err(read)) => assert_eq!(&class, read),
+                (Err(RecordFault::Extension(link)), Err(read)) => {
+                    assert_eq!(*read, ErrorClass::ExtensionRequired.into());
+                    assert_eq!(link, read_link(data));
+                }
+                _ => panic!("the stream and the whole record disagree"),
+            }
+        }
+        want
+    }
+
+    /// roster.md, 2.8, "The two forms", and section 3.15.2, steps 3 and 4:
+    /// what each form refuses, and a feature number whose use in a record
+    /// this implementation does not define holding the record.
+    #[test]
+    fn a_record_refuses_what_its_two_forms_refuse() {
+        let malformed = || Err(ErrorClass::Malformed.into());
+        let held = || Err(ErrorClass::ExtensionRequired.into());
+        let record = second_form(&[FEATURE_SLOTS]);
+        // Key 10 with key 3 an ID.
+        let bytes_previous = edited(&record, |map| {
+            map.insert(key::PREVIOUS, Value::Bytes(vec![9; 32]));
+        });
+        assert_eq!(both(&bytes_previous), malformed());
+        // Key 3 an array without key 10.
+        let array_previous = edited(&record, |map| {
+            map.remove(&key::USES);
+        });
+        assert_eq!(both(&array_previous), malformed());
+        // An array of two, or of one that is not an ID.
+        for previous in [
+            Value::Array(vec![Value::Bytes(vec![9; 32]), Value::Bytes(vec![9; 32])]),
+            Value::Array(vec![Value::Bytes(vec![9; 31])]),
+            Value::Array(Vec::new()),
+        ] {
+            let data = edited(&record, |map| {
+                map.insert(key::PREVIOUS, previous);
+            });
+            assert_eq!(both(&data), malformed());
+        }
+        // `uses` empty, not strictly ascending, holding 0, more than 16, or
+        // not an array.
+        for uses in [
+            Value::Array(Vec::new()),
+            Value::Array(vec![Value::Unsigned(4), Value::Unsigned(4)]),
+            Value::Array(vec![Value::Unsigned(0), Value::Unsigned(4)]),
+            Value::Array((0..17).map(|_| Value::Unsigned(4)).collect()),
+            Value::Unsigned(4),
+        ] {
+            let data = edited(&record, |map| {
+                map.insert(key::USES, uses);
+            });
+            assert_eq!(both(&data), malformed());
+        }
+        // Feature 4 at epoch 1.
+        let first_epoch = Record {
+            epoch: 1,
+            previous: None,
+            ..record.clone()
+        };
+        assert_eq!(both(&first_epoch.encode()), malformed());
+        // A feature this implementation does not define holds the record,
+        // whichever form key 3 is in; key 9 and keys from 11 hold it too.
+        for uses in [&[FEATURE_SLOTS, 65_535][..], &[5], &[6], &[65_535]] {
+            let data = second_form(uses).encode();
+            assert_eq!(both(&data), held(), "{uses:?}");
+            assert_eq!(read_link(&data), None);
+        }
+        let bytes_held = edited(&second_form(&[65_535]), |map| {
+            map.insert(key::PREVIOUS, Value::Bytes(vec![9; 32]));
+        });
+        assert_eq!(both(&bytes_held), held());
+        assert_eq!(read_link(&bytes_held), Some((2, Some(EventId([9; 32])))));
+        for reserved in [9, 11, 12, 100] {
+            let data = edited(&record, |map| {
+                map.insert(reserved, Value::Unsigned(1));
+            });
+            assert_eq!(both(&data), held(), "key {reserved}");
+            assert!(reserved_record_key(reserved));
+        }
+        assert!(!reserved_record_key(key::USES));
+        assert!(names_later_feature(5) && names_later_feature(65_535));
+        assert!(!names_later_feature(u64::from(FEATURE_SLOTS)));
     }
 
     #[test]
@@ -1639,6 +1950,7 @@ mod tests {
             tips: BTreeMap::from([(alice, (5, EventId([5; 32]))), (bob, (9, EventId([9; 32])))]),
             forks: BTreeMap::from([(bob, 7)]),
             heard: Vec::new(),
+            uses: Vec::new(),
         };
         // Up to the tip, and not after it.
         assert!(record.places(&alice, 1));

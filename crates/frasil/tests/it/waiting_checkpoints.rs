@@ -2777,27 +2777,22 @@ async fn upkeep_passes(
 /// team changes keys once, and the space above once or twice; where they
 /// cross, the devices change keys again (keys.md, 3.12 Collapsing,
 /// "Collapses that cross"): five key changes in the team and one to four
-/// above. The seeds show each course in a build with no extension and in
-/// one with all of them.
+/// above. The test takes seeds in turn until it has seen each course.
 #[tokio::test]
 async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
     // The courses the seeds took: whether the devices exchanged first,
     // and the key changes in the team.
     let mut courses = std::collections::BTreeSet::new();
-    for (seed, proposer_removes_after, in_turn) in [
-        (6, true, true),
-        (6, false, true),
-        (6, true, false),
-        (6, false, false),
-        (7, true, true),
-        (7, false, true),
-        (7, true, false),
-        (7, false, false),
-        (11, true, false),
-        (11, false, false),
-        (12, true, true),
-        (12, true, false),
-    ] {
+    // Seeds in turn, until each course was seen.
+    const COURSES: [(bool, usize); 4] = [(true, 1), (true, 2), (false, 1), (false, 5)];
+    let cases = (1..=24).flat_map(|seed| {
+        [(true, true), (false, true), (true, false), (false, false)]
+            .map(|(removes_after, in_turn)| (seed, removes_after, in_turn))
+    });
+    for (seed, proposer_removes_after, in_turn) in cases {
+        if COURSES.iter().all(|course| courses.contains(course)) {
+            break;
+        }
         let case = format!(
             "seed {seed}, proposer removes after: {proposer_removes_after}, in turn: {in_turn}"
         );
@@ -2881,7 +2876,7 @@ async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
             );
         }
     }
-    for course in [(true, 1), (true, 2), (false, 1), (false, 5)] {
+    for course in COURSES {
         assert!(
             courses.contains(&course),
             "no seed exchanged first ({}) with {} key changes in the team",
@@ -2966,16 +2961,22 @@ async fn partial_around_checkpoint_with(
 /// order waits at Pam for events she does not hold, so she accepts neither
 /// the checkpoint nor what follows, and signs beside it for as long as it
 /// waits; Alice, who follows the checkpoint, signs after it. Neither can
-/// cite the other's key change. Each heals the team once. Above, each
-/// answers its own heal, and Alice answers Pam's too, which in the view
-/// Alice follows still reaches Dave: three key changes. Then upkeep rests:
-/// no key change and no event in the last passes, and neither removed
-/// member reads what is written above from then on. The scenes are seeded,
-/// so each has one rank order; the counts are the same in the sixteen
-/// orders of seeds one to eight.
+/// cite the other's key change. Each heals the team once. Above, Pam
+/// answers her own heal, and Alice answers hers and Pam's, which in the
+/// view Alice follows still reaches Dave: with one key change when her
+/// rank delay above ends after she holds Pam's heal (keys.md, 3.11 The
+/// rank and the delay), and with two when she answers her own heal first.
+/// So two or three key changes above. Then upkeep rests: no key change and
+/// no event in the last passes, and neither removed member reads what is
+/// written above from then on. The scenes are seeded, so each has one rank
+/// order, but that order rests on event IDs, which differ from build to
+/// build (units.md, 3.11 "Feature statements"): the seeds show both
+/// courses in a build with every extension.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
+    // The key changes above that the seeds' courses took.
+    let mut courses = BTreeSet::new();
     for (seed, in_turn) in [(1, true), (1, false), (2, true), (2, false)] {
         let case = format!("seed {seed}, in turn {in_turn}");
         let scene = scene_with(Some(seed)).await;
@@ -2984,7 +2985,11 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
         let (in_team, in_above, late, gained) =
             upkeep_passes(&scene, &[alice, &pam], above, 16, in_turn).await;
         assert_eq!(in_team, 2, "{case}: key changes in the team");
-        assert_eq!(in_above, 3, "{case}: key changes above");
+        assert!(
+            [2, 3].contains(&in_above),
+            "{case}: {in_above} key changes above"
+        );
+        courses.insert(in_above);
         assert!(in_effect(alice, team).await.is_none());
 
         assert_eq!(late, 0, "{case}: key changes in the last passes");
@@ -3003,6 +3008,12 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
             );
         }
     }
+    for above in [2, 3] {
+        assert!(
+            courses.contains(&above),
+            "no seed changed keys {above} times above"
+        );
+    }
 }
 
 /// The partial scene once upkeep rests. Whether Carol and Pam, who reach
@@ -3013,18 +3024,20 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
 /// all of it. Either way they keep `write` there and Alice reads what they
 /// write, and neither removed member reads anything. Once the checkpoint
 /// takes effect and Alice, Carol and Pam run upkeep, Carol and Pam read
-/// everything Alice wrote. The scenes are seeded, so each has one rank
-/// order: the answers cross in the first two and not in the last two, and
-/// Carol and Pam read again at the first, second, second and second pass.
+/// everything Alice wrote: at the first pass when Alice's or Carol's rank
+/// delay for the key change above is nought, and at the second otherwise,
+/// a rank delay later (keys.md, 3.11 The rank and the delay). The scenes
+/// are seeded, so each has one rank order, but that order rests on event
+/// IDs, which differ from build to build (units.md, 3.11 "Feature
+/// statements"): the seeds show answers that cross and answers that do
+/// not, each with either pass, in a build with every extension.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpoint_takes_effect() {
-    for (seed, in_turn, crossed, pass_back) in [
-        (1, true, true, 0),
-        (1, false, true, 1),
-        (20, true, false, 1),
-        (13, false, false, 1),
-    ] {
+    // The courses the seeds took: whether the answers crossed, and the
+    // pass at which Carol and Pam read again.
+    let mut courses = BTreeSet::new();
+    for (seed, in_turn) in [(1, true), (2, false), (2, true), (3, false)] {
         let case = format!("seed {seed}, in turn {in_turn}");
         let scene = scene_with(Some(seed)).await;
         let (alice, bob, carol, erin, team) = (
@@ -3057,13 +3070,12 @@ async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpo
         exchange().await;
         let alices = text(alice, above, &doc).await;
         assert!(alices.contains("WAIT-carol") && alices.contains("WAIT-pam"));
-        for who in [carol, &pam] {
-            assert_eq!(
-                text(who, above, &doc).await.contains("WAIT-alice"),
-                !crossed,
-                "{case}: read while waiting"
-            );
-        }
+        let crossed = !text(carol, above, &doc).await.contains("WAIT-alice");
+        assert_eq!(
+            text(&pam, above, &doc).await.contains("WAIT-alice"),
+            !crossed,
+            "{case}: Pam reads while waiting as Carol does"
+        );
         for who in [carol, &pam] {
             assert_eq!(level(alice, above, who).await, Some(Level::Write));
         }
@@ -3107,7 +3119,18 @@ async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpo
                 break;
             }
         }
-        assert_eq!(back, Some(pass_back), "{case}: Carol and Pam read again");
+        let Some(pass @ (0 | 1)) = back else {
+            panic!("{case}: Carol and Pam read again at {back:?}");
+        };
+        courses.insert((crossed, pass));
+    }
+    for course in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        assert!(
+            courses.contains(&course),
+            "no seed's answers crossed ({}) with Carol and Pam reading again at pass {}",
+            course.0,
+            course.1
+        );
     }
 }
 

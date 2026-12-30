@@ -62,6 +62,7 @@ fn sixty_thousand_members_use_only_state_and_bounded_scratch() {
         tips: BTreeMap::new(),
         forks: BTreeMap::new(),
         heard: Vec::new(),
+        uses: Vec::new(),
         members: (0u32..60_000)
             .map(|i| {
                 let mut id = [0; 32];

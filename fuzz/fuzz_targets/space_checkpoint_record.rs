@@ -2,7 +2,8 @@
 //! checkpoint record"). The reader never panics, and what it accepts it
 //! writes in an encoding that reads back and writes the same bytes again.
 //! The epoch and predecessor read from keys 2 and 3 alone, as for a record
-//! a later document's key holds, are those of a record that reads whole.
+//! a later document's key holds, are those of a record in the first form
+//! that reads whole; key 3 of a record in the second form gives none.
 #![no_main]
 
 use frasil_space::checkpoint_record::{Record, read_link};
@@ -25,6 +26,7 @@ fuzz_target!(|data: &[u8]| {
             (Ok(ReadRecord::Summary(summary)), Ok(want)) => {
                 assert_eq!(summary.epoch, want.epoch);
                 assert_eq!(summary.previous, want.previous);
+                assert_eq!(summary.uses, want.uses);
                 assert_eq!(
                     summary.compared_digest,
                     frasil_crypto::primitives::sha256(&[&want.compared().encode()])
@@ -46,7 +48,8 @@ fuzz_target!(|data: &[u8]| {
     }
     let link = read_link(data);
     if let Ok(record) = Record::read(data) {
-        assert_eq!(link, Some((record.epoch, record.previous)));
+        let first = record.uses.is_empty();
+        assert_eq!(link, first.then_some((record.epoch, record.previous)));
         let again = record.encode();
         let read = Record::read(&again).expect("its own encoding reads");
         assert_eq!(read.encode(), again);

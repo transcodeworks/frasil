@@ -31,6 +31,9 @@ pub const INVITE_LINKS: Feature = 1;
 pub const RESTRICTED_SPACES: Feature = 2;
 /// Unhosted spaces (ext-unhosted-spaces.md).
 pub const UNHOSTED_SPACES: Feature = 3;
+/// Administrator slots after a checkpoint (roster.md, 2.8 and 3.8): a
+/// checkpoint record in the second form names it.
+pub const ADMINISTRATOR_SLOTS: Feature = frasil_space::checkpoint_record::FEATURE_SLOTS;
 /// The number kept for tests; never a feature.
 pub const FOR_TESTS: Feature = 65_535;
 
