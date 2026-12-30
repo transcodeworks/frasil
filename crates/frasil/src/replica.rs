@@ -713,6 +713,9 @@ pub struct Replica {
     /// A newcomer's snapshot was never used, and its locator is lost: the
     /// replica places nothing new until a member hands it one.
     wants_snapshot: bool,
+    /// The replica started from a space snapshot that the device did not
+    /// find again, or could not open, when it opened its store.
+    snapshot_missing: bool,
     /// The administrator slots of the merged view.
     slots: crate::skeleton::Slots,
     /// The keys every opened record of the log names, valid or void, by
@@ -741,6 +744,10 @@ pub struct Replica {
     /// from a kept resolution, for tests.
     #[cfg(test)]
     full_resolutions: usize,
+    /// How many units handed before were opened whole again for a stream
+    /// about to load from a space snapshot's entry, for tests.
+    #[cfg(test)]
+    reloaded: std::sync::atomic::AtomicUsize,
     /// Effective membership of the merged view: each device that reaches
     /// the space, with its highest level over every path and its highest
     /// over the paths that propagate, if any does.
@@ -1099,6 +1106,13 @@ impl HeldObject {
                 .is_some_and(|count| (0..count).all(|i| self.has_chunk(i)))
     }
 
+    /// Whether the header and every chunk are held in memory, as
+    /// [`bytes`](Self::bytes) reads them, without copying them.
+    fn in_memory(&self) -> bool {
+        self.chunk_count()
+            .is_some_and(|count| (0..count).all(|i| self.chunks.contains_key(&i)))
+    }
+
     /// The object's stored bytes, once the header and every chunk are held
     /// in memory; `None` for an object the application holds, or whose
     /// chunks are in the store.
@@ -1195,6 +1209,7 @@ impl Replica {
             adopted_snapshot: None,
             awaited_snapshot: None,
             wants_snapshot: false,
+            snapshot_missing: false,
             slots: crate::skeleton::Slots::default(),
             found_keys: KeyRing::new(),
             awaits_keys: false,
@@ -1204,6 +1219,8 @@ impl Replica {
             base_discarded: false,
             #[cfg(test)]
             full_resolutions: 0,
+            #[cfg(test)]
+            reloaded: std::sync::atomic::AtomicUsize::new(0),
             effective: BTreeMap::new(),
             facts: None,
             list_copies: BTreeSet::new(),
@@ -2180,6 +2197,7 @@ impl Replica {
     /// Starts from a base: its heads and stubs (units.md, "A base").
     pub(crate) fn set_base(&mut self, heads: Vec<EventId>, stubs: Vec<UnitStub>) {
         self.wants_snapshot = false;
+        self.snapshot_missing = false;
         let base = self.base.get_or_insert_with(Base::default);
         base.heads = heads;
         for stub in stubs {
@@ -2413,6 +2431,15 @@ impl Replica {
         }
         let bytes = self.unlocated.get(&object_id(locator))?.bytes()?;
         (frasil_crypto::primitives::sha256(&[&bytes])[..] == locator[32..]).then_some(bytes)
+    }
+
+    /// Whether [`object`](Self::object) reads an object's bytes, without
+    /// copying those of an object held under its locator.
+    fn object_in_memory(&self, locator: &Locator) -> bool {
+        match self.objects.get(locator) {
+            Some(object) => object.in_memory(),
+            None => self.object(locator).is_some(),
+        }
     }
 
     /// [`object`](Self::object), for a refresh: an object whole in the
@@ -2959,8 +2986,8 @@ impl Replica {
             .collect()
     }
 
-    /// Notes the space snapshot this replica adopted and stores for
-    /// itself, which no unit names (units.md, "The space snapshot", "Using
+    /// Notes the space snapshot this replica adopted and stores, which it
+    /// takes again at each open (units.md, "The space snapshot", "Using
     /// it", step 6).
     pub(crate) fn set_adopted_snapshot(&mut self, locator: Locator) {
         self.adopted_snapshot = Some(locator);
@@ -2982,6 +3009,71 @@ impl Replica {
         self.base.is_some()
     }
 
+    /// Whether the replica started from a snapshot taken at these heads.
+    pub(crate) fn is_base(&self, heads: &[EventId]) -> bool {
+        self.base.as_ref().is_some_and(|base| {
+            base.heads.iter().collect::<BTreeSet<_>>() == heads.iter().collect()
+        })
+    }
+
+    /// The space snapshot this replica started from was not found again
+    /// at open, or did not open. The replica misses it only when what it
+    /// handed is not held otherwise: when the base names by its stub a unit
+    /// the log does not hold whole, whose content came in the snapshot
+    /// alone. A base whose every stub's unit the log holds, or that has
+    /// none, such as a log another space's snapshot carried along its
+    /// grant path and that no unit was cited in, misses nothing.
+    pub(crate) fn miss_snapshot(&mut self) {
+        self.snapshot_missing = self.base.as_ref().is_some_and(|base| {
+            base.stubs
+                .keys()
+                .any(|id| self.log.as_ref().is_none_or(|log| log.event(*id).is_none()))
+        });
+    }
+
+    /// The space snapshot this replica started from was found again.
+    pub(crate) fn found_snapshot(&mut self) {
+        self.snapshot_missing = false;
+    }
+
+    /// How many of a space snapshot's stream entries the replica can load:
+    /// each names a stream snapshot object the store holds whole, under a
+    /// state whose key the replica holds.
+    pub(crate) fn loadable_entries(&self, entries: &[StreamEntry]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| {
+                self.stored_parts(&entry.object).is_some() && self.object_key(&entry.key).is_some()
+            })
+            .count()
+    }
+
+    /// How many keys the replica holds that open what it stores: content
+    /// keys of rotations and of merged states, and for a restricted space
+    /// its parent's as of the last refresh. It only grows while a store is
+    /// opened, so the device refreshes again only while it grows.
+    pub(crate) fn keys_held(&self) -> usize {
+        let own = self
+            .secrets
+            .values()
+            .filter(|secrets| secrets.content.is_some())
+            .count()
+            + self.states.len();
+        #[cfg(feature = "ext-restricted-spaces")]
+        let own = own
+            + self.restricted.parent_keys.rotations.len()
+            + self.restricted.parent_keys.states.len();
+        own
+    }
+
+    /// Whether the replica started from a space snapshot that the device
+    /// did not find again, or could not open, when it opened its store,
+    /// while its base names units whose content only that snapshot
+    /// carried. The device looks for it again when an object arrives.
+    pub(crate) fn snapshot_missing(&self) -> bool {
+        self.snapshot_missing
+    }
+
     /// Keeps an adopted space snapshot until the device stores it.
     pub(crate) fn keep_snapshot_until_sealed(&mut self, signed: Vec<u8>) {
         self.snapshot_to_keep = Some(signed);
@@ -2997,20 +3089,29 @@ impl Replica {
         self.snapshot_to_keep = None;
     }
 
-    /// The objects the store holds whole whose locator the replica does
-    /// not know yet, by ID, with each one's plaintext size, smallest first.
-    pub(crate) fn unlocated_whole(&self) -> Vec<([u8; 32], u64)> {
-        let mut out: Vec<([u8; 32], u64)> = self
-            .unlocated
+    /// The objects the store holds whole, sealed, with each one's
+    /// plaintext size, smallest first: by locator, or by ID padded with
+    /// zeros where the replica does not know the locator yet.
+    pub(crate) fn stored_whole(&self) -> Vec<(Locator, u64)> {
+        let unlocated = self.unlocated.iter().map(|(id, object)| {
+            let mut locator = [0; 64];
+            locator[..32].copy_from_slice(id);
+            (locator, object)
+        });
+        let located = self
+            .objects
             .iter()
-            .filter(|(_, object)| object.is_whole())
-            .filter_map(|(id, object)| {
+            .map(|(locator, object)| (*locator, object));
+        let mut out: Vec<(Locator, u64)> = unlocated
+            .chain(located)
+            .filter(|(_, object)| !object.held && object.is_whole())
+            .filter_map(|(locator, object)| {
                 let header = object.header.as_deref()?;
                 let read = frasil_units::objects::Header::read(header).ok()?;
-                Some((*id, read.size))
+                Some((locator, read.size))
             })
             .collect();
-        out.sort_unstable_by_key(|(id, size)| (*size, *id));
+        out.sort_unstable_by_key(|(locator, size)| (*size, *locator));
         out
     }
 
@@ -3114,6 +3215,17 @@ impl Replica {
     pub(crate) fn snapshot_taken(&mut self) {
         self.awaited_snapshot = None;
         self.wants_snapshot = false;
+    }
+
+    /// Whether a pending stream entry may load in this refresh: a partial
+    /// replica holds its stream, and its object's bytes are here in memory
+    /// ([`load_streams`](Self::load_streams)). Its key is not asked for: a
+    /// refresh takes keys as it resolves, before the entries load.
+    fn entry_loads_now(&self, entry: &StreamEntry) -> bool {
+        self.partial
+            .as_ref()
+            .is_none_or(|held| held.contains(&entry.stream))
+            && self.object_in_memory(&entry.object)
     }
 
     /// Loads each pending stream entry whose object and key are held
@@ -3650,6 +3762,20 @@ impl Replica {
                 Some(world) => !world_resumable || facts.last() != Some(world.checkpoint),
                 None => facts.active || self.checkpoints.propose.is_some(),
             })
+        {
+            self.appendable = None;
+        }
+        // A stream about to load from a space snapshot's entry takes the
+        // history-free state, then every unit of it held after the covers
+        // (units.md, 3.10 The space snapshot, "Using it", step 6): the units
+        // handed to it before it loads are handed again, which only a
+        // resolution of the whole view reads. Placed units alone hand only
+        // themselves. An entry that cannot load in this refresh, its object
+        // not here or its stream not held, leaves the stream as it is.
+        if self
+            .pending_streams
+            .iter()
+            .any(|entry| self.entry_loads_now(entry))
         {
             self.appendable = None;
         }
@@ -4620,8 +4746,8 @@ impl Replica {
 
     /// The rotations whose `key` records of kind 1 a forgetting that
     /// dropped `dropped` deletes (`frasil_store::checkpoint_state`): each
-    /// dropped one whose states seal no unit the log keeps, nor its
-    /// current state; their secrets go from memory too.
+    /// dropped one whose states seal no unit or object the replica keeps,
+    /// nor its current state; their secrets go from memory too.
     pub(crate) fn drop_rotation_keys(&mut self, dropped: &[EventId]) -> BTreeSet<[u8; 32]> {
         let Some(log) = &self.log else {
             return BTreeSet::new();
@@ -4636,6 +4762,21 @@ impl Replica {
                 }
             })
             .collect();
+        // What seals an object it keeps, named by a unit or not: the space
+        // snapshot a newcomer started from holds its streams' content from
+        // before its admission (at-rest.md, 3.4, "Forgetting before a
+        // checkpoint").
+        let objects = self.objects.values().chain(self.unlocated.values());
+        sealing.extend(
+            objects
+                .filter_map(|object| {
+                    frasil_units::objects::Header::read(object.header.as_deref()?).ok()
+                })
+                .filter_map(|header| KeyReference::read(&header.key_reference).ok())
+                .map(|reference| match reference {
+                    KeyReference::Set(state) | KeyReference::Restricted { own: state, .. } => state,
+                }),
+        );
         sealing.extend(self.current.iter().cloned());
         sealing.extend(self.grant_current.iter().cloned());
         let dropped: BTreeSet<[u8; 32]> = dropped.iter().map(|id| id.0).collect();
@@ -4938,6 +5079,14 @@ impl Replica {
         let Some(system) = self.system_stream else {
             return Vec::new();
         };
+        // The streams about to load from a space snapshot's entry in this
+        // refresh.
+        let loading: BTreeSet<StreamId> = self
+            .pending_streams
+            .iter()
+            .filter(|entry| self.entry_loads_now(entry))
+            .map(|entry| entry.stream)
+            .collect();
         let mut out = Vec::new();
         // List copies belong to each unit's own past, so context is
         // cached per unit, even when units share a roster place.
@@ -4975,15 +5124,19 @@ impl Replica {
                 continue;
             }
             // A unit not yet handed to its stream needs its content, and so
-            // does one of a stream about to load from a snapshot, which is
-            // handed again after the cover.
-            let reloads = |unit: &Unit| {
-                self.pending_streams
-                    .iter()
-                    .any(|entry| entry.stream == unit.body.stream)
-            };
-            let handed = self.handed.contains_key(&id)
-                && !self.unit_reads.unit(event).is_ok_and(|unit| reloads(&unit));
+            // does one of a stream about to load from a snapshot in this
+            // refresh, which is handed again after the cover.
+            let reloads = self.handed.contains_key(&id)
+                && self
+                    .unit_reads
+                    .unit(event)
+                    .is_ok_and(|unit| loading.contains(&unit.body.stream));
+            #[cfg(test)]
+            if reloads {
+                self.reloaded
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let handed = self.handed.contains_key(&id) && !reloads;
             let opened = if handed {
                 self.unit_reads.read_open(event, keys, Some(&system))
             } else {
@@ -5765,6 +5918,13 @@ impl Replica {
         self.full_resolutions
     }
 
+    /// How many units handed before were opened whole again for a stream
+    /// about to load from a space snapshot's entry, for tests.
+    #[cfg(all(test, feature = "adapter-loro"))]
+    pub(crate) fn reloaded(&self) -> usize {
+        self.reloaded.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether an event of the view waits for keys that hash to its `kc`.
     pub(crate) fn awaits_keys(&self) -> bool {
         self.awaits_keys
@@ -5825,6 +5985,7 @@ impl Replica {
         self.snapshot_to_keep = None;
         self.awaited_snapshot = None;
         self.wants_snapshot = true;
+        self.snapshot_missing = false;
         if self.base.take().is_none() {
             return;
         }
@@ -8364,6 +8525,9 @@ mod base_tests;
 
 #[cfg(test)]
 mod held_ack_tests;
+
+#[cfg(all(test, feature = "adapter-loro"))]
+mod snapshot_stream_tests;
 
 #[cfg(test)]
 mod mark_tests;

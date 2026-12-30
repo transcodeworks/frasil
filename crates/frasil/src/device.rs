@@ -2164,23 +2164,50 @@ impl Engine {
         let spaces: Vec<EventId> = state.replicas.keys().copied().collect();
         #[cfg(feature = "ext-recovery-agent")]
         let now = self.read_timeline(&mut state).await?;
-        // A third pass refreshes the spaces whose refresh needed objects the
+        // A replica that started from a space snapshot takes its stream
+        // entries again once the keys that open the snapshot are derived:
+        // its own, and for a restricted space, or one reached through a
+        // grant, those of the spaces it reads, which may be refreshed after
+        // it. It looks after the first pass, and again after each pass
+        // while one is not found and the keys held grew since it last
+        // looked; a pass follows each look, so that what it found loads.
+        // A last pass refreshes the spaces whose refresh needed objects the
         // store holds, once those are read back.
-        for pass in 0..3 {
-            // Once the first pass derived the keys, a replica that started
-            // from a space snapshot takes its stream entries again, which
-            // the next passes load.
-            if pass == 1 {
-                for space in &spaces {
-                    Self::recover_snapshot(&mut state, *space).await?;
+        let mut unfound: Vec<EventId> = spaces
+            .iter()
+            .filter(|space| state.replicas.get(space).is_some_and(Replica::has_base))
+            .copied()
+            .collect();
+        let mut looked_at = None;
+        for pass in 0.. {
+            let mut last = false;
+            let todo: Vec<EventId> = if pass == 0 {
+                spaces.clone()
+            } else {
+                let held: usize = state.replicas.values().map(Replica::keys_held).sum();
+                if !unfound.is_empty() && looked_at != Some(held) {
+                    looked_at = Some(held);
+                    let mut still = Vec::new();
+                    for space in unfound {
+                        if !Self::recover_snapshot(&mut state, space).await? {
+                            still.push(space);
+                        }
+                    }
+                    unfound = still;
+                    spaces.clone()
+                } else if pass == 1 {
+                    spaces.clone()
+                } else {
+                    last = true;
+                    let mut todo = Vec::new();
+                    for space in &spaces {
+                        if Self::fill_wanted(&mut state, space).await? {
+                            todo.push(*space);
+                        }
+                    }
+                    todo
                 }
-            }
-            let mut todo = Vec::new();
-            for space in &spaces {
-                if pass < 2 || Self::fill_wanted(&mut state, space).await? {
-                    todo.push(*space);
-                }
-            }
+            };
             for space in &todo {
                 let mut replica = state.replicas.remove(space).expect("loaded");
                 let views: Vec<(EventId, crate::granted::GrantedView<'_>)> = state
@@ -2217,6 +2244,14 @@ impl Engine {
                     },
                 );
                 state.replicas.insert(*space, replica);
+            }
+            if last {
+                break;
+            }
+        }
+        for space in unfound {
+            if let Some(replica) = state.replicas.get_mut(&space) {
+                replica.miss_snapshot();
             }
         }
         for replica in state.replicas.values_mut() {
