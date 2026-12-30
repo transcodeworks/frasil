@@ -120,16 +120,19 @@ pub struct CheckpointWork {
     pub left_out: Vec<String>,
 }
 
-/// Whether a checkpoint's record names, for each administrator it names a
-/// slot for, a slot a cut with `slots` carries, with the pseudonym the cut
-/// enrols there, as a replica checks the cut against the record (roster.md,
-/// 3.15.8, "Twins and the skeleton", step 9;
-/// [`frasil_peers::cut::check_against_record`]). A checkpoint that fails
-/// this is void at every replica (`BadTwin`), so a device does not sign it.
+/// Whether a checkpoint's record names the slots of a cut with `slots`
+/// (roster.md, 3.15.7, "A record that leaves out an administrator's
+/// slot"): for each administrator it names a slot for, a slot the cut
+/// carries, with the pseudonym the cut enrols there, as a replica checks
+/// the cut against the record (roster.md, 3.15.8, "Twins and the
+/// skeleton", step 9; [`frasil_peers::cut::check_against_record`]); and
+/// for each administrator it names no slot for, no slot of the cut that
+/// `slot_device` maps to it ([`crate::checkpoints::slots_left_out`]).
 fn record_names_the_slots(
     log: &frasil_events::Log,
     record: &frasil_space::Record,
     slots: &[frasil_peers::body::SlotEntry],
+    slot_device: impl Fn(frasil_peers::body::SlotId) -> Option<DeviceId>,
 ) -> bool {
     let carried = |slot: frasil_peers::body::SlotId| slots.iter().find(|entry| entry.slot == slot);
     frasil_space::checkpoint::record_slots(record)
@@ -141,6 +144,7 @@ fn record_names_the_slots(
                 slot.pseudonym.is_some() == enrolled.is_some() && enrolled == named.pseudonym
             })
         })
+        && crate::checkpoints::slots_left_out(record, slots, slot_device).is_empty()
 }
 
 impl Engine {
@@ -158,8 +162,10 @@ impl Engine {
     /// effect that it collected (it asks for each at the next sync), while
     /// an event after that checkpoint names a unit from before the base
     /// this device started from, which it holds only as a stub and does
-    /// not ask for, or while the record of the past is not known (a key or
-    /// another log it reads is missing);
+    /// not ask for, while the record of the past is not known (a key or
+    /// another log it reads is missing), or for a record that would not
+    /// name the administrators' slots its cut carries (roster.md, 3.15.7,
+    /// "A record that leaves out an administrator's slot");
     /// [`Error::SyncBeforeWriting`]; the store's.
     pub async fn propose_checkpoint(&self, space: EventId) -> Result<EventId> {
         // A device granted `administer` signs the cut in its own slot, so
@@ -352,7 +358,8 @@ impl Engine {
     /// are kept in the same commit.
     ///
     /// Nothing is signed for a record whose `slot` entries are not the
-    /// cut's ([`record_names_the_slots`]).
+    /// cut's, nor for one that leaves out a slot the cut carries for one of
+    /// its administrators ([`record_names_the_slots`]).
     #[allow(clippy::too_many_arguments)]
     async fn sign_cut(
         &self,
@@ -448,9 +455,17 @@ impl Engine {
                 "the last checkpoint's cut is not in effect yet: an administrator's pseudonym has not voted for it",
             ));
         }
-        if !record_names_the_slots(log, derived, &slots) {
+        #[cfg(test)]
+        let unguarded = crate::checkpoints::LEAVES_SLOTS_OUT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&me);
+        #[cfg(not(test))]
+        let unguarded = false;
+        let slot_device = |slot| (!unguarded).then(|| replica.slot_device(slot)).flatten();
+        if !record_names_the_slots(log, derived, &slots, slot_device) {
             return Err(Error::NotAllowed(
-                "an administrator's slot changed after the last checkpoint, and the next record cannot name it: lower that administrator, checkpoint, and raise it again",
+                "an administrator's slot changed after the last checkpoint, and the next record cannot name it",
             ));
         }
         let salt = *self.platform().draw::<32>()?;
@@ -1762,6 +1777,12 @@ pub struct PendingCheckpoint {
     /// One that will not return can be removed, or marked dormant, by
     /// another administrator; either excuses it.
     pub waiting_for: Vec<MemberId>,
+    /// The administrators its record gives no slot although the skeleton
+    /// holds one for them (roster.md, 3.15.7, "A record that leaves out an
+    /// administrator's slot"); empty for any other checkpoint. This device
+    /// never votes for such a checkpoint, and, while it follows one, does
+    /// not remove or lower these administrators, nor mark them dormant.
+    pub slots_left_out: Vec<MemberId>,
 }
 
 /// A space's checkpoints, as this device holds them.
@@ -1917,6 +1938,13 @@ pub(crate) fn status_of(replica: &crate::replica::Replica) -> CheckpointStatus {
                     .waiting
                     .iter()
                     .map(|waiting| MemberId::device(waiting.device))
+                    .collect(),
+                slots_left_out: facts
+                    .left_out
+                    .get(&pending.checkpoint)
+                    .into_iter()
+                    .flatten()
+                    .map(|device| MemberId::device(*device))
                     .collect(),
             })
             .collect(),

@@ -3416,3 +3416,123 @@ async fn a_vote_waits_while_a_removal_beside_it_cannot_be_signed_again() {
         assert!(!text(bob, space, doc).await.contains("AFTER"), "{first}");
     }
 }
+
+/// Alice administers alone and a checkpoint of hers is in effect. Dave
+/// administers before it and votes for it. Alice proposes the next
+/// checkpoint, which waits for Dave, and removes him. The removal excuses
+/// him (roster.md, 3.15.4), so the checkpoint takes effect, and the removal
+/// is valid in its world. He is out, and Alice admits him again.
+#[tokio::test]
+async fn an_administrator_of_a_checkpoint_is_removed_while_the_next_waits_for_them() {
+    let alice = device_on(1, Platform::memory()).await;
+    let dave = device_on(4, Platform::memory()).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "0 ").await;
+    let settle = || async {
+        for _ in 0..3 {
+            carry(&alice, &dave, space).await;
+            let _ = dave.enrol(&space).await;
+            let _ = dave.acknowledge_checkpoint(space).await;
+            carry(&dave, &alice, space).await;
+            let _ = alice.acknowledge_checkpoint(space).await;
+        }
+    };
+    grant(&alice, &dave, space, Level::Administer).await;
+    settle().await;
+    alice.propose_checkpoint(space).await.unwrap();
+    settle().await;
+    let first = in_effect(&alice, space).await;
+    assert!(first.is_some(), "the first is in effect");
+    write(&alice, space, &doc, "1 ").await;
+    alice.propose_checkpoint(space).await.unwrap();
+    let _ = alice.acknowledge_checkpoint(space).await;
+    assert_eq!(in_effect(&alice, space).await, first, "the second waits");
+    let removal = alice
+        .remove(space, MemberRef::device(dave.device_id()))
+        .await
+        .unwrap();
+    assert_ne!(
+        in_effect(&alice, space).await,
+        first,
+        "the second is in effect"
+    );
+    assert!(valid(&alice, space, removal).await, "the removal stands");
+    assert_eq!(level(&alice, space, &dave).await, None);
+    grant(&alice, &dave, space, Level::Administer).await;
+    // Dave's own device agrees once it has everything.
+    settle().await;
+    assert_eq!(
+        in_effect(&dave, space).await,
+        in_effect(&alice, space).await
+    );
+    assert_eq!(level(&dave, space, &dave).await, Some(Level::Administer));
+}
+
+/// Alice administers alone and a checkpoint of hers is in effect. She
+/// admits Dave as an administrator after it, and he enrols in the slot its
+/// twin made. The next record would give him no slot entry while the
+/// skeleton after the first checkpoint's cut holds that slot (roster.md,
+/// 3.15.7, "A record that leaves out an administrator's slot"): neither
+/// Alice nor Dave proposes it, and nothing is signed. Alice can still
+/// remove Dave, the removal stands, and her next checkpoint takes effect.
+#[tokio::test]
+async fn no_checkpoint_is_proposed_whose_record_gives_an_administrator_admitted_after_the_last_no_slot()
+ {
+    let alice = device_on(1, Platform::memory()).await;
+    let dave = device_on(4, Platform::memory()).await;
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    write(&alice, space, &doc, "0 ").await;
+    let settle = || async {
+        for _ in 0..3 {
+            carry(&alice, &dave, space).await;
+            let _ = dave.enrol(&space).await;
+            let _ = dave.acknowledge_checkpoint(space).await;
+            carry(&dave, &alice, space).await;
+            let _ = alice.acknowledge_checkpoint(space).await;
+        }
+    };
+    alice.propose_checkpoint(space).await.unwrap();
+    settle().await;
+    let first = in_effect(&alice, space).await;
+    assert!(first.is_some(), "the first is in effect");
+    grant(&alice, &dave, space, Level::Administer).await;
+    settle().await;
+    write(&alice, space, &doc, "1 ").await;
+    for by in [&alice, &dave] {
+        let before = by.events(&space).await.len();
+        let refused = by.propose_checkpoint(space).await;
+        assert!(
+            matches!(refused, Err(frasil::Error::NotAllowed(why)) if why.contains("cannot name it")),
+            "{refused:?}"
+        );
+        assert_eq!(by.events(&space).await.len(), before, "nothing is signed");
+    }
+    assert_eq!(in_effect(&alice, space).await, first);
+    assert!(
+        alice
+            .checkpoint_status(&space)
+            .await
+            .unwrap()
+            .pending
+            .is_empty()
+    );
+    let removal = alice
+        .remove(space, MemberRef::device(dave.device_id()))
+        .await
+        .unwrap();
+    assert!(valid(&alice, space, removal).await, "the removal stands");
+    assert_eq!(level(&alice, space, &dave).await, None);
+    let second = alice.propose_checkpoint(space).await.unwrap();
+    let _ = alice.acknowledge_checkpoint(space).await;
+    assert_eq!(
+        in_effect(&alice, space).await,
+        Some(frasil::CheckpointId::from_bytes(second.0))
+    );
+    assert!(
+        valid(&alice, space, removal).await,
+        "the removal still stands"
+    );
+    assert_eq!(level(&alice, space, &dave).await, None);
+}
