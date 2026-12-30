@@ -38,6 +38,15 @@ pub enum Error {
     /// The device was restored, and has not synced this log since, so it
     /// must not sign there yet (at-rest.md, "After a restore"; events.md,
     /// "Restored devices sync before writing").
+    ///
+    /// And any write in a space where the device lacks events it signed
+    /// itself, and would not keep the next: its last one, which nobody
+    /// acknowledged, or one before with nearly as many of its events, or
+    /// bytes, waiting after it as it keeps. It writes there again only once
+    /// a peer or a member handed over what it lacks. Where none holds that,
+    /// it never does, and takes part again as a new device.
+    /// [`Space::is_write_ready`](crate::Space::is_write_ready) is `false`
+    /// meanwhile. Nothing was signed.
     SyncBeforeWriting,
     /// The device knows of a change that cost the space a device, and the
     /// space has not rotated since: it writes nothing there until it has

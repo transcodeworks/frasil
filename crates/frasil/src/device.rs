@@ -1238,8 +1238,9 @@ impl Engine {
 
     /// Whether this device may sign in a space: always, unless it was
     /// restored and has not synced the space since (at-rest.md, "After a
-    /// restore"), or it follows the space only to check a welcome
-    /// (admission.md, 3.10 Welcomes, "Taking a welcome").
+    /// restore"), it follows the space only to check a welcome
+    /// (admission.md, 3.10 Welcomes, "Taking a welcome"), or it lacks events
+    /// it signed there itself.
     pub async fn may_sign(&self, space: &EventId) -> bool {
         Self::check_may_sign(&*self.lock().await, space).is_ok()
     }
@@ -1795,7 +1796,17 @@ impl Engine {
                                     Some((_, status)) => Some(*status),
                                     None => recorded_status(&record),
                                 };
-                                Ok((record.first_sight, event, status, frozen.map(|f| f.0)))
+                                let placed = !matches!(
+                                    record.state,
+                                    frasil_store::tables::EventState::Pending
+                                        | frasil_store::tables::EventState::PendingNoHybridKey
+                                );
+                                Ok((
+                                    (record.first_sight, placed),
+                                    event,
+                                    status,
+                                    frozen.map(|f| f.0),
+                                ))
                             })
                         }
                         _ => None,
@@ -1807,8 +1818,9 @@ impl Engine {
             // kept of that past (roster.md, 3.15.6).
             let mut recorded = BTreeMap::new();
             let mut checkpoints = checkpoint_records(&state.vault, &log).await?;
+            let mut placed_at_rest = BTreeSet::new();
             for decoded in decoded {
-                let (first_sight, event, status, frozen) = match decoded {
+                let ((first_sight, placed), event, status, frozen) = match decoded {
                     Ok(decoded) => decoded,
                     Err(signed) => {
                         checkpoints.kept_envelopes.push(signed);
@@ -1817,6 +1829,9 @@ impl Engine {
                 };
                 if let Some(reading) = first_sight {
                     replica.set_first_sight(event.id(), reading);
+                }
+                if placed {
+                    placed_at_rest.insert(event.id());
                 }
                 if let Some(status) = status {
                     recorded.insert(event.id(), status);
@@ -2120,13 +2135,25 @@ impl Engine {
                 state.erasing.insert(space, residue);
                 continue;
             }
-            replica.place(events);
+            replica.place_stored(events);
             replica.take_restored_dropped();
             // A partial replica keeps the streams it holds units of, and
             // its first resolution, below, is a partial replica's.
             #[cfg(feature = "partial-replicas")]
             if self.is_partial() {
                 replica.make_partial();
+                // Its store keeps no witness: what rests on one waits again
+                // until it is fetched, and is not deleted meanwhile.
+                replica.note_placed_at_rest(placed_at_rest);
+            }
+            // Everything the store keeps is back: what still waits is what
+            // the replica cannot place, and only that counts within the
+            // pending limits (events.md, "Placement and order"), in
+            // whatever order the store read the events.
+            replica.limit_pending();
+            let me = self.device_id();
+            if state.vault.head().tip(&space.0, &me).is_some() {
+                replica.note_own_author(me);
             }
             state.replicas.insert(space, replica);
             state.outboxes.insert(space, outbox);
@@ -4872,6 +4899,43 @@ impl Engine {
         if !state.vault.head().may_sign(&space.0) {
             return Err(Error::SyncBeforeWriting);
         }
+        Self::check_own_chain(state, space)
+    }
+
+    /// Whether the next event this device signs in a space would be kept: a
+    /// device that lost events it signed there signs none until it fetched
+    /// them (events.md, 3.8 "Restored devices sync before writing"). It
+    /// lost its last one where the replica holds it in no form and nobody
+    /// acknowledged it, since that event may be nowhere, and no event that
+    /// names it would ever be placed. One that was acknowledged, as every
+    /// one the device collected, another holds: an event may wait for it.
+    /// And it lost
+    /// one before where so many of its events wait that the pending limits
+    /// (events.md, 3.2 "Placement and order") would drop one more, counted
+    /// as the largest there is, whatever the size of the next.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SyncBeforeWriting`].
+    fn check_own_chain(state: &State, space: &EventId) -> Result<()> {
+        let Some(replica) = state.replicas.get(space) else {
+            return Ok(());
+        };
+        let Some(me) = replica.own_author() else {
+            return Ok(());
+        };
+        let (seq, prev) = Self::next(state, space, &me);
+        let nowhere = prev.is_some_and(|prev| {
+            replica.lacks(prev)
+                && state
+                    .outboxes
+                    .get(space)
+                    .is_some_and(|outbox| outbox.holds(&prev))
+        });
+        let largest = (seq, EventId([0; 32]), kind::MAX_SIGNED_EVENT_BYTES);
+        if nowhere || replica.would_drop(me, prev, &[largest]) {
+            return Err(Error::SyncBeforeWriting);
+        }
         Ok(())
     }
 
@@ -4956,6 +5020,15 @@ impl Engine {
                 "the event would build on a checkpoint this device does not accept",
             ));
         }
+        // An event the pending limits would drop as it is signed, the device
+        // does not sign ([`check_own_chain`](Self::check_own_chain)).
+        if state.replicas.get(&space).is_some_and(|replica| {
+            let next = (event.seq(), event.id(), event.signed_len());
+            replica.would_drop(*event.author(), event.prev(), &[next])
+        }) {
+            return Err(Error::SyncBeforeWriting);
+        }
+        Self::check_own_chain(state, &space)?;
         let id = event.id();
         let mut batch = Batch {
             signs: true,

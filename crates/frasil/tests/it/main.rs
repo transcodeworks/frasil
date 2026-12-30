@@ -61,6 +61,7 @@ mod recovery;
 mod recovery_agent;
 #[cfg(feature = "server-socket")]
 mod refused_for_now;
+mod reopened_in_any_order;
 mod reserved_capabilities;
 mod restricted;
 mod rewrite_measure;
