@@ -784,8 +784,9 @@ depend on what some replicas can check only in part.
    A unit sealed under an older state is valid; readers MAY flag it
    (`StaleKey`).
 3. A writer MUST cite among its parents every space event that is maximal
-   among the space events of its view, besides its other heads and `prev`.
-   A partial replica reads the unit's place from them.
+   among the space events of its view, besides its other heads and `prev`,
+   except one that [roster.md](roster.md), 3.15.7 Clients, has it leave
+   uncited. A partial replica reads the unit's place from them.
 4. A writer MUST set `stream_prev` to its own previous unit in the stream. A
    replica that finds a wrong link reports `StreamLinkBroken` and goes on.
 5. A writer SHOULD batch small writes: every unit carries a signature and

@@ -1410,6 +1410,25 @@ def attach(r: R.Roster) -> None:
                 return min(own)
         return min(top)
 
+    def passed_over(w, c):
+        # roster.md, "Clients", Following: an event that follows a
+        # checkpoint concurrent with c, by the order cuts give, and that is
+        # not valid, or is an anchor or of an ignorable kind, is never
+        # cited, since it would hand that checkpoint down to the device's
+        # own events (events.md, "Cuts"). Another valid one is cited.
+        # An event whose verdict settles nothing yet is not accepted in
+        # full, so not cited whatever its cuts (events.md, "Accepted in
+        # full, and what is cited"); only a final verdict counts here.
+        beside = {d for d in w if d in r.checkpoints and not below(d, c) and not below(c, d)}
+        after = {x for x in w if x in beside or reach(x) & beside}
+        if not after:
+            return set()
+        status = judge(_builder_ctx(r), w).status
+        nothing = (KIND_ANCHOR, *events.IGNORABLE)
+        return {x for x in after if x in status and (
+            status[x][1] not in UNSETTLED if not status[x][0]
+            else hist.log.events[x].kind in nothing)}
+
     def fence(name, w):
         anc = hist.log.anc
         # A contested checkpoint, and everything after it, is never cited:
@@ -1419,12 +1438,29 @@ def attach(r: R.Roster) -> None:
         c = followed(name, w)
         if c is None:
             return out
-        return out | {x for x in w if x != c and x not in anc[c] and c not in anc[x]}
+        out |= {x for x in w if x != c and x not in anc[c] and c not in anc[x]}
+        return out | passed_over(w, c)
 
     hist.fence = fence
     hist.declared_beside = None
     hist.cuts_for = cuts_for
     r.followed = followed
+
+
+# The void verdicts of the pending, held and decision sorts, which settle
+# nothing about an event (roster.md and events.md, the tables of verdicts).
+UNSETTLED = frozenset({"Pending", "Sealed", "ExtensionRequired", "NoHybridKey", "Uncovered",
+                       "NoTwin", "MissingState", "BadSeal", "Dropped"})
+
+
+def _builder_ctx(r: R.Roster) -> Ctx:
+    """The replica a history builder judges its devices' views with."""
+    ctx = r.__dict__.get("_cctx")
+    if ctx is None or ctx.log is not r.log:
+        ctx = r._cctx = Ctx(r.log, r.keyring(), None,
+                            getattr(r, "spaces_for_checkpoints", lambda: None)(),
+                            objects=r.objects)
+    return ctx
 
 
 def contested(r: R.Roster, name: str, c: bytes, w) -> bool:
@@ -1439,11 +1475,7 @@ def contested(r: R.Roster, name: str, c: bytes, w) -> bool:
     memo = r.__dict__.setdefault("_contested", {})
     if k in memo:
         return memo[k]
-    ctx = r.__dict__.get("_cctx")
-    if ctx is None or ctx.log is not r.log:
-        ctx = r._cctx = Ctx(r.log, r.keyring(), None,
-                            getattr(r, "spaces_for_checkpoints", lambda: None)(),
-                            objects=r.objects)
+    ctx = _builder_ctx(r)
     out = False
     rec = ctx.record(c)
     if isinstance(rec, dict):

@@ -19,7 +19,10 @@
 //!   "Following"): the one in effect, or a pending one, the one its own
 //!   events already follow first, else the smallest ID. The device cites
 //!   nothing concurrent with it, so that its events follow it and none is
-//!   `MixedCut`;
+//!   `MixedCut`, and no event that follows a checkpoint concurrent with
+//!   it and changes nothing in the space (one that is not valid, an
+//!   anchor or one of an ignorable kind), so that such an event hands no
+//!   such checkpoint down to its own ([`Facts::concurrent`]);
 //! - **reports**: `BadCheckpoint`, `Late` and `MixedCut` verdicts, and how
 //!   much roster history has grown since the last checkpoint in effect,
 //!   which decides when an administrator proposes the next one;
@@ -54,6 +57,7 @@ use frasil_space::{
     Record, Roster, RosterClass, Space, SpaceClass, Status, Waiting,
 };
 use frasil_units::record::HeldRecords;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -342,6 +346,14 @@ pub(crate) struct Facts {
     /// of them but the one it follows, which its own events already follow
     /// or which it signed.
     pub unacknowledged: BTreeSet<EventId>,
+    /// The checkpoints the replica opened that are concurrent with the one
+    /// this device follows: neither at or before it nor after it
+    /// (events.md, 3.11 Cuts, "Order among checkpoints"). An event that
+    /// follows one hands it down to every event that cites it (events.md,
+    /// 3.11 Cuts). The device cites no event that follows one of them and
+    /// that is not valid, or is an anchor or of an ignorable kind
+    /// (roster.md, 3.15.7, "Following").
+    pub concurrent: BTreeSet<EventId>,
 }
 
 /// The checkpoint among `avoid` that an event citing `parents` would
@@ -376,19 +388,21 @@ fn reaches(log: &Log, id: EventId, c: EventId) -> bool {
     })
 }
 
-/// The space events of `space_events` that reach none of the checkpoints
-/// of `avoid` and are maximal among those that do not: every one a device
-/// that builds on no event of them cites, which units.md, 3.4 "What a
-/// writer does", item 3, asks of the view it builds on.
+/// The space events of `space_events` that `clear` admits and that are
+/// maximal among those it admits: every one a device that builds on no
+/// event of some checkpoints cites, which units.md, 3.4 "What a writer
+/// does", item 3, asks of the view it builds on. `clear` admits an event
+/// that reaches none of those checkpoints ([`reaches_avoided`]) and that
+/// the device does not leave uncited for another reason.
 pub(crate) fn clear_space(
     log: &Log,
-    avoid: &BTreeSet<EventId>,
+    clear: impl Fn(EventId) -> bool,
     space_events: &[EventId],
 ) -> BTreeSet<EventId> {
     let space: Vec<EventId> = space_events
         .iter()
         .copied()
-        .filter(|&id| reaches_avoided(log, avoid, &[id]).is_none())
+        .filter(|&id| clear(id))
         .collect();
     let space: BTreeSet<EventId> = space
         .iter()
@@ -398,21 +412,20 @@ pub(crate) fn clear_space(
     space
 }
 
-/// The events that a walk down from `heads` meets first that reach none of
-/// the checkpoints of `avoid`: each head that reaches none, and in the
-/// place of one that does, the latest placed events of its past that reach
-/// none, so that the device's own grant and the rotations before such a
-/// checkpoint stay in what it cites. The walk stops at the events of
-/// `space` ([`clear_space`]), which are cited anyway. An ID the log does
-/// not hold as a placed event, a stub's among them, is no event a device
-/// cites, and the walk ends there.
+/// The events that a walk down from `heads` meets first that `clear`
+/// admits ([`clear_space`]): each head it admits, and in the place of one
+/// it does not, the latest placed events of its past that it admits, so
+/// that the device's own grant and the rotations before a checkpoint it
+/// avoids stay in what it cites. The walk stops at the events of `space`
+/// ([`clear_space`]), which are cited anyway. An ID the log does not hold
+/// as a placed event, a stub's among them, is no event a device cites, and
+/// the walk ends there.
 pub(crate) fn clear_below(
     log: &Log,
-    avoid: &BTreeSet<EventId>,
+    clear: impl Fn(EventId) -> bool,
     heads: impl IntoIterator<Item = EventId>,
     space: &BTreeSet<EventId>,
 ) -> BTreeSet<EventId> {
-    let clear = |id: EventId| reaches_avoided(log, avoid, &[id]).is_none();
     let mut kept = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut todo: Vec<EventId> = heads.into_iter().collect();
@@ -432,6 +445,10 @@ pub(crate) fn clear_below(
     kept
 }
 
+/// The number of events a walk kept past which [`avoiding`] walks the past
+/// of each event cited anyway once.
+const MANY_KEPT: usize = 32;
+
 /// What a device cites when it builds on no event of the checkpoints a
 /// walk avoided (roster.md, 3.15.7 "Following" and "Voting"): `prev`, the
 /// space events of `space` ([`clear_space`]), and the events of `kept`
@@ -445,11 +462,33 @@ pub(crate) fn avoiding(
     space: &BTreeSet<EventId>,
     prev: Option<EventId>,
 ) -> Vec<EventId> {
-    let mut out: BTreeSet<EventId> = kept
+    // With many events kept, one walk of the past of each event cited
+    // anyway leaves out what lies before it; `precedes` walks once for
+    // each pair.
+    let left: Cow<'_, BTreeSet<EventId>> = if kept.len() > MANY_KEPT {
+        let cited: Vec<(EventId, frasil_events::Ancestry<'_>)> = space
+            .iter()
+            .chain(&prev)
+            .map(|&id| (id, log.ancestry(id)))
+            .collect();
+        Cow::Owned(
+            kept.iter()
+                .copied()
+                .filter(|&id| {
+                    !cited
+                        .iter()
+                        .any(|(other, past)| *other != id && past.includes(id))
+                })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(kept)
+    };
+    let mut out: BTreeSet<EventId> = left
         .iter()
         .copied()
         .filter(|&id| {
-            !kept
+            !left
                 .iter()
                 .chain(space)
                 .chain(&prev)
@@ -463,12 +502,16 @@ pub(crate) fn avoiding(
 
 /// A walk [`clear_below`] made from the heads of the events a device may
 /// cite, kept beside them: what [`Replica::parents`](crate::replica::Replica::parents)
-/// reads while they, the checkpoints avoided and the space events clear of
-/// those stay as they were.
+/// reads while they, the checkpoints avoided, those concurrent with the
+/// one followed and the space events clear of those stay as they were.
 #[derive(Clone, Debug)]
 pub(crate) struct Walked {
     /// The checkpoints the walk avoided.
     pub avoid: BTreeSet<EventId>,
+    /// The checkpoints concurrent with the one followed
+    /// ([`Facts::concurrent`]), beside which the walk passed over events
+    /// ([`Replica::passes_over`](crate::replica::Replica::passes_over)).
+    pub concurrent: BTreeSet<EventId>,
     /// The space events clear of them ([`clear_space`]).
     pub space: BTreeSet<EventId>,
     /// What the walk met first that reaches none of them.
@@ -1761,6 +1804,19 @@ pub(crate) fn judge(
         .or_else(|| pending.iter().find(|p| builds_on(&p.checkpoint)))
         .map(|p| p.checkpoint)
         .or(last);
+    // The checkpoints concurrent with the one followed, by the order
+    // their cuts give (events.md, 3.11 Cuts): one that waits beside it, or
+    // one the chain in effect passed by. An order that waits for an
+    // envelope names none.
+    let concurrent: BTreeSet<EventId> = following
+        .map(|followed| {
+            parts
+                .keys()
+                .copied()
+                .filter(|&x| x != followed && checkpointed.concurrent(x, followed) == Ok(true))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut bad = BTreeSet::new();
     let mut late = BTreeSet::new();
     let mut mixed = BTreeSet::new();
@@ -1973,6 +2029,7 @@ pub(crate) fn judge(
         agreement,
         unsure,
         withheld,
+        concurrent,
         contests,
         stable_seed,
         validity_seed: ValiditySeed {

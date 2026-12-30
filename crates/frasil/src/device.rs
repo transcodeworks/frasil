@@ -1434,6 +1434,9 @@ impl Engine {
         };
         // A checkpoint the device does not build on is never cited: the
         // acknowledgement would vote for it (roster.md, 3.15.7, section 4).
+        // Nor is a request the device passes over beside a checkpoint
+        // concurrent with the one followed (roster.md, 3.15.7,
+        // "Following").
         let avoided = replica.checkpoint_facts().avoided();
         let last = replica.checkpoint_facts().last();
         // A request of the past of the checkpoint in effect counts as
@@ -1450,6 +1453,7 @@ impl Engine {
                 log.contains(*id)
                     && !of_past(id)
                     && crate::checkpoints::reaches_avoided(log, &avoided, &[*id]).is_none()
+                    && !replica.passes_over(log, *id)
             })
             .collect();
         let past = awaited.iter().any(of_past)

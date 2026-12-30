@@ -2269,7 +2269,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   whose predecessor is in effect, the one its own events already follow
   first, else the smallest ID. It cites none of the events concurrent with
   the one it follows, so that its events are after it and none is
-  `MixedCut`. It seals under the current state of that checkpoint's world.
+  `MixedCut`. Nor does it cite an event that follows a checkpoint
+  concurrent with the one it follows and that is not valid, or is an anchor
+  or of an ignorable kind, since citing it would hand that checkpoint down
+  to the device's own events ([events.md](events.md), "Cuts"): in its place
+  it cites the latest events of its past that it may cite, and it cites a
+  valid unit, space event or storage event that follows such a checkpoint
+  as any other. It seals under the current state of that checkpoint's world.
   An administrator that reaches an always-on peer that has not
   acknowledged a waiting checkpoint's cut cites neither it nor anything
   after it ([peers.md](peers.md), "The administrator's duties"): a member
