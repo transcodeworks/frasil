@@ -17,7 +17,7 @@ use frasil_space::{DeviceKeys, HistoryMode, Level, Via};
 use frasil_store::Store;
 use frasil_store::store::{BoxFuture, Commit, Records, StoreError};
 use frasil_units::stream::Opening;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// The order a store reads its records back in.
@@ -56,7 +56,7 @@ fn mixed(seed: u64, value: u64) -> u64 {
 impl Ordered {
     /// Where the store holds a record now.
     #[cfg(feature = "partial-replicas")]
-    async fn records(&self) -> BTreeSet<Vec<u8>> {
+    async fn records(&self) -> std::collections::BTreeSet<Vec<u8>> {
         let records = self.inner.scan(&[]).await.unwrap();
         records.into_iter().map(|(address, _)| address).collect()
     }
