@@ -64,6 +64,11 @@ MAX_RECORD_BYTES = 256 * 1024 * 1024
 # The record (roster.md, "The checkpoint record") and a member entry in it.
 R_VERSION, R_EPOCH, R_PREVIOUS, R_MEMBERS, R_POLICY, R_TIPS, R_FORKS = range(1, 8)
 R_HEARD = 8  # the heard members (roster.md, "Votes and effect")
+R_USES = 10  # the features of a record in the second form (roster.md, "The two forms")
+# overview.md, 5.6: the features whose use in a checkpoint record this
+# implementation defines, and the most a record names.
+RECORD_FEATURES = frozenset({4})
+MAX_USES = 16
 (M_MEMBER, M_LEVEL, M_CAPS, M_LABEL, M_HISTORY, M_VIA, M_SESSION, M_REPLACES, M_SENIORITY,
  M_ED25519, M_MLDSA, M_XWING, M_SLOT, M_EXPIRES, M_CLAIMS, M_INVITE, M_CLAIMANT, M_NOTICES,
  M_FLOOR, M_NAMED, M_RANK) = range(1, 22)
@@ -252,7 +257,11 @@ def encode_record(record: dict) -> bytes:
            R_TIPS: [[a, s, i] for a, (s, i) in sorted(record["tips"].items())],
            R_FORKS: [[a, s] for a, s in sorted(record["forks"].items())]}
     if record.get("previous") is not None:
-        out[R_PREVIOUS] = record["previous"]
+        # The second form carries the predecessor as an array of one.
+        out[R_PREVIOUS] = record["previous"] if record.get("uses") is None \
+            else [record["previous"]]
+    if record.get("uses") is not None:
+        out[R_USES] = list(record["uses"])
     if record.get("heard"):
         out[R_HEARD] = [[d, [sen[0], sen[1], sen[3]], rank, *keys]
                         for d, (sen, rank, keys) in sorted(record["heard"].items())]
@@ -396,8 +405,29 @@ def _record_member(entry) -> dict:
     return out
 
 
-# roster.md, "The checkpoint record", step 3: reserved for later documents.
+# roster.md, "The checkpoint record", step 3: reserved for later documents,
+# record key 9 and keys from 11.
 RESERVED_RECORD_KEY, RESERVED_MEMBER_KEY, RESERVED_MEMBER_TYPE = 9, 22, 4
+RESERVED_RECORD_KEYS_FROM = 11
+
+
+# An implementation that does not define key 10 reads every record key from
+# 9 as a later document's, as one built before the second form did; the
+# model's old judge sets this.
+FIRST_FORM_ONLY = False
+
+
+def _reserved_record_key(k) -> bool:
+    if FIRST_FORM_ONLY:
+        return is_uint(k) and k >= RESERVED_RECORD_KEY
+    return is_uint(k) and (k == RESERVED_RECORD_KEY or k >= RESERVED_RECORD_KEYS_FROM)
+
+
+def _later_feature(uses) -> bool:
+    """Step 3: a key 10 that names a feature whose use in a record this
+    implementation does not define holds the record."""
+    return isinstance(uses, list) and any(
+        is_uint(f) and 1 <= f <= 65535 and f not in RECORD_FEATURES for f in uses)
 
 
 def read_record(data: bytes) -> dict:
@@ -415,7 +445,7 @@ def read_record(data: bytes) -> dict:
     # Step 3: a record key from 9, a member-entry key from 22 or a member
     # type from 4 is a later document's, which this implementation does not
     # define: the checkpoint is held, with every event after it.
-    if any(is_uint(k) and k >= RESERVED_RECORD_KEY for k in value) or (
+    if any(_reserved_record_key(k) for k in value) or _later_feature(value.get(R_USES)) or (
             isinstance(value.get(R_MEMBERS), list) and any(
                 isinstance(m, dict) and (
                     any(is_uint(k) and k >= RESERVED_MEMBER_KEY for k in m)
@@ -425,7 +455,7 @@ def read_record(data: bytes) -> dict:
                 for m in value[R_MEMBERS])):
         raise SpecError("ExtensionRequired")
     required = {R_VERSION, R_EPOCH, R_MEMBERS, R_POLICY, R_TIPS, R_FORKS}
-    if not required <= set(value) <= required | {R_PREVIOUS, R_HEARD}:
+    if not required <= set(value) <= required | {R_PREVIOUS, R_HEARD, R_USES}:
         raise SpecError("Malformed")
     heard = {}
     if R_HEARD in value:
@@ -449,8 +479,27 @@ def read_record(data: bytes) -> dict:
     epoch = value[R_EPOCH]
     if not is_uint(epoch) or epoch < 1 or (R_PREVIOUS in value) != (epoch > 1):
         raise SpecError("Malformed")
-    if R_PREVIOUS in value and not is_bytes(value[R_PREVIOUS], 32):
-        raise SpecError("Malformed")
+    # The two forms: key 10, 1 to 16 feature numbers strictly ascending,
+    # exactly when key 3 is an array of one bytes(32); feature 4 only with
+    # a predecessor.
+    uses = value.get(R_USES)
+    if uses is not None:
+        if not (isinstance(uses, list) and 1 <= len(uses) <= MAX_USES
+                and all(is_uint(f) and 1 <= f <= 65535 for f in uses)
+                and all(a < b for a, b in zip(uses, uses[1:]))):
+            raise SpecError("Malformed")
+        if epoch == 1 and 4 in uses:
+            raise SpecError("Malformed")
+    previous = value.get(R_PREVIOUS)
+    if previous is not None:
+        if uses is None:
+            if not is_bytes(previous, 32):
+                raise SpecError("Malformed")
+        elif not (isinstance(previous, list) and len(previous) == 1
+                  and is_bytes(previous[0], 32)):
+            raise SpecError("Malformed")
+        else:
+            previous = previous[0]
     if not isinstance(value[R_MEMBERS], list) or not is_bytes(value[R_POLICY]):
         raise SpecError("Malformed")
     members = [_record_member(entry) for entry in value[R_MEMBERS]]
@@ -483,8 +532,11 @@ def read_record(data: bytes) -> dict:
     for d, (_, _, (ed, ml, xw)) in heard.items():
         if hs.device_id_of(ed, ml, xw) != d:
             raise SpecError("NotCommitted")
-    return {"epoch": epoch, "previous": value.get(R_PREVIOUS), "members": members,
-            "policy": policy, "tips": tips, "forks": forks, "heard": heard}
+    out = {"epoch": epoch, "previous": previous, "members": members,
+           "policy": policy, "tips": tips, "forks": forks, "heard": heard}
+    if uses is not None:
+        out["uses"] = tuple(uses)
+    return out
 
 
 def encode_refs(refs) -> bytes:
@@ -946,6 +998,13 @@ class StorageView:
         """The device a pseudonym's binding names, the founder's for the
         root's; None for a pseudonym enrolled foreignly or not at all."""
         return None
+
+    def slot_made_for(self, space: "Space", device: bytes, event: bytes) -> bool:
+        """roster.md, section 3.8, "A lowering without a slot": whether the
+        skeleton of the world `space` reads holds an administrator slot, in
+        or out, made for `device`, among its cut's slots and those that
+        skeleton events in `event`'s past make."""
+        return True
 
     def slot_entry(self, space: "Space", device: bytes) -> tuple | None:
         """A checkpoint record's `slot` for administrator `device`
@@ -1721,8 +1780,21 @@ class Space:
                 grants.append(c.member[1])
             elif was and (c.op == REMOVE or (c.op == CHANGE and c.level is not None
                                              and c.level < ADMINISTER)):
-                lowers.append(c.member[1])
+                if not self.slotless_lowering(e, c.member[1]):
+                    lowers.append(c.member[1])
         return {"grants": grants, "lowers": lowers}
+
+    def slotless_lowering(self, e: bytes, device: bytes) -> bool:
+        """Section 3.8, "A lowering without a slot": in the world of a
+        checkpoint whose record uses feature 4, removing or demoting a device
+        at administer for which that world's skeleton holds no slot made for
+        it does not change who administers."""
+        if self.base is None or self.storage is None:
+            return False
+        record = self.base["record"]
+        if not isinstance(record, dict) or 4 not in record.get("uses", ()):
+            return False
+        return not self.storage.slot_made_for(self, device, e)
 
     def _twin(self, e: bytes, place: frozenset) -> str | None:
         """Visible key 15 names the twin exactly when e

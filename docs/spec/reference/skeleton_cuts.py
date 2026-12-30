@@ -938,7 +938,9 @@ def make_cut(r: S.StorageRoster, by: str, pseudonym: str, label: str, *, detache
         out["cut"] = s
         # A dishonest device names the cut without citing it.
         return [] if detached else [s]
-    c = CP.make_checkpoint(r, by, label, twin_maker=twin_maker, **kw)
+    r.hist.without_xwing(pseudonym)
+    c = CP.make_checkpoint(r, by, label, twin_maker=twin_maker,
+                           claim=r.hist.device(pseudonym), **kw)
     r.twin_names[c] = out["cut"]
     return c, out["cut"]
 
@@ -1394,7 +1396,7 @@ def world_binding(ctx, base, held):
     return CP.world_space(ctx, base, after | {base}).storage
 
 
-def check_replicas(r, final, re_enrolments=()) -> dict:
+def check_replicas(r, final, re_enrolments=(), slotless_ok=False) -> dict:
     """The space replicas of a skeleton history (roster.md, "Other logs and
     extensions", Twins and the skeleton): one that keeps everything and one
     that forgot under each checkpoint in effect, holding only the kept
@@ -1460,6 +1462,20 @@ def check_replicas(r, final, re_enrolments=()) -> dict:
                 dishonest.add(i)
     honest_view = set(final) - dishonest
     for k in valid_ahead:
+        if slotless_ok:
+            # With `slotless_ok`: a cut ahead only because the members that
+            # have not voted are administrators its record gives no `slot`
+            # entry, whose votes the peer does not wait for (roster.md,
+            # 2.8, "Slot entries"), is counted, not asserted.
+            ck = pctx.checkpoint_of(k)
+            rec = rctx.record(ck)
+            slotless = {m["member"][1] for m in rec["members"]
+                        if m["member"][0] == roster.DEVICE and m["level"] == roster.ADMINISTER
+                        and m["slot"] is None} if isinstance(rec, dict) else set()
+            missing = CP.electorate(rctx, ck, final) - CP.votes(rctx, ck, final)
+            if missing and missing <= slotless:
+                out["peer_ahead_slotless"] = out.get("peer_ahead_slotless", 0) + 1
+                continue
         hctx = PCtx(r.log)
         honestly = k not in dishonest and pctx.checkpoint_of(k) not in dishonest \
             and stable(hctx, k, honest_view)

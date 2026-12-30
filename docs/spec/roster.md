@@ -3299,16 +3299,46 @@ view says which events of each list it holds.
   a floor and a name, its principal the same before and after the
   checkpoint, at both replicas (`granted`). A replica that forgot holds
   the genesis, the checkpoint, the envelopes its cuts reach, the late
-  events and the events after it, and nothing else. `record_forms`:
-  checkpoints of a space with an administrator skeleton, each with its
-  record byte for byte, its cut's standing entries and its verdict at a
-  replica that kept everything, and the chain in effect. In the first
-  form after a predecessor (`first_form`): an administrator granted after
-  it has no `slot` entry and the checkpoint is valid (`admitted`); an
-  administrator whose slot is enrolled after it, or that is lowered and
-  raised again after it, keeps the predecessor's entry, which the cut
-  fails (`enrolled`, `raised`, `BadTwin`); and a member heard has no
-  standing entry (`heard`).
+  events and the events after it, and nothing else. `record_forms`
+  (section 2.8, "The two forms" and "Slot entries"; section 3.8, "A
+  lowering without a slot"): histories of a space with an administrator
+  skeleton, each checkpoint with its cut, its record byte for byte, the
+  class reading the record gives (`read`), the `slot` entries of its
+  administrators, the members it hears, its cut's standing entries and
+  its verdict at a replica that kept everything, then the chain in effect
+  and the verdicts of the roster events a history names (`verdicts`). In
+  the first form after a predecessor (`first_form`): an administrator
+  granted after it has no `slot` entry and the checkpoint is valid
+  (`admitted`); an administrator whose slot is enrolled after it, or that
+  is lowered and raised again after it, keeps the predecessor's entry,
+  which its cut does not carry (`enrolled`, `raised`, `BadTwin`); and a
+  member heard has no standing entry (`heard`). The same scenes in the
+  second form with feature 4 (`second_form`), where each entry and the
+  heard member's standing entry are those of the skeleton after the
+  predecessor's cut and each checkpoint is valid, and a dormant
+  administrator granted after the predecessor (`recovery`).
+  `author_with_no_slot`: B, which the second checkpoint's record gives no
+  entry, checkpoints in the second form: signed by the pseudonym that
+  checkpoint's cut enrols in its unnamed slot (`rightful`, valid); signed
+  by another administrator's pseudonym, its record naming its own slot
+  (`other_pseudonym`, `BadCheckpoint`); naming a slot an entry names
+  (`named_slot`, `BadTwin`); naming a slot of another rank (`other_rank`,
+  `BadCheckpoint`); naming its own slot, out after a disown
+  (`out_slot`, `BadTwin`). `lowering_without_slot`: P removes A, for which
+  the world holds no slot, with no twin and with one, in the world of a
+  checkpoint whose record uses feature 4 (valid; `UnexpectedTwin`), with
+  no twin there after an event that grants C administer, with the twin
+  of that grant, and removes A (`after_shared`: that event `AdminAlone`,
+  the removal valid), and with no twin in the world of one in the first
+  form (`TwinRequired`).
+  `refused`: the second checkpoint's record in the second form, changed:
+  key 10 with key 3 an ID, key 3 an array without key 10, `uses` empty,
+  `[4, 4]` or `[0, 4]` (`Malformed`, `BadCheckpoint`), `uses` naming
+  65,535 with key 3 an array or an ID (`ExtensionRequired`); and a first
+  checkpoint whose record uses feature 4 (`feature_without_predecessor`,
+  `Malformed`). `removal`: in the world of a second-form checkpoint that
+  waits for B, P removes B, which excuses it, and grants B administer
+  again.
 - `procedure_tables`: section 3.7 over events, attacks and authority given
   as tables rather than signed events: each event with its parents, in
   canonical order; each attack that counts, with its class; each authority
