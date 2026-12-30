@@ -544,7 +544,9 @@ checkpoints are in its past, without holding that past.
   there is none. An event whose `cuts` are anything else is void
   (`BadCuts`); one that declares an ID no parent gives is void whether or
   not the replica holds what the ID names, as the check reads the parents
-  alone. A writer declares the maximal checkpoints alone. The check runs
+  alone. A writer declares the maximal checkpoints alone, read as the
+  check reads them: it signs no event while what its parents give waits
+  for a space event it has not opened. The check runs
   after placement, as a verdict on a placed event, once the replica holds
   or has fetched each parent and opened each parent that is a space event,
   and each space event that a parent declares and that the parent, or an
