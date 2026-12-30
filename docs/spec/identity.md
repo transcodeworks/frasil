@@ -1033,7 +1033,15 @@ fit proposes no checkpoint.
   checkpoint that is judged (not held), whose signature verifies, whose
   `follows` are correct and reach no list checkpoint concurrent with it; a
   device with nothing to sign signs an `ack`, a list event that changes
-  nothing, valid when its author is active at its place. A list member
+  nothing, valid when its author is active at its place. The checkpoint
+  is its author's vote. Either is a vote only if the author's chain took
+  no other side before it, as [roster.md](roster.md), 3.15.4, "A vote
+  stands for its author's chain", reads it for a space: among the list
+  events of that author reached from it through `prev`, outside the past
+  of the checkpoint, none is a list checkpoint concurrent with it, and
+  none has correct `follows` that reach one, whatever the events between
+  declare. A holder that forgot reads the chain as far as
+  it holds it. A list member
   **outranks** another at a place when its rank there is higher (section
   3.4), or the same and its seniority the smaller tuple. A device is
   **heard** by the checkpoint when a valid `revoke` of its window (its past

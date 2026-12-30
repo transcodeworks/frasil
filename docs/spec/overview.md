@@ -488,7 +488,7 @@ given there.
 - A change to a validity rule, a merge rule, a policy range, a
   must-understand kind, or a type that peers enforce is a new protocol, with
   new connection names. A new protocol takes the next protocol number;
-  protocol 1 itself does not change incompatibly, but for the one change
+  protocol 1 itself does not change incompatibly, but for the two changes
   below. A new binding, an
   ignorable kind or message type, a system unit type whose content a
   replica that lacks it refuses while the unit stays valid
@@ -509,6 +509,17 @@ given there.
   Earlier versions pass on every cut a parent declares. The two rules
   read every event alike in a space where no event declares an ID its
   parents do not give.
+- **One vote rule changed within protocol 1.** From implementation
+  version 0.3.0, an event votes for a checkpoint only if no earlier event
+  of its author's chain, outside that checkpoint's past, is a checkpoint
+  concurrent with it or has correct cuts that reach one
+  ([roster.md](roster.md), 3.15.4 Votes and effect), and so for a list
+  checkpoint and its `follows` ([identity.md](identity.md), "List
+  checkpoints", Effect). Earlier
+  versions count every event after the checkpoint whose own cuts are
+  correct and reach no concurrent one. The two rules count alike every
+  vote of a chain whose events all declare the cuts their parents give.
+  No event's verdict changes; only which checkpoints are stable.
 - **Stubs across that change.** Under both rules a snapshot unit's stub
   carries every cut its event declares. From 0.3.0 a space snapshot's stub
   carries those its event hands down, all it declares or none, and a

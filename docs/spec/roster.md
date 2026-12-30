@@ -1856,10 +1856,32 @@ predecessor's status as one more successor where it is not 0.
   or a device it granted in its branch, junior to every member before it)
   excuses them. The rule reads only `c`'s past, its record and the events
   after `c`. Its limits are section 4's.
-- A device **votes** for `c` by `c` itself if it is `c`'s author, and
-  otherwise by any event of it after `c` whose signature verifies, whose
-  cuts are correct, and whose cuts reach no checkpoint concurrent with `c`
-  (neither at or before `c`, nor after it). Any kind below 64 counts. A vote
+- A device **votes** for `c` by an event of its own: `c` itself, if it is
+  `c`'s author; otherwise an event after `c` whose signature verifies,
+  whose cuts are correct, and whose cuts reach no checkpoint concurrent
+  with `c` (neither at or before `c`, nor after it). Any kind below 64
+  counts.
+- **A vote stands for its author's chain.** The event is a vote only if
+  its author's chain took no other side before it: among the events of
+  that author reached from it through `prev`, outside the past of `c`,
+  none is a checkpoint concurrent with `c`, and none has correct cuts that
+  reach a checkpoint concurrent with `c`. No event of `c`'s past is such a
+  checkpoint or reaches one, so the chain is read down to `c`'s past
+  alone. What the events between declare or hand down does not matter: an
+  event that is void for its cuts frees no later event of its chain.
+- An event of that chain that the replica holds only as a stub
+  ([units.md](units.md), 2.10 Stubs) stands for its event: the cuts the
+  stub carries count as its correct cuts, and the chain goes on with the
+  author's event at the `seq` below the stub's, each one the replica holds
+  there. The chain ends at an event the replica does not hold, one it
+  dropped or keeps as an envelope alone, and at `seq` 1.
+- While the replica cannot yet read one of those earlier events (its cuts
+  reach a checkpoint concurrent with `c` and their check is pending, the
+  envelopes that order what its cuts reach are not held, or it is a space
+  event not yet opened that may be a checkpoint concurrent with `c`), the
+  later event is no vote yet. Cuts that reach no checkpoint concurrent
+  with `c` take no side, correct or not.
+- Whether an event is a vote for `c` depends on its own past alone. A vote
   is never taken back, so stability only grows as events arrive.
 - `c` is **stable** when every member of its electorate votes for it. A
   vote that this replica holds (`Sealed`, `Pending`, `NoHybridKey`) does
@@ -1881,11 +1903,10 @@ predecessor's status as one more successor where it is not 0.
   one with the smallest event ID takes effect and becomes the current one.
   The checkpoints so found are the **chain in effect** of the view.
 
-Votes are exclusive: once one of a device's events follows `c`, every later
-event of its chain does too, so it can vote for no checkpoint concurrent
-with `c` without forking. So two
-concurrent checkpoints both take effect only if their electorates share no
-device.
+Votes are exclusive: one branch of a device's chain votes for at most one
+of two concurrent checkpoints that name the same predecessor. So two such
+checkpoints both take effect only if their electorates share no device, or
+a device in both forked its chain and voted on each branch.
 
 **Concurrent checkpoints that are both stable.** Two such checkpoints with
 the same predecessor need electorates with no device in common. The
@@ -2127,6 +2148,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   checkpoint, keeps the envelope of a checkpoint and of nothing else:
   those its kept checkpoint's cuts reach, and those of its past that an
   event it keeps declares.
+- **Chains it holds in part.** Whether a vote stands for its author's
+  chain (section 3.15.4) is read from the events the replica holds: the
+  chain ends where the past it dropped begins, an event it kept of `c`'s
+  past is in that past, and an event whose parent it dropped has the cuts
+  check reads above. For `c` and every checkpoint after it, every event
+  the rule reads is outside `c`'s past, so held. For a rival, a chain the
+  replica holds only in part counts for what it holds.
 - **Envelopes it fetches.** An event's cuts check orders the checkpoints
   its parents are and hand down. Each is at or before `c`, and kept as an
   envelope; or in the causal past of a parent it holds and not in `c`'s
