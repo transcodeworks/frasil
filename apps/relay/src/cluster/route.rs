@@ -2314,13 +2314,7 @@ impl Cluster {
         let (status, body) = match crate::libraries::library_usage(&shared, &library).await {
             Some(usage) => (
                 200,
-                serde_json::to_vec(&serde_json::json!({
-                    "library": library.as_str(),
-                    "used_bytes": usage.used_bytes,
-                    "quota_bytes": usage.quota_bytes,
-                    "spaces": usage.spaces,
-                }))
-                .unwrap_or_default(),
+                serde_json::to_vec(&usage.json(&library)).unwrap_or_default(),
             ),
             None => (404, br#"{"code":"not_found"}"#.to_vec()),
         };

@@ -691,6 +691,48 @@ fn a_hold_across_two_libraries_points_at_a_copy() {
     assert_eq!(libraries.usage(&a, &|_| 0), 0);
 }
 
+/// A library's usage sums its spaces by the mark in the ID of the ticket
+/// that attached each: an ID drawn at random has none, and a space attached
+/// again takes the later ticket's.
+#[test]
+fn a_librarys_usage_is_summed_by_the_mark_of_the_attaching_ticket() {
+    let mut libraries = Libraries::new(LibrarySettings::default());
+    let library = LibraryId::new("personal:a").unwrap();
+    let marked = |mark: u8, last: u8| {
+        let mut id = [last; 16];
+        id[..3].copy_from_slice(b"mrk");
+        id[3] = mark;
+        id
+    };
+    let at = reading(5, 1_000);
+    let space = |n: u8| EventId([n; 32]);
+    let _ = libraries.attach(space(1), &library, Some(marked(2, 1)), at);
+    let _ = libraries.attach(space(2), &library, Some(marked(2, 2)), at);
+    let _ = libraries.attach(space(3), &library, Some(marked(3, 3)), at);
+    let _ = libraries.attach(space(4), &library, Some([7; 16]), at);
+    let _ = libraries.attach(space(5), &library, None, at);
+    let usage_of = |space: &EventId| SpaceUsage {
+        stored_bytes: 100 * u64::from(space.as_bytes()[0]),
+        ..SpaceUsage::default()
+    };
+    let used = |space: u8| usage_of(&EventId([space; 32])).used_bytes();
+    let usage = LibraryUsage::of(&libraries.ledger(&library, &usage_of).unwrap());
+    assert!(used(1) > 0);
+    assert_eq!(
+        usage.json(&library),
+        serde_json::json!({
+            "library": "personal:a",
+            "used_bytes": (1..=5).map(used).sum::<u64>(),
+            "quota_bytes": usage.quota_bytes,
+            "spaces": 5,
+            "marks": { "2": used(1) + used(2), "3": used(3) },
+        })
+    );
+    let _ = libraries.attach(space(4), &library, Some(marked(3, 4)), at);
+    let usage = LibraryUsage::of(&libraries.ledger(&library, &usage_of).unwrap());
+    assert_eq!(usage.marks[&3], used(3) + used(4));
+}
+
 /// A move the index refuses to record (another is recorded for the space)
 /// does not use its ticket: a move records its ticket used only in the
 /// target's last step, once the target's headroom held the space

@@ -606,6 +606,19 @@ refused `no_library`. Turn libraries on before the peer hosts spaces, or
 leave it off. Turning an extension off later leaves its records in place,
 unread; turning it back on reads them again.
 
+### Library usage
+
+`GET /frasil/p1/libraries/{library}/usage`, with `Authorization: Bearer
+<operator token>`, answers `{"library", "used_bytes", "quota_bytes",
+"spaces", "marks"}`; `not_found` (404) for a library the peer does not know.
+
+`marks` says how much of `used_bytes` each kind of space takes, where the
+issuer marks its tickets. A marked ticket's ID is `mrk` in ASCII, one byte the
+issuer chooses, such as a number for the application that asked, and 12 random
+bytes in place of 16. `marks` maps each such byte, in decimal, to the usage of
+the spaces attached with it: `{"1": 4096}`. Spaces attached with an unmarked
+ticket, or none, are in `used_bytes` alone.
+
 ### Library settings
 
 `GET /frasil/p1/libraries/{library}/settings` reads a library's settings,

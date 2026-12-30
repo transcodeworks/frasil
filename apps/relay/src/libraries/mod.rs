@@ -156,6 +156,56 @@ pub struct LibraryUsage {
     pub quota_bytes: Option<u64>,
     /// How many spaces it holds.
     pub spaces: u64,
+    /// The usage of its spaces whose attaching ticket carries a mark
+    /// ([`ticket_mark`]), by mark; a space without one is in none.
+    pub marks: BTreeMap<u8, u64>,
+}
+
+impl LibraryUsage {
+    /// The usage a library's ledger shows.
+    fn of(ledger: &Ledger) -> Self {
+        let mut marks: BTreeMap<u8, u64> = BTreeMap::new();
+        for space in &ledger.spaces {
+            if let Some(mark) = space.mark {
+                let bytes = marks.entry(mark).or_default();
+                *bytes = bytes.saturating_add(space.usage.used_bytes());
+            }
+        }
+        Self {
+            used_bytes: ledger.used_bytes(),
+            quota_bytes: ledger.settings.quota,
+            spaces: ledger.spaces.len() as u64,
+            marks,
+        }
+    }
+
+    /// The usage route's answer.
+    pub(crate) fn json(&self, library: &LibraryId) -> serde_json::Value {
+        let marks: serde_json::Map<String, serde_json::Value> = self
+            .marks
+            .iter()
+            .map(|(mark, bytes)| (mark.to_string(), (*bytes).into()))
+            .collect();
+        serde_json::json!({
+            "library": library.as_str(),
+            "used_bytes": self.used_bytes,
+            "quota_bytes": self.quota_bytes,
+            "spaces": self.spaces,
+            "marks": marks,
+        })
+    }
+}
+
+/// How a marked ticket ID begins; the mark is the byte after it.
+const TICKET_MARK: &[u8; 3] = b"mrk";
+
+/// The mark an issuer put in a ticket's ID, if it did: `mrk`, one byte the
+/// issuer chooses (the application that asked, say), and 12 random bytes in
+/// place of 16. The usage route sums a library's usage by it. An ID drawn at
+/// random begins so once in 2^24, and its space is then counted under a mark
+/// it was not given.
+pub(crate) fn ticket_mark(id: &frasil_libraries::TicketId) -> Option<u8> {
+    id.strip_prefix(TICKET_MARK)?.first().copied()
 }
 
 /// A library's usage at the peer; `None` for a library it does not know.
@@ -163,12 +213,7 @@ pub(crate) async fn library_usage(
     shared: &crate::Shared,
     library: &LibraryId,
 ) -> Option<LibraryUsage> {
-    let ledger = shared.core.ledger(library).await?;
-    Some(LibraryUsage {
-        used_bytes: ledger.used_bytes(),
-        quota_bytes: ledger.settings.quota,
-        spaces: ledger.spaces.len() as u64,
-    })
+    Some(LibraryUsage::of(&shared.core.ledger(library).await?))
 }
 
 /// The settings route (ext-libraries.md, 2.4 Settings, and 3.6 Usage and
@@ -508,6 +553,8 @@ pub struct SpaceLedger {
     pub space: [u8; 32],
     /// Its usage, with its usage numbers below.
     pub usage: SpaceUsage,
+    /// The mark of the ticket that attached it, if it carries one.
+    pub mark: Option<u8>,
 }
 
 /// A library's ledger, as the issuer reads it (ext-libraries.md, 2.5 What a
@@ -1695,6 +1742,10 @@ impl Libraries {
             .map(|space| SpaceLedger {
                 space: *space.as_bytes(),
                 usage: usage_of(space),
+                mark: self
+                    .attachments
+                    .get(space)
+                    .and_then(|attachment| ticket_mark(attachment.ticket.as_ref()?)),
             })
             .collect();
         let deposit = self.deposit_settings(library).map(|tokens| {
