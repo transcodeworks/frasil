@@ -11,7 +11,7 @@
 
 use crate::compacted_reopen::{Stored, append, carry, clock, durable, grant, objects, read};
 use frasil::advanced::{Engine, ManualClock};
-use frasil::{Error, Result};
+use frasil::{CheckpointPolicy, Error, Result};
 use frasil_events::EventId;
 use frasil_units::stream::Opening;
 use std::sync::Arc;
@@ -455,16 +455,17 @@ async fn a_device_whose_last_unit_nobody_holds_asks_each_member_once() {
     assert!(write(&scene, "#").await.is_err());
 }
 
-/// A device with a store of its own under the default checkpoint policy,
-/// which it can be opened again from.
-struct Defaults {
+/// A device with a store of its own, which it can be opened again from,
+/// under a checkpoint policy given again at each open.
+struct Reopenable {
     platform: frasil::advanced::Platform,
     sealed: Vec<u8>,
     key: u8,
+    policy: CheckpointPolicy,
 }
 
-impl Defaults {
-    async fn create(key: u8, clock: &Arc<ManualClock>) -> (Engine, Self) {
+impl Reopenable {
+    async fn create(key: u8, clock: &Arc<ManualClock>, policy: CheckpointPolicy) -> (Engine, Self) {
         use frasil::advanced::{AdapterRegistry, Clock, MemorySlot, MemoryStore, Platform};
         let store: Arc<dyn frasil_store::Store> = Arc::new(MemoryStore::new());
         let slot: Arc<dyn frasil_store::DeviceBoundSlot> = Arc::new(MemorySlot::new());
@@ -476,23 +477,27 @@ impl Defaults {
         )
         .await
         .unwrap();
+        engine.set_checkpoint_policy(policy);
         let at = Self {
             platform,
             sealed: sealed.to_vec(),
             key,
+            policy,
         };
         (engine, at)
     }
 
     async fn open(&self) -> Engine {
-        Engine::open(
+        let engine = Engine::open(
             self.platform.clone(),
             &self.sealed,
             &[self.key; 32],
             frasil::advanced::AdapterRegistry::with_builtins(),
         )
         .await
-        .unwrap()
+        .unwrap();
+        engine.set_checkpoint_policy(self.policy);
+        engine
     }
 }
 
@@ -515,7 +520,7 @@ async fn settle(alice: &Engine, bob: &Engine, space: EventId) {
     converge(alice, bob, space).await;
 }
 
-/// Where a checkpoint comes in a scene under the default policy.
+/// Where a checkpoint comes in a scene of [`under`].
 #[derive(Clone, Copy, Debug)]
 enum Checkpoint {
     /// None.
@@ -527,16 +532,21 @@ enum Checkpoint {
     After,
 }
 
-/// The default policy and nothing an application would not do: Bob writes
-/// one unit, Alice writes over it and compacts, and time passes with the
-/// upkeep running; a checkpoint comes as `checkpoint` says. Bob is opened
-/// again, writes on, and what he writes shows at once and reaches Alice.
-/// Returns the units Bob holds once opened again.
+/// [`under`] the default policy, which proposes and forgets nothing.
 async fn under_defaults(kind: Kind, checkpoint: Checkpoint) -> usize {
+    under(CheckpointPolicy::default(), kind, checkpoint).await
+}
+
+/// `policy` and nothing an application would not do: Bob writes one unit,
+/// Alice writes over it and compacts, and time passes with the upkeep
+/// running; a checkpoint comes as `checkpoint` says. Bob is opened again,
+/// writes on, and what he writes shows at once and reaches Alice. Returns
+/// the units Bob holds once opened again.
+async fn under(policy: CheckpointPolicy, kind: Kind, checkpoint: Checkpoint) -> usize {
     let clock = clock();
-    let (alice, _) = Defaults::create(1, &clock).await;
-    let (bob, at) = Defaults::create(2, &clock).await;
-    let (carol, _) = Defaults::create(3, &clock).await;
+    let (alice, _) = Reopenable::create(1, &clock, policy).await;
+    let (bob, at) = Reopenable::create(2, &clock, policy).await;
+    let (carol, _) = Reopenable::create(3, &clock, policy).await;
     let space = match kind {
         Kind::Ordinary => alice.create_space().await.unwrap(),
         #[cfg(feature = "ext-restricted-spaces")]
@@ -595,8 +605,10 @@ async fn under_defaults(kind: Kind, checkpoint: Checkpoint) -> usize {
         let c = alice.propose_checkpoint(space).await.unwrap();
         settle(&alice, &bob, space).await;
         settle(&alice, &bob, space).await;
-        let in_effect = bob.checkpoint_status(&space).await.unwrap().in_effect;
-        assert_eq!(in_effect.map(|id| *id.as_bytes()), Some(c.0));
+        let status = bob.checkpoint_status(&space).await.unwrap();
+        assert_eq!(status.in_effect.map(|id| *id.as_bytes()), Some(c.0));
+        // Bob forgot under it only when the policy forgets.
+        assert_eq!(status.forgot, policy.forget);
     }
     let written = bob
         .edit_document(space, &doc, |d| {
@@ -644,6 +656,30 @@ async fn under_the_default_policy_a_device_writes_on_in_a_restricted_space_besid
 async fn under_the_default_policy_a_device_writes_on_in_a_restricted_space_under_a_later_checkpoint()
  {
     under_defaults(Kind::Restricted, Checkpoint::After).await;
+}
+
+/// Under a policy that forgets, the devices forget under the later
+/// checkpoint by themselves, and Bob writes on all the same.
+#[tokio::test]
+async fn under_a_forgetting_policy_a_device_writes_on_under_a_later_checkpoint() {
+    under(
+        CheckpointPolicy::AUTOMATIC,
+        Kind::Ordinary,
+        Checkpoint::After,
+    )
+    .await;
+}
+
+#[cfg(feature = "ext-restricted-spaces")]
+#[tokio::test]
+async fn under_a_forgetting_policy_a_device_writes_on_in_a_restricted_space_under_a_later_checkpoint()
+ {
+    under(
+        CheckpointPolicy::AUTOMATIC,
+        Kind::Restricted,
+        Checkpoint::After,
+    )
+    .await;
 }
 
 /// The units Bob holds in the space once he collected and was opened

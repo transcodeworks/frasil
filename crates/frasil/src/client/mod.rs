@@ -515,11 +515,13 @@ impl Options {
 
     /// What the device does about checkpoints by itself
     /// ([`CheckpointPolicy`](crate::CheckpointPolicy)), from its first
-    /// upkeep pass on. That pass starts as the device opens, so a policy
-    /// other than the default, which proposes and forgets, is given here:
-    /// set with [`Device::set_checkpoint_policy`] after the open, it may
-    /// come after that first pass, which then forgets under the default,
-    /// and what a device forgets it cannot take back. The policy is not
+    /// upkeep pass on. The default, [`CheckpointPolicy::KEEPING`](crate::CheckpointPolicy::KEEPING),
+    /// proposes and forgets nothing; a policy with forgetting on, such as
+    /// [`CheckpointPolicy::AUTOMATIC`](crate::CheckpointPolicy::AUTOMATIC),
+    /// may be given here or set with [`Device::set_checkpoint_policy`]
+    /// after the open. That pass starts as the device opens, so a device
+    /// opened with forgetting on and set to keep after the open may already
+    /// have forgotten, and what a device forgets it cannot take back. The policy is not
     /// stored: give it at each open. Without it, a device opened from a
     /// store has the default, and one made with [`Device::from_engine`]
     /// keeps the policy its engine holds.

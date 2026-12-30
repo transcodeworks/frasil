@@ -322,7 +322,7 @@ mod holds {
 /// a member that syncs through a peer after the peer collected.
 mod compacted_after_a_grant {
     use super::*;
-    use frasil::{HistoryMode, Level, Read, StreamId};
+    use frasil::{CheckpointPolicy, HistoryMode, Level, Read, StreamId};
 
     fn dir(name: &str) -> std::path::PathBuf {
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -333,11 +333,15 @@ mod compacted_after_a_grant {
         dir
     }
 
+    /// A device on `dir`, whose upkeep proposes and forgets by itself.
     async fn open(dir: &std::path::Path, key: u8, clock: &Arc<ManualClock>) -> Device {
         Device::open_with(
             Storage::Directory(dir.to_owned()),
             &[key; 32],
-            Options::new().loopback().clock(clock.clone()),
+            Options::new()
+                .loopback()
+                .clock(clock.clone())
+                .checkpoint_policy(CheckpointPolicy::AUTOMATIC),
         )
         .await
         .unwrap()

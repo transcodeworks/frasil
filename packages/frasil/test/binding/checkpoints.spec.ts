@@ -12,6 +12,7 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
   const seen = await alice.page.evaluate(async () => {
     // @ts-expect-error the harness keeps the public device for scenarios
     const device = window.agent.device as import("../../src/index.js").Device;
+    const opened = device.checkpointPolicy();
     device.setCheckpointPolicy({ propose: false });
     const policy = device.checkpointPolicy();
     const space = await device.createSpace();
@@ -31,6 +32,7 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
     device.setCheckpointPolicy({});
     return {
       rank,
+      opened,
       policy,
       reset: device.checkpointPolicy(),
       before,
@@ -42,13 +44,16 @@ test("an administrator proposes a checkpoint and follows it", async ({ browser }
       listRefused,
     };
   });
-  expect(seen.policy).toEqual({
-    propose: false,
-    forget: true,
+  // The default proposes and forgets nothing.
+  const defaults = {
+    propose: true,
+    forget: false,
     rosterEvents: 1024,
     frameBytes: 4 * 1024 * 1024,
-  });
-  expect(seen.reset.propose).toBe(true);
+  };
+  expect(seen.opened).toEqual(defaults);
+  expect(seen.policy).toEqual({ ...defaults, propose: false });
+  expect(seen.reset).toEqual(defaults);
   // The space's creator holds the top rank.
   expect(seen.rank).toBe(255);
   expect(seen.before.inEffect).toBeNull();

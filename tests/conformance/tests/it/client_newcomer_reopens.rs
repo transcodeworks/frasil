@@ -48,11 +48,15 @@ fn directory(name: &str) -> PathBuf {
     at
 }
 
+/// A device on `at`, whose upkeep proposes and forgets by itself.
 async fn open(at: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
     Device::open_with(
         Storage::Directory(at.to_owned()),
         &[key; 32],
-        Options::new().loopback().clock(clock.clone()),
+        Options::new()
+            .loopback()
+            .clock(clock.clone())
+            .checkpoint_policy(CheckpointPolicy::AUTOMATIC),
     )
     .await
     .unwrap()
@@ -60,7 +64,7 @@ async fn open(at: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
 
 /// [`open`], with a checkpoint policy that is manual and keeps everything,
 /// given at open so that a device opened again does not forget under the
-/// default policy first.
+/// policy of [`open`] first.
 async fn open_keeping(at: &Path, key: u8, clock: &Arc<ManualClock>) -> Device {
     Device::open_with(
         Storage::Directory(at.to_owned()),
@@ -139,7 +143,8 @@ struct Joined {
     note: StreamId,
     /// A blob stream with one file, put before the admission.
     files: Option<StreamId>,
-    /// Whether the devices keep the default checkpoint policy.
+    /// Whether the devices keep the policy [`open`] gives them, which
+    /// proposes and forgets by itself.
     checkpointed: bool,
 }
 
@@ -158,7 +163,7 @@ impl Joined {
         let alice = open(&at_alice, 1, &clock).await;
         let carol = open(&at_carol, 3, &clock).await;
         // Each test proposes and forgets when it means to, but the one
-        // with checkpoints, which keeps the defaults.
+        // with checkpoints, which keeps the policy that does both by itself.
         if !checkpointed {
             for device in [&alice, &carol] {
                 device.set_checkpoint_policy(CheckpointPolicy::MANUAL.forgetting(false));

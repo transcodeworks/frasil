@@ -380,9 +380,10 @@ pub trait LossListener: Send + Sync {
 }
 
 /// What a device does about checkpoints by itself (roster.md, 3.15.7
-/// Clients). Each field left out takes the default's value: proposing and
-/// forgetting, at `frasil::PROPOSE_AT_ROSTER_EVENTS` roster events or
-/// `frasil::PROPOSE_AT_FRAME_BYTES` bytes of frame events.
+/// Clients). Each field left out takes the default's value: proposing, at
+/// `frasil::PROPOSE_AT_ROSTER_EVENTS` roster events or
+/// `frasil::PROPOSE_AT_FRAME_BYTES` bytes of frame events, and forgetting
+/// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct CheckpointPolicy {
     /// Whether an administrator's device proposes a checkpoint by itself
@@ -392,8 +393,10 @@ pub struct CheckpointPolicy {
     #[uniffi(default = true)]
     pub propose: bool,
     /// Whether the device forgets what came before a checkpoint once it is
-    /// in effect, in a space and in its person's device list.
-    #[uniffi(default = true)]
+    /// in effect, in a space and in its person's device list. Off by
+    /// default: the device keeps the whole history unless the application
+    /// turns forgetting on.
+    #[uniffi(default = false)]
     pub forget: bool,
     /// The valid roster events (or device-list events) since the last
     /// checkpoint in effect at which the device proposes the next one. 0
@@ -2362,7 +2365,7 @@ mod tests {
     fn the_default_policy_crosses_as_the_crate_has_it() {
         let crossed = CheckpointPolicy {
             propose: true,
-            forget: true,
+            forget: false,
             roster_events: 1024,
             frame_bytes: 4_194_304,
         };

@@ -25,15 +25,17 @@
 //!   and **re-signs** its own late removals and demotions that the roster
 //!   still needs ([`Engine::resign_late_removals`]); its other late changes
 //!   are reported for the administrator to make again;
-//! - **forgets** what came before the checkpoint in effect
-//!   ([`Engine::forget_before_checkpoint`]), in memory and at rest, keeping
-//!   what roster.md, 3.15.6, says it keeps;
+//! - **forgets**, when its policy has forgetting on, what came before the
+//!   checkpoint in effect ([`Engine::forget_before_checkpoint`]), in memory
+//!   and at rest, keeping what roster.md, 3.15.6, says it keeps; by default
+//!   it keeps the whole history;
 //! - does the same for its person's device list: proposes a list
 //!   checkpoint (action 3), acknowledges one (action 4), and re-signs its
-//!   late revocations ([`Engine::maintain_list_checkpoint`]); and forgets,
-//!   in every list it holds, the events before the list checkpoint in
-//!   effect ([`Engine::forget_lists_before_checkpoints`]), holding the list
-//!   from that checkpoint on in memory and at rest;
+//!   late revocations ([`Engine::maintain_list_checkpoint`]); and, when its
+//!   policy has forgetting on, forgets, in every list it holds, the events
+//!   before the list checkpoint in effect
+//!   ([`Engine::forget_lists_before_checkpoints`]), holding the list from
+//!   that checkpoint on in memory and at rest;
 //! - keeps at rest what reopening a log that forgot, or that started from
 //!   a checkpoint, needs: the record keys a snapshot handed over, the IDs
 //!   of what it dropped and the kept checkpoint envelopes
@@ -1258,8 +1260,9 @@ impl Engine {
 
     /// Runs the device's checkpoint policy in one space: votes for the
     /// checkpoint it follows when it waits for this device, re-submits late
-    /// units and re-signs late removals, proposes a checkpoint when due, and
-    /// forgets what came before the checkpoint in effect.
+    /// units and re-signs late removals, proposes a checkpoint when due, and,
+    /// when the policy has forgetting on, forgets what came before the
+    /// checkpoint in effect.
     ///
     /// # Errors
     ///
@@ -2227,8 +2230,9 @@ impl Device {
     /// it forgets what came before one in effect. It takes effect from the
     /// next upkeep pass. The device's first pass starts as it opens, under
     /// the policy given with [`Options::checkpoint_policy`](crate::Options::checkpoint_policy)
-    /// or else the default, which forgets: a policy other than the default
-    /// is given there, and this call changes it later.
+    /// or else the default, which proposes and forgets nothing: a policy
+    /// that forgets less than the one the device opened with is given
+    /// there, and this call changes it later.
     pub fn set_checkpoint_policy(&self, policy: CheckpointPolicy) {
         self.engine().set_checkpoint_policy(policy);
     }

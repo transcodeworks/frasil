@@ -9,6 +9,7 @@
 //! of a checkpoint, for this reason or another, cites the latest events
 //! before it in the place of a head after it.
 
+use crate::CheckpointPolicy;
 use crate::advanced::{AdapterRegistry, Engine, MemorySlot, MemoryStore, Platform};
 use frasil_events::{EventId, kind};
 use frasil_space::{Change, HistoryMode, Level, MemberRef, Via};
@@ -18,6 +19,11 @@ use std::sync::Arc;
 
 /// The stable key of the always-on peer the tests stand in for.
 const PEER: [u8; 32] = [9; 32];
+
+/// The policy every device here runs its upkeep under, given again at
+/// each open: it proposes and forgets by itself, so that the devices
+/// forget under the checkpoints these scenes take into effect.
+const POLICY: CheckpointPolicy = CheckpointPolicy::AUTOMATIC;
 
 /// A device on a store that outlives it, so that it opens again.
 struct Held {
@@ -35,14 +41,16 @@ impl Held {
     }
 
     async fn open(&self, key: u8) -> Engine {
-        Engine::open(
+        let engine = Engine::open(
             self.platform(),
             &self.sealed,
             &[key; 32],
             AdapterRegistry::with_builtins(),
         )
         .await
-        .expect("opened again")
+        .expect("opened again");
+        engine.set_checkpoint_policy(POLICY);
+        engine
     }
 }
 
@@ -61,6 +69,7 @@ async fn device(key: u8) -> (Engine, Held) {
     )
     .await
     .expect("a device");
+    engine.set_checkpoint_policy(POLICY);
     held.sealed = sealed.to_vec();
     (engine, held)
 }
