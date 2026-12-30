@@ -306,9 +306,164 @@ impl Ancestry<'_> {
     /// of: `earlier` has a height and a chain of parents through held
     /// events leads from `later` to it. Heights only shorten the walk
     /// there: along a parent link they fall, except at a partial replica,
-    /// which walks without them.
+    /// which walks without them, and into a stub of a dropped parent that
+    /// came after the events placed on it, which keep their heights. There
+    /// it follows the link, where [`Log::precedes`] finds the stub before
+    /// none of them at or below its height, nor before an event that
+    /// reaches it only through them; [`Log::pasts_of`] answers as
+    /// [`Log::precedes`] does.
     pub fn includes(&self, earlier: EventId) -> bool {
         self.ids.contains(&earlier) && self.log.height(earlier).is_some()
+    }
+}
+
+/// Which of a few events are before each event of a log, from
+/// [`Log::pasts_of`]: what each event's past holds of them is worked out
+/// once, from what its parents' pasts hold.
+#[derive(Debug)]
+pub struct MarkedPasts<'a> {
+    log: &'a Log,
+    /// The events asked about that have a height, by ID, with their rank:
+    /// their place among them, lowest first. A past holds each by its rank,
+    /// one bit each. Those without a height are before nothing.
+    ranks: BTreeMap<EventId, usize>,
+    /// Of each rank, the event's height and its places in what the caller
+    /// gave.
+    marks: Vec<(u64, Vec<usize>)>,
+    /// How many places there are.
+    len: usize,
+    /// The events looked at so far, with the ranks before each: an event
+    /// whose past holds what a parent's does shares it.
+    pasts: std::sync::Mutex<BTreeMap<EventId, std::sync::Arc<[u64]>>>,
+}
+
+impl MarkedPasts<'_> {
+    /// For each of the events asked about, in the order given,
+    /// [`Log::precedes`]`(earlier, later)`.
+    pub fn before(&self, later: EventId) -> Vec<bool> {
+        let mut before = vec![false; self.len];
+        let Some(top) = self.log.height(later).filter(|_| !self.marks.is_empty()) else {
+            return before;
+        };
+        let past = self.past(later);
+        for (rank, (_, places)) in self.marks.iter().enumerate().take(self.below(top)) {
+            if holds_rank(&past, rank) {
+                for &place in places {
+                    before[place] = true;
+                }
+            }
+        }
+        before
+    }
+
+    /// How many ranks [`Log::precedes`] looks for through an event at
+    /// `height`: at a log with no witness, the events lower than it, as it
+    /// walks on only through parents above what it looks for and finds
+    /// nothing before an event at or below it; at a partial replica, all.
+    fn below(&self, height: u64) -> usize {
+        if self.log.witnessed {
+            self.marks.len()
+        } else {
+            self.marks.partition_point(|(mark, _)| *mark < height)
+        }
+    }
+
+    /// The ranks a chain of parents reaches from `later`, through held
+    /// events above each rank's height ([`below`](Self::below)): nothing
+    /// for an event the log does not hold, as [`Log::precedes`] walks no
+    /// further there.
+    fn past(&self, later: EventId) -> std::sync::Arc<[u64]> {
+        let mut pasts = self
+            .pasts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(past) = pasts.get(&later) {
+            return past.clone();
+        }
+        let none: std::sync::Arc<[u64]> = vec![0; self.marks.len().div_ceil(64)].into();
+        let mut stack = vec![later];
+        while let Some(&current) = stack.last() {
+            if pasts.contains_key(&current) {
+                stack.pop();
+                continue;
+            }
+            let Some(event) = self.log.held_event(current) else {
+                MARKED_PASTS.with(|marked| marked.set(marked.get() + 1));
+                pasts.insert(current, none.clone());
+                stack.pop();
+                continue;
+            };
+            // Its parents first: a chain of parents never comes back to an
+            // event, whose ID is the hash of what names them.
+            let before = stack.len();
+            stack.extend(
+                event
+                    .parents()
+                    .iter()
+                    .filter(|parent| !pasts.contains_key(parent)),
+            );
+            if stack.len() > before {
+                continue;
+            }
+            stack.pop();
+            let mut past = none.clone();
+            for parent in event.parents() {
+                // Heights fall along a parent link, so this cuts nothing,
+                // except below a stub that came after the events placed on
+                // it, which keep the heights they had.
+                let below = self.log.height(*parent).map_or(0, |h| self.below(h));
+                past = joined(past, &cut(&pasts[parent], below));
+                if let Some(&rank) = self.ranks.get(parent)
+                    && !holds_rank(&past, rank)
+                {
+                    let mut with = past.to_vec();
+                    with[rank / 64] |= 1 << (rank % 64);
+                    past = with.into();
+                }
+            }
+            MARKED_PASTS.with(|marked| marked.set(marked.get() + 1));
+            pasts.insert(current, past);
+        }
+        pasts[&later].clone()
+    }
+}
+
+/// Whether a past holds the event of this rank.
+fn holds_rank(past: &[u64], rank: usize) -> bool {
+    past[rank / 64] >> (rank % 64) & 1 == 1
+}
+
+/// The ranks of a past below `below`, sharing it when it holds no other.
+fn cut(past: &std::sync::Arc<[u64]>, below: usize) -> std::sync::Arc<[u64]> {
+    let above = |word: usize| match below.checked_sub(word * 64) {
+        Some(0) => u64::MAX,
+        Some(n) if n < 64 => u64::MAX << n,
+        Some(_) => 0,
+        None => u64::MAX,
+    };
+    if past
+        .iter()
+        .enumerate()
+        .all(|(word, bits)| bits & above(word) == 0)
+    {
+        return past.clone();
+    }
+    past.iter()
+        .enumerate()
+        .map(|(word, bits)| bits & !above(word))
+        .collect()
+}
+
+/// The places in either, sharing one of the two when it holds them all.
+fn joined(a: std::sync::Arc<[u64]>, b: &std::sync::Arc<[u64]>) -> std::sync::Arc<[u64]> {
+    let holds =
+        |all: &[u64], some: &[u64]| all.iter().zip(some).all(|(all, some)| some & !all == 0);
+    if holds(&a, b) {
+        a
+    } else if holds(b, &a) {
+        b.clone()
+    } else {
+        a.iter().zip(b.iter()).map(|(a, b)| a | b).collect()
     }
 }
 
@@ -325,6 +480,8 @@ std::thread_local! {
     static WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     /// How many walks [`Log::ancestry`] made on this thread.
     static ANCESTRY_WALKS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// How many pasts [`MarkedPasts`] worked out on this thread.
+    static MARKED_PASTS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// How many walks of the log [`Log::precedes`] has made on this thread:
@@ -340,6 +497,14 @@ pub fn precedes_walks() -> u64 {
 #[doc(hidden)]
 pub fn ancestry_walks() -> u64 {
     ANCESTRY_WALKS.with(core::cell::Cell::get)
+}
+
+/// How many events' pasts [`MarkedPasts`] has worked out and kept on this
+/// thread: one for each event it looks at, however many it is asked
+/// about, for tests and measurements of what it holds.
+#[doc(hidden)]
+pub fn marked_pasts() -> u64 {
+    MARKED_PASTS.with(core::cell::Cell::get)
 }
 
 impl Log {
@@ -1494,7 +1659,8 @@ impl Log {
 
     /// Everything [`precedes`](Log::precedes) finds before `later`, found
     /// in one walk: for a caller that asks about many events before one.
-    /// [`Ancestry::includes`] answers as [`precedes`](Log::precedes) does.
+    /// [`Ancestry::includes`] answers as [`precedes`](Log::precedes) does,
+    /// but of a stub that came after the events placed on it.
     pub fn ancestry(&self, later: EventId) -> Ancestry<'_> {
         let mut ids = BTreeSet::new();
         if self.height(later).is_some() {
@@ -1512,6 +1678,47 @@ impl Log {
             }
         }
         Ancestry { log: self, ids }
+    }
+
+    /// Which of `earlier` [`precedes`](Log::precedes) finds before each
+    /// event it is asked about, for a caller that asks about a few events
+    /// before many: each event of the log is looked at once, however many
+    /// are asked about.
+    ///
+    /// It answers as [`precedes`](Log::precedes) does, which walks by
+    /// heights, also where they do not rise along a parent link: a stub of
+    /// a dropped parent that comes after the events placed on it leaves
+    /// them their heights, and [`precedes`](Log::precedes) finds it before
+    /// none of them at or below its own, nor before an event that reaches
+    /// it only through them. [`Ancestry`] follows the link there.
+    pub fn pasts_of(&self, earlier: impl IntoIterator<Item = EventId>) -> MarkedPasts<'_> {
+        let mut asked: BTreeMap<EventId, (u64, Vec<usize>)> = BTreeMap::new();
+        let mut len = 0;
+        for id in earlier {
+            if let Some(height) = self.height(id) {
+                asked.entry(id).or_insert((height, Vec::new())).1.push(len);
+            }
+            len += 1;
+        }
+        let mut marks: Vec<(u64, EventId, Vec<usize>)> = asked
+            .into_iter()
+            .map(|(id, (height, places))| (height, id, places))
+            .collect();
+        marks.sort_by_key(|(height, id, _)| (*height, *id));
+        MarkedPasts {
+            log: self,
+            ranks: marks
+                .iter()
+                .enumerate()
+                .map(|(rank, (_, id, _))| (*id, rank))
+                .collect(),
+            marks: marks
+                .into_iter()
+                .map(|(height, _, places)| (height, places))
+                .collect(),
+            len,
+            pasts: std::sync::Mutex::default(),
+        }
     }
 
     /// Whether `earlier` is proven before `later` (units.md, "Partial

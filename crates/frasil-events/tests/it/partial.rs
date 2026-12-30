@@ -4,7 +4,7 @@
 use frasil_crypto::schemes::{Scheme, Signer};
 use frasil_events::envelope::{Envelope, EventId};
 use frasil_events::kind;
-use frasil_events::{Event, EventClass, Log, Placement, check_path, decode};
+use frasil_events::{Cuts, Event, EventClass, Log, Placement, Stub, check_path, decode};
 
 fn signer(n: u8) -> Signer {
     Signer::from_seeds(&[n; 32], &[n.wrapping_add(50); 32], None)
@@ -370,19 +370,265 @@ fn a_stub_taken_back_leaves_what_rests_on_witnesses_placed() {
     assert_eq!(log.height(h.r.id()), Some(4));
 }
 
-/// [`Log::ancestry`] answers each pair among `ids` as [`Log::precedes`]
-/// does.
+/// A number below `n`, from a small generator the seed drives.
+fn draw(state: &mut u64, n: usize) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    usize::try_from(*state >> 33).unwrap() % n
+}
+
+/// Random histories of four authors, each held in part: of each event the
+/// replica places it, holds a stub of it, witnesses it, knows it dropped or
+/// holds nothing, and they come in any order. A log with no witness, which
+/// tells order by heights, and one with witnesses answer alike however
+/// order is asked for. Then each dropped parent comes as a stub, after the
+/// events placed on it, and [`Log::pasts_of`] still answers as
+/// [`Log::precedes`] does.
+#[test]
+fn every_way_of_asking_for_order_agrees_on_random_histories() {
+    let signers: Vec<Signer> = (1..5).map(signer).collect();
+    let mut stubbed = 0;
+    for seed in 1..=60u64 {
+        let state = &mut (seed * 0x9e37_79b9);
+        let g = genesis(&signers[0], b"genesis");
+        let mut whole = Log::new(g.clone()).unwrap();
+        let mut all = vec![g.clone()];
+        let mut tips = [None; 4];
+        for _ in 0..40 {
+            let author = draw(state, 4);
+            let (seq, prev) = tips[author].map_or((1, None), |(seq, id)| (seq + 1, Some(id)));
+            let parents: Vec<EventId> = (0..=draw(state, 3))
+                .map(|_| all[draw(state, all.len())].id())
+                .collect();
+            let made = event(&signers[author], kind::UNIT, g.id(), seq, prev, &parents);
+            tips[author] = Some((seq, made.id()));
+            whole.place(made.clone()).unwrap();
+            all.push(made);
+        }
+        let mut log = Log::new(g.clone()).unwrap();
+        let mut rest = all[1..].to_vec();
+        while !rest.is_empty() {
+            let made = rest.swap_remove(draw(state, rest.len()));
+            match draw(state, 12) {
+                0 => {
+                    log.add_stub(stub_of(&whole, &made));
+                }
+                1 if seed % 2 == 0 => {
+                    log.witness(made).unwrap();
+                }
+                2 => {
+                    log.drop_parent(made.id());
+                }
+                3 => {}
+                _ => {
+                    log.place(made).unwrap();
+                }
+            }
+        }
+        let ids: Vec<EventId> = all.iter().map(Event::id).collect();
+        ancestry_agrees(&log, &ids);
+        ancestry_agrees(&whole, &[]);
+        // Stubs of the dropped parents, after the events placed on them.
+        let mut late = 0;
+        for made in &all {
+            if log.dropped_ids().any(|id| id == made.id()) {
+                log.add_stub(stub_of(&whole, made));
+                late += 1;
+            }
+        }
+        pasts_agree(&log, &ids);
+        stubbed += late;
+    }
+    assert!(stubbed > 20, "{stubbed} stubs after their events");
+}
+
+/// Random histories held in part, changed in rounds: an event is placed,
+/// held as a stub, witnessed, dropped with its height or without, taken
+/// out of the log and kept as dropped, or replaced by a stub, in any order
+/// and after the events placed on it, and at the end some placed events
+/// are taken out and known by stubs. In each state [`Log::pasts_of`]
+/// answers as [`Log::precedes`] does, and [`Log::ancestry`] as both about
+/// every placed event.
+#[test]
+fn every_way_of_asking_for_order_agrees_as_what_is_held_changes() {
+    let signers: Vec<Signer> = (1..5).map(signer).collect();
+    let mut late = 0;
+    for seed in 1..=40u64 {
+        let state = &mut (seed * 0x9e37_79b9);
+        let g = genesis(&signers[0], b"genesis");
+        let mut whole = Log::new(g.clone()).unwrap();
+        let mut all = vec![g.clone()];
+        let mut tips = [None; 4];
+        for _ in 0..36 {
+            let author = draw(state, 4);
+            let (seq, prev) = tips[author].map_or((1, None), |(seq, id)| (seq + 1, Some(id)));
+            let recent = all.len().min(8);
+            let parents: Vec<EventId> = (0..=draw(state, 3))
+                .map(|_| all[all.len() - 1 - draw(state, recent)].id())
+                .collect();
+            let made = event(&signers[author], kind::UNIT, g.id(), seq, prev, &parents);
+            tips[author] = Some((seq, made.id()));
+            whole.place(made.clone()).unwrap();
+            all.push(made);
+        }
+        let ids: Vec<EventId> = all.iter().map(Event::id).collect();
+        let mut log = Log::new(g.clone()).unwrap();
+        for round in 0..5 {
+            let mut rest = all[1..].to_vec();
+            while !rest.is_empty() {
+                let made = rest.swap_remove(draw(state, rest.len()));
+                let (id, height) = (made.id(), whole.height(made.id()).unwrap());
+                match draw(state, if round == 0 { 14 } else { 40 }) {
+                    0 => {
+                        late += u32::from(log.is_dropped(id));
+                        log.add_stub(stub_of(&whole, &made));
+                    }
+                    1 if seed % 3 == 0 => {
+                        log.witness(made).unwrap();
+                    }
+                    2 => {
+                        log.drop_parent(id);
+                    }
+                    3 => {
+                        log.drop_parent_at(id, height);
+                    }
+                    4 => {
+                        log.drop_placed(id, None);
+                    }
+                    5 => {
+                        log.drop_placed(id, Some(height));
+                    }
+                    6 => {
+                        log.stand_in(stub_of(&whole, &made));
+                    }
+                    8.. if round == 0 || draw(state, 3) == 0 => {
+                        log.place(made).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            pasts_agree(&log, &ids);
+        }
+        // Placed events taken out, each then known by a stub after the
+        // events placed on it.
+        for _ in 0..6 {
+            let made = &all[1 + draw(state, all.len() - 1)];
+            if log.drop_placed(made.id(), None) {
+                log.add_stub(stub_of(&whole, made));
+                late += 1;
+            }
+        }
+        pasts_agree(&log, &ids);
+    }
+    assert!(late > 100, "{late} stubs after their events");
+}
+
+/// A stub of `made`, at the height a full replica gives it.
+fn stub_of(whole: &Log, made: &Event) -> Stub {
+    Stub {
+        id: made.id(),
+        author: *made.author(),
+        seq: made.seq(),
+        height: whole.height(made.id()).unwrap(),
+        kind: made.kind(),
+        cuts: Cuts::NONE,
+    }
+}
+
+/// A parent dropped, then known by a stub after an event was placed on it:
+/// the event keeps the height it had, below the stub's. [`Log::precedes`],
+/// which walks by heights, finds the stub before none of what is at or
+/// below its height, and [`Log::pasts_of`] answers alike; [`Log::ancestry`]
+/// follows the parent link.
+#[test]
+fn a_parent_stubbed_after_the_events_on_it_is_before_as_precedes_finds() {
+    let (s1, s2, s3, s4) = (signer(1), signer(2), signer(3), signer(4));
+    let g = genesis(&s1, b"genesis");
+    let a = event(&s1, kind::UNIT, g.id(), 1, None, &[g.id()]);
+    let p = event(&s2, kind::UNIT, g.id(), 1, None, &[a.id()]);
+    let c = event(&s3, kind::UNIT, g.id(), 1, None, &[p.id(), g.id()]);
+    let d = event(&s3, kind::UNIT, g.id(), 2, Some(c.id()), &[]);
+    let q = event(&s1, kind::UNIT, g.id(), 2, Some(a.id()), &[]);
+    let r = event(&s4, kind::UNIT, g.id(), 1, None, &[q.id(), d.id()]);
+    let mut whole = Log::new(g.clone()).unwrap();
+    for made in [&a, &p, &c, &d, &q, &r] {
+        whole.place(made.clone()).unwrap();
+    }
+    let mut log = Log::new(g.clone()).unwrap();
+    log.place(a.clone()).unwrap();
+    log.drop_parent(p.id());
+    for made in [&c, &d, &q, &r] {
+        log.place(made.clone()).unwrap();
+    }
+    log.add_stub(stub_of(&whole, &p));
+    assert_eq!(log.height(p.id()), Some(2));
+    assert_eq!(log.height(c.id()), Some(1), "it keeps its height");
+    let ids = [g.id(), a.id(), p.id(), c.id(), d.id(), q.id(), r.id()];
+    let pasts = log.pasts_of(ids);
+    let at = |later: &Event| {
+        let before = pasts.before(later.id());
+        ids.iter()
+            .zip(before)
+            .map(|(id, before)| {
+                assert_eq!(
+                    before,
+                    log.precedes(*id, later.id()),
+                    "{id:?} before {later:?}"
+                );
+                (*id, before)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    // The stub is above the event on it, and above what rests on that.
+    for later in [&c, &d, &r] {
+        assert!(!at(later)[&p.id()], "{later:?}");
+        assert!(log.ancestry(later.id()).includes(p.id()), "{later:?}");
+    }
+    assert!(at(&r)[&c.id()] && at(&r)[&q.id()] && at(&r)[&a.id()]);
+    pasts_agree(&log, &ids);
+}
+
+/// [`Log::pasts_of`] answers each pair among `ids` as [`Log::precedes`]
+/// does, and [`Log::ancestry`] holds all [`Log::precedes`] finds.
+fn pasts_agree(log: &Log, extra: &[EventId]) {
+    let mut ids = log.canonical();
+    ids.extend_from_slice(extra);
+    let pasts = log.pasts_of(ids.iter().copied());
+    for &later in &ids {
+        let ancestry = log.ancestry(later);
+        let before = pasts.before(later);
+        for (&earlier, before) in ids.iter().zip(before) {
+            let precedes = log.precedes(earlier, later);
+            assert_eq!(before, precedes, "{earlier:?} before {later:?}");
+            assert!(
+                !precedes || ancestry.includes(earlier),
+                "{earlier:?} before {later:?}"
+            );
+            if log.event(earlier).is_some() {
+                assert_eq!(ancestry.includes(earlier), precedes, "{earlier:?} placed");
+            }
+        }
+    }
+}
+
+/// [`Log::ancestry`] and [`Log::pasts_of`] answer each pair among `ids` as
+/// [`Log::precedes`] does.
 fn ancestry_agrees(log: &Log, extra: &[EventId]) {
     let mut ids = log.canonical();
     ids.extend_from_slice(extra);
+    let pasts = log.pasts_of(ids.iter().copied());
     for &later in &ids {
         let ancestry = log.ancestry(later);
-        for &earlier in &ids {
+        let before = pasts.before(later);
+        for (&earlier, before) in ids.iter().zip(before) {
+            let precedes = log.precedes(earlier, later);
             assert_eq!(
                 ancestry.includes(earlier),
-                log.precedes(earlier, later),
+                precedes,
                 "{earlier:?} before {later:?}"
             );
+            assert_eq!(before, precedes, "{earlier:?} before {later:?}");
         }
     }
 }

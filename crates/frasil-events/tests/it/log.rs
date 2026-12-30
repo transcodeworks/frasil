@@ -893,19 +893,23 @@ fn a_remembered_ml_dsa_verdict_is_read_only_under_the_authors_keys() {
     assert!(reopened.verify_hybrid_remembered(&good, key).is_ok());
 }
 
-/// [`Log::ancestry`] answers each pair among `ids` as [`Log::precedes`]
-/// does.
+/// [`Log::ancestry`] and [`Log::pasts_of`] answer each pair among `ids` as
+/// [`Log::precedes`] does.
 fn ancestry_agrees(log: &Log, extra: &[EventId]) {
     let mut ids = log.canonical();
     ids.extend_from_slice(extra);
+    let pasts = log.pasts_of(ids.iter().copied());
     for &later in &ids {
         let ancestry = log.ancestry(later);
-        for &earlier in &ids {
+        let before = pasts.before(later);
+        for (&earlier, before) in ids.iter().zip(before) {
+            let precedes = log.precedes(earlier, later);
             assert_eq!(
                 ancestry.includes(earlier),
-                log.precedes(earlier, later),
+                precedes,
                 "{earlier:?} before {later:?}"
             );
+            assert_eq!(before, precedes, "{earlier:?} before {later:?}");
         }
     }
 }
