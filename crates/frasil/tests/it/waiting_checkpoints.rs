@@ -2765,30 +2765,38 @@ async fn upkeep_passes(
 /// last passes, both administrators write above, and neither removed
 /// member reads it.
 ///
-/// The scenes are seeded, so each has one rank order and its counts are
-/// exact. Devices that take each other's events before their upkeep heal
-/// the team once, or twice when the second administrator cannot count the
-/// first one's heal, and answer once above. Devices that act before they
-/// exchange each sign, and change keys again for the changes that crossed
-/// (keys.md, 3.12 Collapsing, "Collapses that cross"): in the first seed's
-/// order, five key changes in the team and one or two above; in the
-/// second's, none cross where Alice proposes, and where Carol proposes,
-/// five in the team and four above; in the third's, five in the team and
-/// three above where Alice proposes, and one in the team and two above
-/// where Carol proposes.
+/// The scenes are seeded, so each has one rank order, but that order
+/// rests on event IDs, which the bytes of each device's feature statement
+/// change with the features its build implements (units.md, 3.11 "Feature
+/// statements"): a seed's course differs from build to build, and what
+/// each course counts does not. Devices that take each other's events
+/// before their upkeep heal the team once, or twice when the second
+/// administrator cannot count the first one's heal, which only happens
+/// where Alice proposes, and answer above at most once per heal. Devices
+/// that act before they exchange each sign. Where no changes cross, the
+/// team changes keys once, and the space above once or twice; where they
+/// cross, the devices change keys again (keys.md, 3.12 Collapsing,
+/// "Collapses that cross"): five key changes in the team and one to four
+/// above. The seeds show each course in a build with no extension and in
+/// one with all of them.
 #[tokio::test]
 async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
-    for (seed, proposer_removes_after, in_turn, team_changes, above_changes) in [
-        (6, true, true, 2, 1),
-        (6, false, true, 1, 1),
-        (6, true, false, 5, 1),
-        (6, false, false, 5, 2),
-        (7, true, true, 1, 1),
-        (7, false, true, 1, 1),
-        (7, true, false, 1, 1),
-        (7, false, false, 5, 4),
-        (11, true, false, 5, 3),
-        (11, false, false, 1, 2),
+    // The courses the seeds took: whether the devices exchanged first,
+    // and the key changes in the team.
+    let mut courses = std::collections::BTreeSet::new();
+    for (seed, proposer_removes_after, in_turn) in [
+        (6, true, true),
+        (6, false, true),
+        (6, true, false),
+        (6, false, false),
+        (7, true, true),
+        (7, false, true),
+        (7, true, false),
+        (7, false, false),
+        (11, true, false),
+        (11, false, false),
+        (12, true, true),
+        (12, true, false),
     ] {
         let case = format!(
             "seed {seed}, proposer removes after: {proposer_removes_after}, in turn: {in_turn}"
@@ -2830,8 +2838,21 @@ async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
         let (in_team, in_above, late, gained) =
             upkeep_passes(&scene, &[alice, carol], above, 16, in_turn).await;
         assert!(in_effect(alice, team).await.is_none(), "{case}");
-        assert_eq!(in_team, team_changes, "{case}: key changes in the team");
-        assert_eq!(in_above, above_changes, "{case}: key changes above");
+        let (in_team_may_be, most_above): (&[usize], usize) = match (in_turn, in_team) {
+            (true, _) if proposer_removes_after => (&[1, 2], in_team),
+            (true, _) => (&[1], 1),
+            (false, 1) => (&[1], 2),
+            (false, _) => (&[5], 4),
+        };
+        assert!(
+            in_team_may_be.contains(&in_team),
+            "{case}: {in_team} key changes in the team"
+        );
+        assert!(
+            (1..=most_above).contains(&in_above),
+            "{case}: {in_above} key changes above, {in_team} in the team"
+        );
+        courses.insert((in_turn, in_team));
         assert_eq!(late, 0, "{case}: key changes in the last passes");
         assert_eq!(gained, 0, "{case}: events in the last passes");
         for _ in 0..2 {
@@ -2859,6 +2880,14 @@ async fn two_administrators_upkeep_rests_in_a_space_that_grants_the_team() {
                 "{case}: {name} reads"
             );
         }
+    }
+    for course in [(true, 1), (true, 2), (false, 1), (false, 5)] {
+        assert!(
+            courses.contains(&course),
+            "no seed exchanged first ({}) with {} key changes in the team",
+            course.0,
+            course.1
+        );
     }
 }
 
@@ -2986,15 +3015,15 @@ async fn a_partial_device_and_a_follower_rest_around_a_waiting_checkpoint() {
 /// takes effect and Alice, Carol and Pam run upkeep, Carol and Pam read
 /// everything Alice wrote. The scenes are seeded, so each has one rank
 /// order: the answers cross in the first two and not in the last two, and
-/// Carol and Pam read again at the first, second, first and second pass.
+/// Carol and Pam read again at the first, second, second and second pass.
 #[cfg(feature = "partial-replicas")]
 #[tokio::test]
 async fn team_members_read_the_space_above_again_once_the_partial_scenes_checkpoint_takes_effect() {
     for (seed, in_turn, crossed, pass_back) in [
         (1, true, true, 0),
         (1, false, true, 1),
-        (6, true, false, 0),
-        (25, false, false, 1),
+        (20, true, false, 1),
+        (13, false, false, 1),
     ] {
         let case = format!("seed {seed}, in turn {in_turn}");
         let scene = scene_with(Some(seed)).await;

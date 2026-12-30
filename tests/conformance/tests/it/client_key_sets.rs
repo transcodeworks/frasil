@@ -174,8 +174,10 @@ async fn chain(
 }
 
 /// `author`'s statement units that `engine` holds in `space`: its units of
-/// the system stream, none of other types in these scenes, each with the
-/// author's unit just after it, which names it as its `prev`.
+/// the system stream, none of other types in these scenes, its key-set
+/// statement unit and then its feature statement unit (units.md, 3.11
+/// "Feature statements"), each with the author's unit just after it, which
+/// names it as its `prev`.
 async fn statements(
     engine: &Engine,
     space: EventId,
@@ -253,9 +255,10 @@ async fn two_devices_pin_each_others_statements_through_a_peer_and_after_a_resta
         pin(&alice, &bob_id).await.is_some() && pin(&bob, &alice_id).await.is_some()
     })
     .await;
+    // One key-set statement and one feature statement of each.
     for engine in [&alice, &bob] {
         for device in [alice_id, bob_id] {
-            until(|| async { statements(engine, space, device).await.len() == 1 }).await;
+            until(|| async { statements(engine, space, device).await.len() == 2 }).await;
         }
     }
     let pins = (pin(&alice, &bob_id).await, pin(&bob, &alice_id).await);
@@ -312,10 +315,10 @@ async fn two_devices_pin_each_others_statements_through_a_peer_and_after_a_resta
             && chain(&bob, space, alice_id).await.len() == alices_len
     })
     .await;
-    // Their next units carry no second statement.
+    // Their next units carry no second statement of either kind.
     for engine in [&alice, &bob] {
         for device in [alice_id, bob_id] {
-            assert_eq!(statements(engine, space, device).await.len(), 1);
+            assert_eq!(statements(engine, space, device).await.len(), 2);
         }
     }
     assert_eq!(pin(&alice, &bob_id).await, pins.0);

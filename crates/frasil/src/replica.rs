@@ -434,15 +434,18 @@ pub(crate) static CHECK_REFRESHES: std::sync::atomic::AtomicBool =
 static REFRESH_CHECKS_PAUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// A feature statement a replica read: its unit's device and `seq`, and
-/// the features it says the space is going to need (units.md, 3.11
-/// "Feature statements").
+/// A feature statement a replica read: its unit's device and `seq`, the
+/// features it says the device implements, and those it says the space is
+/// going to need (units.md, 3.11 "Feature statements").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadStatement {
     /// The unit's author.
     pub(crate) device: DeviceId,
     /// The unit's `seq`.
     pub(crate) seq: u64,
+    /// Key 1: the features the device implements; `None` when the
+    /// statement says nothing of them.
+    pub(crate) has: Option<Vec<frasil_units::features::Feature>>,
     /// Key 2: the features the space is going to need.
     pub(crate) needs: Vec<frasil_units::features::Feature>,
 }
@@ -10655,7 +10658,7 @@ impl Replica {
     /// The feature statements of the `frasil:features` units this replica
     /// holds and opens, of any verdict or none yet, those whose content
     /// reads (units.md, 3.11 "Feature statements"). Each unit's content is
-    /// read once, and only its device, `seq` and needs are kept: only the
+    /// read once, and only its device, `seq`, features and needs are kept: only the
     /// events placed since are looked at, and those whose event the log
     /// did not hold once the log changes otherwise, until the replica
     /// holds keys that may open more, or the log took placed events back
@@ -10696,6 +10699,7 @@ impl Replica {
                 ReadStatement {
                     device: *event.author(),
                     seq: event.seq(),
+                    has: statement.has,
                     needs: statement.needs,
                 },
             );
@@ -10705,6 +10709,49 @@ impl Replica {
             .iter()
             .filter(|(id, _)| log.event(**id).is_some())
             .map(|(id, statement)| (*id, statement.clone()))
+            .collect()
+    }
+
+    /// The feature statements of `author`'s `frasil:features` units that
+    /// this replica holds pending on a parent and opens, those whose
+    /// content reads (units.md, 3.11 "Feature statements"): units that
+    /// [`Replica::feature_statements`] does not look at, since they are
+    /// not placed. A device's own units wait so while it does not hold the
+    /// units of its chain before them.
+    pub(crate) fn pending_feature_statements(&self, author: &DeviceId) -> Vec<ReadStatement> {
+        let (Some(log), Some(system)) = (self.log.as_ref(), self.system_stream) else {
+            return Vec::new();
+        };
+        let keyring = self.keyring();
+        let rotations = Rotations {
+            log,
+            parts: &self.visible_parts,
+            kept: Some(&self.secrets),
+        };
+        let keys = KeyringKeys {
+            keyring: &keyring,
+            log: &rotations,
+        };
+        log.pending()
+            .filter(|event| event.author() == author && event.kind() == kind::UNIT)
+            .filter_map(|event| {
+                let unit = self.unit_reads.unit(event).ok()?;
+                if unit.body.stream != system {
+                    return None;
+                }
+                let inner = self.unit_reads.open(&unit, &keys, Some(&system)).ok()?;
+                if inner.type_ != frasil_units::types::FEATURES {
+                    return None;
+                }
+                let statement =
+                    frasil_units::features::FeatureStatement::read(&inner.content).ok()?;
+                Some(ReadStatement {
+                    device: *event.author(),
+                    seq: event.seq(),
+                    has: statement.has,
+                    needs: statement.needs,
+                })
+            })
             .collect()
     }
 

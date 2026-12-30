@@ -353,6 +353,8 @@ mod documents;
 mod ephemeral;
 mod erasing;
 mod error;
+#[cfg(all(test, feature = "adapter-loro"))]
+mod feature_statement_tests;
 mod fetch;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod forged_half_tests;
@@ -674,7 +676,7 @@ pub use holding::{MAX_HELD, WelcomeHold, WelcomePolicy};
 /// opens it.
 #[cfg(feature = "ext-invite-links")]
 pub use invite_links::Claimant;
-pub use later_version::{UpdateNeed, UpdateState};
+pub use later_version::{DeviceFeatures, UpdateNeed, UpdateState};
 #[cfg(feature = "adapter-loro")]
 pub use text::{LineEnding, TextStyle};
 /// Space files (ext-space-files.md): what [`SpaceFile`] exports, imports

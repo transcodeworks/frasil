@@ -501,12 +501,13 @@ async fn the_events_a_peer_held_pending_on_a_refused_one_go_again_once() {
         }
         let refusals = peer.refusals();
         let arrived = peer.arrived();
-        // One event per edit, and the key-set statement unit the first
-        // comes with (crypto.md, 2.7 Key sets).
+        // One event per edit, and the key-set and feature statement units
+        // the first comes with (crypto.md, 2.7 Key sets; units.md, 3.11
+        // "Feature statements").
         assert_eq!(
             arrived.len(),
-            BEFORE + 6,
-            "{refused} refused: one event per edit, and the statement"
+            BEFORE + 7,
+            "{refused} refused: one event per edit, and the statements"
         );
         let before = &arrived[..BEFORE];
         assert!(before.iter().all(|event| !refusals.contains_key(event)));

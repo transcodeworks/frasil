@@ -414,11 +414,12 @@ async fn a_divided_edit_that_is_a_devices_first_write_follows_its_key_set_statem
     let theirs = theirs.document(document.id()).await.unwrap();
     assert!(own_units(&bob, id).await.is_empty());
 
-    // Bob's first write in the space is the divided edit: the unit that
-    // carries his key-set statement, then the edit's units, in one commit.
+    // Bob's first write in the space is the divided edit: the units that
+    // carry his key-set and feature statements, then the edit's units, in
+    // one commit (units.md, 3.11 "Feature statements").
     theirs.edit(|doc| many(doc, 0, LINES)).await.unwrap();
     let written = own_units(&bob, id).await;
-    assert!(written.len() >= 4, "{} units", written.len());
+    assert!(written.len() >= 5, "{} units", written.len());
     let system = bob
         .engine()
         .read(&id, |replica| replica.system_stream())
@@ -435,10 +436,11 @@ async fn a_divided_edit_that_is_a_devices_first_write_follows_its_key_set_statem
         })
         .collect();
     assert_eq!(streams[0], system, "the key-set statement first");
+    assert_eq!(streams[1], system, "the feature statement next");
     assert!(
-        streams[1..]
+        streams[2..]
             .iter()
-            .all(|stream| *stream != system && *stream == streams[1])
+            .all(|stream| *stream != system && *stream == streams[2])
     );
     // Each the next of Bob's chain, after the one before it.
     assert_eq!(written[0].prev(), None);

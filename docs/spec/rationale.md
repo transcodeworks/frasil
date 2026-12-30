@@ -1115,7 +1115,13 @@ another replica would contradict.
   or changes a verdict: a false or stale one shows a notice and nothing
   more, and every stop still comes from a hook held as
   `ExtensionRequired`. A reader ignores keys it does not know, so a later
-  version can add to a statement that this one still reads.
+  version can add to a statement that this one still reads. A device
+  writes its statement with its next unit in a space, as it writes its
+  key-set statement, so that opening an application writes nothing and a
+  member that only reads writes nothing. It finds its last statement among
+  the units it holds, with no record at rest: a statement it no longer
+  holds is one that members which dropped the same units no longer hold
+  either, and writing it again lets them read it.
 - **Device-signed requests** stop a token that also reached the operator's
   peer from serving without the device. Devices deliver their list to the
   verifier, since no server holds one in the clear. An HMAC would need a

@@ -1,9 +1,9 @@
-//! The unit that follows a device's key-set statement unit, when the
-//! device's last event before them is a space event of the past of the
-//! checkpoint it follows (crypto.md, 2.7 Key sets, "Its place in the
-//! chain"): the statement unit takes that event as its `prev`, which may
-//! be any event, and the unit after it does not cite it, so that it is
-//! not `MixedCut` (roster.md, 3.15.1, "Mixed parents"; 3.15.7,
+//! The units that follow a device's key-set statement unit, its feature
+//! statement unit and then its unit, when the device's last event before
+//! them is a space event of the past of the checkpoint it follows
+//! (crypto.md, 2.7 Key sets, "Its place in the chain"): the statement unit
+//! takes that event as its `prev`, which may be any event, and the units
+//! after it do not cite it, so that neither is `MixedCut` (roster.md, 3.15.1, "Mixed parents"; 3.15.7,
 //! "Following").
 //!
 //! Names: Alice founds the space; Bob administers it for a while, then
@@ -79,9 +79,9 @@ async fn class_of(device: &Engine, space: EventId, id: EventId) -> &'static str 
 
 /// Bob's only event in the space is a grant, signed before the space's
 /// checkpoint, which he does not vote for. His first unit after the
-/// checkpoint comes with his key-set statement unit: both are valid at
-/// every device, the unit cites no event of the checkpoint's past, and
-/// its text shows everywhere.
+/// checkpoint comes with his key-set and feature statement units: all
+/// three are valid at every device, the two after the first cite no event
+/// of the checkpoint's past, and its text shows everywhere.
 #[tokio::test]
 async fn a_first_unit_after_a_checkpoint_does_not_cite_the_writers_earlier_space_event() {
     let clock = Arc::new(ManualClock::new(1_000, Some(1_800_000_000)));
@@ -146,19 +146,29 @@ async fn a_first_unit_after_a_checkpoint_does_not_cite_the_writers_earlier_space
             .unwrap()
     };
     let unit_event = event(unit);
-    let statement = event(
+    // The unit follows his feature statement unit, which follows his
+    // key-set statement unit (units.md, 3.11 "Feature statements").
+    let features = event(
         unit_event
             .prev()
-            .expect("the unit follows the statement unit"),
+            .expect("the unit follows the feature statement unit"),
+    );
+    let statement = event(
+        features
+            .prev()
+            .expect("the feature statement follows the key-set statement unit"),
     );
     assert_eq!(statement.prev(), Some(grant), "the statement unit's prev");
-    assert!(
-        !unit_event.parents().contains(&grant),
-        "the unit cites no event of the checkpoint's past: {:?}",
-        unit_event.parents()
-    );
+    for later in [&features, &unit_event] {
+        assert!(
+            !later.parents().contains(&grant),
+            "neither cites an event of the checkpoint's past: {:?}",
+            later.parents()
+        );
+    }
     for at in all {
         assert_eq!(class_of(at, space, statement.id()).await, "Valid");
+        assert_eq!(class_of(at, space, features.id()).await, "Valid");
         assert_eq!(class_of(at, space, unit).await, "Valid");
         assert_eq!(text(at, space, &note).await, "start more");
     }
