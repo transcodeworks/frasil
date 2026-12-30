@@ -79,6 +79,7 @@ mod recovery_agent;
 mod reentries;
 #[cfg(feature = "server-socket")]
 mod refused_for_now;
+mod reopened_in_any_order;
 mod reserved_capabilities;
 mod restricted;
 mod restricted_late;
