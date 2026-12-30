@@ -561,19 +561,29 @@ checkpoints are in its past, without holding that past.
   against stubs, says.
 - **A parent the replica dropped** after a checkpoint took effect is in
   that checkpoint's past, so all it could give is a checkpoint of that
-  past. It gives each cut the event declares whose envelope the replica
-  keeps alone, and nothing else; an ID the replica merely dropped, a
-  unit's for one, it does not give. The check never waits for such a
-  parent ([roster.md](roster.md), section 3.15.6). An event after the
-  checkpoint is given such a cut by its other parents as well; an event on
-  a branch beside the checkpoint may be given it by no parent the replica
-  holds.
+  past. As a replica drops an event, it records what that event gives an
+  event that names it as a parent, read as above from what it holds
+  then: the event itself when it is a checkpoint, and otherwise the cuts
+  it hands down ([at-rest.md](at-rest.md), the `dropped` table, key 4).
+  It records this for every event it drops as it forgets, whether or not
+  an event it keeps names it, and for a unit of that past that it drops
+  later, as the unit reaches it again or after it held the unit late
+  ([at-rest.md](at-rest.md), section 3.4), unless that reading waits. A
+  parent it dropped gives exactly what it recorded for it. What an event hands down depends on its own past alone, so the
+  record does not depend on when the replica forgot, nor on when an event
+  that names the parent arrives. A parent it dropped without such a
+  record, such as one a peer answered `Missing` for at a newcomer, gives
+  each cut the event declares whose envelope the replica keeps alone, and
+  nothing else; an ID the replica merely dropped, a unit's for one, it
+  does not give. The check never waits for a dropped parent
+  ([roster.md](roster.md), section 3.15.6).
 - **Ordering needs envelopes.** To order two checkpoints a replica reads
   the cuts of the later one, and so on down. A replica therefore keeps,
   after it forgets the rest ([roster.md](roster.md), section 3.15.6), the
   envelope of every checkpoint its kept checkpoint's cuts reach, and of
   every checkpoint of the forgotten past that an event or a stub it keeps
-  as it forgets declares, or that such an envelope declares in turn. A
+  as it forgets declares, that it records a dropped event to give, or
+  that such an envelope declares in turn. A
   space snapshot hands a newcomer those envelopes, as the sender holds
   them, and the newcomer keeps of them what a replica that forgot under
   that checkpoint, holding the same events, keeps. A check that needs
@@ -582,7 +592,9 @@ checkpoints are in its past, without holding that past.
   placed parent is or hands down is in that parent's causal past, so the
   replica holds it, dropped it, or fetches it while placing the parent;
   one that is in none of these is in no parent's past, and the ID reaches
-  nothing ([roster.md](roster.md), section 3.15.6).
+  nothing ([roster.md](roster.md), section 3.15.6). The same holds of an
+  ID declared by the envelope a replica keeps of a checkpoint it dropped
+  and recorded, which it placed before it dropped it.
 - **Following.** An event **follows** checkpoint `c` when its cuts reach
   `c`, read from the cuts it declares. Whether it does is read from its
   envelope alone, and a peer reads it too; a replica that holds the event

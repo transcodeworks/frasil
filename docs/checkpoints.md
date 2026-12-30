@@ -118,7 +118,10 @@ A device that forgets what came before a checkpoint keeps, for each unit of
 that past it still holds, what it read of it: whether the unit was applied
 or refused, the capabilities its author held there, who wrote it, with the
 names the roster gave them then, and what voided it. Documents, tables and their history read the same before and
-after forgetting, and after a restart.
+after forgetting, and after a restart. For each event it drops, it keeps
+which checkpoints that event gives the events written on it, so that it
+judges an event on a dropped event as a device that holds the dropped
+event does.
 
 A device a member adds after a checkpoint, such as a person's new phone,
 is handed the keys from before the checkpoint by the upkeep of a device

@@ -276,6 +276,7 @@ fn a_replica_that_forgot_opened_again_keeps_what_its_store_holds() {
             origin: DroppedOrigin::Held {
                 kind: event.kind(),
                 height: None,
+                gave: None,
             },
         })
         .collect();
@@ -382,6 +383,7 @@ fn a_log_that_forgot_is_told_by_a_dropped_record_of_origin_1() {
             DroppedOrigin::Held {
                 kind: kind::UNIT,
                 height: None,
+                gave: None,
             },
             true,
             (true, false),
@@ -414,14 +416,9 @@ fn a_log_that_forgot_is_told_by_a_dropped_record_of_origin_1() {
     }
 }
 
-/// A replica that forgets decides as it forgets which envelopes of the
-/// forgotten past it keeps (roster.md, 3.15.6, "What must be kept"): one
-/// that nothing it keeps then declares it does not keep, and an event that
-/// declares it and arrives later does not bring it back. Here it forgets
-/// under `c` before `late` reaches it.
-#[test]
-fn a_replica_keeps_what_it_decided_as_it_forgot() {
-    let s = scene();
+/// A replica holding the scene up to `c`, with `k` and `c` known as
+/// checkpoints and `c`'s record, ready to forget under `c`.
+fn about_to_forget(s: &Scene) -> Replica {
     let mut log = Log::new(s.genesis.clone()).unwrap();
     for event in [&s.k, &s.giver, &s.hides, &s.c] {
         log.place(event.clone()).unwrap();
@@ -449,13 +446,152 @@ fn a_replica_keeps_what_it_decided_as_it_forgot() {
             heard: Vec::new(),
         }),
     );
+    f
+}
+
+/// A replica that forgets records, for every event it drops, what that
+/// event gives an event that names it as a parent (events.md, 3.11 Cuts,
+/// "A parent the replica dropped"; at-rest.md, the `dropped` table, key
+/// 4): `k` itself, a checkpoint, and `giver` the `k` it hands down. It
+/// keeps `hides`, a unit. Its store holds each record, and the envelope
+/// of `k`, which a record names.
+#[test]
+fn a_replica_records_what_each_event_it_drops_gave() {
+    use frasil_store::tables::DroppedOrigin;
+    let s = scene();
+    let mut f = about_to_forget(&s);
+    assert!(f.forget_past(&BTreeSet::new()).is_some());
+    let log = f.log().unwrap();
+    let k = frasil_events::Cuts::new(&[s.k.id()]).unwrap();
+    assert_eq!(log.dropped_gave(s.k.id()), Some(k));
+    assert_eq!(log.dropped_gave(s.giver.id()), Some(k));
+    assert!(log.contains(s.hides.id()));
+    assert_eq!(log.dropped_gave(s.hides.id()), None);
+    assert_eq!(keeps_k(&f, &s), (true, false));
+    let state = f.checkpoint_state();
+    assert_eq!(state.kept_envelopes, vec![s.k.signed()]);
+    let gave: BTreeMap<[u8; 32], Option<frasil_events::Cuts>> = state
+        .dropped
+        .iter()
+        .map(|dropped| match dropped.origin {
+            DroppedOrigin::Held { gave, .. } => (dropped.id, gave),
+            DroppedOrigin::Missing => (dropped.id, None),
+        })
+        .collect();
+    assert_eq!(
+        gave,
+        BTreeMap::from([(s.k.id().0, Some(k)), (s.giver.id().0, Some(k))])
+    );
+}
+
+/// A replica that forgets under `c` before `late` reaches it, while
+/// nothing it keeps names `giver` or declares `k`, judges `late` and what
+/// follows it as a full replica does: `giver` gives what it recorded for
+/// it, whenever an event that names it arrives (events.md, 3.11 Cuts, "A
+/// parent the replica dropped"). Opened again from its store, it judges
+/// the same.
+#[test]
+fn an_event_on_a_dropped_parent_is_judged_as_where_the_parent_is_held() {
+    let s = scene();
+    let mut f = about_to_forget(&s);
     assert!(f.forget_past(&BTreeSet::new()).is_some());
     assert!(f.log().unwrap().is_dropped(s.k.id()));
-    assert_eq!(keeps_k(&f, &s), (false, false));
-    assert!(f.checkpoint_state().kept_envelopes.is_empty());
+    assert_eq!(keeps_k(&f, &s), (true, false));
     f.place(vec![s.late.clone()]);
     f.place(vec![s.after.clone()]);
     let log = f.log().unwrap();
     assert!(log.contains(s.late.id()) && log.contains(s.after.id()));
-    assert_eq!(keeps_k(&f, &s), (false, false));
+    assert_eq!(keeps_k(&f, &s), (true, false));
+    judges_as_a_full_replica(&f, &s, "forgot before late arrived");
+    // Opened again: what the store holds of its checkpoints, then the
+    // events it kept but `late` and `after`, which arrive again after.
+    let state = f.checkpoint_state();
+    let mut again = Replica::new(s.genesis.id());
+    again.restore_checkpoint_state(true, state);
+    again.set_forgotten(s.c.id(), BTreeMap::new());
+    again.place(vec![s.genesis.clone(), s.hides.clone(), s.c.clone()]);
+    again.take_restored_dropped();
+    again.place(vec![]);
+    assert_eq!(
+        again.log().unwrap().dropped_gave(s.giver.id()),
+        f.log().unwrap().dropped_gave(s.giver.id())
+    );
+    again.place(vec![s.late.clone()]);
+    assert_eq!(keeps_k(&again, &s), (true, false));
+    judges_as_a_full_replica(&again, &s, "forgot, opened again");
+}
+
+/// A store written before a `dropped` record carried what its event gave
+/// opens: each record reads as dropped without that record, its kind and
+/// height as before, and its parent gives what such a parent gives
+/// (events.md, 3.11 Cuts, "A parent the replica dropped"). A record read
+/// and written again keeps its bytes.
+#[test]
+fn a_store_whose_dropped_records_carry_no_gift_opens_as_before() {
+    use frasil_base::cbor::{Map, Value};
+    use frasil_store::checkpoint_state::{CheckpointState, Dropped};
+    use frasil_store::tables::{DroppedOrigin, Table, TableValue};
+    let s = scene();
+    // `{1: 1, 2: kind}` and `{1: 1, 2: kind, 3: height}`, as written
+    // before key 4.
+    let written = |kind: u8, height: Option<u64>| {
+        let mut map = Map::new();
+        map.insert(1, Value::Unsigned(1));
+        map.insert(2, Value::Unsigned(u64::from(kind)));
+        if let Some(height) = height {
+            map.insert(3, Value::Unsigned(height));
+        }
+        Value::Map(map).encode()
+    };
+    let mut dropped = Vec::new();
+    for (event, height) in [(&s.k, None), (&s.giver, Some(2))] {
+        let bytes = written(event.kind(), height);
+        let read = TableValue::read(Table::Dropped, &event.id().0, &bytes, Some(&[0; 32]))
+            .expect("a record written before key 4 reads");
+        assert_eq!(
+            read,
+            TableValue::Dropped(DroppedOrigin::Held {
+                kind: event.kind(),
+                height,
+                gave: None,
+            })
+        );
+        assert_eq!(&read.encode()[..], &bytes[..]);
+        let TableValue::Dropped(origin) = read else {
+            unreachable!()
+        };
+        dropped.push(Dropped {
+            id: event.id().0,
+            origin,
+        });
+    }
+    dropped.sort_by_key(|d| d.id);
+    let mut f = Replica::new(s.genesis.id());
+    f.restore_checkpoint_state(
+        true,
+        CheckpointState {
+            record_keys: Vec::new(),
+            dropped,
+            kept_envelopes: vec![s.k.signed()],
+        },
+    );
+    assert!(f.forgot_some());
+    f.set_forgotten(s.c.id(), BTreeMap::new());
+    f.place(vec![
+        s.genesis.clone(),
+        s.hides.clone(),
+        s.c.clone(),
+        s.late.clone(),
+    ]);
+    f.take_restored_dropped();
+    f.place(vec![]);
+    let log = f.log().unwrap();
+    assert!(log.contains(s.late.id()));
+    for id in [s.k.id(), s.giver.id()] {
+        assert!(log.is_dropped(id));
+        assert_eq!(log.dropped_gave(id), None);
+    }
+    assert_eq!(log.dropped_height(s.giver.id()), Some(2));
+    assert_eq!(keeps_k(&f, &s), (true, false));
+    judges_as_a_full_replica(&f, &s, "a store without key 4");
 }

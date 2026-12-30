@@ -1109,6 +1109,68 @@
       "note": "events.md, \"Placement and order\": the height of a dropped parent of an event the log keeps of its kept checkpoint's past, so that the kept event is placed at the height it was judged at; author and seq are not kept"
     },
     {
+      "name": "a dropped space event that gives nothing, with its record",
+      "table": 33,
+      "table_name": "dropped",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "aff60ff775c8d2ef9ceed08fa54e37e31d988fc40a91a3ac64947e731bee93bf",
+      "value": "a3010102010480",
+      "opened": {
+        "1": 1,
+        "2": 1,
+        "4": []
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e217b316f6a3024477f8746e153af9f823d",
+      "plaintext": "00000020aff60ff775c8d2ef9ceed08fa54e37e31d988fc40a91a3ac64947e731bee93bfa3010102010480",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e217b316f6a3024477f8746e153af9f823d",
+      "nonce": "e32fcf8ca569e48d37c914e5108d68db0958b55a8f2c77b3",
+      "record": "01e32fcf8ca569e48d37c914e5108d68db0958b55a8f2c77b3d4c0e35910c5c79a5f0a8204d895a03c91edbb5179f4b7336512fae3ffa37ffaf092ab9ba16ddbb346f97c2d39f3a3d1d92f55d764863db4eb56b7",
+      "note": "events.md, 3.11 Cuts, \"A parent the replica dropped\": key 4, what the event gives an event that names it as a parent, as the device read it when it dropped it; empty for one that hands down nothing"
+    },
+    {
+      "name": "a dropped event that a kept event cites, with its height and what it gave",
+      "table": 33,
+      "table_name": "dropped",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "f98ff753435af4d45d91af4bff83453f715fa35e2470851576f35c87d5b2d909",
+      "value": "a40101020403182904815820fb4a244a4171b48ef1f7ed37e443aaafd28abd2715db0c1c62244ef9cdc7fa6e",
+      "opened": {
+        "1": 1,
+        "2": 4,
+        "3": 41,
+        "4": [
+          "fb4a244a4171b48ef1f7ed37e443aaafd28abd2715db0c1c62244ef9cdc7fa6e"
+        ]
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e2106bda083019de6baa07ff05c8c7a92e6",
+      "plaintext": "00000020f98ff753435af4d45d91af4bff83453f715fa35e2470851576f35c87d5b2d909a40101020403182904815820fb4a244a4171b48ef1f7ed37e443aaafd28abd2715db0c1c62244ef9cdc7fa6e",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e2106bda083019de6baa07ff05c8c7a92e6",
+      "nonce": "53667876317997bb80de5014bfb85e2fbababfebad809da9",
+      "record": "0153667876317997bb80de5014bfb85e2fbababfebad809da91a5f4d811d8785e62370f1eaab5364b79f58b41c13d6fa1bb166059416693f7a4282b6c275e6c42c9f49aa4cad26fc4f5063fe77715a6d73efc6fa73ce8fef32868849f901b6aa4169102623b93b94d2add2bd34b4e5fe953ee29724483031d2",
+      "note": "events.md, 3.11 Cuts: the cuts it hands down, all it declares"
+    },
+    {
+      "name": "a dropped checkpoint, which gives itself",
+      "table": 33,
+      "table_name": "dropped",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "item": "4a4fd97a0476ee43f3259ae704571e15a3a13169e8dbc4118626a70c8821e8b8",
+      "value": "a301010201048158204a4fd97a0476ee43f3259ae704571e15a3a13169e8dbc4118626a70c8821e8b8",
+      "opened": {
+        "1": 1,
+        "2": 1,
+        "4": [
+          "4a4fd97a0476ee43f3259ae704571e15a3a13169e8dbc4118626a70c8821e8b8"
+        ]
+      },
+      "address": "64679c30bfabf30f9ae6377aa7b8306e2151d115bd65113913b2f8b66425c3907e",
+      "plaintext": "000000204a4fd97a0476ee43f3259ae704571e15a3a13169e8dbc4118626a70c8821e8b8a301010201048158204a4fd97a0476ee43f3259ae704571e15a3a13169e8dbc4118626a70c8821e8b8",
+      "aad": "66726173696c2f61742d726573742f7265636f72642f76310164679c30bfabf30f9ae6377aa7b8306e2151d115bd65113913b2f8b66425c3907e",
+      "nonce": "90043c160f63de3334162b50ca4a7f185bb1156a7c3ace6f",
+      "record": "0190043c160f63de3334162b50ca4a7f185bb1156a7c3ace6fb8c9c6e3c34f913da2d7f5d52e914b1f6e05d3db37e941c2bb541709c16806c6035a8d89881f5218c3842cf6252cc700c7d7c7b40ad68215f7d5fcc9d4b8f112e79fd190380ff4a50bd141cf99b75001a7a28162aee45c4017f96630dc",
+      "note": "events.md, 3.11 Cuts: a checkpoint gives itself, and what it declares is reached through its envelope, which the device keeps"
+    },
+    {
       "name": "a parent a peer answered Missing for, at a newcomer",
       "table": 33,
       "table_name": "dropped",
@@ -2256,6 +2318,60 @@
       "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
       "error": "Malformed",
       "reason": "key 3 is a dropped parent's height, from 1, and only with origin 1"
+    },
+    {
+      "name": "a dropped record of origin 2 with what it gave",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e212f883e45cb41d53700853fe072f4e0c3",
+      "record": "011c881fd39126117275fa9c157a81b81b3623e5ddfe108ce40752fde4a323513848ffa06d836670550ece39139772b88f4fb586038a00362472594447cb960a280c35809231f9e781feee4f907f02e9ed02",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4 only with origin 1"
+    },
+    {
+      "name": "a dropped record whose gift is not an array",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e210db4ede3865aa1df4424eee2227f07d4",
+      "record": "01076cabcd696af2749973065c53b3a3a291aefcd91967b908a106fda03e93aa7feb6afbba1ac75847269b1f86f1472af8b1fd6f9bf2a427c42c90ce6850485dce91869b0607e2b8ac4061084d462c8c5ac06bb0724b8fd87b0f5666d2ebde87bfa58587b2f77aa015af35c95d176476b063a80020",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4 is an array of event IDs"
+    },
+    {
+      "name": "a dropped record that gave five IDs",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e21b0c5fc8da697d31e603e606fa227a0f7",
+      "record": "013b57655e8230bbfb84000a4955ce5faf14c337c2b8fca62a347120c0afe8d14927f011b1a3060474ca162f3f5ffabdf0aad16832c84881f36b2ad3a75daa85e0775774e991aef20912206e9c55715ae66c03aa79e92ef9f4ba2b62a67ce23408ac6d670ae43192584c43a8d2907bab5cd43027a490963d234c0cf8c8e2d2328fae575162c3c7039c01ca7284899bed96480ee076ad7fd7c5a0d2756bd7862367902e21b4e4f749dc0a8af5a845a72d66bdba4164febb83e992a0270fc35431a155af22103ae263c2a4386e1973ecfcd5222ff28917457fd30f6a92b7830be1ce8d67ef42160fae96adef2513e3143358abbc2b7375b9968cb8c3b6aa85",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4 holds at most 4 event IDs"
+    },
+    {
+      "name": "a dropped record whose gift is not ascending",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e21eee735821613cbf33488ef115f947b73",
+      "record": "01b56d6484f3f590fb95c72f40a83175fca6fe710c2abbed2cd32a41385d051e284a1f2cee82b058b556c3defcb652fe732e1c01ba6615532b6d96bef7664567a666939c4ccb5b4cde9078dd95a0ac5565220f4ee2e71358172c289acb95b92a363c5eb5f11c429bdf78f637f124934c121f81a3d62dd0849525e997ddc6e58eb1386d907f8b116937586a4fcf5eb74e408023cdbad6f180",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4 is strictly ascending"
+    },
+    {
+      "name": "a dropped record whose gift names an ID twice",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e2143ce6124d452cbff6060015135c6a595",
+      "record": "01008417b334d3c9f933346664ca1f07740c00a3f823b7bb97d56792c0f3c270c3b45ca009e1daa7e70572dc7cc17fc73d3daccc865ae6196a3b4927682fc39714980a2cceb7af68dac7cb1637144660d60ca78e1b66b745a861dda1c9d77ad5977f2e656bc855ada2539dabfd11c3a7403901b18f2e02b262c24229d5c7e1077375339772b30a06df95e073e7ad223d56eb57f345debb36",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4 is strictly ascending"
+    },
+    {
+      "name": "a dropped record whose gift holds a short ID",
+      "address": "64679c30bfabf30f9ae6377aa7b8306e21eeb331edd77b96f20a4553eb75f241db",
+      "record": "01a275cd320ba5c87a992a85c8b3aa79d165bad8cdc2ed926746948eb0a98699b1cb90473504a4d4b22e0bdb2827b5bdece57ec7ddb926c0503979cc993fe25550079faf91b2921a07117b957f67ecdfcdf1eb2ad3193b4bc9177a27e7e86f6016498c47a5a7c920578c58d8b34e7df7ab4e9c0213",
+      "log": "a993aa80d5e4a7f9177435e93d152ca2174671491e81a30c2ca3ab05daeed353",
+      "log_key": "05a0a94b15771688f66604ccb184660255a06896faadc2a55b9c3c21ba815bbc",
+      "error": "Malformed",
+      "reason": "key 4's elements are 32-byte event IDs"
     },
     {
       "name": "a retention record of an unknown state",

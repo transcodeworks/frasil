@@ -244,8 +244,10 @@ pub struct Log {
     /// witnessed, by ID ([`Log::keep_envelope`]).
     pub(crate) kept: BTreeMap<EventId, Event>,
     /// The IDs of the events the replica dropped when it forgot the past of
-    /// its kept checkpoint ([`Log::mark_dropped`]).
-    pub(crate) dropped: BTreeSet<EventId>,
+    /// its kept checkpoint ([`Log::mark_dropped`]), each with what it gives
+    /// an event that names it as a parent, as the replica recorded it when
+    /// it dropped it ([`Log::record_dropped_gave`]).
+    pub(crate) dropped: BTreeMap<EventId, Option<crate::cuts::Cuts>>,
     /// The heights the replica kept of dropped events, each a parent of an
     /// event it keeps of its kept checkpoint's past
     /// ([`Log::mark_dropped_at`]).
@@ -370,7 +372,7 @@ impl Log {
             taken_back: 0,
             verdicts: HybridVerdicts::default(),
             kept: BTreeMap::new(),
-            dropped: BTreeSet::new(),
+            dropped: BTreeMap::new(),
             dropped_heights: BTreeMap::new(),
             notes_beside_stubs: false,
             beside_stubs: Vec::new(),
@@ -951,10 +953,11 @@ impl Log {
     pub fn mark_dropped(&mut self, id: EventId) -> bool {
         if self.nodes.contains_key(&id)
             || self.witnesses.contains_key(&id)
-            || !self.dropped.insert(id)
+            || self.dropped.contains_key(&id)
         {
             return false;
         }
+        self.dropped.insert(id, None);
         self.revision += 1;
         true
     }
@@ -973,7 +976,8 @@ impl Log {
         if height == 0 || self.nodes.contains_key(&id) || self.witnesses.contains_key(&id) {
             return false;
         }
-        let new = self.dropped.insert(id);
+        let new = !self.dropped.contains_key(&id);
+        self.dropped.entry(id).or_insert(None);
         if self.dropped_heights.insert(id, height) == Some(height) && !new {
             return false;
         }
@@ -1001,6 +1005,30 @@ impl Log {
     /// dropped.
     pub fn dropped_height(&self, id: EventId) -> Option<u64> {
         self.dropped_heights.get(&id).copied()
+    }
+
+    /// Records what a dropped event gives an event that names it as a
+    /// parent, as the replica read it when it dropped it (events.md, 3.11
+    /// Cuts, "A parent the replica dropped"; at-rest.md, the `dropped`
+    /// table, key 4): the event itself, for a checkpoint, otherwise the
+    /// cuts it hands down, none when it gives nothing. The cuts check then
+    /// counts that parent as giving exactly these, and never waits for it.
+    /// Returns whether anything changed: an event not dropped, and a record
+    /// equal to the one the log holds, change nothing.
+    pub fn record_dropped_gave(&mut self, id: EventId, gave: crate::cuts::Cuts) -> bool {
+        match self.dropped.get_mut(&id) {
+            Some(held) if *held != Some(gave) => *held = Some(gave),
+            _ => return false,
+        }
+        self.revision += 1;
+        true
+    }
+
+    /// What the replica recorded a dropped event to give
+    /// ([`record_dropped_gave`](Log::record_dropped_gave)); `None` for one
+    /// dropped without that record, and for an event not dropped.
+    pub fn dropped_gave(&self, id: EventId) -> Option<crate::cuts::Cuts> {
+        self.dropped.get(&id).copied().flatten()
     }
 
     /// Marks the event dropped at its height
@@ -1053,7 +1081,7 @@ impl Log {
     /// none when the event is not dropped.
     pub fn release_dropped(&mut self, id: EventId) -> Vec<EventId> {
         let mut placed = Vec::new();
-        if self.dropped.contains(&id) {
+        if self.dropped.contains_key(&id) {
             self.release(id, &mut placed);
         }
         placed
@@ -1061,12 +1089,12 @@ impl Log {
 
     /// Whether the replica dropped this event ([`Log::mark_dropped`]).
     pub fn is_dropped(&self, id: EventId) -> bool {
-        self.dropped.contains(&id)
+        self.dropped.contains_key(&id)
     }
 
     /// The IDs of the events the replica dropped, ascending.
     pub fn dropped_ids(&self) -> impl Iterator<Item = EventId> + '_ {
-        self.dropped.iter().copied()
+        self.dropped.keys().copied()
     }
 
     /// The event is held again: it is no longer dropped.
@@ -1186,7 +1214,7 @@ impl Log {
             .filter(|id| {
                 !self.nodes.contains_key(id)
                     && !self.witnesses.contains_key(id)
-                    && !self.dropped.contains(id)
+                    && !self.dropped.contains_key(id)
             })
             .collect();
         let gone = self.resting_on(unheld.iter().copied());
@@ -1421,7 +1449,7 @@ impl Log {
             for &parent in event.parents() {
                 if self.height(parent).is_some() {
                     stack.push(parent);
-                } else if !self.dropped.contains(&parent) {
+                } else if !self.dropped.contains_key(&parent) {
                     wanted.insert(parent);
                 }
             }
@@ -1547,7 +1575,7 @@ impl Log {
                     view.contains(parent)
                         || self.stub(*parent).is_some()
                         || self.witnessed(*parent).is_some()
-                        || self.dropped.contains(parent)
+                        || self.dropped.contains_key(parent)
                 })
             })
         })
@@ -1683,7 +1711,7 @@ impl Log {
                     || (!self.nodes.contains_key(parent)
                         && (self.stub(*parent).is_some()
                             || self.witnesses.contains_key(parent)
-                            || self.dropped.contains(parent)))
+                            || self.dropped.contains_key(parent)))
             });
             if past_citable && accepted(event) {
                 view.insert(id);
@@ -1706,7 +1734,7 @@ impl Log {
             // "Heights"), unless the replica kept its height: a parent of an
             // event it keeps of the checkpoint's past, which keeps its
             // height (events.md, "Placement and order").
-            if self.height(parent).is_none() && self.dropped.contains(&parent) {
+            if self.height(parent).is_none() && self.dropped.contains_key(&parent) {
                 if let Some(&height) = self.dropped_heights.get(&parent) {
                     highest = highest.max(Some(height));
                 }
@@ -1896,7 +1924,7 @@ impl Log {
     fn counts_for(&self, parent: EventId, kind: u8) -> bool {
         if self.nodes.contains_key(&parent)
             || self.witnesses.contains_key(&parent)
-            || self.dropped.contains(&parent)
+            || self.dropped.contains_key(&parent)
         {
             return true;
         }

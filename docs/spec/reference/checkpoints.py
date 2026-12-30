@@ -117,13 +117,18 @@ class KeptLog(_Partial):
     checkpoint, the envelopes of the checkpoints its cuts reach and of the
     checkpoints of its past that an event it keeps declares, the late
     events and the events after it. `dropped` is the IDs of what it dropped,
-    which it keeps so as to place an event that cites one."""
+    which it keeps so as to place an event that cites one, and `gave` what
+    each event it dropped gives an event that names it as a parent, as it
+    read it when it dropped it (at-rest.md, the `dropped` table, key 4): the
+    event alone when it is a checkpoint, else the cuts it hands down. A
+    dropped ID with no entry was not recorded."""
 
-    def __init__(self, log: Log, keep, dropped=()):
+    def __init__(self, log: Log, keep, dropped=(), gave=None):
         self.id = log.id
         self.genesis = log.genesis
         self.events = {}
         self.dropped = frozenset(dropped)
+        self.gave = dict(gave or {})
         self._link(log, log.genesis, set(keep) | {log.genesis})
 
 
@@ -138,12 +143,16 @@ class Ctx:
 
     def __init__(self, log: Log, keys: R.Keyring, lists=None, spaces_=None, *,
                  trusted=(), objects=None, records=None, envelopes=(), skeleton=False,
-                 kept_cut=None):
+                 kept_cut=None, trust_dropped=True):
         """With `skeleton`, the space has an administrator skeleton
         (peers.md): each Space reads it through a twin view, a checkpoint's
         record carries `slot` entries and its twin is checked; `kept_cut` is
-        the kept checkpoint's skeleton cut, at a replica that forgot."""
+        the kept checkpoint's skeleton cut, at a replica that forgot.
+        Without `trust_dropped`, a parent dropped without a record gives
+        nothing: a replica that records every event it drops never reads
+        one."""
         self.skeleton = skeleton
+        self.trust_dropped = trust_dropped
         self.kept_cut = kept_cut
         self.trusted = frozenset(trusted)
         self.envelopes = frozenset(envelopes)
@@ -266,7 +275,8 @@ class Ctx:
         or a checkpoint that one of those reaches, and none otherwise. An
         event that declares an ID no parent gives hands down nothing. A
         checkpoint this replica holds as an envelope alone hands down all
-        it declares; a parent this replica dropped gives nothing."""
+        it declares; a parent this replica dropped gives what `given`
+        reads for it."""
         k = ("handed", i)
         if k not in self.memo:
             e = self.log.events[i]
@@ -283,25 +293,31 @@ class Ctx:
     def given(self, i: bytes) -> frozenset:
         """What an event's parents give it: each parent that is a
         checkpoint, and each cut a parent hands down. A parent this replica
-        dropped is in its kept checkpoint's past: it gives each cut the
-        event declares that this replica keeps as an envelope alone, a
-        checkpoint of that past, and nothing else."""
+        dropped gives what it recorded for it when it dropped it. One it
+        dropped without a record is in its kept checkpoint's past: it gives
+        each cut the event declares that this replica keeps as an envelope
+        alone, a checkpoint of that past, and nothing else."""
         k = ("given", i)
         if k not in self.memo:
             found = set()
             e = self.log.events[i]
             lost = False
+            gave = getattr(self.log, "gave", {})
             for p in e.parents:
                 if p not in self.log.events:
-                    lost = True
+                    if p in gave:
+                        found |= gave[p]
+                    else:
+                        lost = True
                     continue
                 if self.is_checkpoint(p):
                     found.add(p)
                 found |= self.handed(p)
-            if lost:
-                # What a dropped parent gave is a checkpoint of the
-                # forgotten past: a cut the event declares that this
-                # replica keeps as an envelope alone counts as given by it.
+            if lost and self.trust_dropped:
+                # What a dropped parent without a record gave is a
+                # checkpoint of the forgotten past: a cut the event declares
+                # that this replica keeps as an envelope alone counts as
+                # given by it.
                 found |= {c for c in e.cuts if c in self.envelopes}
             self.memo[k] = frozenset(found)
         return self.memo[k]
@@ -1281,8 +1297,8 @@ def _rivals(ctx: Ctx, held, base: bytes) -> set:
             continue
         rec = ctx.record(x)
         # Cuts that read bad only through what this replica does not hold
-        # whole are no reason to dismiss x: it cannot tell every checkpoint
-        # a dropped parent gave.
+        # whole are no reason to dismiss x: it reads what such a parent
+        # gave from what it kept of it, a dropped parent's record included.
         if ctx.bad_cuts(x) and not ctx.given_rests_on_what_is_not_held(x):
             continue
         held_record = rec == "ExtensionRequired"
@@ -1850,7 +1866,7 @@ def _extension_checkpoints(prefix: str) -> dict:
 
 
 def forget(ctx: Ctx, base: bytes, final, *, keys=None, lists=None, spaces_=None,
-           served=None):
+           served=None, at=None, records=True):
     """What a replica that forgot under `base`, in effect, holds once it has
     received `final` (roster.md, "Forgetting, and starting from a
     checkpoint"): a Ctx over a KeptLog of the genesis, `base` with its
@@ -1859,20 +1875,39 @@ def forget(ctx: Ctx, base: bytes, final, *, keys=None, lists=None, spaces_=None,
     it and the late ones. It reads nothing else: every other event is
     absent from its log, and it opens no kept envelope.
 
+    `at` is what it held when it forgot, `final` by default: it held the
+    whole of `base`'s past then, and the rest of `final` reaches it after.
+    It records, for every event it drops, what that event gives an event
+    that names it as a parent (at-rest.md, the `dropped` table, key 4), and
+    keeps the envelope of every checkpoint those records name; a parent it
+    dropped gives what its record says, and nothing is trusted. Without
+    `records`, it records nothing, as a store written before key 4.
+
     With `served`, the replica is a newcomer that starts from `base`: it
     holds what a peer that truncated serves (`served`) and the envelopes a
     snapshot hands it (key 14), and holds no ID of what came before; each
     parent it fetches that the peer answers Missing for counts as dropped."""
     log = ctx.log
+    at = set(final) if at is None else set(at)
+    assert served is not None or log.anc[base] <= at, \
+        "a replica forgets only once it holds the whole past"
     after = {i for i in final if i == base or ctx.follows(i, base)}
     late = {i for i in final if i not in log.anc[base] and i not in after}
     envelopes = set(ctx.reach(base))
     # A checkpoint of the forgotten past that the kept one does not reach,
-    # and that an event the replica keeps declares: it keeps that envelope
-    # too, since a dropped parent of such an event gave it (events.md, 3.11
-    # Cuts, "A parent the replica dropped").
-    envelopes |= {c for i in after | late for c in log.events[i].cuts
+    # and that an event the replica keeps as it forgets declares: it keeps
+    # that envelope too, since a dropped parent of such an event gave it
+    # (events.md, 3.11 Cuts, "A parent the replica dropped").
+    envelopes |= {c for i in (after | late) & at for c in log.events[i].cuts
                   if c in log.anc[base] and ctx.checkpoint(c) is not None}
+    gave = {}
+    if served is None and records:
+        # What each event it drops gives, as it reads it now: the event
+        # alone when it is a checkpoint, else what it hands down. That is a
+        # fact of the event's own past, so the reading never changes.
+        for p in log.anc[base]:
+            gave[p] = frozenset({p}) if ctx.is_checkpoint(p) else ctx.handed(p)
+        envelopes |= {c for g in gave.values() for c in g}
     # And one that the envelope of one it keeps declares, in turn.
     while more := {c for e in envelopes for c in log.events[e].cuts
                    if c in log.anc[base] and ctx.checkpoint(c) is not None} - envelopes:
@@ -1892,13 +1927,15 @@ def forget(ctx: Ctx, base: bytes, final, *, keys=None, lists=None, spaces_=None,
         keep = (keep & set(served)) | envelopes | {log.genesis}
         dropped = {p for i in keep for p in log.events[i].parents if p not in keep}
         assert not dropped - log.anc[base], "a peer answers Missing only for its past"
-    kept = KeptLog(log, keep, dropped)
+    gave = {p: g for p, g in gave.items() if p in dropped}
+    kept = KeptLog(log, keep, dropped, gave)
     record = ctx.record(base)
     fctx = Ctx(kept, ctx.keys if keys is None else keys,
                ctx.lists if lists is None else lists,
                ctx.spaces if spaces_ is None else spaces_,
                trusted={base}, objects=ctx.objects, records={base: record},
-               envelopes=envelopes, skeleton=ctx.skeleton, kept_cut=cut)
+               envelopes=envelopes, skeleton=ctx.skeleton, kept_cut=cut,
+               trust_dropped=served is not None or not records)
     return fctx, after | late
 
 
@@ -2694,6 +2731,9 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
     # a replica that forgot under each checkpoint some view had in effect.
     bases = []
     frozen_at: dict = {}
+    # The view in which each first took effect: a replica that forgot
+    # there, and received the rest after.
+    forgot_at: dict = {}
     out["disjoint"] = 0
     for snap in snapshots:
         for name, view in sorted(snap.items()):
@@ -2718,6 +2758,7 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
                 out["disjoint"] += 1
             if w.chain and w.chain[-1] not in bases:
                 bases.append(w.chain[-1])
+                forgot_at[w.chain[-1]] = set(view)
                 # What a replica that forgot under it now freezes: each
                 # kept unit's verdict and its author's context at its place.
                 # With persons, the lists as this replica held them then:
@@ -2745,8 +2786,13 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
             out["units_frozen"] += 1
             out["attributed"] = out.get("attributed", 0) + (outcome[2] is not None)
             out["standing_changed"] += outcome[1] != standing_at_root(ctx, base, u)
-    for base in bases:
-        fctx, held = forget(ctx, base, final)
+    # A replica that forgot once it held everything, and one that forgot as
+    # soon as the checkpoint took effect in its view and received the rest
+    # after: each records what every event it dropped gave, and neither
+    # trusts a declared cut for a parent it dropped.
+    for base, at in [(b, None) for b in bases] + [(b, forgot_at[b]) for b in bases]:
+        fctx, held = forget(ctx, base, final, at=at)
+        assert not fctx.trust_dropped
         forgot = judge(fctx, held, base)
         diff = comparable(full, forgot, held)
         if rival_checkpoints(fctx, held, base):
@@ -2769,6 +2815,7 @@ def check_history(seed: int, *, checkpoints: bool = True, invites: bool = False,
                 ("(i) principals", seed, r.name(base))
             out["principals_compared"] += 1
         out["forgetters"] += 1
+        out["forgot_early"] = out.get("forgot_early", 0) + (at is not None)
         out["compared"] += len(held)
     return out
 
@@ -2789,7 +2836,7 @@ def model_check(seeds, *, quiet: bool = False) -> dict:
                   "missing_objects", "principals_compared", "rosters_compared",
                   "used_successors", "invite_entries", "space_entries", "disjoint",
                   "rival_pending", "heard_checked", "lowerings_checked",
-                  "peer_readings", "peer_reads_more"):
+                  "peer_readings", "peer_reads_more", "forgot_early"):
             total[k] = total.get(k, 0) + res.get(k, 0)
         total["plain"] += 1 if res.get("plain") else 0
         total["longest_chain"] = max(total["longest_chain"], res["effective"])
@@ -3874,6 +3921,53 @@ def _scenario_vectors(prefix: str) -> dict:
     return out
 
 
+def _what_dropped_parents_gave(prefix: str) -> None:
+    """events.md, 3.11 Cuts, "A parent the replica dropped": a replica that
+    forgets records what every event it drops gives, and judges an event
+    that names such a parent as a replica that holds the parent does,
+    whenever the event arrives. V's unit u2, in the past of the kept
+    checkpoint k, is given a checkpoint m that k does not reach; after k,
+    W declares m on a parent that gives nothing, and V writes on u2."""
+    r = R.Roster("P", prefix)
+    attach(r)
+    r.grant("P", "W", R.WRITE)
+    r.grant("P", "V", R.WRITE)
+    r.sync("P", "W", "V")
+    m = make_checkpoint(r, "W", "W, a writer, signs a checkpoint")
+    r.sync("W", "V")
+    u2 = r.unit("V", "V writes after it")
+    r.sync("V", "W")
+    r.hist.declared_beside = sha256(f"{prefix}/no event".encode())
+    try:
+        x = r.anchor("W", "W declares an ID no parent gives", parents={u2})
+    finally:
+        r.hist.declared_beside = None
+    r.sync("W", "P")
+    k = make_checkpoint(r, "P", "P checkpoints")
+    at = set(r.log.events)
+    r.hist.declared_beside = m
+    try:
+        z = r.anchor("W", "W declares beside k a checkpoint no parent gives", parents={x})
+    finally:
+        r.hist.declared_beside = None
+    r.sync("P", "V")
+    u3 = r.unit("V", "V writes after k", parents={u2, k})
+    r.sync(*r.everyone())
+    ctx = Ctx(r.log, r.keyring(), objects=r.objects)
+    final = set(r.log.events)
+    full = judge(ctx, final)
+    assert full.chain == [k] and not ctx.reach(k)
+    assert full.status[u3][0] and ctx.bad_cuts(z) and ctx.bad_cuts(x)
+    for when in (None, at):
+        fctx, held = forget(ctx, k, final, at=when)
+        assert fctx.log.gave[u2] == {m} and fctx.log.gave[x] == frozenset()
+        assert m in fctx.envelopes, "the envelope of a checkpoint a record names is kept"
+        assert u3 in held and z in held and fctx.bad_cuts(z) and not fctx.bad_cuts(u3)
+        forgot = judge(fctx, held, k)
+        assert not comparable(full, forgot, held), [
+            (r.name(i), a, b) for i, a, b in comparable(full, forgot, held)]
+
+
 def self_test() -> None:
     r, ev = _scenario("checkpoints/self-test")
     ctx = Ctx(r.log, r.keyring(), objects=getattr(r, "objects", {}))
@@ -3893,6 +3987,9 @@ def self_test() -> None:
     assert not comparable(full, forgot, held)
     # Cuts that do not match their parents.
     assert not any(ctx.bad_cuts(i) for i in r.log.events)
+    # What a dropped parent gives is what the replica recorded as it dropped
+    # it, whether or not an event it kept named that parent then.
+    _what_dropped_parents_gave("checkpoints/dropped-gave")
     # A tampered record is void; it never takes effect.
     r2, _ = R.Roster("P", "checkpoints/tampered"), None
     attach(r2)

@@ -341,10 +341,16 @@ pub fn opened_json(value: &TableValue) -> Json {
             "record_key": hex(record.key.expose()),
         }),
         TableValue::Dropped(origin) => match origin {
-            DroppedOrigin::Held { kind, height } => match height {
-                Some(height) => json!({"1": 1, "2": kind, "3": height}),
-                None => json!({"1": 1, "2": kind}),
-            },
+            DroppedOrigin::Held { kind, height, gave } => {
+                let mut out = json!({"1": 1, "2": kind});
+                if let Some(height) = height {
+                    out["3"] = json!(height);
+                }
+                if let Some(gave) = gave {
+                    out["4"] = Json::Array(gave.iter().map(|id| hex(id.0)).collect());
+                }
+                out
+            }
             DroppedOrigin::Missing => json!({"1": 2}),
         },
         TableValue::Retention(retention) => match retention {

@@ -529,6 +529,15 @@ given there.
   replica judges the events naming it as a parent otherwise than a
   replica that holds it. This needs an event that declares a cut its
   parents do not give, and a stub that these rules let no compactor write.
+- **What a replica that forgot records.** From 0.3.0 a replica records,
+  as it drops an event, what that event gives an event that names it as
+  a parent, and counts a parent it dropped as giving exactly that
+  ([events.md](events.md), 3.11 Cuts; [at-rest.md](at-rest.md), the
+  `dropped` table, key 4). Earlier versions keep no such record, and
+  count such a parent as giving each cut the event declares whose
+  envelope they keep. An earlier version does not read a `dropped`
+  record that carries key 4: a store written from 0.3.0 is not opened
+  with one.
 - **Features.** A feature is a hook's meaning that a document defines, which
   a replica that lacks it holds as `ExtensionRequired`, so that the replica
   stops in a space that uses it. Each has a number from 1 to 65,535, in the
