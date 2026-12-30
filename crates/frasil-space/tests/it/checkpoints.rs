@@ -1934,6 +1934,100 @@ fn disjoint_electorates_settle_on_the_smaller_id_and_a_rival_holds_everything() 
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// `chain_side` (roster.md, 3.15.4, "A vote stands for its author's
+/// chain"): P's chain took `cp`'s side at `cp` and at its unit after it; E,
+/// void for its cuts, frees no later event of the chain, so F and G, which
+/// follow `ca` alone with correct cuts, are no votes for `ca`. Each kind of
+/// E: who voted for each checkpoint, the chain and the verdicts at a
+/// replica that holds everything and at one that forgot under `cp`.
+#[test]
+fn the_vectors_count_a_vote_for_its_authors_chain() {
+    let cases = &family("checkpoints")["adversarial"]["chain_side"];
+    let mut failures = Vec::new();
+    for (kind, case) in cases.as_object().unwrap() {
+        let mut fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
+        fixture.name_device("P");
+        fixture.name_device("A");
+        let others = OtherLogs::none();
+        let options = options(&fixture, &others);
+        let objects = derived_objects(&fixture, options);
+        let envelopes = BTreeMap::<EventId, frasil_events::Event>::new();
+        let inputs = CheckpointInputs {
+            log: &fixture.log,
+            options,
+            objects: &objects,
+            envelopes: &envelopes,
+            slots: None,
+        };
+        let full = Checkpointed::new(inputs, None);
+        let all: BTreeSet<EventId> = fixture.log.canonical().into_iter().collect();
+        let judged = full.judge(&all);
+        compare_chain(
+            &fixture,
+            kind,
+            &judged.chain,
+            &case["full"]["effective"],
+            &mut failures,
+        );
+        compare(
+            &fixture,
+            kind,
+            &judged.statuses,
+            &case["full"]["verdicts"],
+            &mut failures,
+        );
+        for (table, read) in [("votes", true), ("electorate", false)] {
+            for (name, want) in case[table].as_object().unwrap() {
+                let c = fixture.id(name);
+                let after: BTreeSet<EventId> = all
+                    .iter()
+                    .copied()
+                    .filter(|&x| x == c || full.follows(x, c) == Ok(true))
+                    .collect();
+                let got = if read {
+                    full.votes(c, &after)
+                } else {
+                    full.electorate(c, &after)
+                };
+                let want: BTreeSet<[u8; 32]> = want
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| fixture.device_key(n.as_str().unwrap()))
+                    .collect();
+                let got: BTreeSet<[u8; 32]> = got.into_iter().map(|d| d.0).collect();
+                if got != want {
+                    failures.push(format!("{kind}: {table} of {name}"));
+                }
+            }
+        }
+        let view = &case["forgot"];
+        let kept = fixture.id(text(view, "kept"));
+        let holds = names(&fixture, &view["holds"]);
+        forgotten(&fixture, inputs, kept, &holds, |forgot, held| {
+            if !forgot.rivals(held).is_empty() {
+                failures.push(format!("{kind}: a rival held where cp is kept"));
+            }
+            let judged = forgot.judge(held);
+            compare_chain(
+                &fixture,
+                kind,
+                &judged.chain,
+                &view["effective"],
+                &mut failures,
+            );
+            compare(
+                &fixture,
+                kind,
+                &judged.statuses,
+                &view["verdicts"],
+                &mut failures,
+            );
+        });
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// roster.md, 3.15.6, "A rival": a replica that forgot reads a rival's
 /// cuts from what it keeps of a past it no longer holds, so cuts that read
 /// bad only through a parent it does not hold whole are no reason to set

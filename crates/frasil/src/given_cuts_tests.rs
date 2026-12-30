@@ -920,5 +920,6 @@ async fn a_sender_lists_no_stub_of_a_unit_whose_reading_waits() {
     );
 }
 
+mod chain_side;
 mod following;
 mod without_the_past;

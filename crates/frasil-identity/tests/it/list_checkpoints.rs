@@ -370,6 +370,67 @@ fn a_stolen_device_excuses_no_one() {
     assert_eq!(Json::from(waiting), f["waiting_for"]);
 }
 
+/// `chain_side` (identity.md, "List checkpoints", Effect): D0's chain took
+/// cp's side at cp and at its ack after it; E, whose `follows` differ from
+/// what its parents give, frees no later event of the chain, so F, which
+/// follows ca alone with correct `follows`, is no vote for ca: ca waits for
+/// D0 and never takes effect.
+#[test]
+fn a_list_vote_stands_for_its_authors_chain() {
+    let cases = &family("list_checkpoints")["chain_side"];
+    for (kind, f) in cases.as_object().unwrap() {
+        let prefix = text(f, "history_prefix");
+        let rows: Vec<&Json> = f["events"].as_array().unwrap().iter().collect();
+        let (list, names) = common::list_of(&rows);
+        let by_name: BTreeMap<&str, EventId> =
+            names.iter().map(|(id, n)| (n.as_str(), *id)).collect();
+        let merged = list.merge();
+        let chain: Vec<String> = merged.chain().iter().map(|id| names[id].clone()).collect();
+        assert_eq!(Json::from(chain), f["full"]["effective"], "{kind}");
+        assert_eq!(
+            verdicts_of(&merged, &names),
+            f["full"]["verdicts"],
+            "{kind}"
+        );
+        let devices: BTreeMap<DeviceId, String> = ["D0", "D1"]
+            .into_iter()
+            .map(|n| (*device(prefix, n).device_id(), n.to_string()))
+            .collect();
+        let ca = by_name["D1 checkpoints concurrently (ca)"];
+        let mut electorate: Vec<String> = merged
+            .electorate(ca)
+            .unwrap()
+            .iter()
+            .map(|d| devices[d].clone())
+            .collect();
+        electorate.sort_unstable();
+        assert_eq!(
+            Json::from(electorate.clone()),
+            f["electorate"][names[&ca].as_str()],
+            "{kind}"
+        );
+        let mut waiting: Vec<String> = merged
+            .waiting_for(ca)
+            .unwrap()
+            .iter()
+            .map(|(d, _)| devices[d].clone())
+            .collect();
+        waiting.sort_unstable();
+        let voted: Vec<String> = f["votes"][names[&ca].as_str()]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_owned())
+            .collect();
+        let want: Vec<String> = electorate
+            .into_iter()
+            .filter(|d| !voted.contains(d))
+            .collect();
+        assert_eq!(waiting, want, "{kind}: ca waits for whom it has no vote of");
+        assert_eq!(waiting, ["D0"], "{kind}");
+    }
+}
+
 #[test]
 fn disjoint_list_checkpoints_settle_on_the_smaller_id() {
     let f = &family("list_checkpoints")["disjoint"];

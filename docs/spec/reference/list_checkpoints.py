@@ -105,6 +105,12 @@ class LCtx:
         return set(self.follows_of(i)) != expected
 
     def follows(self, i: bytes, c: bytes) -> bool:
+        """An event a holder forgot is in its kept checkpoint's past, so it
+        follows no checkpoint at or after that one: a held event that has
+        it beside its `prev` reads as one that has a parent before the
+        checkpoint whose world holds it."""
+        if not self.can_read(i) and any(self.below(t, c) for t in self.trusted):
+            return False
         return c in self.reach(i)
 
     def concurrent(self, x: bytes, y: bytes) -> bool:
@@ -297,13 +303,47 @@ def _validity(ctx: LCtx, c: bytes) -> tuple:
     return (True, "checkpoint", None)
 
 
+def chain_free(ctx: LCtx, c: bytes, i: bytes) -> bool:
+    """identity.md, "List checkpoints", Effect, a vote stands for its
+    author's chain: whether no list event of i's author reached from i
+    through `prev`, outside the past of c, is a list checkpoint concurrent
+    with c or has correct follows that reach one. No event of c's past is
+    such a checkpoint or reaches one, so the chain ends there. A holder that
+    forgot reads what it holds: the chain ends at an event it does not
+    read. Each event of a chain is read once for c."""
+    past = ctx.log.anc[c] | {c}
+    author = ctx.ev(i).author
+
+    def beside(x):
+        return ctx.is_checkpoint(x) and ctx.concurrent(x, c)
+    walked = []
+    y = ctx.ev(i).prev
+    while True:
+        k = ("chain_free", c, y)
+        if k in ctx.memo:
+            out = ctx.memo[k]
+            break
+        if y is None or not ctx.can_read(y) or y in past or ctx.ev(y).author != author:
+            out = True
+            break
+        if beside(y) or (not ctx.bad_follows(y) and any(beside(x) for x in ctx.reach(y))):
+            ctx.memo[k] = out = False
+            break
+        walked.append(k)
+        y = ctx.ev(y).prev
+    for k in walked:
+        ctx.memo[k] = out
+    return out
+
+
 def _counts(ctx: LCtx, c: bytes, w: I.DeviceList, i: bytes) -> bool:
     """Event i of c's world counts toward c's effect: judged (not held), its
-    signature verified, its follows correct, and reaching no list checkpoint
-    concurrent with c."""
+    signature verified, its follows correct, reaching no list checkpoint
+    concurrent with c, and its chain took no other side before it."""
     return (w.status.get(i, (True, None))[1] not in HELD and i not in w.structural
             and not ctx.bad_follows(i)
-            and all(not ctx.concurrent(x, c) for x in ctx.reach(i) if ctx.is_checkpoint(x)))
+            and all(not ctx.concurrent(x, c) for x in ctx.reach(i) if ctx.is_checkpoint(x))
+            and chain_free(ctx, c, i))
 
 
 def electorate(ctx: LCtx, c: bytes, held) -> set:
@@ -368,7 +408,7 @@ def votes(ctx: LCtx, c: bytes, held) -> set:
     world does not name, are checked under the keys of its add, which the
     record names."""
     w = world(ctx, c, held | {c})
-    out = {ctx.ev(c).author}
+    out = {ctx.ev(c).author} if chain_free(ctx, c, c) else set()
     hear = {}
     for add in ctx.record(c).get("heard", {}):
         b = ctx.body(add)
@@ -380,7 +420,8 @@ def votes(ctx: LCtx, c: bytes, held) -> set:
             out.add(e.author)
         elif w.structural.get(i) == "UntrustedSigner" and e.author in hear \
                 and I.signature_ok(e, [hear[e.author]]) is True and not ctx.bad_follows(i) \
-                and all(not ctx.concurrent(x, c) for x in ctx.reach(i) if ctx.is_checkpoint(x)):
+                and all(not ctx.concurrent(x, c) for x in ctx.reach(i) if ctx.is_checkpoint(x)) \
+                and chain_free(ctx, c, i):
             out.add(e.author)
     return out
 
@@ -1201,7 +1242,77 @@ def self_test() -> None:
         "an agent-rooted member without its agent": "Malformed",
         "a rooting add on a member that is not rooted in an agent": "Malformed",
         "an agent named for a member that is not rooted in an agent": "Malformed"}
+    _chain_side_checks("lists/self-test/chain-side")
     model_check(range(1, 6))
+
+
+CHAIN_SIDE_KINDS = {"omit": "declaring no follows", "other": "declaring ca, which no parent gives"}
+
+
+def _chain_side_scenario(prefix: str, kind: str):
+    """identity.md, "List checkpoints", Effect, a vote stands for its
+    author's chain: D0 adds D1; the two are cut off. D0 revokes D1,
+    checkpoints (cp, electorate D0 alone) and acks after it; D1 checkpoints
+    concurrently (ca, electorate D0 and D1) and acks after it. D0 then holds
+    D1's branch and acks E on its own ack alone with other follows than its
+    parents give (`kind`), then F on E and D1's ack, F declaring what its
+    parents give it. D0's chain took cp's side at cp and at its ack: F is no
+    vote for ca."""
+    p = I.Person("D0", prefix)
+    attach(p)
+    p.add("D0", "D1", I.DEVICE, "D0 adds D1")
+    p.hist.sync("D0", "D1")
+    p.revoke("D0", "D1", "D0 revokes D1")
+    cp = make_checkpoint(p, "D0", "D0 checkpoints (cp)")
+    up = ack(p, "D0", "D0 acks after cp")
+    ca = make_checkpoint(p, "D1", "D1 checkpoints concurrently (ca)")
+    ua = ack(p, "D1", "D1 acks after ca")
+    before = set(p.hist.view["D0"])
+    p.hist.view["D0"] |= p.hist.view["D1"]
+    given = p.hist.body_hook
+
+    def wrong(body, parents):
+        value = uncbor(body)
+        if kind == "omit":
+            value.pop(I.B_FOLLOWS, None)
+        else:
+            value[I.B_FOLLOWS] = [ca]
+        return cbor(value)
+    p.hist.body_hook = wrong
+    try:
+        e = p._act("D0", cbor({I.B_VERSION: I.ENTRY_VERSION, I.B_ACTION: I.ACK}),
+                   f"D0 acks E, {CHAIN_SIDE_KINDS[kind]}", parents={up})
+    finally:
+        p.hist.body_hook = given
+    f = ack(p, "D0", "D0 acks F on E and D1's ack", parents={ua}, fence=False)
+    return p, {"cp": cp, "up": up, "ca": ca, "ua": ua, "E": e, "F": f, "before": before}
+
+
+def _chain_side_checks(prefix: str) -> dict:
+    """Each kind of E, with ca's ID below cp's: D0 votes for cp alone, and
+    ca never takes effect."""
+    out = {}
+    for kind in CHAIN_SIDE_KINDS:
+        for salt in range(64):
+            p, ev = _chain_side_scenario(f"{prefix}/{kind}/{salt}", kind)
+            if ev["ca"] < ev["cp"]:
+                break
+        ctx = LCtx(p.log)
+        final = set(p.log.events)
+        cp, ca = ev["cp"], ev["ca"]
+        d0, d1 = p.hist.device("D0"), p.hist.device("D1")
+        assert ctx.bad_follows(ev["E"]) and not ctx.bad_follows(ev["F"]), kind
+        assert set(ctx.follows_of(ev["F"])) == {ca}, kind
+        after = {c: {x for x in final if x == c or ctx.follows(x, c)} for c in (cp, ca)}
+        assert votes(ctx, cp, after[cp]) == {d0}, kind
+        assert votes(ctx, ca, after[ca]) == {d1}, kind
+        assert electorate(ctx, ca, after[ca]) == {d0, d1}, kind
+        assert judge(ctx, ev["before"]).chain == [cp]
+        full = judge(ctx, final)
+        assert full.chain == [cp], kind
+        out[kind] = {"p": p, "ev": ev, "ctx": ctx, "after": after, "full": full,
+                     "prefix": f"{prefix}/{kind}/{salt}"}
+    return out
 
 
 def _disjoint_scenario(prefix: str, recovery: bool = True):
@@ -1400,7 +1511,33 @@ def list_checkpoint_vectors() -> dict:
         "sealed_copy": _sealed_copy(p, ev["checkpoint"]),
         "disjoint": _disjoint_vector("lists/vector/disjoint"),
         "takeover": _takeover_vectors("lists/vector/takeover"),
+        "chain_side": _chain_side_vectors("lists/vector/chain-side"),
     }
+
+
+def _chain_side_vectors(prefix: str) -> dict:
+    out = {}
+    for kind, x in _chain_side_checks(prefix).items():
+        p, ev, ctx = x["p"], x["ev"], x["ctx"]
+
+        def verdicts(w, ids, p=p):
+            return {p.hist.name(i): "valid" if w.status[i][0] else w.status[i][1]
+                    for i in sorted(ids, key=p.log.order_key)}
+        out[kind] = {
+            "history_prefix": x["prefix"], "events": p.hist.describe(),
+            "note": "D0's chain took cp's side at cp and at its ack after it; E, "
+                    f"{CHAIN_SIDE_KINDS[kind]}, frees no later event of D0's chain: F "
+                    "follows ca alone with correct follows and is no vote for it, so ca, "
+                    "whose electorate holds D0, never takes effect",
+            "votes": {p.hist.name(c): sorted(p.hist.key_name(d)
+                                             for d in votes(ctx, c, x["after"][c]))
+                      for c in (ev["cp"], ev["ca"])},
+            "electorate": {p.hist.name(c): sorted(p.hist.key_name(d)
+                                                  for d in electorate(ctx, c, x["after"][c]))
+                           for c in (ev["cp"], ev["ca"])},
+            "full": {"effective": [p.hist.name(c) for c in x["full"].chain],
+                     "verdicts": verdicts(x["full"], p.log.events)}}
+    return out
 
 
 def _takeover_vectors(prefix: str) -> dict:

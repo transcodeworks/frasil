@@ -295,6 +295,9 @@ struct History {
     /// The device list of the person this space grants, as its devices
     /// hold it, whole.
     list: Option<DeviceList>,
+    /// The cuts the next event signed declares in place of those its
+    /// parents give it: a party that signs against events.md, 3.11 Cuts.
+    wrong_cuts: Option<Vec<EventId>>,
 }
 
 impl History {
@@ -328,6 +331,7 @@ impl History {
             team: None,
             dishonest: BTreeSet::new(),
             list: None,
+            wrong_cuts: None,
         };
         history.genesis(founder);
         history
@@ -658,7 +662,13 @@ impl History {
         if parents.is_empty() {
             return None;
         }
-        let cuts = frasil_events::cuts::expected(self.log(), &self.checkpoints, &parents).ok()?;
+        let cuts = match self.wrong_cuts.take() {
+            Some(mut wrong) => {
+                wrong.sort_unstable();
+                wrong
+            }
+            None => frasil_events::cuts::expected(self.log(), &self.checkpoints, &parents).ok()?,
+        };
         let space = self.log().id();
         let body = body(self, &space, &author, seq);
         let scheme = if event_kind == kind::UNIT {
@@ -4339,4 +4349,325 @@ fn a_return_to_a_team_inside_the_granted_team_counts() {
     assert_eq!(class(response), "Valid", "the response");
     assert_eq!(class(out), "RefusedAfterResponse", "written while out");
     assert_eq!(class(named), "Valid", "naming the return");
+}
+
+/// The history of a chain that took a side (roster.md, 3.15.4, "A vote
+/// stands for its author's chain"): P founds the space and grants A
+/// `administer`; the two are cut off. P removes A and checkpoints (`cp`,
+/// electorate P alone), and writes `up` after it. A checkpoints
+/// concurrently (`ca`, electorate A and P) and writes `ua` after it. P then
+/// holds A's branch and signs `e` on `up` alone with other cuts than its
+/// parents give it (`wrong`: beside `cp` an ID that names no event, no cut,
+/// or `ca`), `f` on `e` and `ua`, declaring what those give it, and `g` on
+/// `f`.
+struct ChainSide {
+    h: History,
+    cp: EventId,
+    up: EventId,
+    ca: EventId,
+    e: EventId,
+    f: EventId,
+    g: EventId,
+    /// P's view before it holds A's branch.
+    before: BTreeSet<EventId>,
+}
+
+impl ChainSide {
+    fn new(wrong: &str, attempt: usize) -> Self {
+        let mut h = History::new(
+            &format!("checkpoints/model/chain-side/{wrong}/{attempt}"),
+            "P",
+        );
+        h.grant("P", "A", Level::Administer).unwrap();
+        h.sync(&["P", "A"]);
+        h.remove("P", "A", None).unwrap();
+        let cp = h.checkpoint("P", false).unwrap();
+        let up = h.unit("P", None, None, None, true).unwrap();
+        let ca = h.checkpoint("A", false).unwrap();
+        let ua = h.unit("A", None, None, None, true).unwrap();
+        let before = h.view("P");
+        let mut merged = h.view("P");
+        merged.extend(h.view("A"));
+        h.views.insert("P".to_owned(), merged);
+        h.wrong_cuts = Some(match wrong {
+            "beside" => vec![cp, EventId([0xee; 32])],
+            "omit" => Vec::new(),
+            _ => vec![ca],
+        });
+        let e = h
+            .unit("P", None, None, Some(BTreeSet::from([up])), false)
+            .unwrap();
+        let f = h
+            .unit("P", None, None, Some(BTreeSet::from([ua])), false)
+            .unwrap();
+        let g = h
+            .act(
+                "P",
+                kind::ANCHOR,
+                |_, _, _, _| Vec::new(),
+                None,
+                None,
+                Some(BTreeSet::from([f])),
+                false,
+            )
+            .unwrap();
+        Self {
+            h,
+            cp,
+            up,
+            ca,
+            e,
+            f,
+            g,
+            before,
+        }
+    }
+
+    /// One history of each kind of `e` for each order of the two
+    /// checkpoints' IDs.
+    fn each() -> Vec<(String, Self)> {
+        let mut out = Vec::new();
+        for wrong in ["beside", "omit", "other"] {
+            let (mut smaller, mut larger) = (false, false);
+            for attempt in 0..48 {
+                let x = Self::new(wrong, attempt);
+                let ca_smaller = x.ca < x.cp;
+                if (ca_smaller && smaller) || (!ca_smaller && larger) {
+                    continue;
+                }
+                let order = if ca_smaller { "ca < cp" } else { "ca > cp" };
+                out.push((format!("{wrong}, {order}"), x));
+                smaller |= ca_smaller;
+                larger |= !ca_smaller;
+                if smaller && larger {
+                    break;
+                }
+            }
+            assert!(smaller && larger, "{wrong}: both orders of ca and cp");
+        }
+        out
+    }
+}
+
+/// A log over `full` that holds `held` placed and each of `stubs` as a stub
+/// carrying the cuts it maps to, as a replica that collected those events,
+/// or started from a base that stubs them, holds them (units.md, 2.10
+/// Stubs): a space snapshot's stub carries what its event hands down.
+fn log_with_stubs(
+    full: &Log,
+    held: &BTreeSet<EventId>,
+    stubs: &BTreeMap<EventId, Vec<EventId>>,
+) -> Log {
+    let mut log = Log::new(full.genesis().clone()).unwrap();
+    let mut stubbed: Vec<(u64, EventId)> = stubs
+        .keys()
+        .map(|&id| (full.height(id).unwrap(), id))
+        .collect();
+    stubbed.sort_unstable();
+    for &(height, id) in &stubbed {
+        let event = full.event(id).unwrap();
+        log.add_stub(Stub {
+            id,
+            author: *event.author(),
+            seq: event.seq(),
+            height,
+            kind: event.kind(),
+            cuts: frasil_events::cuts::Cuts::new(&stubs[&id]).unwrap(),
+        });
+    }
+    let mut order: Vec<(u64, EventId)> = held
+        .iter()
+        .filter(|&&id| id != full.id() && !stubs.contains_key(&id))
+        .map(|&id| (full.height(id).unwrap(), id))
+        .collect();
+    order.sort_unstable();
+    for &(_, id) in &order {
+        log.place(full.event(id).unwrap().clone()).unwrap();
+    }
+    log
+}
+
+/// roster.md, 3.15.4, "A vote stands for its author's chain": P's chain
+/// took `cp`'s side at `cp` and at `up`; `e`, void for its cuts, frees no
+/// later event of it, so `f` and `g`, which follow `ca` alone with correct
+/// cuts, are no votes for `ca`. P votes for `cp` alone, `ca`, whose
+/// electorate holds P, never becomes stable, and no replica's chain leaves
+/// `cp`: one that holds everything, and one that forgot under `cp` or
+/// started from it, which holds P's chain from `cp` on, holds no rival and
+/// judges every event it holds as the first does.
+#[test]
+fn a_vote_stands_for_its_authors_chain() {
+    let mut failures = Vec::new();
+    for (tag, x) in ChainSide::each() {
+        let h = &x.h;
+        let log = h.log();
+        let keys = h.keyring();
+        let none = BTreeMap::<EventId, Event>::new();
+        let inputs = CheckpointInputs {
+            log,
+            options: options(&keys, no_others()),
+            objects: &h.records,
+            envelopes: &none,
+            slots: None,
+        };
+        let full = Checkpointed::new(inputs, None);
+        let all: BTreeSet<EventId> = log.canonical().into_iter().collect();
+        let p = frasil_crypto::device::DeviceId(h.device("P"));
+        let a = frasil_crypto::device::DeviceId(h.device("A"));
+        assert_eq!(
+            full.cuts_check(x.e),
+            frasil_events::cuts::CutsCheck::Bad,
+            "{tag}: e"
+        );
+        assert_eq!(
+            full.cuts_check(x.f),
+            frasil_events::cuts::CutsCheck::Correct,
+            "{tag}: f"
+        );
+        assert_eq!(
+            log.event(x.f).unwrap().cuts(),
+            [x.ca],
+            "{tag}: f follows ca alone"
+        );
+        assert_eq!(
+            full.judge(&x.before).chain,
+            vec![x.cp],
+            "{tag}: cp in effect for P"
+        );
+        let electorate = full.electorate(x.ca, &after(&full, &all, x.ca));
+        assert_eq!(electorate, BTreeSet::from([a, p]), "{tag}: ca's electorate");
+        let votes_cp = full.votes(x.cp, &after(&full, &all, x.cp));
+        let votes_ca = full.votes(x.ca, &after(&full, &all, x.ca));
+        if votes_cp != BTreeSet::from([p]) {
+            failures.push(format!("{tag}: cp's votes are P's alone"));
+        }
+        if votes_ca != BTreeSet::from([a]) {
+            failures.push(format!("{tag}: ca's votes are A's alone"));
+        }
+        for (name, id) in [("f", x.f), ("g", x.g)] {
+            if full.chain_free(x.ca, id) {
+                failures.push(format!("{tag}: {name}'s chain took cp's side"));
+            }
+        }
+        if !full.chain_free(x.cp, x.up) {
+            failures.push(format!("{tag}: up votes for cp"));
+        }
+        let judged = full.judge(&all);
+        if judged.chain != vec![x.cp] {
+            failures.push(format!("{tag}: cp stays in effect"));
+        }
+        // A replica that forgot under cp, and a newcomer that starts from
+        // it, hold the same: cp, what follows it and the late events.
+        let following = after(&full, &all, x.cp);
+        let past = log.past(x.cp);
+        let held: BTreeSet<EventId> = all
+            .iter()
+            .copied()
+            .filter(|i| following.contains(i) || !past.contains(i))
+            .filter(|&i| i != log.id())
+            .collect();
+        let dropped: BTreeSet<EventId> = past.difference(&held).copied().collect();
+        let forgetting = forgetting_log(log, &held, &dropped);
+        let forgot = Checkpointed::new(
+            CheckpointInputs {
+                log: &forgetting,
+                ..inputs
+            },
+            Some(Kept {
+                checkpoint: x.cp,
+                record: full.record(x.cp).unwrap(),
+            }),
+        );
+        if !forgot.rivals(&held).is_empty() {
+            failures.push(format!(
+                "{tag}: a replica that forgot under cp holds no rival"
+            ));
+        }
+        let verdicts = forgot.judge(&held);
+        if verdicts.chain != vec![x.cp] {
+            failures.push(format!("{tag}: cp stays in effect where it is kept"));
+        }
+        for &id in &held {
+            let (want, got) = (
+                show(judged.statuses.get(&id)),
+                show(verdicts.statuses.get(&id)),
+            );
+            if want != got {
+                failures.push(format!(
+                    "{tag}: {id:?} is {got} where cp is kept, {want} where all is held"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// roster.md, 3.15.4, "A vote stands for its author's chain": an event of
+/// the chain held only as a stub stands for its event. A replica that holds
+/// `e` as a stub carrying what `e` hands down (none), and `up` as a stub
+/// carrying `cp`, as a newcomer whose base stubs them does, reads P's chain
+/// through them: `up`'s cuts reach `cp`, so `f` and `g` are no votes for
+/// `ca`, and it counts the votes a replica that holds both counts. Holding
+/// `e` alone as a stub, it goes on below it to `up`.
+#[test]
+fn a_chain_event_held_as_a_stub_stands_for_its_event() {
+    let mut failures = Vec::new();
+    for (tag, x) in ChainSide::each() {
+        let h = &x.h;
+        let log = h.log();
+        let keys = h.keyring();
+        let none = BTreeMap::<EventId, Event>::new();
+        let inputs = CheckpointInputs {
+            log,
+            options: options(&keys, no_others()),
+            objects: &h.records,
+            envelopes: &none,
+            slots: None,
+        };
+        let full = Checkpointed::new(inputs, None);
+        let all: BTreeSet<EventId> = log.canonical().into_iter().collect();
+        let p = frasil_crypto::device::DeviceId(h.device("P"));
+        let a = frasil_crypto::device::DeviceId(h.device("A"));
+        let votes_cp = full.votes(x.cp, &after(&full, &all, x.cp));
+        let votes_ca = full.votes(x.ca, &after(&full, &all, x.ca));
+        for (which, stubs) in [
+            ("e", BTreeMap::from([(x.e, Vec::new())])),
+            (
+                "e and up",
+                BTreeMap::from([(x.e, Vec::new()), (x.up, vec![x.cp])]),
+            ),
+        ] {
+            let stubbed = log_with_stubs(log, &all, &stubs);
+            let held: BTreeSet<EventId> = all
+                .iter()
+                .copied()
+                .filter(|i| *i != log.id() && !stubs.contains_key(i))
+                .collect();
+            let replica = Checkpointed::new(
+                CheckpointInputs {
+                    log: &stubbed,
+                    ..inputs
+                },
+                None,
+            );
+            let label = format!("{tag}, {which} as stubs");
+            for (name, id) in [("f", x.f), ("g", x.g)] {
+                if replica.chain_free(x.ca, id) {
+                    failures.push(format!("{label}: {name}'s chain took cp's side"));
+                }
+            }
+            if replica.votes(x.ca, &after(&replica, &held, x.ca)) != votes_ca {
+                failures.push(format!("{label}: ca's votes are A's alone"));
+            }
+            if replica.votes(x.cp, &after(&replica, &held, x.cp)) != votes_cp {
+                failures.push(format!("{label}: cp's votes are P's alone"));
+            }
+            if replica.judge(&held).chain != vec![x.cp] {
+                failures.push(format!("{label}: cp stays in effect"));
+            }
+        }
+        assert_eq!(votes_ca, BTreeSet::from([a]), "{tag}");
+        assert_eq!(votes_cp, BTreeSet::from([p]), "{tag}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

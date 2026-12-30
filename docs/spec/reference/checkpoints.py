@@ -1085,14 +1085,58 @@ def electorate(ctx: Ctx, c: bytes, held) -> set:
     return set(members) - excused(ctx, c, w, members)
 
 
+def _takes_a_side(ctx: Ctx, c: bytes, y: bytes) -> bool:
+    """roster.md, "Votes and effect": whether event y takes the side of a
+    checkpoint concurrent with c: it is one, or its cuts are correct and
+    reach one."""
+    def beside(x):
+        return ctx.is_checkpoint(x) and ctx.concurrent_checkpoints(x, c)
+    if beside(y):
+        return True
+    return not ctx.bad_cuts(y) and any(beside(x) for x in ctx.reach(y))
+
+
+def chain_free(ctx: Ctx, c: bytes, i: bytes) -> bool:
+    """roster.md, "Votes and effect", a vote stands for its author's chain:
+    whether no event of i's author reached from i through `prev`, outside
+    the past of c, takes the side of a checkpoint concurrent with c. What
+    the events between declare or hand down does not matter. No event of
+    c's past is such a checkpoint or reaches one, so the chain ends there,
+    and at an event this replica does not hold or holds as an envelope
+    alone. Each event of a chain is read once for c."""
+    past = ctx.log.anc[c] | {c} if c in ctx.log.events else {c}
+    author = ctx.log.events[i].author
+    walked = []
+    y = ctx.log.events[i].prev
+    while True:
+        k = ("chain_free", c, y)
+        if k in ctx.memo:
+            out = ctx.memo[k]
+            break
+        if y is None or y not in ctx.log.events or y in ctx.envelopes or y in past \
+                or ctx.log.events[y].author != author:
+            out = True
+            break
+        if _takes_a_side(ctx, c, y):
+            ctx.memo[k] = out = False
+            break
+        walked.append(k)
+        y = ctx.log.events[y].prev
+    for k in walked:
+        ctx.memo[k] = out
+    return out
+
+
 def votes(ctx: Ctx, c: bytes, held) -> set:
     """The devices that voted for c: its author, by c itself; another, by
     any event after c whose signature verifies and whose cuts are correct
-    and reach no checkpoint concurrent with c. A heard member's keys come
-    from c's past, where its grant is."""
+    and reach no checkpoint concurrent with c; either, only where no
+    earlier event of its chain took the side of a checkpoint concurrent
+    with c (`chain_free`). A heard member's keys come from c's past, where
+    its grant is."""
     w = world_space(ctx, c, held | {c})
     author = ctx.log.events[c].author
-    out = {author}
+    out = {author} if chain_free(ctx, c, c) else set()
     first: dict = {}
     hear = heard(ctx, c)
     past_keys = None
@@ -1111,10 +1155,10 @@ def votes(ctx: Ctx, c: bytes, held) -> set:
             continue  # held: as if this replica had not received it
         first.setdefault(e.author, []).append(i)
     for a, ids in first.items():
-        # Once a device's chain follows c, no later event of it can vote for
-        # a concurrent one without forking, and a vote is never taken back.
+        # One branch of a device's chain votes for at most one of two
+        # concurrent checkpoints, and a vote is never taken back.
         if any(all(not ctx.concurrent_checkpoints(x, c) for x in ctx.reach(i)
-                   if ctx.is_checkpoint(x)) for i in ids):
+                   if ctx.is_checkpoint(x)) and chain_free(ctx, c, i) for i in ids):
             out.add(a)
     return out
 
@@ -1377,6 +1421,9 @@ def attach(r: R.Roster) -> None:
     def cuts_for(parents):
         found = given(parents)
         out = {x for x in found if not any(x != y and below(x, y) for y in found)}
+        if hist.declares_none:
+            # The model check's party that declares no cut.
+            return []
         if hist.declared_beside is not None:
             # The model check's party that declares an ID no parent gives.
             out.add(hist.declared_beside)
@@ -1443,6 +1490,7 @@ def attach(r: R.Roster) -> None:
 
     hist.fence = fence
     hist.declared_beside = None
+    hist.declares_none = False
     hist.cuts_for = cuts_for
     r.followed = followed
 
@@ -2282,23 +2330,31 @@ def random_history(seed: int, *, checkpoints: bool = True, steps: int = 36,
                 elif adv is not None and adv.random() < 0.6:
                     # declares, beside its cuts, an ID no parent gives it: one
                     # that names no event, a unit's, or a checkpoint's
-                    # (events.md, 3.11 Cuts)
+                    # (events.md, 3.11 Cuts); or declares no cut at all
                     beside = sha256(f"no event {seed} {step}".encode())
                     pick = adv.random()
-                    if pick < 1 / 3:
-                        units_ = sorted(i for i in w if r.log.events[i].kind == KIND_UNIT
-                                        and r.log.events[i].cuts)
-                        if units_:
-                            beside = adv.choice(units_)
-                    elif pick < 2 / 3 and r.checkpoints:
-                        beside = adv.choice(sorted(r.checkpoints))
-                    r.hist.declared_beside = beside
-                    try:
-                        r.unit(who, f"{step}: {who} declares an ID no parent gives",
-                               parents=parents)
-                    finally:
-                        r.hist.declared_beside = None
-                    log_ops.append(("declares an ID no parent gives", who))
+                    if pick < 1 / 4:
+                        r.hist.declares_none = True
+                        try:
+                            r.unit(who, f"{step}: {who} declares no cut", parents=parents)
+                        finally:
+                            r.hist.declares_none = False
+                        log_ops.append(("declares no cut", who))
+                    else:
+                        if pick < 1 / 2:
+                            units_ = sorted(i for i in w if r.log.events[i].kind == KIND_UNIT
+                                            and r.log.events[i].cuts)
+                            if units_:
+                                beside = adv.choice(units_)
+                        elif pick < 3 / 4 and r.checkpoints:
+                            beside = adv.choice(sorted(r.checkpoints))
+                        r.hist.declared_beside = beside
+                        try:
+                            r.unit(who, f"{step}: {who} declares an ID no parent gives",
+                                   parents=parents)
+                        finally:
+                            r.hist.declared_beside = None
+                        log_ops.append(("declares an ID no parent gives", who))
                 else:
                     r.unit(who, f"{step}: {who} cites everything", parents=parents)
                     log_ops.append(("rogue", who))
@@ -3700,6 +3756,84 @@ def _person_across_list(prefix: str) -> dict:
             "checkpoint": lc, "list_held": sorted(pb.hist.name(i) for i in fheld)}
 
 
+CHAIN_SIDE_KINDS = {
+    "beside": "declaring beside cp an ID that names no event",
+    "omit": "declaring no cut",
+    "other": "declaring ca, which no parent gives",
+}
+
+
+def _chain_side_scenario(prefix: str, kind: str, salt: int):
+    """roster.md, "Votes and effect", a vote stands for its author's chain.
+    P founds the space and grants A administer; the two are cut off. P
+    removes A, checkpoints (cp, electorate P alone) and writes after it; A
+    checkpoints concurrently (ca, electorate A and P) and writes after it.
+    P receives A's branch, signs E on its own last event alone with cuts
+    other than its parents give (`kind`), then F on E and A's unit, F
+    declaring what its parents give it, and G on F. P's chain took cp's
+    side at cp and at its unit: F and G are no votes for ca."""
+    r = R.Roster("P", f"{prefix}/{salt}")
+    attach(r)
+    h = r.hist
+    r.grant("P", "A", R.ADMINISTER)
+    r.sync("P", "A")
+    ev = {}
+    ev["rm"] = r.remove("P", "A", "P removes A")
+    ev["cp"] = cp = make_checkpoint(r, "P", "P checkpoints (cp)")
+    ev["up"] = r.unit("P", "P writes after cp")
+    ev["ca"] = ca = make_checkpoint(r, "A", "A checkpoints concurrently (ca)")
+    ev["ua"] = ua = r.unit("A", "A writes after ca")
+    ev["before"] = set(h.view["P"])
+    h.view["P"] |= h.view["A"]
+    given = h.cuts_for
+    wrong = {"beside": lambda parents: sorted(set(given(parents)) | {sha256(b"no event")}),
+             "omit": lambda parents: [],
+             "other": lambda parents: [ca]}[kind]
+    h.cuts_for = wrong
+    try:
+        ev["E"] = r.unit("P", f"P signs E, {CHAIN_SIDE_KINDS[kind]}", parents={ev["up"]})
+    finally:
+        h.cuts_for = given
+    ev["F"] = r.unit("P", "P writes F on E and A's unit", parents={ua}, fence=False)
+    ev["G"] = r.anchor("P", "P anchors G on F", parents={ev["F"]}, fence=False)
+    return r, ev
+
+
+def _chain_side_checks(prefix: str) -> dict:
+    """Each kind of E, with ca's ID below cp's: P votes for cp alone, ca
+    never becomes stable, and every replica keeps cp in effect, one that
+    forgot under cp holding no rival and judging as one that kept
+    everything."""
+    out = {}
+    for kind in CHAIN_SIDE_KINDS:
+        for salt in range(64):
+            r, ev = _chain_side_scenario(f"{prefix}/{kind}", kind, salt)
+            if ev["ca"] < ev["cp"]:
+                break
+        cp, ca = ev["cp"], ev["ca"]
+        ctx = Ctx(r.log, r.keyring(), objects=r.objects)
+        final = set(r.log.events)
+        p, a = r.hist.device("P"), r.hist.device("A")
+        assert ctx.bad_cuts(ev["E"]) and not ctx.bad_cuts(ev["F"]) and not ctx.bad_cuts(ev["G"])
+        assert set(r.log.events[ev["F"]].cuts) == {ca}, kind
+        after = {c: {x for x in final if x == c or ctx.follows(x, c)} for c in (cp, ca)}
+        assert votes(ctx, cp, after[cp]) == {p}, kind
+        assert votes(ctx, ca, after[ca]) == {a}, kind
+        assert electorate(ctx, ca, after[ca]) == {a, p}, kind
+        assert not chain_free(ctx, ca, ev["F"]) and not chain_free(ctx, ca, ev["G"])
+        assert judge(ctx, ev["before"]).chain == [cp]
+        full = judge(ctx, final)
+        assert full.chain == [cp], (kind, [r.name(c) for c in full.chain])
+        fctx, held = forget(ctx, cp, final)
+        assert not rival_checkpoints(fctx, held, cp), kind
+        forgot = judge(fctx, held, cp)
+        assert forgot.chain == [cp], kind
+        assert not comparable(full, forgot, held), (kind, comparable(full, forgot, held))
+        out[kind] = {"r": r, "ev": ev, "ctx": ctx, "full": full, "after": after,
+                     "forgot": forgot, "held": held}
+    return out
+
+
 def _adversarial_checks(prefix: str) -> dict:
     out = {}
     r, ev = _stale_predecessor(f"{prefix}/stale-predecessor")
@@ -3721,6 +3855,7 @@ def _adversarial_checks(prefix: str) -> dict:
     out["granted_checkpoint"] = _granted_checkpoint_checks(f"{prefix}/granted-checkpoint")
     out["person_across_list"] = _person_across_list(f"{prefix}/person-across-list")
     out["takeover"] = _takeover_checks(f"{prefix}/takeover")
+    out["chain_side"] = _chain_side_checks(f"{prefix}/chain-side")
     return out
 
 
@@ -3814,6 +3949,26 @@ def _adversarial_vectors(prefix: str) -> dict:
                 if c is not None},
             "full": {"effective": [r.name(c) for c in x["full"].chain],
                      "verdicts": _verdicts(r, x["full"], r.log.events)}}
+    out["chain_side"] = {}
+    for kind, x in a["chain_side"].items():
+        r, ev, ctx = x["r"], x["ev"], x["ctx"]
+        out["chain_side"][kind] = {
+            "history_prefix": r.prefix, "events": r.hist.describe(),
+            "note": "P's chain took cp's side at cp and at its unit after it; E, "
+                    f"{CHAIN_SIDE_KINDS[kind]}, is void and frees no later event of P's "
+                    "chain: F and G follow ca alone with correct cuts and are no votes "
+                    "for it, so ca, whose electorate holds P, never becomes stable",
+            "votes": {r.name(c): sorted(r.hist.key_name(d) for d in votes(ctx, c, x["after"][c]))
+                      for c in (ev["cp"], ev["ca"])},
+            "electorate": {r.name(c): sorted(r.hist.key_name(d)
+                                             for d in electorate(ctx, c, x["after"][c]))
+                           for c in (ev["cp"], ev["ca"])},
+            "full": {"effective": [r.name(c) for c in x["full"].chain],
+                     "verdicts": _verdicts(r, x["full"], r.log.events)},
+            "forgot": {"kept": r.name(ev["cp"]),
+                       "holds": sorted(r.name(i) for i in x["held"]),
+                       "effective": [r.name(c) for c in x["forgot"].chain],
+                       "verdicts": _verdicts(r, x["forgot"], x["held"])}}
     x = a["person_across_list"]
     r = x["r"]
     out["person_across_list"] = {

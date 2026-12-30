@@ -689,6 +689,9 @@ type Frozen = Rc<BTreeMap<EventId, FrozenUnit>>;
 /// holds.
 type FrozenWorlds = BTreeMap<(EventId, BTreeSet<EventId>), Frozen>;
 
+/// The events a replica holds as stubs, by author and `seq`.
+type StubsByChain = BTreeMap<(DeviceId, u64), Vec<EventId>>;
+
 /// The views whose units a judgement freezes as it resolves them
 /// ([`Checkpointed::freeze_views`], [`Checkpointed::freeze_world`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -759,6 +762,29 @@ pub struct Checkpointed<'a> {
     /// ([`cuts::Pass`]). A judgement made apart over the same inputs
     /// shares it.
     cut_pass: Rc<RefCell<cuts::Pass>>,
+    /// The past of each checkpoint a chain's reading stops at
+    /// ([`Self::chain_free`]).
+    checkpoint_pasts: RefCell<BTreeMap<EventId, Rc<BTreeSet<EventId>>>>,
+    /// For each checkpoint and each event of a chain read for it, whether
+    /// that event and the events of its chain below it, outside the past of
+    /// the checkpoint's predecessor, take no side of a checkpoint
+    /// concurrent with it ([`Self::chain_free`]): each event of a chain is
+    /// read once for each checkpoint.
+    chains_free: RefCell<BTreeMap<(EventId, EventId), bool>>,
+    /// The events the replica holds as stubs, by author and `seq`, built
+    /// once a chain's reading meets a stub.
+    stubs_by_chain: RefCell<Option<StubsByChain>>,
+}
+
+/// One step of a chain's reading for a checkpoint ([`Checkpointed::chain_free`]).
+enum ChainStep {
+    /// The chain ends here, as far as the rule reads it.
+    End,
+    /// The event takes a side of a checkpoint concurrent with the one read
+    /// for, or may: the replica cannot read it yet.
+    Side,
+    /// The event takes no side; the chain goes on with these events.
+    Below(Vec<EventId>),
 }
 
 impl core::fmt::Debug for Checkpointed<'_> {
@@ -801,6 +827,9 @@ impl<'a> Checkpointed<'a> {
             based: None,
             held_for_base: RefCell::default(),
             cut_pass: Rc::default(),
+            checkpoint_pasts: RefCell::default(),
+            chains_free: RefCell::default(),
+            stubs_by_chain: RefCell::default(),
         }
     }
 
@@ -1048,7 +1077,8 @@ impl<'a> Checkpointed<'a> {
     /// Takes as known that each checkpoint of `stable` is stable over the
     /// events it maps to, as an earlier judgement of the same log found it
     /// ([`Self::found_stable`]). Stability only grows as events arrive
-    /// (roster.md, 3.15.4: a vote is never taken back, and excuses only
+    /// (roster.md, 3.15.4: whether an event is a vote depends on its own
+    /// past alone, so a vote is never taken back, and excuses only
     /// accumulate), so each is stable over any set of events that holds
     /// those, and [`Self::stable`] answers so without counting its votes
     /// again.
@@ -2760,7 +2790,9 @@ impl<'a> Checkpointed<'a> {
     /// The devices that voted for `c` among the events `held`: its author,
     /// by `c` itself; another, by any event of it after `c` whose signature
     /// verifies, whose cuts are correct and reach no checkpoint concurrent
-    /// with `c`. Any kind below 64 counts; a held event does not.
+    /// with `c`. Any kind below 64 counts; a held event does not. Either
+    /// counts only where its chain took no other side before it
+    /// ([`Self::chain_free`]).
     pub fn votes(&self, c: EventId, held: &BTreeSet<EventId>) -> BTreeSet<DeviceId> {
         let log = self.log();
         let Some(author) = log.event(c).map(|e| *e.author()) else {
@@ -2770,7 +2802,10 @@ impl<'a> Checkpointed<'a> {
         view.insert(c);
         let world = self.world(c, &view);
         let record = self.record(c);
-        let mut out = BTreeSet::from([author]);
+        let mut out = BTreeSet::new();
+        if self.chain_free(c, c) {
+            out.insert(author);
+        }
         for &id in &world.view {
             if id == c {
                 continue;
@@ -2807,11 +2842,207 @@ impl<'a> Checkpointed<'a> {
                 .into_iter()
                 .filter(|&x| self.maybe_checkpoint(x))
                 .all(|x| self.concurrent(x, c) == Ok(false));
-            if exclusive {
+            if exclusive && self.chain_free(c, id) {
                 out.insert(*event.author());
             }
         }
         out
+    }
+
+    /// roster.md, 3.15.4, "A vote stands for its author's chain": whether
+    /// no event of `id`'s author reached from `id` through `prev`, outside
+    /// the past of `c`, is a checkpoint concurrent with `c` or has correct
+    /// cuts that reach one. What the events between declare or hand down
+    /// does not matter: an event void for its cuts frees no later event of
+    /// its chain. One the replica cannot read yet (its cuts' check pending,
+    /// the envelopes that order what its cuts reach missing, a space event
+    /// not opened that may be such a checkpoint) counts as one that took a
+    /// side, so that a vote counts only once nothing it holds can take it
+    /// back. A stub stands for its event: the cuts it carries count as
+    /// correct, and the chain goes on with the author's events at the `seq`
+    /// below it. The chain ends at `c`'s past, at an event the replica does
+    /// not hold, dropped or kept as an envelope alone, and, where the
+    /// replica keeps a checkpoint whose past it forgot, at an event of that
+    /// past. Each event of a chain is read once for `c`, whichever of its
+    /// later events asks.
+    pub fn chain_free(&self, c: EventId, id: EventId) -> bool {
+        let envelopes = self.envelopes();
+        let Some(event) = envelopes.held_envelope(id) else {
+            return true;
+        };
+        let author = *event.author();
+        let Some(prev) = event.prev().filter(|_| event.seq() > 1) else {
+            return true;
+        };
+        // No event of `c`'s past is a checkpoint concurrent with `c` or
+        // reaches one. A replica that forgot, or started from a snapshot,
+        // holds its kept checkpoint's past in part: the chain ends there too
+        // (roster.md, 3.15.6, "Chains it holds in part").
+        let past = self.past_of(c);
+        let kept = self.kept.as_ref().map(|kept| self.past_of(kept.checkpoint));
+        let pasts: Vec<&BTreeSet<EventId>> = [Some(&past), kept.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|past| &**past)
+            .collect();
+        let mut stack: Vec<(EventId, Option<Vec<EventId>>)> = vec![(prev, None)];
+        while let Some((y, below)) = stack.pop() {
+            if self.chains_free.borrow().contains_key(&(c, y)) {
+                continue;
+            }
+            let below = match below {
+                Some(below) => below,
+                None => match self.chain_step(c, &pasts, &author, y) {
+                    ChainStep::End => {
+                        self.chains_free.borrow_mut().insert((c, y), true);
+                        continue;
+                    }
+                    ChainStep::Side => {
+                        self.chains_free.borrow_mut().insert((c, y), false);
+                        continue;
+                    }
+                    ChainStep::Below(below) => below,
+                },
+            };
+            let open: Vec<EventId> = {
+                let known = self.chains_free.borrow();
+                below
+                    .iter()
+                    .copied()
+                    .filter(|b| !known.contains_key(&(c, *b)))
+                    .collect()
+            };
+            if open.is_empty() {
+                let known = self.chains_free.borrow();
+                let free = below.iter().all(|b| known.get(&(c, *b)) == Some(&true));
+                drop(known);
+                self.chains_free.borrow_mut().insert((c, y), free);
+            } else {
+                stack.push((y, Some(below)));
+                stack.extend(open.into_iter().map(|b| (b, None)));
+            }
+        }
+        self.chains_free.borrow().get(&(c, prev)) == Some(&true)
+    }
+
+    /// One event of `author`'s chain as [`Self::chain_free`] reads it for
+    /// `c`: where the chain ends, whether the event takes a side, and the
+    /// events below it.
+    fn chain_step(
+        &self,
+        c: EventId,
+        pasts: &[&BTreeSet<EventId>],
+        author: &DeviceId,
+        y: EventId,
+    ) -> ChainStep {
+        if pasts.iter().any(|past| past.contains(&y)) {
+            return ChainStep::End;
+        }
+        let envelopes = self.envelopes();
+        // A checkpoint concurrent with `c`, or one the replica cannot yet
+        // tell from one: it holds the envelope but has not opened it, or
+        // cannot order it.
+        let beside = |x: EventId| self.maybe_checkpoint(x) && self.concurrent(x, c) != Ok(false);
+        if let Some(event) = envelopes.held_envelope(y) {
+            if event.author() != author {
+                return ChainStep::End;
+            }
+            if beside(y) {
+                return ChainStep::Side;
+            }
+            // Cuts that reach no such checkpoint take no side, correct or
+            // not; cuts that reach one take it unless they are not correct.
+            match self.reach(y) {
+                Ok(reach) if !reach.iter().any(|&x| beside(x)) => {}
+                Ok(_) => match self.cuts_check(y) {
+                    CutsCheck::Bad => {}
+                    CutsCheck::Correct | CutsCheck::Pending(_) => return ChainStep::Side,
+                },
+                Err(_) => return ChainStep::Side,
+            }
+            // Each step goes down a `seq`, so the reading ends.
+            let seq = event.seq();
+            let lower = |p: EventId| {
+                envelopes
+                    .held_envelope(p)
+                    .map(Event::seq)
+                    .or_else(|| self.log().stub(p).map(|stub| stub.seq))
+                    .is_none_or(|at| at < seq)
+            };
+            return ChainStep::Below(
+                event
+                    .prev()
+                    .filter(|&p| seq > 1 && lower(p))
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        let Some(stub) = self.log().stub(y) else {
+            return ChainStep::End;
+        };
+        if stub.author != *author {
+            return ChainStep::End;
+        }
+        match cuts::reach(&envelopes, &stub.cuts) {
+            Ok(reach) if !reach.iter().any(|&x| beside(x)) => {}
+            _ => return ChainStep::Side,
+        }
+        if stub.seq <= 1 {
+            return ChainStep::End;
+        }
+        ChainStep::Below(self.chain_events_at(author, stub.seq - 1))
+    }
+
+    /// The events the replica holds of `author`'s chain at `seq`, placed,
+    /// witnessed or as stubs: what a stub's event names as `prev`.
+    fn chain_events_at(&self, author: &DeviceId, seq: u64) -> Vec<EventId> {
+        let log = self.log();
+        let mut out: Vec<EventId> = log.chain_at(author, seq).collect();
+        let mut index = self.stubs_by_chain.borrow_mut();
+        let index = index.get_or_insert_with(|| {
+            let mut map = StubsByChain::new();
+            for stub in log.stubs() {
+                map.entry((stub.author, stub.seq))
+                    .or_default()
+                    .push(stub.id);
+            }
+            map
+        });
+        out.extend(index.get(&(*author, seq)).into_iter().flatten().copied());
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The past of checkpoint `q` as the replica holds it: what its parents
+    /// reach through the envelopes it holds, what the records place there,
+    /// and, for the kept checkpoint, what the replica kept of its past.
+    fn past_of(&self, q: EventId) -> Rc<BTreeSet<EventId>> {
+        if let Some(past) = self.checkpoint_pasts.borrow().get(&q) {
+            return Rc::clone(past);
+        }
+        let envelopes = self.envelopes();
+        let mut past = BTreeSet::from([q]);
+        let mut stack = vec![q];
+        while let Some(x) = stack.pop() {
+            let Some(event) = envelopes.held_envelope(x) else {
+                continue;
+            };
+            for &parent in event.parents() {
+                if past.insert(parent) {
+                    stack.push(parent);
+                }
+            }
+        }
+        past.extend(self.past_by_record(q));
+        if self.kept.as_ref().is_some_and(|kept| kept.checkpoint == q) {
+            past.extend(self.kept_past.iter().copied());
+        }
+        let past = Rc::new(past);
+        self.checkpoint_pasts
+            .borrow_mut()
+            .insert(q, Rc::clone(&past));
+        past
     }
 
     /// roster.md, 3.15.4 "Waiting for": the members of a pending

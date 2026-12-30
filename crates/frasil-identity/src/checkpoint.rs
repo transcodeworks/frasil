@@ -193,6 +193,10 @@ struct Memo {
     outcomes: BTreeMap<(EventId, Bits, bool), Rc<Outcome>>,
     stable: BTreeMap<(EventId, Bits), bool>,
     judgments: BTreeMap<(Bits, Option<EventId>), Rc<Judgment>>,
+    /// For each list checkpoint and each event of a chain read for it,
+    /// whether that event and those below it on its chain take no side of
+    /// a list checkpoint concurrent with it ([`Ctx::chain_free`]).
+    chains_free: BTreeMap<(EventId, EventId), bool>,
 }
 
 /// The procedure over the events one holder holds.
@@ -833,7 +837,8 @@ impl<'a> Ctx<'a> {
 
     /// Whether event `id` of `c`'s world counts toward `c`'s effect: judged
     /// (not held), its signature verified under the world's keys, its
-    /// follows correct, and reaching no list checkpoint concurrent with `c`.
+    /// follows correct, reaching no list checkpoint concurrent with `c`,
+    /// and its chain took no other side before it ([`Ctx::chain_free`]).
     fn counts(
         &self,
         c: EventId,
@@ -855,6 +860,58 @@ impl<'a> Ctx<'a> {
                 .reach(id)
                 .iter()
                 .any(|&x| self.is_checkpoint(x) && self.concurrent(x, c))
+            && self.chain_free(c, id)
+    }
+
+    /// identity.md, "List checkpoints", Effect, read as roster.md, 3.15.4,
+    /// "A vote stands for its author's chain": whether no list event of
+    /// `id`'s author reached from `id` through `prev`, outside the past of
+    /// `c`, is a list checkpoint concurrent with `c` or has correct
+    /// `follows` that reach one, whatever the events between declare. No
+    /// event of `c`'s past is such a checkpoint or reaches one, so the
+    /// chain ends there, and at an event the holder has not placed: one
+    /// that forgot reads it as far as it holds it. Each event of a chain is
+    /// read once for `c`.
+    fn chain_free(&self, c: EventId, id: EventId) -> bool {
+        let Some(event) = self.src.event(id) else {
+            return true;
+        };
+        let author = *event.author();
+        let at = self.index.get(&c).copied();
+        let in_past = |y: EventId| {
+            y == c
+                || at.is_some_and(|i| self.index.get(&y).is_some_and(|&j| self.anc[i].contains(j)))
+        };
+        let beside = |x: EventId| self.is_checkpoint(x) && self.concurrent(x, c);
+        let mut walked = Vec::new();
+        let mut seq = event.seq();
+        let mut next = event.prev();
+        let free = loop {
+            let Some(y) = next else {
+                break true;
+            };
+            if let Some(&known) = self.memo.borrow().chains_free.get(&(c, y)) {
+                break known;
+            }
+            let Some(earlier) = self.src.event(y) else {
+                break true;
+            };
+            if *earlier.author() != author || earlier.seq() >= seq || in_past(y) {
+                break true;
+            }
+            if beside(y) || (self.reach(y).iter().any(|&x| beside(x)) && !self.bad_follows(y)) {
+                self.memo.borrow_mut().chains_free.insert((c, y), false);
+                break false;
+            }
+            walked.push(y);
+            seq = earlier.seq();
+            next = earlier.prev();
+        };
+        let mut memo = self.memo.borrow_mut();
+        for y in walked {
+            memo.chains_free.insert((c, y), free);
+        }
+        free
     }
 
     /// The devices `c`'s record hears (key 7), each with its seniority as
@@ -989,11 +1046,15 @@ impl<'a> Ctx<'a> {
     /// of an event after it that counts ([`Ctx::counts`]), and each device
     /// `c` hears whose event after it is signed under the keys of its add,
     /// with correct `follows` that reach no list checkpoint concurrent with
-    /// `c`.
+    /// `c`; each only where its chain took no other side before
+    /// ([`Ctx::chain_free`]).
     fn votes(&self, c: EventId, held: &Bits) -> BTreeSet<DeviceId> {
         let world = self.world(c, held);
         let heard = self.heard_of(c);
-        let mut out = BTreeSet::from([self.author(c)]);
+        let mut out = BTreeSet::new();
+        if self.chain_free(c, c) {
+            out.insert(self.author(c));
+        }
         for (id, verdict) in world.merged.verdicts().skip(1) {
             if self.counts(c, &world, id, verdict)
                 || (self.signed_as_heard(&world, &heard, id)
@@ -1001,7 +1062,8 @@ impl<'a> Ctx<'a> {
                     && !self
                         .reach(id)
                         .iter()
-                        .any(|&x| self.is_checkpoint(x) && self.concurrent(x, c)))
+                        .any(|&x| self.is_checkpoint(x) && self.concurrent(x, c))
+                    && self.chain_free(c, id))
             {
                 out.insert(self.author(id));
             }

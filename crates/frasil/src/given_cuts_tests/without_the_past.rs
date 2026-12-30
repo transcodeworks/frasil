@@ -20,14 +20,14 @@ use std::sync::Arc;
 const DAY: u64 = 86_400;
 
 /// A device whose store outlives it, so that it opens again.
-struct Stored {
+pub(super) struct Stored {
     platform: Platform,
     sealed: Vec<u8>,
     key: u8,
 }
 
 impl Stored {
-    async fn create(key: u8, clock: &Arc<ManualClock>) -> (Engine, Self) {
+    pub(super) async fn create(key: u8, clock: &Arc<ManualClock>) -> (Engine, Self) {
         let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
         let slot: Arc<dyn DeviceBoundSlot> = Arc::new(MemorySlot::new());
         let platform = Platform::new(store, slot).with_clock(clock.clone() as Arc<dyn Clock>);
@@ -49,7 +49,7 @@ impl Stored {
         )
     }
 
-    async fn open(&self) -> Engine {
+    pub(super) async fn open(&self) -> Engine {
         let engine = Engine::open(
             self.platform.clone(),
             &self.sealed,
@@ -168,7 +168,7 @@ pub(super) async fn edit_on(
 }
 
 /// What `device` sent is durable: a peer acknowledged it.
-async fn durable(device: &Engine, space: EventId) {
+pub(super) async fn durable(device: &Engine, space: EventId) {
     let sent = device.outbox(&space).await;
     device
         .acknowledge(space, Acknowledger::Peer([1; 32]), &sent)
