@@ -158,6 +158,177 @@ async fn a_newcomer_reopens_from_its_store() {
     assert_eq!(level, Some(Level::Write));
 }
 
+/// A newcomer that stopped before it stored the snapshot it was handed
+/// misses it when it opens again, and finds the copy its approver
+/// published once that arrives, without opening again (at-rest.md, 2.8
+/// Held objects).
+#[tokio::test]
+async fn a_newcomer_that_lost_its_snapshot_finds_the_published_one_when_it_arrives() {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let alice = device().await;
+    let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    let space = alice.create_space().await.unwrap();
+    let doc = alice.new_document().unwrap();
+    let append = |words: &'static str| {
+        let (alice, doc) = (&alice, &doc);
+        async move {
+            alice
+                .edit_document(space, doc, |d| {
+                    let body = d.get_text("body");
+                    body.insert(body.len_unicode(), words).unwrap();
+                })
+                .await
+                .unwrap();
+        }
+    };
+    append("before").await;
+    let admitting = alice
+        .grant_device(
+            space,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&space, admitting).await.unwrap();
+    bob.adopt_snapshot(space, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    alice
+        .publish_newcomer_snapshot(&space, admitting, &snapshot)
+        .await
+        .unwrap();
+    append(" after").await;
+    drop(bob);
+
+    let bob = Engine::open(platform, &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    bob.ingest(space, alice.events(&space).await).await.unwrap();
+    let read = bob.document(&space, &doc.stream()).await;
+    assert_ne!(
+        read.map(|doc| text(&doc)).ok().as_deref(),
+        Some("before after")
+    );
+    // The objects the units name, then those the snapshot names.
+    carry(&alice, &bob, space).await;
+    carry(&alice, &bob, space).await;
+    assert_eq!(
+        text(&bob.document(&space, &doc.stream()).await.unwrap()),
+        "before after"
+    );
+}
+
+/// What `from` holds of a space, events and objects, taken by `to`.
+async fn carry(from: &Engine, to: &Engine, space: EventId) {
+    to.ingest(space, from.events(&space).await).await.unwrap();
+    for locator in to.missing_objects(&space).await {
+        if let Some(bytes) = from.stored_object(&space, &locator).await {
+            to.receive_object(space, &locator, &bytes).await.unwrap();
+        }
+    }
+}
+
+/// A team's log, carried in the snapshot of a project that grants the
+/// team, to a device admitted to the project "from now on", which is then
+/// admitted to the team itself with history (admission.md, "The
+/// newcomer's snapshot"). The team's ID sorts before the project's as
+/// asked, as the device refreshes them in that order when it opens.
+/// Returns what the device reads of the team's note once opened again, and
+/// whether it compacts the note and makes a snapshot of the team.
+async fn carried_team(team_first: bool) -> (Result<String, String>, bool, bool) {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let alice = device().await;
+    let (bob, sealed) = Engine::create(platform.clone(), &[4; 32], registry.clone())
+        .await
+        .unwrap();
+    let team = alice.create_space().await.unwrap();
+    let project = loop {
+        let project = alice.create_space().await.unwrap();
+        if (team < project) == team_first {
+            break project;
+        }
+    };
+    let note = alice.new_document().unwrap();
+    alice
+        .edit_document(team, &note, |d| {
+            d.get_text("body").insert(0, "team").unwrap();
+        })
+        .await
+        .unwrap();
+    alice
+        .grant_space(project, team, Level::Write)
+        .await
+        .unwrap();
+    let admitting = alice
+        .grant_device(
+            project,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::FromNowOn,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let snapshot = alice.newcomer_snapshot(&project, admitting).await.unwrap();
+    bob.adopt_snapshot(project, &snapshot.signed, snapshot.parts())
+        .await
+        .unwrap();
+    carry(&alice, &bob, project).await;
+    let team_admission = alice
+        .grant_device(
+            team,
+            bob.public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    alice
+        .edit_document(team, &note, |d| {
+            let body = d.get_text("body");
+            body.insert(body.len_unicode(), " more").unwrap();
+        })
+        .await
+        .unwrap();
+    carry(&alice, &bob, team).await;
+    carry(&alice, &bob, team).await;
+    drop(bob);
+    let bob = Engine::open(platform, &sealed, &[4; 32], registry)
+        .await
+        .unwrap();
+    let read = bob
+        .document(&team, &note.stream())
+        .await
+        .map(|doc| text(&doc))
+        .map_err(|e| e.to_string());
+    let compacts = bob.compact(team, note.stream()).await.is_ok();
+    let snapshots = bob.newcomer_snapshot(&team, team_admission).await.is_ok();
+    (read, compacts, snapshots)
+}
+
+/// A log carried along a project's grant path has a base and no space
+/// snapshot of its own. Held whole once the device is admitted to it with
+/// history, nothing of it is missing after a restart, whatever the order
+/// of the two spaces' IDs.
+#[tokio::test]
+async fn a_carried_log_received_whole_misses_no_snapshot() {
+    for team_first in [true, false] {
+        assert_eq!(
+            carried_team(team_first).await,
+            (Ok("team more".to_owned()), true, true),
+            "team first: {team_first}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_body_keys_unit_opens_an_event_the_newcomer_could_not() {
     // Carol heals concurrently with Bob's break, under the state before it:
