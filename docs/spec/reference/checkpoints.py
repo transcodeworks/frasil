@@ -266,7 +266,8 @@ class Ctx:
         or a checkpoint that one of those reaches, and none otherwise. An
         event that declares an ID no parent gives hands down nothing. A
         checkpoint this replica holds as an envelope alone hands down all
-        it declares; a parent this replica dropped gives nothing."""
+        it declares; a parent this replica dropped gives what `given`
+        reads for it."""
         k = ("handed", i)
         if k not in self.memo:
             e = self.log.events[i]
@@ -1281,8 +1282,8 @@ def _rivals(ctx: Ctx, held, base: bytes) -> set:
             continue
         rec = ctx.record(x)
         # Cuts that read bad only through what this replica does not hold
-        # whole are no reason to dismiss x: it cannot tell every checkpoint
-        # a dropped parent gave.
+        # whole are no reason to dismiss x: it reads what such a parent
+        # gave from what it kept of it, a dropped parent's record included.
         if ctx.bad_cuts(x) and not ctx.given_rests_on_what_is_not_held(x):
             continue
         held_record = rec == "ExtensionRequired"

@@ -2085,9 +2085,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   that cut's slots name ([peers.md](peers.md), "Skeleton cuts"); the
   envelope of every checkpoint the kept one's cuts reach, so that it orders
   any cut, and of every checkpoint of `c`'s past that an event or a stub
-  it keeps as it forgets declares, or that the envelope of one it keeps
-  so declares, so that it reads what a dropped parent gave
-  ([events.md](events.md), "Cuts"); the envelope of every late
+  it keeps as it forgets declares, that it records a dropped event to
+  give, or that the envelope of one it keeps so declares, so that it
+  reads what a dropped parent gave ([events.md](events.md), "Cuts"); what
+  each event it drops gives an event that names it as a parent, as it
+  reads it as it drops it, for every event it drops, so that what a
+  parent it dropped gives rests on that parent's own past alone
+  ([at-rest.md](at-rest.md), the `dropped` table, key 4); the envelope of every late
   event, and every late space event whole, since an event after `c` may
   have one as its `prev`, which gives the cuts it hands down, or itself if
   it is a checkpoint; the ID of every event it dropped, and of every stub of
@@ -2114,9 +2118,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   at an event's place"); its own chain tips ([at-rest.md](at-rest.md)).
 - **Dropped parents.** A parent the replica dropped is in `c`'s past, so
   all it could give an event's cuts is a checkpoint of that past: the
-  check counts it as giving each cut the event declares whose envelope the
-  replica keeps alone, and nothing else, and never waits for it
-  ([events.md](events.md), "Cuts"). A parent other than `prev` that it
+  check counts it as giving what the replica recorded for it as it
+  dropped it, and never waits for it; one it dropped without such a
+  record it counts as giving each cut the event declares whose envelope
+  the replica keeps alone, and nothing else ([events.md](events.md),
+  "Cuts"). A parent other than `prev` that it
   dropped makes an event after `c` `MixedCut`. A checkpoint the replica
   dropped and keeps the envelope of is a dropped parent as any other: an
   event that cites it is placed on it, at the height kept for it, and is
@@ -2126,7 +2132,7 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   without opening it, since a replica that forgot, or started from a
   checkpoint, keeps the envelope of a checkpoint and of nothing else:
   those its kept checkpoint's cuts reach, and those of its past that an
-  event it keeps declares.
+  event it keeps declares or that it records a dropped event to give.
 - **Envelopes it fetches.** An event's cuts check orders the checkpoints
   its parents are and hand down. Each is at or before `c`, and kept as an
   envelope; or in the causal past of a parent it holds and not in `c`'s
@@ -2191,8 +2197,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   cuts counting as passed where they read bad only through what the
   replica does not hold whole (a parent of `x` it dropped, keeps only as
   an envelope, holds as a stub or does not hold, or one whose reading of
-  what it hands down rests on such a parent in turn), since a replica that
-  forgot cannot tell every checkpoint a dropped parent gave; and `x` is
+  what it hands down rests on such a parent in turn), since it reads what
+  such a parent gave from what it kept of it, the record of a dropped
+  parent included, and not from the parent itself; and `x` is
   stable in what the replica holds after
   it, its votes checked under the keys its record carries and those of the
   events after it; one whose stability it cannot work out from what it

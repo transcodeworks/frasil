@@ -166,7 +166,7 @@ aad       = "frasil/at-rest/record/v1" || u8(1) || address
 | `0x1e` | `peers` | log | empty | `{1: [peer hints], 2: home peer}`, at least one key: the always-on peers of the space this device knows, 1 to 8 texts of 1 to 512 bytes each, as a welcome's peer hints are ([admission.md](admission.md), "The welcome"), and the home peer of the library the space is attached to, a text of 1 to 512 bytes ([ext-libraries.md](ext-libraries.md), "The home peer"); optional |
 | `0x1f` | `announced` | log | a member's device ID (32) | 32 bytes: the next member endpoint key that member announced in the space ([ext-next-endpoints.md](ext-next-endpoints.md)); kept only beside an `endpoint` record of the same member |
 | `0x20` | `host` | log | 1 to 256 bytes | what a device that hosts the space as an always-on peer keeps ([peers.md](peers.md)) |
-| `0x21` | `dropped` | log | event ID (32) | `{1: origin, 2: kind, 3: height}`, key 2 present exactly with origin 1, key 3 only with origin 1: an event of the log that is in the past of its kept checkpoint and that this device does not hold (section 3.4, "Forgetting before a checkpoint"): origin 1, the device held it, whole or as a stub, and dropped it, with its envelope's kind and, in a space's log, when it is a parent of an event the log keeps of that past, its height, from 1 ([events.md](events.md), "Placement and order"), a unit it collected that reached it again after it forgot that past, or that it held late and dropped, included, with kind 4 ([roster.md](roster.md), section 3.15.6, "What a replica forgot"); origin 2, a peer answered `Missing` for it when the device fetched it as a parent, at a device that started from a checkpoint ([roster.md](roster.md), section 3.15.6) |
+| `0x21` | `dropped` | log | event ID (32) | `{1: origin, 2: kind, 3: height, 4: gave}`, key 2 present exactly with origin 1, keys 3 and 4 only with origin 1: an event of the log that is in the past of its kept checkpoint and that this device does not hold (section 3.4, "Forgetting before a checkpoint"): origin 1, the device held it, whole or as a stub, and dropped it, with its envelope's kind and, in a space's log, when it is a parent of an event the log keeps of that past, its height, from 1 ([events.md](events.md), "Placement and order"), a unit it collected that reached it again after it forgot that past, or that it held late and dropped, included, with kind 4 ([roster.md](roster.md), section 3.15.6, "What a replica forgot"), and, in a space's log, what it gives an event that names it as a parent, as the device read it when it dropped it ([events.md](events.md), 3.11 Cuts, "A parent the replica dropped"): 0 to 4 event IDs, strictly ascending, its own ID alone when it is a checkpoint, the cuts it hands down otherwise, empty when it gives nothing, and absent where the device recorded nothing for it; origin 2, a peer answered `Missing` for it when the device fetched it as a parent, at a device that started from a checkpoint ([roster.md](roster.md), section 3.15.6) |
 | `0x22` | `retention` | log | object ID (32) | `{1: state, 2: read, 3: keep}`, key 1 present, key 2 present exactly with state 2, key 3 only with state 3 and then the unsigned integer 1: how long this device keeps an object it stores as sealed chunks (section 2.9): state 1, kept until the application drops it; state 2, cached within the device's budget, with the timeline's `T` ([overview.md](overview.md), section 6.3) at which the device last read the object, rounded down to a multiple of 3,600; state 3, put by this device, and kept until an always-on peer holds it, with key 3 when the application asked to keep it after that too |
 | `0x23` | `welcome` | log | the newcomer's device ID (32) | `{1: event, 2: welcome, 3: since, 4: deposited}`, keys 1 to 3 present: a welcome this device signed that waits to be handed over a member connection or deposited at a peer ([admission.md](admission.md), "Welcomes", "A welcome that waits"): the ID (32) of the event the entry waits on, the event the welcome names or the unit that publishes the snapshot of a welcome that answers a welcome request; the sealed welcome, 1 to 262,144 bytes, as a device mailbox item carries it ([admission.md](admission.md), "The welcome"); the timeline's `T` at which the device kept it; the peers it was deposited at in the newcomer's device mailbox, 1 to 64 entries `[origin, deposited, count]`, each an array of the peer's origin, 1 to 512 bytes of text as a `deposit` record names its peer, the timeline's `T` of the latest deposit there, and the number of deposits made there, 1 to 4, a deposit the peer refused for good included, strictly ascending by the origins' bytes, absent when there are none |
 | `0x24` | `hold` | log | empty | `{1: since, 2: 1, 3: space}`, key 1 present, keys 2 and 3 never together: what this device keeps of a log of kind 4 ([admission.md](admission.md), "A welcome held for the application"): the timeline's `T` at which it held the space; `1` when the space was on the forgotten list as it was held; for a log along the grant path that a held space's snapshot carried, held with that space, the space's ID (32), not this log's |
@@ -831,7 +831,12 @@ record as missing.
   `event` record of every event it forgets; puts a `dropped` record of
   origin 1 for each, with its kind, and, in a space, with its height
   (key 3) exactly when it is a parent of an event the log keeps of the
-  kept checkpoint's past; marks state 6 on each event it keeps alone; and
+  kept checkpoint's past, and with what it gives an event that names it
+  as a parent (key 4), as the device reads it in its log before the
+  commit, for every event it drops, whether or not an event the log keeps
+  names it ([events.md](events.md), 3.11 Cuts, "A parent the replica
+  dropped"); a record whose reading waits, as for a body the device could
+  not open, has no key 4; marks state 6 on each event it keeps alone; and
   deletes the `event` record in state 6 of each envelope it does not keep,
   so that its store holds in state 6 exactly the envelopes it keeps. A
   device tells, as it opens a space's log, that it forgot the log's past
@@ -842,14 +847,17 @@ record as missing.
   event it forgets.
   A stub the log holds of the kept checkpoint's past that a kept event
   cites, other than one of a stream's base (keys 1 and 2), is dropped the
-  same way, with the stub's kind and height: the snapshot unit that
+  same way, with the stub's kind and height, and the cuts the stub
+  carries as key 4: the snapshot unit that
   carried it is void, or places only after the kept checkpoint, so it
   would not give the stub back before what cites it places. The stubs of
   dropped space events are these `dropped` records, never `state` keys 1
   and 2, which hold only a stream's base of units ([units.md](units.md)): a
   space event has no stub there. A later forgetting under a newer kept
   checkpoint adds to the `dropped` records and replaces key 7, and gives
-  key 3 to each record whose event a kept event still cites. It also writes
+  key 3 to each record whose event a kept event still cites; key 4 of a
+  record it leaves as it is, and a record without key 4 gains none, since
+  the device no longer holds the event to read it. It also writes
   keys 6 to 8, and freezes state 1 or 2, on each unit of that past it keeps,
   in the same commit. It keeps the `key` records of kind 1 of every
   rotation whose state seals a unit, object or name it keeps, though it
@@ -859,21 +867,26 @@ record as missing.
   restart the device places each kept event on its dropped parents at the
   heights key 3 gives, a record without key 3 adding nothing
   ([events.md](events.md), "Placement and order"), so that it keeps the
-  height it was judged at. Height alone is kept: a dropped `prev` is not
-  checked against its chain again, and nothing else reads a dropped
-  event. A device that reads the envelope of a checkpoint it keeps, in a
-  log whose past it forgot, and no `dropped`
+  height it was judged at, and reads what each gives from key 4, a
+  record without key 4 giving what a parent dropped without that record
+  gives ([events.md](events.md), 3.11 Cuts). Height and key 4 alone are
+  kept: a dropped `prev` is not checked against its chain again, and
+  nothing else reads a dropped event. A device that reads the envelope of
+  a checkpoint it keeps, in a log whose past it forgot, and no `dropped`
   record of it, places what cites it as on a dropped parent without key 3.
   A unit of that past that the device collected and that reaches
   it again ([roster.md](roster.md), section 3.15.6, "What a replica
   forgot") gets a `dropped` record of origin 1 with kind 4 when it
-  arrives, before the events it arrived with are stored, unless it has
-  one, which keeps its key 3; it gets no `event` record. A unit of that
+  arrives, before the events it arrived with are stored, with key 4 read
+  from its envelope and what the log holds of its parents, unless that
+  reading waits, and unless it has one, which keeps its keys 3 and 4; it
+  gets no `event` record. A unit of that
   past that the device holds late and drops, as it opens or after it takes
   in events, has its `event` record deleted in the commit that writes its
   `dropped` record, with key 3 when an event the log holds or waits on
-  cites it. A device that reads such a record without this rule places
-  what cites the unit as on any dropped parent.
+  cites it, and key 4 as the device read it before it dropped the unit.
+  A device that reads such a record without this rule places what cites
+  the unit as on any dropped parent.
 - **Starting from a checkpoint.** A newcomer, a restored member or a
   device that lost its store, admitted from a checkpoint, commits before it
   judges anything after it: `state` key 7, the kept checkpoint's ID; a
