@@ -2685,7 +2685,7 @@ impl Engine {
             // limit never drops them (units.md, 3.15 Partial replicas,
             // "Keeping what it placed").
             replica.note_stored_space_events(stored_space_events);
-            replica.place(events);
+            replica.place_stored(events);
             replica.take_restored_dropped();
             // A partial replica keeps the streams it holds units of, and
             // its first resolution, below, is a partial replica's.
@@ -2700,6 +2700,11 @@ impl Engine {
             // administered.
             replica.restore_witnesses(witnesses);
             replica.keep_waiting();
+            // Everything the store keeps is back: what still waits is what
+            // the replica cannot place, and only that counts within the
+            // pending limits (events.md, 3.2 "Placement and order"), in
+            // whatever order the store read the events.
+            replica.limit_pending();
             replica.note_pending_at_rest();
             // The device's own last event there, which its next event names
             // as `prev`: fetched again if the store no longer holds it
