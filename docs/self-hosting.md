@@ -482,8 +482,16 @@ credential, or a device that stops reading, costs it a bounded amount:
   `done`. One that holds a grant, such as one subscribed to live delivery,
   stays however quiet, while it answers the keep-alive: a ping every
   `FRASIL_KEEPALIVE_INTERVAL` on the WebSocket, and QUIC's own on iroh. A
-  WebSocket that answers nothing for three intervals is closed. Each
-  message to a device must be written within `FRASIL_WRITE_TIMEOUT`.
+  WebSocket that answers nothing for three intervals is closed. A native
+  device that has heard nothing on its WebSocket for 45 seconds sends a
+  ping of its own, which the peer answers, and counts the WebSocket lost
+  when nothing comes back within 15 seconds, so against an interval above
+  45 seconds each quiet device sends one small frame every 45 seconds.
+  That ping waits behind what the device is still sending, so above 45
+  seconds a device on a slow uplink can count a WebSocket lost in the
+  middle of a large message, and connect again; at 45 seconds or less the
+  peer's own ping arrives first and the device sends none.
+  Each message to a device must be written within `FRASIL_WRITE_TIMEOUT`.
   A device whose connection the peer drops with no close code, as it does
   a WebSocket that stops answering the keep-alive, connects again by
   itself after a random wait under a bound of 5 seconds; while its

@@ -233,8 +233,20 @@ if status.other_revision {
 `device.peers()` lists one connection per peer. One that ended stays
 listed until the device connects to that peer again, which opens a new
 connection in its place.
-A transport that stops carrying data with no error, as on some network
-changes, is found lost only when a write fails, which can take minutes.
+A transport can stop carrying data with no error, as when a router loses
+its uplink or a network changes with no reset. Over the WebSocket of a
+native build, a device that has heard nothing at all for 45 seconds, not
+even the peer's keep-alive or part of a message, sends a WebSocket Ping,
+and counts the transport lost when nothing arrives for 15 seconds after
+it; the connection then opens again as after any loss. A Ping goes only
+after a silence, so a device back from sleep sends one before it decides
+anything, and a connection that survived the sleep stays. When the path
+dies under a message the device is sending, the transport counts as lost
+once nothing of the message was taken, and nothing arrived, for a
+minute. Over iroh, QUIC's own keep-alive and idle timeout notice a dead
+path. A browser can send no Ping: there such a transport is found lost
+only when the browser's own connection gives up or a write fails, which
+can take minutes.
 The first `connect` still fails when the peer cannot be reached; nothing
 retries a connection that never opened.
 

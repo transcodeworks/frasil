@@ -473,6 +473,13 @@ struct Shared {
     /// The most witnesses of a partial replica its store keeps in one log
     /// ([`crate::replica::MAX_WITNESSES_AT_REST`] unless a test lowers it).
     witnesses_bound: std::sync::atomic::AtomicUsize,
+    /// The two waits of the silence check of this device's connections to
+    /// peers, when a test shortens them.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    probe_waits: std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>>,
     /// How many welcomes this device received with no exchange that named
     /// their approver, followed to check, and checked at once over member
     /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
@@ -759,6 +766,7 @@ impl Engine {
                 witnesses_bound: std::sync::atomic::AtomicUsize::new(
                     crate::replica::MAX_WITNESSES_AT_REST,
                 ),
+                probe_waits: std::sync::Mutex::new(None),
                 welcome_counts: WelcomeCounts::default(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -1297,6 +1305,32 @@ impl Engine {
         self.shared
             .witnesses_bound
             .store(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Shortens the silence before a Ping and the wait after it for each
+    /// transport to a peer that this device opens from now on
+    /// (transport.md, 3.15, "Keep-alive and silent loss"), so that a test
+    /// of a silent transport does not wait a minute. Never for an
+    /// application.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    #[doc(hidden)]
+    pub fn shorten_probe_waits(&self, silence: std::time::Duration, wait: std::time::Duration) {
+        *self
+            .shared
+            .probe_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((silence, wait));
+    }
+
+    /// The silence before a Ping and the wait after it, or what a test
+    /// shortened them to.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(crate) fn probe_waits(&self) -> (std::time::Duration, std::time::Duration) {
+        self.shared
+            .probe_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(crate::peer::probe_waits)
     }
 
     /// Whether [`store_cuts_without_records`](Self::store_cuts_without_records)

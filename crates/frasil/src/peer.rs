@@ -1191,8 +1191,175 @@ fn renumbered(message: &[u8], request: u64) -> Option<Vec<u8>> {
 }
 
 /// How long a connection whose write failed waits for its reader to say
-/// why the transport ended.
+/// why the transport ended; also the reader's last turn before a silent
+/// transport is lost ([`Silence`]).
 const READER_SETTLE: Duration = Duration::from_secs(1);
+
+/// When a transport last received anything, and when it last took
+/// anything of a write: milliseconds from the transport's opening, which
+/// counts as both. Every byte counts, of a WebSocket Ping or Pong and of
+/// part of a message alike, so a message that takes long to arrive whole
+/// is no silence.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+struct Heard {
+    since: tokio::time::Instant,
+    at: Arc<std::sync::atomic::AtomicU64>,
+    took: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+impl Heard {
+    fn new() -> Self {
+        Self {
+            since: tokio::time::Instant::now(),
+            at: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            took: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    /// Milliseconds from the transport's opening to now.
+    fn now(&self) -> u64 {
+        u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Bytes arrived.
+    fn record(&self) {
+        self.at.fetch_max(self.now(), Ordering::AcqRel);
+    }
+
+    /// The transport took bytes of a write.
+    fn wrote(&self) {
+        self.took.fetch_max(self.now(), Ordering::AcqRel);
+    }
+
+    /// When the latest bytes arrived, as [`now`](Self::now) read then.
+    fn last(&self) -> u64 {
+        self.at.load(Ordering::Acquire)
+    }
+
+    /// When the transport last moved bytes either way.
+    fn moved(&self) -> u64 {
+        self.last().max(self.took.load(Ordering::Acquire))
+    }
+}
+
+/// How long nothing arrives on the server binding's WebSocket before the
+/// device sends a Ping (transport.md, 3.15, "Keep-alive and silent loss").
+const SILENCE_PROBE: Duration = Duration::from_secs(45);
+
+/// How long nothing arrives after that Ping before the transport is lost.
+const PROBE_WAIT: Duration = Duration::from_secs(15);
+
+/// The two waits of the silence check: [`SILENCE_PROBE`] and
+/// [`PROBE_WAIT`].
+pub(crate) fn probe_waits() -> (Duration, Duration) {
+    (SILENCE_PROBE, PROBE_WAIT)
+}
+
+/// The silence check of a transport that can send a WebSocket Ping, the
+/// server binding's (transport.md, 3.15, "Keep-alive and silent loss"): a
+/// Ping once nothing has arrived for [`SILENCE_PROBE`], and the transport
+/// lost once nothing arrives for [`PROBE_WAIT`] after it. Only a Ping starts
+/// that wait, so time that passed while the device was suspended ends
+/// nothing by itself: a timer that fires late sends a Ping, and one whose
+/// wait after a Ping was mostly spent suspended sends another. When the
+/// wait ends with nothing heard, the reader gets [`READER_SETTLE`] more,
+/// for a Pong already in the socket, before the verdict.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+struct Silence {
+    heard: Heard,
+    /// [`SILENCE_PROBE`], in milliseconds.
+    probe: u64,
+    /// [`PROBE_WAIT`], in milliseconds.
+    wait: u64,
+    /// When the Ping not yet answered was sent, on `heard`'s clock.
+    sent: Option<u64>,
+    /// Whether the reader is having its last turn after that Ping's wait.
+    settling: bool,
+}
+
+/// What the silence check does next.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+enum Quiet {
+    /// Look again after this many milliseconds.
+    Again(u64),
+    /// Send a Ping, then look again once its wait ends.
+    Ping,
+    /// The transport is lost.
+    Lost,
+}
+
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+impl Silence {
+    fn new(heard: Heard, (probe, wait): (Duration, Duration)) -> Self {
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            heard,
+            probe: millis(probe).max(1),
+            wait: millis(wait).max(1),
+            sent: None,
+            settling: false,
+        }
+    }
+
+    /// The step at `now`, with the latest bytes heard at `last`, both on
+    /// `heard`'s clock.
+    fn step(&mut self, now: u64, last: u64) -> Quiet {
+        if let Some(sent) = self.sent {
+            if last < sent {
+                let waited = now.saturating_sub(sent);
+                if waited < self.wait {
+                    return Quiet::Again(self.wait - waited);
+                }
+                let settle = u64::try_from(READER_SETTLE.as_millis()).unwrap_or(1000);
+                // When this step was due: at the end of the wait, or of the
+                // reader's last turn after it.
+                let due = if self.settling {
+                    self.wait.saturating_add(settle)
+                } else {
+                    self.wait
+                };
+                // A step later than that by a whole wait, as after a
+                // suspend: the wait was not watched awake, so it is no
+                // verdict.
+                if waited >= due.saturating_add(self.wait) {
+                    return Quiet::Ping;
+                }
+                if !self.settling {
+                    self.settling = true;
+                    return Quiet::Again(settle);
+                }
+                return Quiet::Lost;
+            }
+            // Something arrived after the Ping: the transport carries.
+            self.sent = None;
+            self.settling = false;
+        }
+        let quiet = now.saturating_sub(last);
+        if quiet >= self.probe {
+            Quiet::Ping
+        } else {
+            Quiet::Again(self.probe - quiet)
+        }
+    }
+
+    /// A Ping goes now.
+    fn pinged(&mut self, now: u64) {
+        self.sent = Some(now);
+        self.settling = false;
+    }
+
+    /// Why the transport is lost.
+    fn why(&self) -> String {
+        format!(
+            "nothing arrived for {} s, nor for {} s after a Ping",
+            self.probe / 1000,
+            self.wait / 1000
+        )
+    }
+}
 
 /// How long an attempt to open a transport again may take, up to the
 /// peer's `PeerHello`, which has a deadline of its own: one that has not
@@ -1409,6 +1576,32 @@ impl Wire {
             Self::Socket(socket, origin) => {
                 Some(SliceRoutes::Socket(socket.clone(), origin.clone()))
             }
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// A WebSocket Ping, on the server binding (transport.md, 3.15,
+    /// "Keep-alive and silent loss"). Nothing on the iroh binding, whose
+    /// QUIC notices a lost path by itself, nor on a socket the application
+    /// supplies, such as a browser's, which cannot send one.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    async fn ping(&mut self) -> Result<()> {
+        match self {
+            #[cfg(feature = "server")]
+            Self::Server(sink, _) => sink.ping().await,
+            #[allow(unreachable_patterns)]
+            _ => Ok(()),
+        }
+    }
+
+    /// When the transport last received anything, where a silence of it
+    /// is checked: the server binding's WebSocket alone, which sends
+    /// [`ping`](Self::ping)s.
+    fn heard(&self) -> Option<Heard> {
+        match self {
+            #[cfg(feature = "server")]
+            Self::Server(sink, _) => Some(sink.heard()),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -2323,7 +2516,11 @@ pub async fn bare_iroh(
 /// connection presents `spaces` and runs until it closes. When the peer
 /// closes it with `reconnect`, or the WebSocket is lost, it connects again
 /// through the same origin (transport.md, "Reconnecting elsewhere",
-/// "Connecting again after a loss"). The record object of a
+/// "Connecting again after a loss"). A WebSocket on which nothing at all
+/// arrives for 45 seconds is sent a Ping, and is lost once nothing arrives
+/// for 15 seconds after it; so is one that, for a minute, takes nothing of
+/// a message being sent and delivers nothing (transport.md, 3.15,
+/// "Keep-alive and silent loss"). The record object of a
 /// skeleton cut uploaded on it ([`PeerHandle::upload`]) lets the cut go
 /// on an administration connection by the same origin
 /// ([`administer_server`], `socket::administer_socket`). It takes
@@ -3176,6 +3373,16 @@ impl Driver {
         // it starts the waits over (transport.md, "Connecting again after
         // a loss").
         let mut lasting = self.runtime.sleep(reconnect_wait_cap());
+        // The silence check, on a transport that can send a Ping
+        // (transport.md, 3.15, "Keep-alive and silent loss").
+        let mut silence = self
+            .wire
+            .heard()
+            .map(|heard| Silence::new(heard, self.device.probe_waits()));
+        let mut quiet: BoxFuture<'static, ()> = match &silence {
+            Some(silence) => self.runtime.sleep(Duration::from_millis(silence.probe)),
+            None => Box::pin(std::future::pending()),
+        };
         loop {
             if closing.is_some() && !self.attaching() {
                 return Ended::Stopped("closed by the device".into());
@@ -3245,6 +3452,17 @@ impl Driver {
                     self.lasted = true;
                     Ok(())
                 }
+                () = &mut quiet => match silence.as_mut() {
+                    Some(silence) => match self.on_quiet(silence).await {
+                        Ok(Some(next)) => {
+                            quiet = self.runtime.sleep(next);
+                            Ok(())
+                        }
+                        Ok(None) => return Ended::Closed(silence.why()),
+                        Err(error) => Err(error),
+                    },
+                    None => Ok(()),
+                },
                 notice = notices.recv() => match notice {
                     Ok(notice) => self.on_placed(notice.space, &notice.placed).await,
                     Err(broadcast::error::RecvError::Lagged(_)) => self.resync().await,
@@ -3375,6 +3593,31 @@ impl Driver {
         reader_end(incoming, &self.runtime)
             .await
             .unwrap_or_else(|| Ended::Closed(error.to_string()))
+    }
+
+    /// The silence check's timer fired: sends a Ping when [`Silence`] says
+    /// so, and returns when to look again, or `None` once the transport is
+    /// lost. A Ping that cannot be written within [`PROBE_WAIT`] waits no
+    /// longer for its write: the wait after it runs from when it was due.
+    async fn on_quiet(&mut self, silence: &mut Silence) -> Result<Option<Duration>> {
+        let now = silence.heard.now();
+        match silence.step(now, silence.heard.last()) {
+            Quiet::Again(millis) => Ok(Some(Duration::from_millis(millis))),
+            Quiet::Lost => Ok(None),
+            Quiet::Ping => {
+                silence.pinged(now);
+                let wait = Duration::from_millis(silence.wait);
+                let deadline = self.runtime.sleep(wait);
+                tokio::select! {
+                    written = self.wire.ping() => written?,
+                    () = deadline => {}
+                }
+                let spent = silence.heard.now().saturating_sub(now);
+                Ok(Some(Duration::from_millis(
+                    silence.wait.saturating_sub(spent).max(1),
+                )))
+            }
+        }
     }
 
     /// After a `reconnect` close, or a transport lost for the reason
@@ -7168,7 +7411,10 @@ pub(crate) mod library {
 mod server {
     //! The server binding's WebSocket (transport.md, section 3.15).
 
-    use super::{AtomicBool, Incoming, Ordering, Stopped, coded_close, connect_url, read, sort};
+    use super::{
+        AtomicBool, Heard, Incoming, Ordering, PROBE_WAIT, SILENCE_PROBE, Stopped, coded_close,
+        connect_url, read, sort,
+    };
     use crate::error::{Error, Result};
     use crate::object_upload::{ObjectUpload, UploadSlices, held_of};
     use frasil_adapter::Locator;
@@ -7184,33 +7430,153 @@ mod server {
     /// The subprotocol of the connect route.
     const SUBPROTOCOL: &str = "frasil.p1";
 
-    type Socket = tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    /// The socket's writing half.
+    type Writer = std::pin::Pin<
+        Box<
+            dyn futures_util::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error>
+                + Send
+                + std::marker::Sync,
+        >,
     >;
 
     /// How long a connection this device closes may take to send its
     /// `Close`, and then to read the peer's.
     const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+    /// The stream under a WebSocket, which tells [`Heard`] of every read
+    /// that brought bytes and every write that took some.
+    pub(super) struct Listening<S> {
+        stream: S,
+        heard: Heard,
+    }
+
+    impl<S> Listening<S> {
+        /// `stream`, open from now on.
+        pub(super) fn new(stream: S) -> Self {
+            Self {
+                stream,
+                heard: Heard::new(),
+            }
+        }
+
+        pub(super) fn heard(&self) -> Heard {
+            self.heard.clone()
+        }
+    }
+
+    impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Listening<S> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let before = buffer.filled().len();
+            let read = std::pin::Pin::new(&mut self.stream).poll_read(context, buffer);
+            if buffer.filled().len() > before {
+                self.heard.record();
+            }
+            read
+        }
+    }
+
+    impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Listening<S> {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let written = std::pin::Pin::new(&mut self.stream).poll_write(context, bytes);
+            if matches!(written, std::task::Poll::Ready(Ok(taken)) if taken > 0) {
+                self.heard.wrote();
+            }
+            written
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.stream).poll_flush(context)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.stream).poll_shutdown(context)
+        }
+    }
+
+    /// Ends once a write has waited for [`SILENCE_PROBE`] and
+    /// [`PROBE_WAIT`] together in which the transport took no byte of it
+    /// and none arrived: a path that carries nothing either way, where no
+    /// Ping can go out behind the write. Only time watched awake counts,
+    /// a second at a time, so a suspend ends no write by itself.
+    async fn stalled(heard: Heard) {
+        const STEP: u64 = 1_000;
+        let limit = (SILENCE_PROBE + PROBE_WAIT).as_millis();
+        let mut still = 0;
+        let mut moved = heard.moved();
+        let mut before = heard.now();
+        while still < limit {
+            tokio::time::sleep(std::time::Duration::from_millis(STEP)).await;
+            let now = heard.now();
+            let latest = heard.moved();
+            if latest == moved {
+                still += u128::from(now.saturating_sub(before).min(2 * STEP));
+            } else {
+                moved = latest;
+                still = 0;
+            }
+            before = now;
+        }
+    }
+
+    /// Why a write that [`stalled`] failed.
+    const STALLED: &str =
+        "a write waited a minute while nothing was taken of it and nothing arrived";
+
     /// Closes the WebSocket when dropped, as a connection whose future is
     /// dropped part way does.
     pub(super) struct Sink {
         /// The socket's writing half, and the task that reads the other;
         /// none once closed.
-        open: Option<(
-            futures_util::stream::SplitSink<Socket, WsMessage>,
-            tokio::task::JoinHandle<()>,
-        )>,
+        open: Option<(Writer, tokio::task::JoinHandle<()>)>,
+        /// When the socket last moved bytes, either way.
+        heard: Heard,
     }
 
     impl Sink {
         pub(super) async fn send(&mut self, message: &[u8]) -> Result<()> {
+            self.write(WsMessage::Binary(message.to_vec().into())).await
+        }
+
+        /// Sends a WebSocket Ping, which the peer answers with a Pong
+        /// (transport.md, 3.15, "Keep-alive and silent loss").
+        pub(super) async fn ping(&mut self) -> Result<()> {
+            self.write(WsMessage::Ping(Vec::new().into())).await
+        }
+
+        /// Writes `message`. The write fails, as on a transport that
+        /// ended, once it has [`stalled`]: a path that died under a write
+        /// larger than the socket's buffer would otherwise hold the
+        /// connection until the operating system gave up.
+        async fn write(&mut self, message: WsMessage) -> Result<()> {
             let Some((sink, _)) = &mut self.open else {
                 return Err(Error::Connection("closed by the device".into()));
             };
-            sink.send(WsMessage::Binary(message.to_vec().into()))
-                .await
-                .map_err(|error| Error::Connection(error.to_string()))
+            tokio::select! {
+                biased;
+                sent = sink.send(message) => {
+                    sent.map_err(|error| Error::Connection(error.to_string()))
+                }
+                () = stalled(self.heard.clone()) => Err(Error::Connection(STALLED.into())),
+            }
+        }
+
+        /// When the socket last received anything.
+        pub(super) fn heard(&self) -> Heard {
+            self.heard.clone()
         }
 
         /// Closes the WebSocket with `done` (transport.md, 3.10: a device
@@ -7356,9 +7722,33 @@ mod server {
             "Sec-WebSocket-Protocol",
             HeaderValue::from_static(SUBPROTOCOL),
         );
-        let (socket, response) = tokio_tungstenite::connect_async(request)
+        // The TCP connection is opened here, and not by the WebSocket
+        // library, so that every byte read on it counts as heard.
+        let uri = request.uri();
+        let host = uri
+            .host()
+            .ok_or_else(|| Error::Connection("an origin with no host".into()))?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = uri
+            .port_u16()
+            .or(match uri.scheme_str() {
+                Some("wss") => Some(443),
+                Some("ws") => Some(80),
+                _ => None,
+            })
+            .ok_or_else(|| Error::Connection("an origin that is not a WebSocket's".into()))?;
+        let stream = tokio::net::TcpStream::connect((host, port))
             .await
             .map_err(|error| Error::Connection(error.to_string()))?;
+        let stream = Listening::new(stream);
+        let heard = stream.heard();
+        let (socket, response) =
+            tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
+                .await
+                .map_err(|error| Error::Connection(error.to_string()))?;
         let echoed = response
             .headers()
             .get("Sec-WebSocket-Protocol")
@@ -7368,6 +7758,27 @@ mod server {
                 "the peer did not echo the subprotocol".into(),
             ));
         }
+        over(socket, heard, origin)
+    }
+
+    /// The connection's parts over a WebSocket of the connect route that
+    /// is open, on a stream that tells `heard` what it reads and writes
+    /// ([`Listening`]): its reader runs from now on.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn over<S>(
+        socket: tokio_tungstenite::WebSocketStream<S>,
+        heard: Heard,
+        origin: &str,
+    ) -> Result<(
+        Sink,
+        Http,
+        mpsc::UnboundedSender<Incoming>,
+        mpsc::UnboundedReceiver<Incoming>,
+        Arc<AtomicBool>,
+    )>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let (sink, mut stream) = socket.split();
         let (tx, rx) = mpsc::unbounded_channel();
         let reader = tx.clone();
@@ -7375,6 +7786,9 @@ mod server {
         let ending = ended.clone();
         let reading = tokio::spawn(async move {
             let why = loop {
+                // Whatever arrives counts as heard where the stream reads
+                // it ([`Listening`]), a Ping or a Pong included; the
+                // WebSocket answers a Ping by itself.
                 match stream.next().await {
                     Some(Ok(WsMessage::Binary(bytes))) => match read(&bytes) {
                         Ok(Some(message)) => {
@@ -7407,7 +7821,8 @@ mod server {
             let _ = reader.send(Incoming::Closed(why));
         });
         let sink = Sink {
-            open: Some((sink, reading)),
+            open: Some((Box::pin(sink), reading)),
+            heard,
         };
         // reqwest takes its TLS provider from the process default, and ring is
         // the only provider linked. An application that installed one keeps it.
@@ -7746,7 +8161,10 @@ pub mod socket {
     /// presents `spaces`. The connection runs until it closes. When the
     /// peer closes it with `reconnect`, or the socket is lost, it goes on
     /// over the socket that [`ServerSocket::reopen`] opens, where the
-    /// application opens one.
+    /// application opens one. The connection sends no WebSocket Ping on
+    /// such a socket, and silence alone never makes it lost
+    /// (transport.md, 3.15, "Keep-alive and silent loss"): it is lost when
+    /// [`ServerSocket::receive`] or a send says so.
     /// The record object of a skeleton cut uploaded on it
     /// ([`PeerHandle::upload`](super::PeerHandle::upload)) lets the cut go
     /// on an administration connection by the same origin
@@ -7998,6 +8416,10 @@ pub mod socket {
         Ok(Some(body))
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+#[path = "peer_probe_tests.rs"]
+mod probe_tests;
 
 #[cfg(all(test, any(feature = "server", feature = "server-socket")))]
 mod tests {

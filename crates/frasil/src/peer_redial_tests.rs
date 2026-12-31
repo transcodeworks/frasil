@@ -897,3 +897,21 @@ async fn finishing_an_erasure_dials_no_connection_that_is_away() {
     assert_eq!(device.peers().len(), 1);
     device.close().await.unwrap();
 }
+
+/// A socket the application supplies, such as a browser's, cannot send a
+/// WebSocket Ping: the device sends none on it, and a peer that sends
+/// nothing for ten minutes does not make its transport lost
+/// (transport.md, 3.15, "Keep-alive and silent loss").
+#[tokio::test(start_paused = true)]
+async fn a_supplied_socket_is_never_probed_nor_lost_to_silence() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    let hello = peer.sent.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(peer.sent.lock().unwrap().len(), hello, "nothing more sent");
+    let status = handle.status();
+    assert_eq!((status.losses, status.reconnects), (0, 0));
+    assert_eq!(peer.opened(), 1);
+    assert!(handle.is_reachable());
+    handle.close();
+}
