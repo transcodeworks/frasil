@@ -14,7 +14,9 @@
 //!   membership, targets, freshness and replay. What is accepted goes to
 //!   the application ([`Engine::subscribe_ephemeral`]).
 //! - **Connections** carry each frame in an `Ephemeral` message, lossy, on
-//!   every admitted member attach of its space.
+//!   every admitted member attach of its space; a targeted ephemeral
+//!   message goes only on those whose device is a target, and on the
+//!   connection to an always-on peer, which relays.
 //! - **Held values.** The ephemeral slot values the device holds of other
 //!   senders are read by name and stream ([`Engine::ephemeral_values`]).
 //!   Each change to them, a value set or let go, is announced with the
@@ -57,6 +59,22 @@ static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 )]
 pub(crate) fn ephemeral_connection() -> u64 {
     CONNECTIONS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// An outer frame this device sends, for its connections: its space and,
+/// for a targeted ephemeral message, its targets, which the outer frame
+/// does not show. A targeted ephemeral message goes only on connections
+/// whose device is a target or that relay (ext-ephemeral.md, 3.1
+/// Sending).
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "iroh"), allow(dead_code))]
+pub(crate) struct OutgoingFrame {
+    /// The space.
+    pub(crate) space: EventId,
+    /// The outer frame.
+    pub(crate) frame: Vec<u8>,
+    /// The targets of a targeted ephemeral message.
+    pub(crate) targets: Option<Vec<DeviceId>>,
 }
 
 /// What the application receives of an accepted frame.
@@ -163,7 +181,7 @@ pub(crate) struct EphemeralState {
     counters: Counters,
     replay: ReplayState,
     slots: BTreeMap<EventId, LiveSlots>,
-    outgoing: broadcast::Sender<(EventId, Vec<u8>)>,
+    outgoing: broadcast::Sender<OutgoingFrame>,
     received: broadcast::Sender<EphemeralReceived>,
     /// This device's receiver nonces of this run, its last 4 per space
     /// (ext-ephemeral.md, "Freshness across restarts").
@@ -461,14 +479,13 @@ impl Engine {
         }
     }
 
-    /// Outer frames this device sends, by space, for its connections.
+    /// Outer frames this device sends, with their spaces and targets, for
+    /// its connections.
     #[cfg_attr(
         not(any(feature = "server", feature = "iroh", feature = "server-socket")),
         allow(dead_code)
     )]
-    pub(crate) async fn ephemeral_outgoing(
-        &self,
-    ) -> Result<broadcast::Receiver<(EventId, Vec<u8>)>> {
+    pub(crate) async fn ephemeral_outgoing(&self) -> Result<broadcast::Receiver<OutgoingFrame>> {
         let mut state = self.lock().await;
         Ok(self.ephemeral_state(&mut state).await?.outgoing.subscribe())
     }
@@ -497,6 +514,10 @@ impl Engine {
     /// entry for each one whose receiver nonce this device holds, so that
     /// a replay after the target's restart is `Stale` there
     /// (ext-ephemeral.md, "Freshness across restarts").
+    ///
+    /// It goes only on member connections whose device is a target, and
+    /// through always-on peers, which relay (ext-ephemeral.md, 3.1
+    /// Sending).
     ///
     /// # Errors
     ///
@@ -713,13 +734,17 @@ impl Engine {
                     .collect();
                 (!entries.is_empty()).then_some(entries)
             }),
-            targets,
+            targets: targets.clone(),
             adapter: None,
             data: data.to_vec(),
         };
         let sealed = frasil_ephemeral::seal_with(&inner, &space.0, &reference, &key, &seed, &nonce)
             .map_err(Error::class)?;
-        let _ = ephemeral.outgoing.send((space, sealed.outer));
+        let _ = ephemeral.outgoing.send(OutgoingFrame {
+            space,
+            frame: sealed.outer,
+            targets,
+        });
         Ok(())
     }
 
@@ -986,7 +1011,10 @@ mod tests {
         bob.send_ephemeral(space, "cursor", None, b"v", true)
             .await
             .unwrap();
-        while let Ok((of, frame)) = frames.try_recv() {
+        while let Ok(OutgoingFrame {
+            space: of, frame, ..
+        }) = frames.try_recv()
+        {
             if of == space {
                 let delivery = Delivery {
                     connection: 7,

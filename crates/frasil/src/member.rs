@@ -337,13 +337,18 @@ fn spawn_check(
     });
 }
 
-/// Frames this device sends on the ephemeral channel, by space.
+/// Frames this device sends on the ephemeral channel, with their spaces
+/// and targets.
 #[cfg(feature = "ephemeral")]
-type Outgoing = broadcast::Receiver<(EventId, Vec<u8>)>;
+type Outgoing = broadcast::Receiver<crate::ephemeral::OutgoingFrame>;
 #[cfg(not(feature = "ephemeral"))]
 type Outgoing = ();
+#[cfg(feature = "ephemeral")]
+type OutgoingFrame = crate::ephemeral::OutgoingFrame;
+#[cfg(not(feature = "ephemeral"))]
+type OutgoingFrame = std::convert::Infallible;
 
-async fn outgoing_next(outgoing: &mut Outgoing) -> (EventId, Vec<u8>) {
+async fn outgoing_next(outgoing: &mut Outgoing) -> OutgoingFrame {
     #[cfg(feature = "ephemeral")]
     loop {
         match outgoing.recv().await {
@@ -973,6 +978,20 @@ pub(crate) mod hooks {
     pub(crate) static AFTER_SETTLE: Mutex<BTreeSet<(DeviceId, EventId)>> =
         Mutex::new(BTreeSet::new());
 
+    /// The outer frames a device wrote on member connections: by whom, to
+    /// which device, and the frame.
+    pub(crate) static EPHEMERAL_SENT: Mutex<Vec<(DeviceId, DeviceId, Vec<u8>)>> =
+        Mutex::new(Vec::new());
+
+    /// Notes an outer frame written in [`EPHEMERAL_SENT`].
+    #[cfg_attr(not(feature = "ephemeral"), allow(dead_code))]
+    pub(crate) fn ephemeral_sent(by: DeviceId, to: DeviceId, frame: &[u8]) {
+        EPHEMERAL_SENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((by, to, frame.to_vec()));
+    }
+
     pub(crate) fn has<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
         set.lock().unwrap_or_else(|e| e.into_inner()).contains(item)
     }
@@ -1308,9 +1327,7 @@ async fn drive(
                 }
             }
             _ = waited.tick() => driver.on_waited().await?,
-            (space, frame) = outgoing_next(outgoing) => {
-                driver.send_ephemeral(space, frame).await;
-            }
+            frame = outgoing_next(outgoing) => driver.send_ephemeral(frame).await,
             space = further_next(further) => driver.attach_further(space).await?,
         }
     }
@@ -3321,8 +3338,26 @@ impl Driver {
 
     /// Sends an outer frame on every admitted attach of its space, lossy
     /// (transport.md, "Priority and the lossy channel"). A frame that does
-    /// not go is dropped.
-    async fn send_ephemeral(&mut self, space: EventId, frame: Vec<u8>) {
+    /// not go is dropped. A targeted ephemeral message goes only on
+    /// connections whose device is a target or that relay
+    /// (ext-ephemeral.md, 3.1 Sending): this device knows of no member that
+    /// relays, so it goes here only when the other device is a target.
+    #[cfg(feature = "ephemeral")]
+    async fn send_ephemeral(&mut self, outgoing: OutgoingFrame) {
+        let crate::ephemeral::OutgoingFrame {
+            space,
+            frame,
+            targets,
+        } = outgoing;
+        if let Some(targets) = targets {
+            let target = self
+                .session
+                .remote_device()
+                .is_some_and(|remote| targets.contains(remote));
+            if !target {
+                return;
+            }
+        }
         let attaches: Vec<u32> = self
             .attaches
             .iter()
@@ -3330,6 +3365,10 @@ impl Driver {
             .map(|(n, _)| *n)
             .collect();
         for attach in attaches {
+            #[cfg(test)]
+            if let Some(remote) = self.session.remote_device() {
+                hooks::ephemeral_sent(self.device.device_id(), *remote, &frame);
+            }
             let message = frasil_transport::messages::Ephemeral {
                 scope: Scope::Attach(attach.into()),
                 frame: frame.clone(),
@@ -3338,6 +3377,12 @@ impl Driver {
             .encode();
             let _ = self.connection.send_lossy(&message).await;
         }
+    }
+
+    #[cfg(not(feature = "ephemeral"))]
+    #[allow(clippy::unused_async)]
+    async fn send_ephemeral(&mut self, outgoing: OutgoingFrame) {
+        match outgoing {}
     }
 
     /// An `Ephemeral` message from the other device: taken on an admitted
