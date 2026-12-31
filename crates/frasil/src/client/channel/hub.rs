@@ -3,6 +3,16 @@
 //! other devices' values, when each was last heard and what lingers after
 //! its connection was lost.
 //!
+//! A value taken again after a close, from the frame this device held
+//! before (ext-ephemeral.md, 3.2 "Open again after a close"), is as old as
+//! that frame: it is shown with the time the frame was last heard before
+//! the close, kept for [`TIMEOUT`] after it, and is not shown at all once
+//! that time is unknown, until a newer frame of its sender comes. A time
+//! this device assumed when it missed changes is not such a time: it is
+//! not kept across a close. So a value is shown no longer than [`TIMEOUT`]
+//! after its sender's last frame was heard, however often it is taken
+//! again.
+//!
 //! Nothing runs until the application uses a channel. The device's held
 //! values are followed from the first read or watch on; the throttle runs
 //! while a value is being set faster than it may leave; the keep-alive
@@ -99,6 +109,18 @@ struct State {
     heard: BTreeMap<(Key, DeviceId), Duration>,
     /// Values whose connection was lost, still shown for a while.
     lingering: BTreeMap<(Key, DeviceId), Linger>,
+    /// When each value dropped with its connection was last heard, until
+    /// that is [`TIMEOUT`] ago: the age of the value if the same frame is
+    /// taken again.
+    departed: BTreeMap<(Key, DeviceId), Duration>,
+    /// Values held from a frame taken again: their `heard` is the time the
+    /// frame was last heard before the close, and one with none is not
+    /// shown.
+    again: BTreeSet<(Key, DeviceId)>,
+    /// Values whose `heard` is the time changes were missed, not the time
+    /// of a frame: a close does not keep such a time for the value taken
+    /// again.
+    assumed: BTreeSet<(Key, DeviceId)>,
     /// The data of each value last read, for the linger.
     shown: BTreeMap<Key, BTreeMap<DeviceId, Vec<u8>>>,
     /// The person each sender belongs to, as last found.
@@ -116,6 +138,8 @@ struct State {
 struct Linger {
     until: Duration,
     heard: Duration,
+    /// Whether `heard` is the time changes were missed.
+    assumed: bool,
     data: Vec<u8>,
 }
 
@@ -271,6 +295,9 @@ impl Hub {
             if change.cause == ChangeCause::Forgotten {
                 state.heard.retain(|(key, _), _| key.space != space);
                 state.lingering.retain(|(key, _), _| key.space != space);
+                state.departed.retain(|(key, _), _| key.space != space);
+                state.again.retain(|(key, _)| key.space != space);
+                state.assumed.retain(|(key, _)| key.space != space);
                 state.shown.retain(|key, _| key.space != space);
                 state.persons.retain(|(of, _), _| *of != space);
                 let _ = self.notes.send(Note::All);
@@ -279,10 +306,35 @@ impl Hub {
             if change.cause == ChangeCause::Roster {
                 state.persons.retain(|(of, _), _| *of != space);
             }
+            // A dropped value whose frame was last heard TIMEOUT ago would
+            // not be shown if taken again.
+            state
+                .departed
+                .retain(|_, heard| now.saturating_sub(*heard) < TIMEOUT);
             for slot in change.set.iter().filter(|slot| app(&slot.name)) {
                 let key = Key::of(space, slot);
-                state.lingering.remove(&(key.clone(), slot.sender));
-                state.heard.insert((key.clone(), slot.sender), now);
+                let at = (key.clone(), slot.sender);
+                state.assumed.remove(&at);
+                let lingered = state
+                    .lingering
+                    .remove(&at)
+                    .filter(|linger| !linger.assumed)
+                    .map(|linger| linger.heard);
+                let departed = state.departed.remove(&at);
+                if change.retaken.contains(slot) {
+                    // The same frame as before the close: as old as it was,
+                    // unless a read already found it so.
+                    if !state.again.contains(&at) {
+                        match departed.or(lingered) {
+                            Some(heard) => state.heard.insert(at.clone(), heard),
+                            None => state.heard.remove(&at),
+                        };
+                        state.again.insert(at);
+                    }
+                } else {
+                    state.again.remove(&at);
+                    state.heard.insert(at, now);
+                }
                 touched.insert(key);
             }
             let lost = matches!(change.cause, ChangeCause::Closed | ChangeCause::Gone);
@@ -294,6 +346,18 @@ impl Hub {
                 let key = Key::of(space, slot);
                 let at = (key.clone(), slot.sender);
                 let heard = state.heard.remove(&at);
+                state.again.remove(&at);
+                let assumed = state.assumed.remove(&at);
+                // Only a close leaves the slot open again for the same
+                // frame, and only a time a frame gave is its age.
+                match heard {
+                    Some(heard) if change.cause == ChangeCause::Closed && !assumed => {
+                        state.departed.insert(at.clone(), heard);
+                    }
+                    _ => {
+                        state.departed.remove(&at);
+                    }
+                }
                 let data = state
                     .shown
                     .get_mut(&key)
@@ -306,6 +370,7 @@ impl Hub {
                         let linger = Linger {
                             until: now + LINGER,
                             heard: heard.unwrap_or(now),
+                            assumed,
                             data,
                         };
                         state.lingering.insert(at, linger);
@@ -323,15 +388,22 @@ impl Hub {
         }
     }
 
-    /// Changes were missed: every value held counts as heard now, the
-    /// data last read is forgotten, since a value let go meanwhile is not
-    /// taken from it, and every watcher reads again.
-    fn lagged(&self) {
+    /// Changes were missed: every value held counts as heard now, but one
+    /// taken again after a close, which keeps its frame's time; the data
+    /// last read is forgotten, since a value let go meanwhile is not taken
+    /// from it, and every watcher reads again. A value taken again in a
+    /// change missed here is found so at the next read, and the time
+    /// assumed here is not its age: a close does not keep it.
+    pub(super) fn lagged(&self) {
         let now = self.now();
         {
             let mut state = self.lock();
-            for heard in state.heard.values_mut() {
-                *heard = now;
+            let state = &mut *state;
+            for (at, heard) in &mut state.heard {
+                if !state.again.contains(at) {
+                    *heard = now;
+                    state.assumed.insert(at.clone());
+                }
             }
             state.shown.clear();
             state.persons.clear();
@@ -349,9 +421,9 @@ impl Hub {
         let mut shown_now: Vec<(DeviceId, Vec<u8>, Duration)> = Vec::new();
         let mut deadline: Option<Duration> = None;
         loop {
-            let held = device
+            let (held, taken_again) = device
                 .engine()
-                .ephemeral_values(key.space, &key.name, key.stream)
+                .ephemeral_values_again(key.space, &key.name, key.stream)
                 .await;
             let now = self.now();
             let mut earliest = |at: Duration| {
@@ -369,13 +441,38 @@ impl Hub {
             for value in held.values {
                 let at = (key.clone(), value.sender);
                 state.lingering.remove(&at);
-                let heard = *state.heard.entry(at).or_insert(now);
+                present.insert(value.sender);
+                let heard = if taken_again.contains(&value.sender) {
+                    // Taken again after a close: as old as its frame. One
+                    // whose change was missed takes the time kept at the
+                    // close, and one with none is not shown.
+                    if !state.again.contains(&at) {
+                        state.heard.remove(&at);
+                        state.assumed.remove(&at);
+                        if let Some(heard) = state.departed.remove(&at) {
+                            state.heard.insert(at.clone(), heard);
+                        }
+                        state.again.insert(at.clone());
+                    }
+                    state.heard.get(&at).copied()
+                } else if state.again.remove(&at) {
+                    // A newer frame took the place of the one taken again,
+                    // and its change is not taken yet, or was missed: the
+                    // old frame's time is not this one's.
+                    state.heard.insert(at, now);
+                    Some(now)
+                } else {
+                    Some(*state.heard.entry(at).or_insert(now))
+                };
+                let Some(heard) = heard else {
+                    shown.remove(&value.sender);
+                    continue;
+                };
                 let age = now.saturating_sub(heard);
                 if age < TIMEOUT {
                     shown_now.push((value.sender, value.data.clone(), age));
                     earliest(heard + TIMEOUT);
                 }
-                present.insert(value.sender);
                 shown.insert(value.sender, value.data);
             }
             for (sender, data) in shown.iter() {

@@ -191,9 +191,10 @@ A device's value, and so its presence, goes from another device's list:
 
 So a device that loses its only connection sees the others leave its list
 at once. Once it connects again the others list it at once, and it lists
-each of them when that device next sends its value: within 15 seconds, at
-the keep-alive, or sooner if the value changes. A value it held before
-the loss does not return from the copy an always-on peer keeps.
+them at once too: an always-on peer sends a connection that joins the
+value it keeps of each device. Where that is the value this device held
+before the loss, `age` goes on from when it last heard it, so a device
+that has sent nothing for 75 seconds is not listed again.
 
 ## Staying connected
 

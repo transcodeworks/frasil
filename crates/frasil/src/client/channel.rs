@@ -13,7 +13,9 @@
 //!   again, in the spaces where it has set one. A receiver stops showing
 //!   a value it has not heard for 75 seconds. A value whose connection is
 //!   lost goes at once, or after 17 seconds while another path may still
-//!   carry its sender.
+//!   carry its sender. Once connected again, the device holds it again
+//!   from the frame an always-on peer kept, as old as that frame was
+//!   (ext-ephemeral.md, 3.2 "Open again after a close").
 //! - **Data** is JSON of the channel's type ([`Channel`]), or bytes
 //!   ([`RawChannel`]), at most 16,384 bytes. Data that is not JSON of the
 //!   type is skipped at the receiver and counted.
@@ -78,7 +80,9 @@ pub struct ChannelValue<T> {
     pub from: Sender,
     /// The value.
     pub data: T,
-    /// How long ago this device last heard it, set or kept alive.
+    /// How long ago this device last heard it, set or kept alive. A value
+    /// held again after a reconnect, from the frame an always-on peer kept,
+    /// is as old as that frame.
     pub age: Duration,
 }
 
@@ -331,6 +335,10 @@ fn bytes(data: &[u8]) -> Option<Vec<u8>> {
 /// - Every 15 seconds the device sends each value it has set again, so
 ///   that a lost frame is repaired; another device's value that has not
 ///   been heard for 75 seconds is not shown.
+/// - A value whose connection closed is held again, once the device is
+///   connected again, from the frame an always-on peer kept, with no wait
+///   for its sender's next frame; it keeps that frame's age, so it is not
+///   shown longer than 75 seconds after its sender was last heard.
 pub struct Channel<T> {
     core: Core,
     kind: PhantomData<fn() -> T>,
