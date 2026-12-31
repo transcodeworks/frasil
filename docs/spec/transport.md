@@ -801,7 +801,9 @@ acknowledged.
   acknowledgement, and otherwise the bound before it doubled, whatever
   losses came before.
 - This rule does not apply to an administration connection or to a
-  member connection: a device does not connect either again for a loss.
+  member connection. A device does not connect an administration
+  connection again for a loss, and dials a member again only as
+  section 3.16, "Reconnecting", says.
 
 | Purpose | Carries | Never carries |
 |---|---|---|
@@ -1515,9 +1517,27 @@ keep a member ticket of the other side in the attach's space, in
 [at-rest.md](at-rest.md)'s `endpoint` table: the other side's endpoint key,
 and the addresses and relays the connection reaches it at. A device that
 opens again dials each ticket it keeps of a member still in the space, with
-the member ALPN, attaching each space that keeps that ticket, and MAY dial
-again for a while one that does not answer. When attach 0 of such a dial
-ends refused with `no_common_state` (section 3.2), the other side holds
+the member ALPN, attaching each space that keeps that ticket. While it
+stays open, it MAY dial such a ticket again whenever it holds no member
+connection with the ticket's endpoint key: after a member connection with
+that key on which it admitted an attach ends, and again while the ticket
+does not answer. It SHOULD wait a random time before each such attempt,
+under a bound of that ticket's that grows while the ticket stays
+unanswered, so that a member that stays away is dialed ever more slowly,
+and a member that comes back does not wait out the bound of one that
+stays away. It MAY start a ticket's bound over when a member connection
+with the ticket's endpoint key ends on which it admitted an attach and
+which had been open for at least `reconnect_wait_cap`. A local-network
+candidate and a learned ticket are dialed as their own rules say, whatever
+the wait. A dial may still be under way when the member connects from its
+side: a device whose dial completes while it holds a member connection
+with that endpoint key on which it admitted an attach MAY close the
+dialed connection with `done` before it writes anything on it, and attach
+the dial's spaces on the connection it holds. It closes its dial only for
+a connection on which it admitted an attach: the other side may have
+dialed one with no attach yet at the same moment, and two ends that each
+closed their own dial would hold none. When attach 0 of a dial of a kept ticket ends refused with
+`no_common_state` (section 3.2), the other side holds
 none of the states offered of the space the dial led with, and the
 connection, which has no attach 0, carries none of the other spaces. The
 device then dials the ticket again at once, attaching the same spaces but
@@ -1717,6 +1737,17 @@ newcomer, find a host and run [admission.md](admission.md)'s exchange.
   attempt. A bound that grows across transports that did not hold keeps a
   device that loses its connection again and again at about one attempt
   each `reconnect_wait_cap`.
+- **Reconnecting to members** costs a device one dial at each attempt
+  for a kept ticket it holds no connection with, and the member one
+  handshake for each dial that reaches it. A bound of each ticket's own
+  that grows while the ticket stays unanswered keeps a member that is
+  away, or a ticket that went stale, from being dialed at the first rate,
+  whatever the device's other member connections do. A dial of an absent
+  member stays under way until the transport gives it up, and completes
+  if the member connects meanwhile; the dialer closes it then, once it
+  admitted an attach on the member's connection. Two devices whose dials
+  complete before either admitted an attach hold two member connections;
+  both serve, and each carries what the other does.
 - **Local networks.** A member announcement is sealed, of fixed length and
   freshly encrypted, so two packets of one device share only their source
   address. A nearby announcement shows its display name to everyone in
