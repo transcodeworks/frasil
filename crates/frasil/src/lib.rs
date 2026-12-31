@@ -254,6 +254,52 @@
 //! it fetches each as a file. Such a space has no cache: [`Blobs::keep`] is
 //! `materialise` there and [`Blobs::drop_local`] is `release`.
 //!
+//! # Live channels
+//!
+//! With the `ephemeral` feature, `Space::channel` gives a named live
+//! channel: what it carries is never stored, and reaches the members
+//! connected now, directly or through an always-on peer that relays the
+//! channel. A channel has messages, fire and forget (`send`, `send_to`,
+//! `subscribe`), and one value per device, kept current (`set`, `clear`,
+//! `values`, `watch`), as JSON of its type; `Space::raw_channel` carries
+//! bytes. `Document::channel` narrows a channel to one document, and
+//! `Channel::scoped` to any stream.
+//!
+//! ```no_run
+//! # #[cfg(all(feature = "ephemeral", feature = "adapter-loro"))]
+//! # async fn run(board: frasil::Document) -> frasil::Result<()> {
+//! #[derive(serde::Serialize, serde::Deserialize)]
+//! struct Cursor {
+//!     x: f32,
+//!     y: f32,
+//! }
+//!
+//! let cursors = board.channel::<Cursor>("cursor")?;
+//! // On every pointer move: at most 30 frames a second leave, the latest
+//! // value winning.
+//! cursors.set(&Cursor { x: 120.0, y: 48.0 }).await?;
+//! // The other devices' cursors, again after each change.
+//! let mut watch = cursors.watch();
+//! while let Some(others) = watch.next().await {
+//!     for cursor in others {
+//!         println!("{}: {}, {}", cursor.from.device, cursor.data.x, cursor.data.y);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A value stays set until `clear`, also once its handle is dropped, and
+//! is sent again every 15 seconds, so that a lost frame is repaired.
+//! Another device's value goes when it is cleared, when the connection
+//! that carried it closes (17 seconds later while another path may still
+//! carry its sender), and when it has not been heard for 75 seconds. Data
+//! holds at most 16,384 bytes, and a device keeps at most 31 values in a
+//! space. A message to some devices only (`send_to`) is no secret among
+//! members: every member's device can open it. An always-on peer relays
+//! a channel only while its `ephemeral` extension is on, and no call
+//! reports one that does not.
+//!
 //! # Errors
 //!
 //! Every fallible call returns an [`Error`]. Its message says what
@@ -268,7 +314,9 @@
 //! - `adapter-loro`, `adapter-records`, `adapter-blobs` (default): the
 //!   stream kinds. They need no binding: a device built with only these
 //!   runs live and lent documents on its own tasks, natively and on wasm32.
-//! - `server-socket`, `ephemeral`: for bindings and the ephemeral channel.
+//! - `server-socket`: for bindings.
+//! - `ephemeral`: live channels (`Space::channel`, `Space::raw_channel`),
+//!   and the space's ephemeral channel (`Space::ephemeral`).
 //! - `index`, `index-diesel`, `index-vendored-openssl`: `frasil::index`, a typed
 //!   local SQLite cache over many spaces' Records tables.
 //! - `ext-invite-links`, `ext-recovery-agent`: invite links and the
@@ -607,6 +655,8 @@ pub use client::{
 pub use client::{BlobChange, BlobChanges};
 #[cfg(feature = "adapter-loro")]
 pub use client::{Changes, Live, OnLimit, SetText};
+#[cfg(feature = "ephemeral")]
+pub use client::{Channel, ChannelValue, Message, Messages, RawChannel, Sender, Values};
 #[cfg(feature = "ext-app-requests")]
 pub use client::{DeviceLists, NonceStore, RequestVerifier, SignedHeaders, VerifiedRequest};
 #[cfg(feature = "ext-drive")]

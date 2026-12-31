@@ -67,6 +67,8 @@ mod blob_source;
 #[cfg(feature = "adapter-blobs")]
 mod blob_stream;
 // Added for the drive extension, file references and local admission.
+#[cfg(feature = "ephemeral")]
+mod channel;
 #[cfg(feature = "ext-drive")]
 mod drive;
 #[cfg(feature = "ephemeral")]
@@ -114,6 +116,8 @@ pub use app_requests::{DeviceLists, NonceStore, RequestVerifier, SignedHeaders, 
 pub use arrivals::{Arrival, Arrivals};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub use batch_admission::SpaceAdmission;
+#[cfg(feature = "ephemeral")]
+pub use channel::{Channel, ChannelValue, Message, Messages, RawChannel, Sender, Values};
 pub use checkpoints::{
     BackdatedCheckpoint, CheckpointStatus, CheckpointWork, ContestedCheckpoint, LateChange,
     LateChangeKind, ListCheckpointStatus, ListCheckpointWork, PendingCheckpoint,
@@ -757,6 +761,9 @@ pub(crate) struct Inner {
     #[cfg(feature = "sqlite")]
     directory: Option<std::path::PathBuf>,
     keep_keys: Option<Arc<dyn KeepKeys>>,
+    /// The live channels' shared state, from their first use.
+    #[cfg(feature = "ephemeral")]
+    channels: std::sync::OnceLock<Arc<channel::Hub>>,
 }
 
 /// A Frasil device: its keys, its store, the spaces it holds, and its
@@ -954,6 +961,8 @@ impl Device {
             #[cfg(feature = "sqlite")]
             directory: options.directory,
             keep_keys: options.keep_keys,
+            #[cfg(feature = "ephemeral")]
+            channels: std::sync::OnceLock::new(),
         });
         start_upkeep(&inner);
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]

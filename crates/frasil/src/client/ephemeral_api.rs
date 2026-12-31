@@ -30,7 +30,9 @@ impl core::fmt::Debug for Ephemeral {
 impl Space {
     /// The space's ephemeral channel: messages to the members connected
     /// now, over member connections and through peers, sealed to the
-    /// space and never stored.
+    /// space and never stored. It carries the messages of
+    /// [`Space::raw_channel`]`("app")`; [`Space::channel`] gives named
+    /// channels, with typed messages and a value per device.
     pub fn ephemeral(&self) -> Ephemeral {
         Ephemeral {
             engine: self.device.engine().clone(),
