@@ -827,7 +827,9 @@ async fn two_fetches_that_complete_one_object_leave_it_whole() {
 /// connections: each stops before its next slice, and nothing more is
 /// asked for while the space is paused. Resumed, they go on from the
 /// chunks kept, the object the two complete is whole, and the read that
-/// waited ends with the blob.
+/// waited ends with the blob. A connection runs up to two fetches of a
+/// blob that is kept, the download's and the one for an object the
+/// space's units name, and each asks for a slice at most once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_space_paused_while_a_fetch_runs_fetches_no_more_until_resumed() {
     use frasil::{Device, Level, Options, Storage};
@@ -879,21 +881,38 @@ async fn a_space_paused_while_a_fetch_runs_fetches_no_more_until_resumed() {
     // Bob has two connections to the peer, the one he joined over and
     // the one he opened since, and each fetches the blob: both wait for
     // slice 2.
-    let times = |slice: u64| {
-        let asked = faults.asked(&locator);
-        asked.iter().filter(|index| **index == slice).count()
-    };
-    until(|| async { times(2) == 2 }).await;
-    // Chunk 1 lies in slices 1 and 2, which each connection asks for.
-    // Slice 0 carries the header and the start of chunk 0: a connection
-    // whose fetch begins once the other kept chunk 0 starts at slice 1,
-    // under the header held, so slice 0 is asked for once or twice.
-    assert_eq!(times(1), 2);
-    assert!((1..=2).contains(&times(0)), "{:?}", faults.asked(&locator));
-    let before = faults.asked(&locator).len();
+    let times = |asked: &[u64], slice: u64| asked.iter().filter(|index| **index == slice).count();
+    until(|| async {
+        let connections = faults.asked_by_connection(&locator);
+        connections.len() == 2 && connections.iter().all(|asked| asked.contains(&2))
+    })
+    .await;
 
-    // Paused: the slice under way is taken, and no other.
+    // Paused: the slice under way is taken, and no other. A fetch that
+    // looked before the pause sends the request it was about to make.
     bobs_space.pause_sync();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The download's fetch runs on each connection. The kept blob is
+    // also one the space's units name, which a connection fetches when
+    // a message of the space's sync reaches it: beside the download's
+    // fetch, with which it shares the slices both are about to take, or
+    // after it took some, which the second fetch then asks for again.
+    // So a connection asks for a slice at most twice, once for each
+    // fetch, and for slice 2, which the first to need it still waits
+    // for, once. Chunk 1 lies in slices 1 and 2, which each connection
+    // asks for. Slice 0 carries the header and the start of chunk 0: a
+    // fetch that begins once chunk 0 is kept starts at slice 1, under
+    // the header held.
+    let connections = faults.asked_by_connection(&locator);
+    assert_eq!(connections.len(), 2, "{connections:?}");
+    for asked in &connections {
+        assert!(times(asked, 0) <= 2, "{connections:?}");
+        assert!((1..=2).contains(&times(asked, 1)), "{connections:?}");
+        assert_eq!(times(asked, 2), 1, "{connections:?}");
+        assert_eq!(times(asked, 3), 0, "{connections:?}");
+    }
+    assert!(faults.asked(&locator).contains(&0), "{connections:?}");
+    let before = faults.asked(&locator).len();
     faults.hold(&[]);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(faults.asked(&locator).len(), before);

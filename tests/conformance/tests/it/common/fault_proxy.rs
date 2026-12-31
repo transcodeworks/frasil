@@ -15,6 +15,9 @@ use tokio::net::{TcpListener, TcpStream};
 pub struct Faults {
     /// Each chunk request's locator, in hex, and slice index, in order.
     pub asked: Mutex<Vec<(String, u64)>>,
+    /// Each chunk request's `Authorization` header, in the order of
+    /// `asked`: the transfer token of the connection that made it.
+    pub askers: Mutex<Vec<String>>,
     /// Chunk requests for this slice or a later one end the connection
     /// with no answer.
     pub cut_from: Mutex<Option<u64>>,
@@ -54,8 +57,31 @@ impl Faults {
             .collect()
     }
 
+    /// The slices asked for of one object by each connection that asked
+    /// for any, in order: a connection fetches under a transfer token of
+    /// its own (transport.md, "Objects over HTTP"), which each of its
+    /// requests carries.
+    pub fn asked_by_connection(&self, locator: &[u8; 64]) -> Vec<Vec<u64>> {
+        let hex: String = locator.iter().map(|byte| format!("{byte:02x}")).collect();
+        let asked = self.asked.lock().unwrap();
+        let askers = self.askers.lock().unwrap();
+        let mut connections: Vec<(&String, Vec<u64>)> = Vec::new();
+        for ((of, index), asker) in asked.iter().zip(askers.iter()) {
+            if *of != hex {
+                continue;
+            }
+            match connections.iter_mut().find(|(known, _)| *known == asker) {
+                Some((_, slices)) => slices.push(*index),
+                None => connections.push((asker, vec![*index])),
+            }
+        }
+        connections.into_iter().map(|(_, slices)| slices).collect()
+    }
+
     pub fn clear(&self) {
-        self.asked.lock().unwrap().clear();
+        let mut asked = self.asked.lock().unwrap();
+        asked.clear();
+        self.askers.lock().unwrap().clear();
     }
 
     /// Holds back the requests for these slices, and no others.
@@ -131,7 +157,17 @@ async fn serve(
             return;
         };
         buffer.drain(..end);
-        faults.asked.lock().unwrap().push((locator, index));
+        let authorization = lines
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.trim().to_owned())
+            .unwrap_or_default();
+        {
+            // Both under the first lock, so that the two stay in step.
+            let mut asked = faults.asked.lock().unwrap();
+            asked.push((locator, index));
+            faults.askers.lock().unwrap().push(authorization.clone());
+        }
         if faults
             .cut_from
             .lock()
@@ -145,11 +181,6 @@ async fn serve(
         while faults.hold.lock().unwrap().contains(&index) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let authorization = lines
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-            .map(|(_, value)| value.trim().to_owned())
-            .unwrap_or_default();
         let Ok(response) = client
             .get(format!("{upstream}{path}"))
             .header("Authorization", authorization)
