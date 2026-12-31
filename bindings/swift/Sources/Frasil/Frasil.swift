@@ -5211,6 +5211,15 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func createBlobs() throws  -> Blobs
 
     /**
+     * The features each device that reaches the space states it
+     * implements, with its level, from its latest feature statement in the
+     * space (units.md, 3.11 "Feature statements"). A statement is a
+     * device's own claim, never its application's version, and only
+     * informs.
+     */
+    func deviceFeatures() async throws  -> [DeviceFeatures]
+
+    /**
      * Forgets the space on this device: its log, streams and keys at
      * rest go, and the device no longer lists it. The roster does not
      * change. While the roster still grants this device, the space goes
@@ -5561,6 +5570,30 @@ open func createBlobs()throws  -> Blobs  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+
+    /**
+     * The features each device that reaches the space states it
+     * implements, with its level, from its latest feature statement in the
+     * space (units.md, 3.11 "Feature statements"). A statement is a
+     * device's own claim, never its application's version, and only
+     * informs.
+     */
+open func deviceFeatures()async throws  -> [DeviceFeatures]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_device_features(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeDeviceFeatures.lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
 }
 
     /**
@@ -7603,6 +7636,98 @@ public func FfiConverterTypeDepositTokens_lower(_ value: DepositTokens) -> RustB
 
 
 /**
+ * The features a device of a space states it implements (units.md, 3.11
+ * "Feature statements").
+ */
+public struct DeviceFeatures: Equatable, Hashable {
+    /**
+     * The device's member ID.
+     */
+    public var device: String
+    /**
+     * Its level in this device's view of the space: `read`, `write` or
+     * `administer`.
+     */
+    public var level: String
+    /**
+     * The feature numbers (overview.md, 5.6) its latest statement says it
+     * implements, ascending; none when this device holds no statement of
+     * it, or its latest one says nothing of them. A device states nothing
+     * until it writes a unit in the space, and a build that writes no
+     * statements never does: show none as "not confirmed", not as "out of
+     * date".
+     */
+    public var stated: [UInt16]?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The device's member ID.
+         */device: String,
+        /**
+         * Its level in this device's view of the space: `read`, `write` or
+         * `administer`.
+         */level: String,
+        /**
+         * The feature numbers (overview.md, 5.6) its latest statement says it
+         * implements, ascending; none when this device holds no statement of
+         * it, or its latest one says nothing of them. A device states nothing
+         * until it writes a unit in the space, and a build that writes no
+         * statements never does: show none as "not confirmed", not as "out of
+         * date".
+         */stated: [UInt16]?) {
+        self.device = device
+        self.level = level
+        self.stated = stated
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DeviceFeatures: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceFeatures: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceFeatures {
+        return
+            try DeviceFeatures(
+                device: FfiConverterString.read(from: &buf),
+                level: FfiConverterString.read(from: &buf),
+                stated: FfiConverterOptionSequenceUInt16.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceFeatures, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.device, into: &buf)
+        FfiConverterString.write(value.level, into: &buf)
+        FfiConverterOptionSequenceUInt16.write(value.stated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceFeatures_lift(_ buf: RustBuffer) throws -> DeviceFeatures {
+    return try FfiConverterTypeDeviceFeatures.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceFeatures_lower(_ value: DeviceFeatures) -> RustBuffer {
+    return FfiConverterTypeDeviceFeatures.lower(value)
+}
+
+
+/**
  * What a device opens with. Each field left out takes the default's
  * value. None of it is stored: give it at each open.
  */
@@ -8308,6 +8433,24 @@ public struct PendingCheckpoint: Equatable, Hashable {
      * which excuses it.
      */
     public var waitingFor: [String]
+    /**
+     * The administrators its record gives no slot although the skeleton
+     * holds one for them (roster.md, 3.15.7, "A record that leaves out an
+     * administrator's slot"); empty for any other checkpoint. Once it is in
+     * effect, each of them takes its slot back with the next checkpoint.
+     */
+    public var slotsLeftOut: [String]
+    /**
+     * The feature numbers its record uses (overview.md, 5.6), ascending;
+     * empty for a record in the first form.
+     */
+    public var uses: [UInt16]
+    /**
+     * Those of `waiting_for` whose latest feature statement does not state
+     * each feature of `uses`, or that stated none: such an administrator
+     * may need a later version before it can vote. Empty when `uses` is.
+     */
+    public var notStated: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8325,11 +8468,29 @@ public struct PendingCheckpoint: Equatable, Hashable {
          * The administrators it waits for: each must write anything after it.
          * One that will not return can be removed by another administrator,
          * which excuses it.
-         */waitingFor: [String]) {
+         */waitingFor: [String],
+        /**
+         * The administrators its record gives no slot although the skeleton
+         * holds one for them (roster.md, 3.15.7, "A record that leaves out an
+         * administrator's slot"); empty for any other checkpoint. Once it is in
+         * effect, each of them takes its slot back with the next checkpoint.
+         */slotsLeftOut: [String],
+        /**
+         * The feature numbers its record uses (overview.md, 5.6), ascending;
+         * empty for a record in the first form.
+         */uses: [UInt16],
+        /**
+         * Those of `waiting_for` whose latest feature statement does not state
+         * each feature of `uses`, or that stated none: such an administrator
+         * may need a later version before it can vote. Empty when `uses` is.
+         */notStated: [String]) {
         self.id = id
         self.epoch = epoch
         self.proposedBy = proposedBy
         self.waitingFor = waitingFor
+        self.slotsLeftOut = slotsLeftOut
+        self.uses = uses
+        self.notStated = notStated
     }
 
 
@@ -8351,7 +8512,10 @@ public struct FfiConverterTypePendingCheckpoint: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf),
                 epoch: FfiConverterUInt64.read(from: &buf),
                 proposedBy: FfiConverterString.read(from: &buf),
-                waitingFor: FfiConverterSequenceString.read(from: &buf)
+                waitingFor: FfiConverterSequenceString.read(from: &buf),
+                slotsLeftOut: FfiConverterSequenceString.read(from: &buf),
+                uses: FfiConverterSequenceUInt16.read(from: &buf),
+                notStated: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -8360,6 +8524,9 @@ public struct FfiConverterTypePendingCheckpoint: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.epoch, into: &buf)
         FfiConverterString.write(value.proposedBy, into: &buf)
         FfiConverterSequenceString.write(value.waitingFor, into: &buf)
+        FfiConverterSequenceString.write(value.slotsLeftOut, into: &buf)
+        FfiConverterSequenceUInt16.write(value.uses, into: &buf)
+        FfiConverterSequenceString.write(value.notStated, into: &buf)
     }
 }
 
@@ -10599,6 +10766,30 @@ fileprivate struct FfiConverterOptionTypeWelcomePolicy: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt16]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceUInt16.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceUInt16.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt16: FfiConverterRustBuffer {
     typealias SwiftType = [UInt16]
 
@@ -10666,6 +10857,31 @@ fileprivate struct FfiConverterSequenceTypeBackdatedCheckpoint: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeBackdatedCheckpoint.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDeviceFeatures: FfiConverterRustBuffer {
+    typealias SwiftType = [DeviceFeatures]
+
+    public static func write(_ value: [DeviceFeatures], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeviceFeatures.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeviceFeatures] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeviceFeatures]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeviceFeatures.read(from: &buf))
         }
         return seq
     }
@@ -11108,6 +11324,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_create_blobs() != 35730) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_device_features() != 7307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_forget() != 60920) {

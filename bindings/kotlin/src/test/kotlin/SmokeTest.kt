@@ -8,6 +8,7 @@ import frasil.CheckpointListener
 import frasil.CheckpointPolicy
 import frasil.CheckpointReport
 import frasil.Device
+import frasil.DeviceFeatures
 import frasil.DeviceOptions
 import frasil.DurableListener
 import frasil.FrasilException
@@ -161,6 +162,9 @@ class SmokeTest {
         val checkpoint = space.proposeCheckpoint()
         assertEquals(checkpoint, space.checkpoints().following)
         assertTrue(space.lateChanges().isEmpty())
+        // A device states its features with its first unit in a space: a
+        // checkpoint is none, so it states nothing yet.
+        assertEquals(listOf(DeviceFeatures(device.id(), "administer", null)), space.deviceFeatures())
 
         // A device of no person has no device list to checkpoint.
         val list = device.listCheckpoints()

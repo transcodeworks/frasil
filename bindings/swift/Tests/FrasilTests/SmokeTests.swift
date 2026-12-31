@@ -164,6 +164,11 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
     let checkpoint = try await space.proposeCheckpoint()
     #expect(try await space.checkpoints().following == checkpoint)
     #expect(try await space.lateChanges().isEmpty)
+    // A device states its features with its first unit in a space: a
+    // checkpoint is none, so it states nothing yet.
+    #expect(
+        try await space.deviceFeatures()
+            == [DeviceFeatures(device: device.id(), level: "administer", stated: nil)])
 
     // A device of no person has no device list to checkpoint.
     let list = await device.listCheckpoints()

@@ -731,8 +731,12 @@ whatever the unit's verdict, and counts the needs of those that hold
 `administer` in its view; it ignores keys it does not know and content it
 cannot read. A need this build lacks makes `Space::update_state` `Soon`,
 which changes nothing else: no unit is refused, held or delayed because of
-a statement. `Space::device_features` lists, for each device that reaches
-the space, its level and the features its latest statement states. A
+a statement. `Space::device_features` (`space.deviceFeatures()`) lists,
+for each device that reaches the space, its level and the features its
+latest statement states; an application shows a device that states none as
+"not confirmed", not as out of date. For each checkpoint that waits for
+votes, `Space::checkpoints` gives the features its record uses and the
+administrators it waits for that have not stated them. A
 replica that knows no feature statements keeps and forwards the unit as
 any unit of the system stream. See [units.md](spec/units.md), 2.12 and
 3.11, and [Checkpoints](checkpoints.md), "Soon and now".

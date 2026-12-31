@@ -1062,6 +1062,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_create_blobs(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_space_device_features(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_forget(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_id(
@@ -1392,6 +1394,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_blobs(`ptr`: Long,`id`: RustBu
 external fun uniffi_frasil_uniffi_fn_method_space_checkpoints(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_create_blobs(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_device_features(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_forget(`ptr`: Long,
 ): Long
@@ -1845,6 +1849,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_create_blobs() != 35730) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_device_features() != 7307) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_forget() != 60920) {
@@ -9023,6 +9030,15 @@ public interface SpaceInterface {
     fun `createBlobs`(): Blobs
 
     /**
+     * The features each device that reaches the space states it
+     * implements, with its level, from its latest feature statement in the
+     * space (units.md, 3.11 "Feature statements"). A statement is a
+     * device's own claim, never its application's version, and only
+     * informs.
+     */
+    suspend fun `deviceFeatures`(): List<DeviceFeatures>
+
+    /**
      * Forgets the space on this device: its log, streams and keys at
      * rest go, and the device no longer lists it. The roster does not
      * change. While the roster still grants this device, the space goes
@@ -9443,6 +9459,34 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
     )
     }
 
+
+
+    /**
+     * The features each device that reaches the space states it
+     * implements, with its level, from its latest feature statement in the
+     * space (units.md, 3.11 "Feature statements"). A statement is a
+     * device's own claim, never its application's version, and only
+     * informs.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `deviceFeatures`() : List<DeviceFeatures> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_device_features(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeDeviceFeatures.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
 
 
     /**
@@ -11704,6 +11748,68 @@ public object FfiConverterTypeDepositTokens: FfiConverterRustBuffer<DepositToken
 
 
 /**
+ * The features a device of a space states it implements (units.md, 3.11
+ * "Feature statements").
+ */
+data class DeviceFeatures (
+    /**
+     * The device's member ID.
+     */
+    var `device`: kotlin.String
+    ,
+    /**
+     * Its level in this device's view of the space: `read`, `write` or
+     * `administer`.
+     */
+    var `level`: kotlin.String
+    ,
+    /**
+     * The feature numbers (overview.md, 5.6) its latest statement says it
+     * implements, ascending; none when this device holds no statement of
+     * it, or its latest one says nothing of them. A device states nothing
+     * until it writes a unit in the space, and a build that writes no
+     * statements never does: show none as "not confirmed", not as "out of
+     * date".
+     */
+    var `stated`: List<kotlin.UShort>?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDeviceFeatures: FfiConverterRustBuffer<DeviceFeatures> {
+    override fun read(buf: ByteBuffer): DeviceFeatures {
+        return DeviceFeatures(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalSequenceUShort.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DeviceFeatures) = (
+            FfiConverterString.allocationSize(value.`device`) +
+            FfiConverterString.allocationSize(value.`level`) +
+            FfiConverterOptionalSequenceUShort.allocationSize(value.`stated`)
+    )
+
+    override fun write(value: DeviceFeatures, buf: ByteBuffer) {
+            FfiConverterString.write(value.`device`, buf)
+            FfiConverterString.write(value.`level`, buf)
+            FfiConverterOptionalSequenceUShort.write(value.`stated`, buf)
+    }
+}
+
+
+
+/**
  * What a device opens with. Each field left out takes the default's
  * value. None of it is stored: give it at each open.
  */
@@ -12214,6 +12320,27 @@ data class PendingCheckpoint (
      * which excuses it.
      */
     var `waitingFor`: List<kotlin.String>
+    ,
+    /**
+     * The administrators its record gives no slot although the skeleton
+     * holds one for them (roster.md, 3.15.7, "A record that leaves out an
+     * administrator's slot"); empty for any other checkpoint. Once it is in
+     * effect, each of them takes its slot back with the next checkpoint.
+     */
+    var `slotsLeftOut`: List<kotlin.String>
+    ,
+    /**
+     * The feature numbers its record uses (overview.md, 5.6), ascending;
+     * empty for a record in the first form.
+     */
+    var `uses`: List<kotlin.UShort>
+    ,
+    /**
+     * Those of `waiting_for` whose latest feature statement does not state
+     * each feature of `uses`, or that stated none: such an administrator
+     * may need a later version before it can vote. Empty when `uses` is.
+     */
+    var `notStated`: List<kotlin.String>
 
 ){
 
@@ -12234,6 +12361,9 @@ public object FfiConverterTypePendingCheckpoint: FfiConverterRustBuffer<PendingC
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceUShort.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -12241,7 +12371,10 @@ public object FfiConverterTypePendingCheckpoint: FfiConverterRustBuffer<PendingC
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterULong.allocationSize(value.`epoch`) +
             FfiConverterString.allocationSize(value.`proposedBy`) +
-            FfiConverterSequenceString.allocationSize(value.`waitingFor`)
+            FfiConverterSequenceString.allocationSize(value.`waitingFor`) +
+            FfiConverterSequenceString.allocationSize(value.`slotsLeftOut`) +
+            FfiConverterSequenceUShort.allocationSize(value.`uses`) +
+            FfiConverterSequenceString.allocationSize(value.`notStated`)
     )
 
     override fun write(value: PendingCheckpoint, buf: ByteBuffer) {
@@ -12249,6 +12382,9 @@ public object FfiConverterTypePendingCheckpoint: FfiConverterRustBuffer<PendingC
             FfiConverterULong.write(value.`epoch`, buf)
             FfiConverterString.write(value.`proposedBy`, buf)
             FfiConverterSequenceString.write(value.`waitingFor`, buf)
+            FfiConverterSequenceString.write(value.`slotsLeftOut`, buf)
+            FfiConverterSequenceUShort.write(value.`uses`, buf)
+            FfiConverterSequenceString.write(value.`notStated`, buf)
     }
 }
 
@@ -14828,6 +14964,38 @@ public object FfiConverterOptionalTypeWelcomePolicy: FfiConverterRustBuffer<Welc
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceUShort: FfiConverterRustBuffer<List<kotlin.UShort>?> {
+    override fun read(buf: ByteBuffer): List<kotlin.UShort>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceUShort.read(buf)
+    }
+
+    override fun allocationSize(value: List<kotlin.UShort>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceUShort.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<kotlin.UShort>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceUShort.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceUShort: FfiConverterRustBuffer<List<kotlin.UShort>> {
     override fun read(buf: ByteBuffer): List<kotlin.UShort> {
         val len = buf.getInt()
@@ -14902,6 +15070,34 @@ public object FfiConverterSequenceTypeBackdatedCheckpoint: FfiConverterRustBuffe
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeBackdatedCheckpoint.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeDeviceFeatures: FfiConverterRustBuffer<List<DeviceFeatures>> {
+    override fun read(buf: ByteBuffer): List<DeviceFeatures> {
+        val len = buf.getInt()
+        return List<DeviceFeatures>(len) {
+            FfiConverterTypeDeviceFeatures.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<DeviceFeatures>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeDeviceFeatures.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<DeviceFeatures>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeDeviceFeatures.write(it, buf)
         }
     }
 }

@@ -7,7 +7,9 @@ keeps of its blobs, and the feeds an application
 follows (whether a space has nothing unsent, a blob's status, what the
 device holds for the first time, and what it reports of checkpoints), each
 delivered to a listener the application implements. A space's checkpoints
-(`checkpoints`, `proposeCheckpoint`, `lateChanges`) and the device's
+(`checkpoints`, `proposeCheckpoint`, `lateChanges`), what it needs of a
+later version and the features its devices state (`updateState`,
+`deviceFeatures`), and the device's
 checkpoint policy and device-list checkpoints (`setCheckpointPolicy`,
 `checkpointPolicy`, `listCheckpoints`, `proposeListCheckpoint`) are calls;
 `checkpointReports` follows what the device reports of them. See

@@ -107,10 +107,12 @@ effect gives an administrator no slot. The next record is in the first
 form again once the first form names them. A device of a version that
 reads only the first form holds such a checkpoint, and its space reports
 that it needs a later version (`Space::needs_later_version`).
-`Space::checkpoints` lists, for each pending checkpoint, the features its
-record uses (`uses`), the administrators it waits for that have stated
-none of them (`not_stated`), and the administrators whose slots its record
-leaves out (`slots_left_out` in Rust).
+`Space::checkpoints` (`space.checkpoints()`) lists, for each pending
+checkpoint, the features its record uses (`uses`), the administrators it
+waits for that have stated none of them (`not_stated`, `notStated` in the
+browser package), and the administrators whose slots its record leaves out
+(`slots_left_out`, `slotsLeftOut`). An administrator in `not_stated` may
+need a later version before it can vote.
 
 A device votes for a checkpoint whose record leaves an administrator's
 slot out as for any other, and its pseudonym votes for that checkpoint's
@@ -373,9 +375,10 @@ reported no more.
 
 Each device states the features its build implements, by number, in each
 space where it writes: with its next unit there, whenever its latest
-statement there does not state them. `Space::device_features` lists every
-device that reaches the space with its level and `stated`, the numbers of
-its latest statement, or `None` when this device holds no statement of it.
+statement there does not state them. `Space::device_features`
+(`space.deviceFeatures()`) lists every device that reaches the space with
+its level and `stated`, the numbers of its latest statement, or `None`
+(`null`) when this device holds no statement of it.
 A device states nothing until it writes a unit in the space, a member at
 `read` never does, and a device of a build that writes no statements
 never does: show `None` as "not confirmed", not as "out of date". A

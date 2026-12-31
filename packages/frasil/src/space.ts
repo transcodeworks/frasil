@@ -80,6 +80,20 @@ export interface PendingCheckpoint {
    * can be removed by another administrator, which excuses it.
    */
   readonly waitingFor: MemberId[];
+  /**
+   * The administrators its record gives no slot although the space holds one for them; empty for
+   * any other checkpoint. This device votes for it as for any other; once it is in effect, each of
+   * these administrators takes its slot back with the next checkpoint.
+   */
+  readonly slotsLeftOut: MemberId[];
+  /** The feature numbers its record uses, ascending; empty for a record in the first form. */
+  readonly uses: number[];
+  /**
+   * Those of `waitingFor` whose latest feature statement does not state each feature of `uses`, or
+   * that stated none: such an administrator may need a later version before it can vote. Empty
+   * when `uses` is.
+   */
+  readonly notStated: MemberId[];
 }
 
 /**
@@ -107,6 +121,22 @@ export interface UpdateState {
   readonly missing: number[];
   /** The administrators' devices that asked for a missing feature. */
   readonly askedBy: MemberId[];
+}
+
+/**
+ * The features a device of a space states it implements ({@link Space.deviceFeatures}): its own
+ * claim, never its application's version.
+ */
+export interface DeviceFeatures {
+  readonly device: MemberId;
+  /** Its level in this device's view of the space. */
+  readonly level: Level;
+  /**
+   * The feature numbers its latest statement says it implements, ascending; `null` when this device
+   * holds no statement of it. A device states nothing until it writes in the space, and a build that
+   * writes no statements never does: show `null` as "not confirmed", not as "out of date".
+   */
+  readonly stated: number[] | null;
 }
 
 /** A space's checkpoints, as this device holds them ({@link Space.checkpoints}). */
@@ -408,6 +438,15 @@ export class Space extends Handle<raw.Space> {
    */
   updateState(): Promise<UpdateState> {
     return callAsync(() => this.#raw().updateState() as Promise<UpdateState>);
+  }
+
+  /**
+   * The features each device that reaches the space states it implements, with its level, from its
+   * latest feature statement there. A statement only informs: it changes nothing a device judges or
+   * writes. Rejects with `unknown_space`.
+   */
+  deviceFeatures(): Promise<DeviceFeatures[]> {
+    return callAsync(() => this.#raw().deviceFeatures() as Promise<DeviceFeatures[]>);
   }
 
   /** The space's streams that this device holds a change of. */
