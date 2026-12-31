@@ -90,7 +90,9 @@ impl Joining {
     }
 }
 
-/// The open connection to the peer at `url`, or a new one.
+/// The device's connection to the peer at `url`, connected: the open one,
+/// or the one [`Device::connect`] keeps per peer, which dials now when it
+/// is away after a loss and opens when there is none.
 pub(super) async fn peer_at(device: &Device, url: &str) -> Result<Peer> {
     let url = url.trim_end_matches('/');
     let open = device

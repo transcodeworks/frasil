@@ -14,7 +14,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// crate opens no socket of its own: a browser's, through `frasil-wasm`.
 pub trait Connect: MaybeSend + MaybeSync {
     /// Connects `engine` to the peer at `url`, presenting `spaces`, and
-    /// returns once the handshake has completed.
+    /// returns once the handshake has completed. The device keeps one
+    /// connection per peer ([`Device::connect`](super::Device::connect)),
+    /// so it calls this again for a URL only once the connection this
+    /// returned has ended or was closed: what the connector resolved the
+    /// URL to, such as endpoint keys, stays with that connection until
+    /// then.
     fn connect(
         &self,
         engine: Engine,
@@ -455,6 +460,53 @@ impl super::Device {
     }
 }
 
+/// The turns to find or open the device's connection to each peer, by its
+/// URL without a trailing `/` ([`crate::hints::same_peer`]): one at a time
+/// per peer, so that calls made together while one opens the connection
+/// find it, and none opens a second.
+#[derive(Default)]
+pub(super) struct Connecting(Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+/// A turn of [`Connecting`]; the next waits until it is dropped.
+pub(super) struct Turn<'a> {
+    turns: &'a Connecting,
+    key: String,
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Connecting {
+    /// Waits for the turn at the peer at `url`.
+    pub(super) async fn turn(&self, url: &str) -> Turn<'_> {
+        let key = url.trim_end_matches('/').to_owned();
+        let gate = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        Turn {
+            turns: self,
+            key,
+            held: Some(gate.lock_owned().await),
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        drop(self.held.take());
+        // A peer no one waits for keeps no gate.
+        let mut gates = self.turns.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if gates
+            .get(&self.key)
+            .is_some_and(|gate| Arc::strong_count(gate) == 1)
+        {
+            gates.remove(&self.key);
+        }
+    }
+}
+
 /// Connects over the server binding's WebSocket, where this build has it.
 #[cfg_attr(not(feature = "server"), allow(unused_variables))]
 pub(super) async fn connect_default(
@@ -722,6 +774,11 @@ impl Peer {
         &self.link.url
     }
 
+    /// Whether `other` is this same connection, a clone of it.
+    pub(crate) fn is(&self, other: &Peer) -> bool {
+        Arc::ptr_eq(&self.link, &other.link)
+    }
+
     /// Whether the connection runs, presents `space`, and the peer has
     /// neither granted it, nor refused it or an event of it, nor refused
     /// every state the device holds a credential of yet: an answer is
@@ -805,7 +862,7 @@ impl Peer {
     }
 
     /// The connection underneath.
-    pub(super) fn handle(&self) -> &PeerHandle {
+    pub(crate) fn handle(&self) -> &PeerHandle {
         &self.link.handle
     }
 

@@ -459,13 +459,17 @@ impl Device {
 
     /// Connects to an always-on peer at its URL (`https://…`, or `http://`
     /// to a loopback host) and keeps every space the device holds there.
-    /// Resolves once the handshake completes.
+    /// Resolves once the handshake completes. For a peer the device has a
+    /// connection to, it resolves to that same connection once connected,
+    /// as `Device::connect` does.
     pub fn connect(&self, url: String) -> Promise {
         let device = self.inner.clone();
         promise(async move { Ok(Peer::from(device.connect(&url).await.js()?).into()) })
     }
 
-    /// The peers the device has connected to, open or closed.
+    /// The peers the device has connected to, one connection per peer:
+    /// open, connecting again, or ended until the device connects to that
+    /// peer again.
     pub fn peers(&self) -> JsValue {
         array(self.inner.peers(), |peer| Peer::from(peer).into())
     }

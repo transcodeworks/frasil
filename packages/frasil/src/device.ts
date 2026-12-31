@@ -711,6 +711,13 @@ export class Device extends Handle<raw.Device> {
    * only to a loopback host), and keeps every space the device holds there: the connection syncs
    * them both ways, live, and the peer's acknowledgements make this device's changes durable.
    * Spaces the device creates later are presented too. Resolves once the handshake completes.
+   *
+   * The device keeps one connection per peer. For a peer it has a connection to that has not
+   * ended and is not closed, it resolves to that same connection once it is connected: at once
+   * while it runs; while it waits to connect again after a loss, it tries at once, and rejects
+   * with that attempt's error if it fails, while the connection goes on trying; while it waits
+   * after the peer's `reconnect`, the wait runs out as the peer asked. Once the connection ended,
+   * it opens another, and the ended one leaves {@link Device.peers}.
    */
   async connect(url: string): Promise<Peer> {
     return Peer.wrap(await callAsync(() => this.raw().connect(url) as Promise<raw.Peer>));
@@ -730,7 +737,10 @@ export class Device extends Handle<raw.Device> {
     call(() => this.raw().resumeSync(spaces.map(idOf)));
   }
 
-  /** The peers the device has connected to, open or closed. */
+  /**
+   * The peers the device has connected to, one connection per peer: open, connecting again, or
+   * ended. One that ended stays until the device connects to that peer again.
+   */
   peers(): Peer[] {
     return call(() => this.raw().peers() as raw.Peer[]).map((peer) => Peer.wrap(peer));
   }

@@ -779,6 +779,32 @@ impl PeerHandle {
         let _ = self.commands.send(Command::Close);
     }
 
+    /// Whether the connection has ended or is closing: [`close`](Self::close)
+    /// was called, even if one attaching a space to a library stays open a
+    /// few seconds more for it.
+    pub(crate) fn is_ending(&self) -> bool {
+        self.closing.load(Ordering::Acquire) || self.is_closed()
+    }
+
+    /// Waits until the connection is connected, and dials now if it waits
+    /// to connect again after a loss: `Ok` at once while a transport runs;
+    /// while the connection waits after a loss, the wait ends and an
+    /// attempt starts now, under the bound it had; while it waits after a
+    /// `reconnect` close, which the peer asked for, the wait runs out as
+    /// it would; while an attempt is under way, that attempt. `Err` with
+    /// why when that attempt failed, after which the connection goes on as
+    /// after any failed attempt, under a doubled bound, or when the
+    /// connection ended. Asks made together are answered by one attempt.
+    pub(crate) async fn dial_now(&self) -> std::result::Result<(), String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        if self.commands.send(Command::Redial(reply)).is_err() {
+            return Err(CONNECTION_ENDED.into());
+        }
+        answer
+            .await
+            .unwrap_or_else(|_| Err(CONNECTION_ENDED.into()))
+    }
+
     /// Attaches a space to a library with the ticket the device holds for
     /// it (ext-libraries.md, 3.3 Attaching): a create or an import before
     /// the genesis is stored, a move of a space the peer hosts.
@@ -976,7 +1002,21 @@ enum Command {
     Library(EventId),
     #[cfg(feature = "ext-libraries")]
     Hold(holds::HoldAsk),
+    /// [`PeerHandle::dial_now`].
+    Redial(DialReply),
     Close,
+}
+
+/// Where the answer to [`PeerHandle::dial_now`] goes: `Ok` once a transport
+/// runs, or why the attempt it waited for failed or the connection ended.
+type DialReply = tokio::sync::oneshot::Sender<std::result::Result<(), String>>;
+
+/// Answers every ask of [`PeerHandle::dial_now`] in `dialing` with
+/// `answer`.
+fn answer_dialing(dialing: &mut Vec<DialReply>, answer: &std::result::Result<(), String>) {
+    for reply in dialing.drain(..) {
+        let _ = reply.send(answer.clone());
+    }
 }
 
 /// Something a reader received, or a timer fired.
@@ -2599,6 +2639,14 @@ fn lock(status: &Mutex<PeerStatus>) -> std::sync::MutexGuard<'_, PeerStatus> {
 /// device closed it, the peer closed it with another code or sent a
 /// `PeerHello` the device refuses, or it cannot open another transport, when
 /// the reason is the loss. Commands taken meanwhile are held.
+///
+/// An ask of [`PeerHandle::dial_now`] goes into `dialing`, and is answered
+/// by the next attempt: at its failure here, and once its transport runs by
+/// the caller. During a wait after a loss it ends the wait, so that the
+/// attempt starts at once, under the same bound, and one that fails doubles
+/// it as any does; the wait after a `reconnect` close, which the peer asked
+/// for, runs out as it would. Asks taken before an attempt's end are
+/// noticed go with it: each ask starts at most one attempt.
 #[allow(clippy::too_many_arguments)]
 async fn dial_again(
     device: &Engine,
@@ -2607,21 +2655,33 @@ async fn dial_again(
     status: &Mutex<PeerStatus>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
+    dialing: &mut Vec<DialReply>,
     mut bound: Duration,
     lost: Option<&str>,
 ) -> std::result::Result<(Dialed, Duration), String> {
+    let ended = |dialing: &mut Vec<DialReply>, why: String| {
+        answer_dialing(dialing, &Err(why.clone()));
+        Err(why)
+    };
     loop {
-        let random = device
-            .platform()
-            .nonce::<8>()
-            .map_err(|error| error.to_string())?;
+        let random = match device.platform().nonce::<8>() {
+            Ok(random) => random,
+            Err(error) => return ended(dialing, error.to_string()),
+        };
         let wait = random_wait_with(bound, random);
         lock(status).reconnect_wait = Some((bound, wait));
-        if or_close(runtime.sleep(wait), commands, held, lost.is_some())
-            .await
-            .is_none()
-        {
-            return Err("closed by the device".into());
+        // Only a wait after a loss ends for an ask to dial now.
+        let now = lost.is_some().then_some(());
+        let waited = away(
+            runtime.sleep(wait),
+            commands,
+            held,
+            dialing,
+            lost.is_some(),
+            now,
+        );
+        if waited.await.is_none() {
+            return ended(dialing, "closed by the device".into());
         }
         lock(status).reconnect_attempts += 1;
         let attempt = async {
@@ -2640,15 +2700,23 @@ async fn dial_again(
                 Err(error) => Err(Unopened::Lost(error)),
             }
         };
-        match or_close(attempt, commands, held, lost.is_some()).await {
-            None => return Err("closed by the device".into()),
+        let failed = match away(attempt, commands, held, dialing, lost.is_some(), None).await {
+            None => return ended(dialing, "closed by the device".into()),
             Some(Ok(Some(dialed))) => return Ok((dialed, bound)),
             // Only a `reconnect` close, or a transport lost or never
             // opened, is an attempt that failed; any other close code, or
             // a refused `PeerHello`, ends the connection.
-            Some(Err(Unopened::Refused(why))) => return Err(why),
-            Some(Ok(None) | Err(Unopened::Lost(_))) => bound = reconnect_bound_after(bound),
+            Some(Err(Unopened::Refused(why))) => return ended(dialing, why),
+            Some(Ok(None)) => "closed by the peer: reconnect".to_owned(),
+            Some(Err(Unopened::Lost(error))) => error.to_string(),
+        };
+        // The asks taken before the failure was noticed went with this
+        // attempt: none of them starts another.
+        if !take_ready(commands, held, dialing, lost.is_some()) {
+            return ended(dialing, "closed by the device".into());
         }
+        answer_dialing(dialing, &Err(failed));
+        bound = reconnect_bound_after(bound);
     }
 }
 
@@ -2692,6 +2760,7 @@ async fn start(
             };
             lock(&status).reconnecting = true;
             spawner.spawn(async move {
+                let mut dialing = Vec::new();
                 let dialed = dial_again(
                     &device,
                     &runtime,
@@ -2699,6 +2768,7 @@ async fn start(
                     &status,
                     &mut commands_rx,
                     &mut held,
+                    &mut dialing,
                     reconnect_wait(),
                     None,
                 )
@@ -2710,6 +2780,7 @@ async fn start(
                             status.reconnecting = false;
                             status.reconnects += 1;
                         }
+                        answer_dialing(&mut dialing, &Ok(()));
                         let (mut driver, rx) =
                             Driver::new(device, dialed, runtime, by, Some(redial), status, held);
                         driver.last_bound = Some(bound);
@@ -2735,12 +2806,16 @@ async fn start(
 /// already held is dropped ([`repeats`]). While the connection connects
 /// again after a loss (`lost`), which may take long, a mailbox message is
 /// answered at once that the connection ended, as one in flight is when
-/// its transport ends.
-async fn or_close<T>(
+/// its transport ends. An ask to dial now ([`PeerHandle::dial_now`]) goes
+/// into `dialing`; given `now`, the first ends the step with it, once every
+/// command already sent is taken too.
+async fn away<T>(
     future: impl std::future::Future<Output = T>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
+    dialing: &mut Vec<DialReply>,
     lost: bool,
+    mut now: Option<T>,
 ) -> Option<T> {
     let mut future = std::pin::pin!(future);
     loop {
@@ -2748,15 +2823,52 @@ async fn or_close<T>(
             out = &mut future => return Some(out),
             command = commands.recv() => match command {
                 Some(Command::Close) | None => return None,
-                Some(Command::Mailbox(_, reply)) if lost => {
-                    let _ = reply.send(Err(CONNECTION_ENDED.into()));
-                }
                 Some(command) => {
-                    if !repeats(held, &command) {
-                        held.push_back(command);
+                    let asked = matches!(command, Command::Redial(_));
+                    take_away(command, held, dialing, lost);
+                    if asked && let Some(out) = now.take() {
+                        return take_ready(commands, held, dialing, lost).then_some(out);
                     }
                 }
             },
+        }
+    }
+}
+
+/// Takes every command already sent, as [`away`] does; `false` when the
+/// device closed the connection among them.
+fn take_ready(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    held: &mut VecDeque<Command>,
+    dialing: &mut Vec<DialReply>,
+    lost: bool,
+) -> bool {
+    loop {
+        match commands.try_recv() {
+            Ok(Command::Close) | Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            Ok(command) => take_away(command, held, dialing, lost),
+            Err(mpsc::error::TryRecvError::Empty) => return true,
+        }
+    }
+}
+
+/// Takes a command other than a close while the connection is away, as
+/// [`away`] does.
+fn take_away(
+    command: Command,
+    held: &mut VecDeque<Command>,
+    dialing: &mut Vec<DialReply>,
+    lost: bool,
+) {
+    match command {
+        Command::Redial(reply) => dialing.push(reply),
+        Command::Mailbox(_, reply) if lost => {
+            let _ = reply.send(Err(CONNECTION_ENDED.into()));
+        }
+        command => {
+            if !repeats(held, &command) {
+                held.push_back(command);
+            }
         }
     }
 }
@@ -3241,6 +3353,11 @@ impl Driver {
             Command::Library(space) => self.library(space).await,
             #[cfg(feature = "ext-libraries")]
             Command::Hold(ask) => self.hold(ask).await,
+            // A transport runs.
+            Command::Redial(reply) => {
+                let _ = reply.send(Ok(()));
+                Ok(())
+            }
             Command::Close => Ok(()),
         }
     }
@@ -3315,6 +3432,7 @@ impl Driver {
             }
             status.transport_lost.clone_from(&lost);
         }
+        let mut dialing = Vec::new();
         let (dialed, bound) = dial_again(
             &self.device,
             &self.runtime,
@@ -3322,6 +3440,7 @@ impl Driver {
             &self.status,
             commands,
             &mut held,
+            &mut dialing,
             bound,
             lost.as_deref(),
         )
@@ -3341,10 +3460,13 @@ impl Driver {
         self.last_bound = Some(bound);
         self.progressed = false;
         self.lasted = false;
-        let mut status = self.status();
-        status.reconnecting = false;
-        status.transport_lost = None;
-        status.reconnects += 1;
+        {
+            let mut status = self.status();
+            status.reconnecting = false;
+            status.transport_lost = None;
+            status.reconnects += 1;
+        }
+        answer_dialing(&mut dialing, &Ok(()));
         Ok(rx)
     }
 

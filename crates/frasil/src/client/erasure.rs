@@ -211,12 +211,13 @@ impl super::Device {
         let saved = engine.erasure_peers(&space).await?;
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         {
+            // The erasure goes on administration connections of its own, so
+            // a connection that is away does: connecting to it would dial at
+            // each upkeep pass, faster than its own waits.
             for url in &saved {
-                if !self
-                    .peers()
-                    .iter()
-                    .any(|peer| crate::hints::same_peer(peer.url(), url) && peer.status().connected)
-                {
+                if !self.peers().iter().any(|peer| {
+                    crate::hints::same_peer(peer.url(), url) && !peer.handle().is_ending()
+                }) {
                     let _ = self.connect(url).await;
                 }
             }

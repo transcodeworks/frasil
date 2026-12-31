@@ -188,8 +188,13 @@ impl Device {
         deposit_welcomes(self).await;
     }
 
-    /// Refreshes the space credentials without replaying the device mailbox.
+    /// Refreshes the space credentials without replaying the device mailbox:
+    /// a fresh connection presents every space the device follows, the one
+    /// being restored among them, and takes the place of every connection
+    /// to that peer, which closes, so that the device keeps one
+    /// ([`Device::connect`](super::Device::connect)).
     async fn reconnect_for_welcome(&self, url: &str) -> Result<()> {
+        let _turn = self.inner.connecting.turn(url).await;
         let spaces = self.engine().spaces_for_peers().await;
         let fresh = self.open_connection(url, spaces).await?;
         let mut peers = self

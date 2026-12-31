@@ -117,7 +117,7 @@ async fn late_reentry(standing: u8, void: bool, named: bool) {
         }
         carry(bob.engine(), alice.engine(), space).await;
         alice.engine().enrol(&space).await.unwrap();
-        alice.connect(&peer.origin).await.unwrap();
+        let first = alice.connect(&peer.origin).await.unwrap();
         alice.space(held.id()).await.unwrap().flush().await.unwrap();
         if foreground { Box::pin(alice.deposit_upkeep()).await; }
         if standing == 0 {
@@ -254,6 +254,24 @@ async fn late_reentry(standing: u8, void: bool, named: bool) {
                 let received = Box::pin(alice.receive_welcomes_via_peer(&peer.origin, |_| {})).await.unwrap();
                 if !received.is_empty() {
                     assert!(received.iter().all(|report| report.result.is_ok()));
+                    // The welcome that restores the space is taken over a
+                    // fresh connection, which presents the space anew: the
+                    // one the device had is closed, and the device keeps
+                    // the fresh one alone.
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        while first.status().closed.is_none() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .expect("the connection the device had closes");
+                    assert_eq!(
+                        first.status().closed.as_deref(),
+                        Some("closed by the device"),
+                    );
+                    let peers = alice.peers();
+                    assert_eq!(peers.len(), 1);
+                    assert_eq!(peers[0].status().closed, None);
                     break;
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;

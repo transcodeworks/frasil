@@ -195,6 +195,45 @@ async fn a_person_recovers_from_the_sheet_and_reads_both_spaces() {
     peer.shutdown().await;
 }
 
+/// A device connected to the peer before it recovers recovers on that one
+/// connection: it presents the personal space there under the sheet's
+/// credential, and, after a sheet the peer refused, afresh under the next
+/// sheet's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_connected_before_it_recovers_recovers_on_that_connection() {
+    let peer = spawn_loopback().await.unwrap();
+    let lost = person(&peer).await;
+    let sheet = lost.device.create_recovery_sheet().await.unwrap();
+    lost.settled(&peer).await;
+    lost.device.close().await.unwrap();
+
+    let phone = device(11).await;
+    phone.connect(&peer.origin).await.unwrap();
+    let stranger = device(3).await;
+    stranger.engine().make_person(&[3; 32]).await.unwrap();
+    let other = stranger.create_recovery_sheet().await.unwrap();
+    let wrong = sheet.text().replace(sheet.secret(), other.secret());
+    let error = within(phone.recover_from_sheet(
+        &[11; 32],
+        RecoverySheet::read(&wrong).unwrap(),
+        &peer.origin,
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(error.class_name(), Some("CredentialRefused"));
+    within(phone.recover_from_sheet(
+        &[11; 32],
+        RecoverySheet::read(&sheet.text()).unwrap(),
+        &peer.origin,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(phone.peers().len(), 1, "the connection it had");
+    reads_and_writes(&phone, &lost).await;
+    phone.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wrong_sheet_is_refused() {
     let peer = spawn_loopback().await.unwrap();
