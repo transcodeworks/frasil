@@ -4028,6 +4028,11 @@ impl Engine {
         );
         state.replicas.insert(space, replica);
         state.note_later_version(&space);
+        // The ephemeral slots of senders this refresh put out of the space
+        // go now (ext-ephemeral.md, 3.6 "Membership against the current
+        // view").
+        #[cfg(feature = "ephemeral")]
+        self.drop_ended_senders(state);
         self.shared.refreshed.notify_waiters();
         // A guest asked to keep nothing at rest keeps the space in memory
         // only (ext-guests.md, "Nothing at rest").

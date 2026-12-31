@@ -27,6 +27,11 @@
 //! The state is updated only for a frame accepted, or as those rules say.
 //! A window MAY be kept in at-rest.md's `replay` table
 //! ([`Window::to_record`]); ephemeral slot marks and floors stay in memory.
+//!
+//! Every call that lets a held value go returns the keys of the values it
+//! let go, in key order, so that a receiver can tell what it no longer
+//! holds. A slot already cleared, forgotten with its mark, is not among
+//! them.
 
 use crate::limits::{
     ORIGIN_BYTES, RECEIVER_SLOTS_PER_SENDER, RECEIVER_SLOTS_PER_SPACE, REPLAY_WINDOW,
@@ -104,7 +109,7 @@ impl Window {
 
 /// What identifies an ephemeral slot at a receiver: the space, the sender,
 /// the name and the stream.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SlotKey {
     /// The space ID.
     pub space: [u8; 32],
@@ -187,27 +192,36 @@ fn victim(slots: &HashMap<SlotKey, HeldSlot>) -> Option<SlotKey> {
 impl SpaceState {
     /// A frame of `sender` accepted under `epoch`: under a higher one than
     /// any before, its ephemeral slots of lower epochs are forgotten and its
-    /// floor raised to at least `(epoch, 0)`.
-    fn accepted_epoch(&mut self, sender: &DeviceId, epoch: u64) {
+    /// floor raised to at least `(epoch, 0)`. Returns the keys of the values
+    /// forgotten.
+    fn accepted_epoch(&mut self, sender: &DeviceId, epoch: u64) -> Vec<SlotKey> {
+        let mut dropped = Vec::new();
         let state = self.senders.entry(*sender).or_default();
         if epoch <= state.epoch {
-            return;
+            return dropped;
         }
         state.epoch = epoch;
         let before = state.slots.len();
-        state.slots.retain(|_, held| held.mark.0 >= epoch);
+        state.slots.retain(|key, held| {
+            let keep = held.mark.0 >= epoch;
+            if !keep && held.value.is_some() {
+                dropped.push(key.clone());
+            }
+            keep
+        });
         self.held -= before - state.slots.len();
         state.floor = state.floor.max((epoch, 0));
+        dropped
     }
 
-    /// Forgets one ephemeral slot of a sender, raising its floor.
-    fn forget(&mut self, sender: &DeviceId, key: &SlotKey) {
-        if let Some(state) = self.senders.get_mut(sender)
-            && let Some(held) = state.slots.remove(key)
-        {
-            state.floor = state.floor.max(held.mark);
-            self.held -= 1;
-        }
+    /// Forgets one ephemeral slot of a sender, raising its floor. Returns
+    /// its key if it held a value.
+    fn forget(&mut self, sender: &DeviceId, key: &SlotKey) -> Option<SlotKey> {
+        let state = self.senders.get_mut(sender)?;
+        let held = state.slots.remove(key)?;
+        state.floor = state.floor.max(held.mark);
+        self.held -= 1;
+        held.value.is_some().then(|| key.clone())
     }
 
     /// The sender that holds the most ephemeral slots, the lowest device ID
@@ -224,20 +238,36 @@ impl SpaceState {
 
     /// Makes room for one more ephemeral slot of `sender`: past its own
     /// count, one of its own is forgotten; past the space's, one of the
-    /// sender that holds the most.
-    fn make_room(&mut self, sender: &DeviceId) {
+    /// sender that holds the most. Returns the keys of the values
+    /// forgotten.
+    fn make_room(&mut self, sender: &DeviceId) -> Vec<SlotKey> {
+        let mut dropped = Vec::new();
         if let Some(state) = self.senders.get(sender)
             && state.slots.len() >= RECEIVER_SLOTS_PER_SENDER
             && let Some(key) = victim(&state.slots)
         {
-            self.forget(sender, &key);
+            dropped.extend(self.forget(sender, &key));
         }
         if self.held >= RECEIVER_SLOTS_PER_SPACE
             && let Some(most) = self.holds_most()
             && let Some(key) = self.senders.get(&most).and_then(|s| victim(&s.slots))
         {
-            self.forget(&most, &key);
+            dropped.extend(self.forget(&most, &key));
         }
+        dropped
+    }
+
+    /// The keys of the values held in the space, in key order.
+    fn held_values(&self) -> Vec<SlotKey> {
+        let mut keys: Vec<SlotKey> = self
+            .senders
+            .values()
+            .flat_map(|sender| sender.slots.iter())
+            .filter(|(_, held)| held.value.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort_unstable();
+        keys
     }
 }
 
@@ -297,21 +327,23 @@ impl ReplayState {
 
     /// Records an accepted ephemeral message. Under a higher epoch than any
     /// before from its sender, the sender's ephemeral slots of lower epochs
-    /// are forgotten.
+    /// are forgotten. Returns the keys of the values forgotten.
     pub fn accept_message(
         &mut self,
         space: &[u8; 32],
         sender: &DeviceId,
         epoch: u64,
         counter: u64,
-    ) {
+    ) -> Vec<SlotKey> {
         let state = self.spaces.entry(*space).or_default();
-        state.accepted_epoch(sender, epoch);
+        let mut dropped = state.accepted_epoch(sender, epoch);
         let held = state.senders.entry(*sender).or_default();
         match held.window.as_mut() {
             Some(window) => window.accept(epoch, counter),
             None => held.window = Some(Window::new(epoch, counter)),
         }
+        dropped.sort_unstable();
+        dropped
     }
 
     /// The ephemeral slot held under a key, if any.
@@ -326,6 +358,41 @@ impl ReplayState {
             .flat_map(|space| space.senders.values())
             .flat_map(|sender| sender.slots.iter())
             .filter_map(|(key, held)| Some((key, held.value.as_deref()?)))
+    }
+
+    /// The values held in a space under one name and stream, one per
+    /// sender, in no order: what a reader of that name sees now. A slot
+    /// narrowed to a stream and one that is not are apart.
+    pub fn values_named<'a>(
+        &'a self,
+        space: &[u8; 32],
+        name: &'a str,
+        stream: Option<[u8; 16]>,
+    ) -> impl Iterator<Item = (&'a DeviceId, &'a [u8])> + 'a {
+        self.spaces
+            .get(space)
+            .into_iter()
+            .flat_map(|state| state.senders.iter())
+            .flat_map(move |(sender, state)| {
+                state
+                    .slots
+                    .iter()
+                    .filter(move |(key, _)| key.name == name && key.stream == stream)
+                    .filter_map(move |(_, held)| Some((sender, held.value.as_deref()?)))
+            })
+    }
+
+    /// Every sender that holds an ephemeral slot in a space, a cleared one
+    /// included, with the space: those whose membership a receiver judges
+    /// again when its view changes.
+    pub fn holders(&self) -> impl Iterator<Item = (&[u8; 32], &DeviceId)> {
+        self.spaces.iter().flat_map(|(space, state)| {
+            state
+                .senders
+                .iter()
+                .filter(|(_, sender)| !sender.slots.is_empty())
+                .map(move |(sender, _)| (space, sender))
+        })
     }
 
     /// The ephemeral slots held of a sender in a space, cleared ones
@@ -362,17 +429,31 @@ impl ReplayState {
 
     /// Records an accepted ephemeral slot value; empty data clears it, and
     /// its mark is kept. A slot not held yet takes room by the bounds.
-    pub fn accept_slot(&mut self, key: SlotKey, epoch: u64, counter: u64, data: &[u8]) {
+    /// Returns the keys of the values let go: those forgotten under a lower
+    /// epoch or for room, and the slot's own when empty data clears a
+    /// value.
+    pub fn accept_slot(
+        &mut self,
+        key: SlotKey,
+        epoch: u64,
+        counter: u64,
+        data: &[u8],
+    ) -> Vec<SlotKey> {
         let space = self.spaces.entry(key.space).or_default();
-        space.accepted_epoch(&key.sender, epoch);
-        let holds = space
+        let mut dropped = space.accepted_epoch(&key.sender, epoch);
+        let held = space
             .senders
             .get(&key.sender)
-            .is_some_and(|state| state.slots.contains_key(&key));
+            .and_then(|state| state.slots.get(&key));
+        let holds = held.is_some();
+        if data.is_empty() && held.is_some_and(|held| held.value.is_some()) {
+            dropped.push(key.clone());
+        }
         if !holds {
-            space.make_room(&key.sender);
+            dropped.extend(space.make_room(&key.sender));
             space.held += 1;
         }
+        dropped.sort_unstable();
         let value = (!data.is_empty()).then(|| data.to_vec());
         space.senders.entry(key.sender).or_default().slots.insert(
             key,
@@ -382,20 +463,32 @@ impl ReplayState {
                 delivery: None,
             },
         );
+        dropped
     }
 
     /// A `frasil/leave`: clears each held ephemeral slot of its sender as if
-    /// with the leave's `(epoch, counter)`. A newer value stays.
-    pub fn clear_sender(&mut self, space: &[u8; 32], sender: &DeviceId, epoch: u64, counter: u64) {
+    /// with the leave's `(epoch, counter)`. A newer value stays. Returns the
+    /// keys of the values cleared.
+    pub fn clear_sender(
+        &mut self,
+        space: &[u8; 32],
+        sender: &DeviceId,
+        epoch: u64,
+        counter: u64,
+    ) -> Vec<SlotKey> {
+        let mut dropped = Vec::new();
         let Some(state) = self
             .spaces
             .get_mut(space)
             .and_then(|state| state.senders.get_mut(sender))
         else {
-            return;
+            return dropped;
         };
-        for held in state.slots.values_mut() {
+        for (key, held) in &mut state.slots {
             if (epoch, counter) > held.mark {
+                if held.value.is_some() {
+                    dropped.push(key.clone());
+                }
                 *held = HeldSlot {
                     mark: (epoch, counter),
                     value: None,
@@ -403,6 +496,8 @@ impl ReplayState {
                 };
             }
         }
+        dropped.sort_unstable();
+        dropped
     }
 
     /// Names the connection that delivered an ephemeral slot's value, so
@@ -422,85 +517,102 @@ impl ReplayState {
 
     /// Drops the value of one ephemeral slot, keeping its mark: when the
     /// connection that delivered it closes, or a `Gone` there names its
-    /// origin.
-    pub fn drop_value(&mut self, key: &SlotKey) {
-        if let Some(held) = self
+    /// origin. Returns whether it held a value.
+    pub fn drop_value(&mut self, key: &SlotKey) -> bool {
+        let Some(held) = self
             .spaces
             .get_mut(&key.space)
             .and_then(|state| state.senders.get_mut(&key.sender))
             .and_then(|state| state.slots.get_mut(key))
-        {
-            held.value = None;
-            held.delivery = None;
-        }
+        else {
+            return false;
+        };
+        held.delivery = None;
+        held.value.take().is_some()
     }
 
     /// A `Gone` on a connection names an origin: the values it delivered
     /// with that origin in the space are dropped, their marks kept.
-    /// Returns how many.
+    /// Returns their keys.
     pub fn drop_gone(
         &mut self,
         space: &[u8; 32],
         connection: u64,
         origin: [u8; ORIGIN_BYTES],
-    ) -> usize {
+    ) -> Vec<SlotKey> {
         let gone = Delivery {
             connection,
             origin: Some(origin),
         };
         let Some(state) = self.spaces.get_mut(space) else {
-            return 0;
+            return Vec::new();
         };
         drop_delivered(state, |delivery| *delivery == gone)
     }
 
     /// A connection closed: every value it delivered, in every space, is
-    /// dropped, their marks kept. Returns how many.
-    pub fn drop_connection(&mut self, connection: u64) -> usize {
-        self.spaces
+    /// dropped, their marks kept. Returns their keys.
+    pub fn drop_connection(&mut self, connection: u64) -> Vec<SlotKey> {
+        let mut dropped: Vec<SlotKey> = self
+            .spaces
             .values_mut()
-            .map(|state| drop_delivered(state, |delivery| delivery.connection == connection))
-            .sum()
+            .flat_map(|state| drop_delivered(state, |delivery| delivery.connection == connection))
+            .collect();
+        dropped.sort_unstable();
+        dropped
     }
 
     /// Forgets every ephemeral slot of a sender in a space, raising its
     /// floor to the highest mark forgotten: when its membership ends in the
-    /// receiver's view, or the re-check detaches it (section 3.6).
-    pub fn drop_sender(&mut self, space: &[u8; 32], sender: &DeviceId) {
+    /// receiver's view, or the re-check detaches it (section 3.6). Returns
+    /// the keys of the values it held.
+    pub fn drop_sender(&mut self, space: &[u8; 32], sender: &DeviceId) -> Vec<SlotKey> {
         let Some(state) = self.spaces.get_mut(space) else {
-            return;
+            return Vec::new();
         };
         let Some(held) = state.senders.get_mut(sender) else {
-            return;
+            return Vec::new();
         };
         if let Some(top) = held.slots.values().map(|slot| slot.mark).max() {
             held.floor = held.floor.max(top);
         }
         state.held -= held.slots.len();
-        held.slots.clear();
+        let mut dropped: Vec<SlotKey> = held
+            .slots
+            .drain()
+            .filter(|(_, slot)| slot.value.is_some())
+            .map(|(key, _)| key)
+            .collect();
+        dropped.sort_unstable();
+        dropped
     }
 
     /// Forgets a space the receiver no longer follows: its windows, floors
-    /// and ephemeral slots.
-    pub fn drop_space(&mut self, space: &[u8; 32]) {
-        self.spaces.remove(space);
+    /// and ephemeral slots. Returns the keys of the values it held there.
+    pub fn drop_space(&mut self, space: &[u8; 32]) -> Vec<SlotKey> {
+        self.spaces
+            .remove(space)
+            .map(|state| state.held_values())
+            .unwrap_or_default()
     }
 }
 
-/// Drops the values whose delivery matches, keeping their marks.
-fn drop_delivered(state: &mut SpaceState, matches: impl Fn(&Delivery) -> bool) -> usize {
-    let mut dropped = 0;
-    for held in state
+/// Drops the values whose delivery matches, keeping their marks. Returns
+/// their keys, in key order.
+fn drop_delivered(state: &mut SpaceState, matches: impl Fn(&Delivery) -> bool) -> Vec<SlotKey> {
+    let mut dropped = Vec::new();
+    for (key, held) in state
         .senders
         .values_mut()
-        .flat_map(|sender| sender.slots.values_mut())
+        .flat_map(|sender| sender.slots.iter_mut())
     {
         if held.delivery.as_ref().is_some_and(&matches) {
             held.value = None;
             held.delivery = None;
-            dropped += 1;
+            dropped.push(key.clone());
         }
     }
+    dropped.sort_unstable();
     dropped
 }
 
@@ -657,14 +769,217 @@ mod tests {
                 },
             );
         }
-        assert_eq!(state.drop_gone(&SPACE, 1, origin), 1);
+        assert_eq!(state.drop_gone(&SPACE, 1, origin), vec![key(1, "a")]);
         assert_eq!(state.slot(&key(1, "a")).unwrap().value, None);
         assert_eq!(state.slot(&key(1, "a")).unwrap().mark, (1, 1));
         assert!(state.slot(&key(2, "a")).unwrap().value.is_some());
-        assert_eq!(state.drop_connection(2), 1);
+        assert_eq!(state.drop_connection(2), vec![key(3, "a")]);
         assert_eq!(state.slot(&key(3, "a")).unwrap().value, None);
         assert_eq!(state.values().count(), 1);
         // A dropped value is not offered again below its mark.
         assert!(!offer(&mut state, key(1, "a"), 1, 1, b"v"));
+    }
+
+    /// Holds `name` of `from` with a value, delivered on `connection`, with
+    /// `origin` if any.
+    fn delivered(
+        state: &mut ReplayState,
+        from: u8,
+        name: &str,
+        counter: u64,
+        connection: u64,
+        origin: Option<[u8; ORIGIN_BYTES]>,
+    ) {
+        assert!(offer(state, key(from, name), 1, counter, b"v"));
+        state.set_delivery(&key(from, name), Delivery { connection, origin });
+    }
+
+    #[test]
+    fn a_gone_returns_exactly_the_keys_it_dropped() {
+        let mut state = ReplayState::new();
+        let origin = [9; ORIGIN_BYTES];
+        delivered(&mut state, 1, "b", 1, 1, Some(origin));
+        delivered(&mut state, 1, "a", 2, 1, Some(origin));
+        // Another origin on the same connection, the same origin on
+        // another, and a value of the same origin already cleared.
+        delivered(&mut state, 2, "a", 1, 1, Some([8; ORIGIN_BYTES]));
+        delivered(&mut state, 3, "a", 1, 2, Some(origin));
+        delivered(&mut state, 4, "a", 1, 1, Some(origin));
+        assert!(offer(&mut state, key(4, "a"), 1, 2, b""));
+        // In key order, whatever the order of arrival.
+        assert_eq!(
+            state.drop_gone(&SPACE, 1, origin),
+            vec![key(1, "a"), key(1, "b")]
+        );
+        assert_eq!(state.drop_gone(&SPACE, 1, origin), vec![]);
+        assert_eq!(state.drop_gone(&[1; 32], 1, origin), vec![]);
+        assert_eq!(state.values().count(), 2);
+    }
+
+    #[test]
+    fn a_close_returns_exactly_the_keys_it_dropped_in_every_space() {
+        let mut state = ReplayState::new();
+        delivered(&mut state, 1, "a", 1, 1, None);
+        delivered(&mut state, 2, "a", 1, 1, Some([8; ORIGIN_BYTES]));
+        delivered(&mut state, 3, "a", 1, 2, None);
+        let other = SlotKey {
+            space: [1; 32],
+            ..key(1, "a")
+        };
+        assert!(offer(&mut state, other.clone(), 1, 1, b"v"));
+        state.set_delivery(
+            &other,
+            Delivery {
+                connection: 1,
+                origin: None,
+            },
+        );
+        // A value held with no delivery named does not go with a
+        // connection.
+        assert!(offer(&mut state, key(5, "a"), 1, 1, b"v"));
+        let mut expected = vec![key(1, "a"), key(2, "a"), other];
+        expected.sort();
+        assert_eq!(state.drop_connection(1), expected);
+        assert_eq!(state.drop_connection(1), vec![]);
+        assert_eq!(state.drop_connection(2), vec![key(3, "a")]);
+        assert_eq!(state.values().count(), 1);
+    }
+
+    #[test]
+    fn a_sender_and_a_space_dropped_return_the_values_they_held() {
+        let mut state = ReplayState::new();
+        assert!(offer(&mut state, key(1, "b"), 1, 1, b"x"));
+        assert!(offer(&mut state, key(1, "a"), 1, 2, b"y"));
+        assert!(offer(&mut state, key(1, "c"), 1, 3, b""));
+        assert!(offer(&mut state, key(2, "a"), 1, 1, b"z"));
+        // The cleared slot is forgotten too, but held no value.
+        assert_eq!(
+            state.drop_sender(&SPACE, &sender(1)),
+            vec![key(1, "a"), key(1, "b")]
+        );
+        assert_eq!(state.held_by(&SPACE, &sender(1)), 0);
+        assert_eq!(state.drop_sender(&SPACE, &sender(1)), vec![]);
+        assert_eq!(state.drop_sender(&SPACE, &sender(9)), vec![]);
+        assert!(offer(&mut state, key(3, "a"), 1, 1, b""));
+        assert_eq!(state.drop_space(&SPACE), vec![key(2, "a")]);
+        assert_eq!(state.drop_space(&SPACE), vec![]);
+    }
+
+    #[test]
+    fn a_leave_returns_the_values_it_cleared() {
+        let mut state = ReplayState::new();
+        assert!(offer(&mut state, key(1, "a"), 1, 5, b"x"));
+        assert!(offer(&mut state, key(1, "b"), 1, 9, b"y"));
+        assert!(offer(&mut state, key(1, "c"), 1, 2, b""));
+        assert!(offer(&mut state, key(2, "a"), 1, 1, b"z"));
+        // b is newer than the leave and stays; c held no value.
+        assert_eq!(
+            state.clear_sender(&SPACE, &sender(1), 1, 7),
+            vec![key(1, "a")]
+        );
+        assert_eq!(state.clear_sender(&SPACE, &sender(1), 1, 8), vec![]);
+        assert_eq!(state.clear_sender(&SPACE, &sender(3), 1, 8), vec![]);
+        assert!(state.slot(&key(1, "b")).unwrap().value.is_some());
+    }
+
+    #[test]
+    fn a_value_drops_only_what_it_lets_go() {
+        let mut state = ReplayState::new();
+        // A new value in place of the last lets nothing go; empty data
+        // lets the slot's own go, once.
+        assert_eq!(state.accept_slot(key(1, "a"), 1, 1, b"x"), vec![]);
+        assert_eq!(state.accept_slot(key(1, "a"), 1, 2, b"y"), vec![]);
+        assert_eq!(state.accept_slot(key(1, "a"), 1, 3, b""), vec![key(1, "a")]);
+        assert_eq!(state.accept_slot(key(1, "a"), 1, 4, b""), vec![]);
+        assert!(!state.drop_value(&key(1, "a")));
+        assert_eq!(state.accept_slot(key(1, "a"), 1, 5, b"x"), vec![]);
+        assert!(state.drop_value(&key(1, "a")));
+        assert!(!state.drop_value(&key(1, "a")));
+    }
+
+    #[test]
+    fn the_bounds_return_a_forgotten_value_and_not_a_cleared_one() {
+        let mut state = ReplayState::new();
+        for i in 0..RECEIVER_SLOTS_PER_SENDER as u64 {
+            assert_eq!(
+                state.accept_slot(key(1, &format!("n{i:02}")), 1, i + 1, b"v"),
+                vec![]
+            );
+        }
+        // The 33rd forgets the lowest, n00, which held a value.
+        assert_eq!(
+            state.accept_slot(key(1, "new"), 1, 40, b"v"),
+            vec![key(1, "n00")]
+        );
+        // With n05 cleared, the 34th forgets it, and no value goes.
+        assert_eq!(
+            state.accept_slot(key(1, "n05"), 1, 41, b""),
+            vec![key(1, "n05")]
+        );
+        assert_eq!(state.accept_slot(key(1, "other"), 1, 42, b"v"), vec![]);
+        assert!(state.slot(&key(1, "n05")).is_none());
+        assert!(state.slot(&key(1, "n01")).is_some());
+    }
+
+    #[test]
+    fn a_new_run_returns_the_older_runs_values() {
+        let mut state = ReplayState::new();
+        assert!(offer(&mut state, key(1, "b"), 1, 5, b"x"));
+        assert!(offer(&mut state, key(1, "a"), 1, 6, b"y"));
+        assert!(offer(&mut state, key(1, "c"), 1, 7, b""));
+        assert!(offer(&mut state, key(2, "a"), 1, 1, b"z"));
+        assert_eq!(state.accept_message(&SPACE, &sender(1), 1, 8), vec![]);
+        assert_eq!(
+            state.accept_message(&SPACE, &sender(1), 2, 1),
+            vec![key(1, "a"), key(1, "b")]
+        );
+        assert!(offer(&mut state, key(2, "b"), 1, 2, b"z"));
+        // A slot value of a new run forgets the older run's values, its own
+        // slot's among them.
+        assert_eq!(
+            state.accept_slot(key(2, "a"), 2, 1, b"w"),
+            vec![key(2, "a"), key(2, "b")]
+        );
+        assert_eq!(state.values().count(), 1);
+    }
+
+    #[test]
+    fn values_are_read_by_name_and_stream() {
+        let mut state = ReplayState::new();
+        let scoped = |from: u8, name: &str| SlotKey {
+            stream: Some([3; 16]),
+            ..key(from, name)
+        };
+        assert!(offer(&mut state, key(1, "cursor"), 1, 1, b"1"));
+        assert!(offer(&mut state, scoped(1, "cursor"), 1, 2, b"1s"));
+        assert!(offer(&mut state, key(2, "cursor"), 1, 1, b"2"));
+        assert!(offer(&mut state, key(3, "cursor"), 1, 1, b""));
+        assert!(offer(&mut state, key(3, "typing"), 1, 2, b"3"));
+        let read = |state: &ReplayState, name: &str, stream| {
+            let mut values: Vec<(DeviceId, Vec<u8>)> = state
+                .values_named(&SPACE, name, stream)
+                .map(|(sender, data)| (*sender, data.to_vec()))
+                .collect();
+            values.sort();
+            values
+        };
+        assert_eq!(
+            read(&state, "cursor", None),
+            vec![(sender(1), b"1".to_vec()), (sender(2), b"2".to_vec())]
+        );
+        assert_eq!(
+            read(&state, "cursor", Some([3; 16])),
+            vec![(sender(1), b"1s".to_vec())]
+        );
+        assert_eq!(
+            read(&state, "typing", None),
+            vec![(sender(3), b"3".to_vec())]
+        );
+        assert_eq!(read(&state, "none", None), vec![]);
+        let mut holders: Vec<DeviceId> = state.holders().map(|(_, s)| *s).collect();
+        holders.sort();
+        assert_eq!(holders, vec![sender(1), sender(2), sender(3)]);
+        state.drop_sender(&SPACE, &sender(2));
+        assert_eq!(state.holders().count(), 2);
     }
 }

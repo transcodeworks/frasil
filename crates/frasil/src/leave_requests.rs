@@ -729,6 +729,7 @@ impl Engine {
                     .send_targeted(
                         space,
                         frasil_ephemeral::names::LEAVE_REQUEST,
+                        None,
                         &admins,
                         request,
                     )

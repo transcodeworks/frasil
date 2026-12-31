@@ -230,6 +230,25 @@ pub fn receive(
     view: &impl View,
     replay: &mut ReplayState,
 ) -> Result<Accepted, Refusal> {
+    receive_noting(outer, scope, view, replay, &mut Vec::new())
+}
+
+/// [`receive`], adding to `dropped` the key of each ephemeral slot value
+/// held in `replay` that the frame let go, accepted or refused: the
+/// sender's values at a refusal at step 12, those its leave cleared, those
+/// a new epoch or the bounds forgot, and a slot's own value that empty data
+/// cleared.
+///
+/// # Errors
+///
+/// As [`receive`].
+pub fn receive_noting(
+    outer: &[u8],
+    scope: &[u8; 32],
+    view: &impl View,
+    replay: &mut ReplayState,
+    dropped: &mut Vec<SlotKey>,
+) -> Result<Accepted, Refusal> {
     let refuse = |step: u8, class: EphemeralClass| Err(Refusal { step, class });
     // 1 and 2. The size and the outer map.
     let frame = Outer::read(outer, scope).map_err(|class| Refusal {
@@ -309,7 +328,7 @@ pub fn receive(
         standing,
         Membership::MembershipEnded | Membership::Forked | Membership::NotAMember
     ) {
-        replay.drop_sender(&space, &sender);
+        dropped.extend(replay.drop_sender(&space, &sender));
     }
     standing.check().map_err(Refusal::at(12))?;
     // 13. Targets.
@@ -357,16 +376,16 @@ pub fn receive(
     // 17. Accepted.
     let delivered = match inner.kind {
         Kind::Message => {
-            replay.accept_message(&space, &sender, inner.epoch, inner.counter);
+            dropped.extend(replay.accept_message(&space, &sender, inner.epoch, inner.counter));
             if inner.name == LEAVE {
-                replay.clear_sender(&space, &sender, inner.epoch, inner.counter);
+                dropped.extend(replay.clear_sender(&space, &sender, inner.epoch, inner.counter));
                 Delivered::Leave
             } else {
                 Delivered::Message
             }
         }
         Kind::Slot => {
-            replay.accept_slot(slot_key, inner.epoch, inner.counter, &inner.data);
+            dropped.extend(replay.accept_slot(slot_key, inner.epoch, inner.counter, &inner.data));
             if inner.data.is_empty() {
                 Delivered::SlotCleared
             } else {
