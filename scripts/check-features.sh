@@ -5,6 +5,8 @@
 #   - no features;
 #   - each feature alone;
 #   - the default features;
+#   - the default features without the extensions among them (`ephemeral`
+#     and `ext-*`), as an application that turns those off builds it;
 #   - the default features plus each other feature;
 #   - the built-in document adapters without a binding, on the host and on
 #     wasm32-unknown-unknown, as a local cache over spaces uses them;
@@ -51,6 +53,20 @@ for feature in "${all[@]}"; do
   combinations+=("--no-default-features --features $feature")
 done
 combinations+=("")
+# The default features less the extensions among them: the bindings and
+# the adapters.
+core=()
+extensions=0
+IFS=, read -r -a default_list <<< "$defaults"
+for feature in "${default_list[@]}"; do
+  case "$feature" in
+    ephemeral | ext-*) extensions=$((extensions + 1)) ;;
+    *) core+=("$feature") ;;
+  esac
+done
+if [ "$extensions" -gt 0 ]; then
+  combinations+=("--no-default-features --features $(IFS=,; echo "${core[*]}")")
+fi
 for feature in "${all[@]}"; do
   case ",$defaults," in
     *",$feature,"*) ;;

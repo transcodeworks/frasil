@@ -124,7 +124,8 @@ jobs:
   # the developer crate (crates/frasil), the peer (apps/relay) and the
   # conformance tests (tests/conformance). Each extension is a feature, so
   # the lints (check) and the tests (test) run twice: with the default
-  # features, which are the core protocol, and with every feature. The peer
+  # features, which are the core protocol and the extensions frasil builds
+  # by default, and with every feature. The peer
   # builds every extension in and turns each on at run time; the conformance
   # tests' features turn them on in their test peers.
   #
@@ -159,8 +160,8 @@ jobs:
         run: cargo fmt --all -- --check
       # frasil-relay builds every extension in, and Cargo unifies its
       # features with its dependencies' across the workspace; the protocol
-      # crates are checked without the peer too, so that their default
-      # features are checked alone.
+      # crates are checked without the peer too, so that they are checked
+      # with only the extensions frasil and the bindings turn on.
       - name: Clippy, default features
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -219,7 +220,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
       # The peer builds every extension in, so the protocol crates' tests
-      # run without it first, with their default features alone.
+      # run without it first, with only the extensions frasil and the
+      # bindings turn on.
       - name: Test, default features
         if: matrix.features == 'default features'
         run: |
@@ -228,10 +230,19 @@ jobs:
           cargo test --workspace --locked --doc
       # The binding crates turn extensions of frasil on for the whole
       # workspace build, so frasil's own tests run once more alone, with
-      # none of its extensions.
+      # only the extensions in its default build.
       - name: Test frasil alone, default features
         if: matrix.features == 'frasil alone'
         run: cargo nextest run --locked -p frasil
+      # frasil's default build turns extensions on in the protocol crates
+      # wherever it is built with them, so their tests run once more on
+      # their own, with the core protocol alone.
+      - name: Test the protocol crates alone, core protocol only
+        if: matrix.features == 'frasil alone'
+        run: >-
+          cargo nextest run --locked
+          -p frasil-admission -p frasil-keys -p frasil-peers
+          -p frasil-space -p frasil-store -p frasil-transport
       - name: Test, every feature
         if: matrix.features == 'every feature'
         run: |
@@ -348,7 +359,8 @@ jobs:
         run: scripts/check-mobile.sh ${{ matrix.name }}
 
   # The developer crate's feature combinations: none, each alone, the
-  # defaults, the defaults plus each other feature, the adapters without a
+  # defaults, the defaults without their extensions, the defaults plus
+  # each other feature, the adapters without a
   # binding (also on wasm32), the browser set and every feature
   # (scripts/check-features.sh). The check job covers only
   # the defaults and every feature, and Cargo unifies features across the

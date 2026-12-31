@@ -19,7 +19,7 @@ directly with the `browser` feature, and opens a device as it does
 natively:
 
 ```toml
-frasil = { version = "0.1", default-features = false, features = ["browser", "adapter-records"] }
+frasil = { version = "0.2", default-features = false, features = ["browser", "adapter-records"] }
 ```
 
 ```rust

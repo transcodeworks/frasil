@@ -256,10 +256,10 @@
 //!
 //! # Live channels
 //!
-//! With the `ephemeral` feature, `Space::channel` gives a named live
-//! channel: what it carries is never stored, and reaches the members
-//! connected now, directly or through an always-on peer that relays the
-//! channel. A channel has messages, fire and forget (`send`, `send_to`,
+//! With the `ephemeral` feature, which is on by default, `Space::channel`
+//! gives a named live channel: what it carries is never stored, and
+//! reaches the members connected now, directly or through an always-on
+//! peer that relays the channel. A channel has messages, fire and forget (`send`, `send_to`,
 //! `subscribe`), and one value per device, kept current (`set`, `clear`,
 //! `values`, `watch`), as JSON of its type; `Space::raw_channel` carries
 //! bytes. `Document::channel` narrows a channel to one document, and
@@ -315,18 +315,20 @@
 //!   stream kinds. They need no binding: a device built with only these
 //!   runs live and lent documents on its own tasks, natively and on wasm32.
 //! - `server-socket`: for bindings.
-//! - `ephemeral`: live channels (`Space::channel`, `Space::raw_channel`),
-//!   and the space's ephemeral channel (`Space::ephemeral`).
+//! - `ephemeral` (default): live channels (`Space::channel`,
+//!   `Space::raw_channel`), and the space's ephemeral channel
+//!   (`Space::ephemeral`).
 //! - `index`, `index-diesel`, `index-vendored-openssl`: `frasil::index`, a typed
 //!   local SQLite cache over many spaces' Records tables.
-//! - `ext-invite-links`, `ext-recovery-agent`: invite links and the
-//!   recovery agent (`Device::name_agent`, `Space::agent_policy`,
-//!   `Device::veto`).
+//! - `ext-invite-links` (default): invite links.
+//! - `ext-recovery-agent`: the recovery agent (`Device::name_agent`,
+//!   `Space::agent_policy`, `Device::veto`).
 //! - `ext-restricted-spaces`: `Space::create_restricted`, a private part of
 //!   a space that only its members reach, and `Document::move_to` into it.
 //!
-//! - `ext-drive`: [`Drive`], folders, files and documents of a space in
-//!   one Loro document, which every application reads and writes alike.
+//! - `ext-drive` (default): [`Drive`], folders, files and documents of a
+//!   space in one Loro document, which every application reads and writes
+//!   alike.
 //! - `ext-guests`: guests, admitted for a session, and the space policies
 //!   that stop an uninformed writer. A guest leaves by a leave request, as
 //!   every member that does not administer does in every build.

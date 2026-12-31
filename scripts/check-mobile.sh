@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # `cargo check` of the `frasil` library for the mobile targets applications
 # build it for, with the native features they use: the default features
-# (SQLite, iroh, the server binding and the built-in adapters), and the
+# (SQLite, iroh, the server binding, the built-in adapters, live channels,
+# the drive and invite links), and the
 # index on iOS, whose SQLCipher builds on CommonCrypto.
 #
 #   - iOS: aarch64-apple-ios and aarch64-apple-ios-sim, on macOS with Xcode;

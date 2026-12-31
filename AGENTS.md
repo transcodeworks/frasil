@@ -50,10 +50,14 @@ Read `README.md` for the product. Read `docs/spec/README.md` and
   `frasil-wasm` and `frasil-relay` do IO.
 - A peer never judges an event's validity and never holds content keys. Do
   not add anything that would let a peer read, order or authorise.
-- Extensions are Cargo features and are off by default. A crate declares
-  only the features it implements. `frasil`'s `p1-full` turns on everything
-  that crate implements. Feature-gated code must still build and pass with
-  the default features alone and with `--all-features`.
+- Extensions are Cargo features. A crate declares only the features it
+  implements, and a protocol crate's extensions are off by default.
+  `frasil`'s default build has the three extensions applications use,
+  `ephemeral`, `ext-drive` and `ext-invite-links`; every other extension
+  is off. `frasil`'s `p1-full` turns on everything that crate implements.
+  Feature-gated code must still build and pass with the default features
+  alone and with `--all-features`, and still build with
+  `--no-default-features`.
 - `frasil-relay` is the exception: it has no features, builds in every
   extension it implements, and turns each on at run time from
   `Settings::extensions` (`FRASIL_EXTENSIONS`). An extension that is off
