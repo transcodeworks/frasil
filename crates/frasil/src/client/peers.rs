@@ -624,14 +624,29 @@ impl core::fmt::Debug for Peer {
 pub struct PeerStatus {
     /// Whether the connection runs.
     pub connected: bool,
-    /// Whether it is connecting again because the peer asked it to, such
+    /// Whether it is connecting again: because the peer asked it to, such
     /// as to move it to another of its machines (transport.md,
-    /// "Reconnecting elsewhere"). That is no error: the connection goes on
-    /// once connected.
+    /// "Reconnecting elsewhere"), or because its transport was lost, with
+    /// no close code ([`lost`](Self::lost)). That is no error: the
+    /// connection goes on once connected, the same [`Peer`].
     pub reconnecting: bool,
     /// How many times it has connected again so.
     pub reconnects: u64,
-    /// Why it ended, once it has.
+    /// Why the last transport was lost, while the connection connects
+    /// again after it; `None` once one opens or the connection ends.
+    /// After a loss the device waits a random time before each attempt,
+    /// under a bound that starts at 5 seconds and doubles to a minute, and
+    /// starts over at 5 seconds only after a transport that the peer
+    /// granted on served for a minute (transport.md, "Connecting again
+    /// after a loss").
+    pub lost: Option<String>,
+    /// How many transports of the connection were lost.
+    pub losses: u64,
+    /// Why it ended, once it has: [`Peer::close`] or [`Device::close`],
+    /// a close of the peer's that is not `reconnect`, or a peer of another
+    /// version or revision. A lost transport does not end it.
+    ///
+    /// [`Device::close`]: super::Device::close
     pub closed: Option<String>,
     /// Whether it ended because the peer runs another protocol
     /// revision ([`crate::Error::OtherRevision`]).
@@ -743,6 +758,8 @@ impl Peer {
             connected: raw.closed.is_none() && !raw.reconnecting,
             reconnecting: raw.reconnecting,
             reconnects: raw.reconnects,
+            lost: raw.transport_lost,
+            losses: raw.losses,
             other_revision: raw
                 .closed
                 .as_deref()

@@ -528,6 +528,8 @@ mod parallel;
 mod passed_on_stub_tests;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod peer;
+#[cfg(all(test, feature = "server-socket"))]
+mod peer_redial_tests;
 #[cfg(all(test, feature = "server-socket", feature = "ext-unhosted-spaces"))]
 mod peer_unhosted_tests;
 mod persons;

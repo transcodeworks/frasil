@@ -24,10 +24,13 @@ impl Peer {
     }
 
     /// What the connection has done: `{ connected, reconnecting,
-    /// reconnects, closed, spaces, waiting, refused, refusedChanges,
-    /// recoveryEntries, withheld, rolledBack }`. `reconnecting` is whether it is connecting again because the peer
-    /// asked it to, which is no error, and `reconnects` how many times it
-    /// has; `closed` is why it ended, or
+    /// reconnects, lost, losses, closed, spaces, waiting, refused,
+    /// refusedChanges, recoveryEntries, withheld, rolledBack }`.
+    /// `reconnecting` is whether it is connecting again, because the peer
+    /// asked it to or because its WebSocket was lost, which is no error,
+    /// and `reconnects` how many times it has; `lost` is why the last
+    /// WebSocket was lost while it connects again after it, or `null`, and
+    /// `losses` how many were; `closed` is why it ended, or
     /// `null`; `spaces` the IDs of the spaces the peer keeps; `waiting` the
     /// IDs of the spaces still waiting to connect, whose presents the peer
     /// refused for now and which the device presents again; `refused` lists
@@ -44,6 +47,11 @@ impl Peer {
             .set(
                 "reconnects",
                 number(usize::try_from(status.reconnects).unwrap_or(usize::MAX)),
+            )
+            .set("lost", status.lost.map_or(JsValue::NULL, JsValue::from))
+            .set(
+                "losses",
+                number(usize::try_from(status.losses).unwrap_or(usize::MAX)),
             )
             .set("closed", status.closed.map_or(JsValue::NULL, JsValue::from))
             .set(

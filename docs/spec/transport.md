@@ -770,6 +770,39 @@ it.
   of its own waits, which carries what [peers.md](peers.md),
   "Administration connections", lets it send.
 
+**Connecting again after a loss.** A device-to-peer connection for space
+traffic whose transport ends with no close code of section 2.5 is
+**lost**: a reset, an end of stream, a WebSocket close code outside
+section 2.5's table such as 1000, 1001 or 1006, a text message, or a
+message that does not read. The device SHOULD connect again to the same
+peer, as after `reconnect`: on the server binding through the same origin,
+on the iroh binding by any endpoint key it holds for that peer; it presents
+its credentials again and sends again each event the peer has not
+acknowledged.
+
+- It waits a random time, uniform from 0 to a bound. The bound is
+  `reconnect_wait` when the lost transport **held**: the peer sent a
+  `Granted` or an acknowledgement on it, and it had been open for at least
+  `reconnect_wait_cap` since its handshake. Otherwise it is the bound of
+  the wait before that transport, doubled, to at most `reconnect_wait_cap`,
+  or `reconnect_wait` when there was none.
+- An attempt that fails doubles the bound likewise: a transport lost or
+  never opened, a handshake that does not complete, or a close with
+  `reconnect` before the device's `Hello`. So a peer that keeps dropping
+  connections is dialed ever more slowly, at most about once each
+  `reconnect_wait_cap` once the bound has grown, and a connection that
+  served for that long starts again from the first bound.
+- The device goes on connecting again until it closes the connection
+  itself. A close code of section 2.5 other than `reconnect`, and a first
+  message that is not a `PeerHello` the device accepts, end the
+  connection: the device does not connect again for them.
+- After a `reconnect` close the bound is the one "Reconnecting elsewhere"
+  gives: `reconnect_wait` when the transport carried a `Granted` or an
+  acknowledgement, and otherwise the bound before it doubled, whatever
+  losses came before.
+- This rule does not apply to an administration connection or to a
+  member connection: a device does not connect either again for a loss.
+
 | Purpose | Carries | Never carries |
 |---|---|---|
 | 1, space traffic | read credentials, upload keys and fetch keys for any number of spaces, `Merge`, `RegisterRecoveryEntry`, mailbox messages, and types 21, 31 and 40 to 43 | an administrator pseudonym, or a skeleton event signed by the device's own pseudonym |
@@ -1660,6 +1693,10 @@ newcomer, find a host and run [admission.md](admission.md)'s exchange.
 - **Reconnecting elsewhere** costs a device one handshake and its
   presents. The random wait spreads the devices a peer closes at once, so
   a machine that stops does not move all its load in one instant.
+- **Connecting again after a loss** costs a peer one handshake per
+  attempt. A bound that grows across transports that did not hold keeps a
+  device that loses its connection again and again at about one attempt
+  each `reconnect_wait_cap`.
 - **Local networks.** A member announcement is sealed, of fixed length and
   freshly encrypted, so two packets of one device share only their source
   address. A nearby announcement shows its display name to everyone in

@@ -1186,13 +1186,27 @@ export interface PeerStatus {
   /** Whether the connection runs. */
   readonly connected: boolean;
   /**
-   * Whether it is connecting again because the peer asked it to, such as to move it to another of
-   * its machines. That is no error: the connection goes on once connected.
+   * Whether it is connecting again: because the peer asked it to, such as to move it to another of
+   * its machines, or because its WebSocket was lost (`lost`). That is no error: the connection goes
+   * on once connected, the same peer.
    */
   readonly reconnecting: boolean;
   /** How many times it has connected again so. */
   readonly reconnects: number;
-  /** Why it ended, once it has; `null` while it runs. */
+  /**
+   * Why the last WebSocket was lost, while the connection connects again after it; `null` once one
+   * opens or the connection ends. The device waits a random time before each attempt, under a
+   * bound that starts at 5 seconds and doubles to a minute, and starts over only after a WebSocket
+   * served for a minute.
+   */
+  readonly lost: string | null;
+  /** How many WebSockets of the connection were lost. */
+  readonly losses: number;
+  /**
+   * Why it ended, once it has: `peer.close()` or `device.close()`, a close of the peer's that is
+   * not `reconnect`, or a peer of another version or revision. A lost WebSocket does not end it.
+   * `null` while it runs.
+   */
   readonly closed: string | null;
   /** The spaces the peer keeps and syncs on this connection. */
   readonly spaces: SpaceId[];
