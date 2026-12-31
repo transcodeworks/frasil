@@ -35,8 +35,9 @@ adapter-loro = ["dep:frasil-adapter-loro", "dep:loro"]
 adapter-records = ["dep:frasil-adapter-records"]
 adapter-blobs = ["dep:frasil-adapter-blobs", "adapter-records"]
 # The ephemeral channel (ext-ephemeral.md), over member connections and
-# through always-on peers.
-ephemeral = ["dep:frasil-ephemeral"]
+# through always-on peers, and the named live channels over it, whose
+# typed data is JSON.
+ephemeral = ["dep:frasil-ephemeral", "dep:serde", "dep:serde_json"]
 # Signed application requests (ext-app-requests.md): a device signs, an
 # application's server verifies.
 ext-app-requests = ["dep:frasil-app-requests"]

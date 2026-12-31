@@ -16,6 +16,8 @@ mod attribution;
 mod base_stub_checkpoints;
 mod blob_waits;
 mod cascades;
+#[cfg(feature = "ephemeral")]
+mod channel;
 mod checkpoint_answers;
 mod checkpoint_past_measure;
 mod checkpoints;

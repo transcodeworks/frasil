@@ -27,6 +27,10 @@
 //!   whose membership it ends in this device's view at once, with no
 //!   further frame of that sender (ext-ephemeral.md, 3.6 "Membership
 //!   against the current view").
+//! - **Paths.** The device keeps, while they stay open, the connections
+//!   that delivered a space's frames through a relaying peer, and those
+//!   that delivered a sender's own frames there: what may still carry a
+//!   sender's frames once one connection is lost.
 
 use crate::at_rest::Batch;
 use crate::device::{Engine, State};
@@ -195,6 +199,24 @@ pub(crate) struct EphemeralState {
     changes: broadcast::Sender<EphemeralChange>,
     /// The last change's number.
     seq: u64,
+    /// The open connections that have delivered a frame of each space
+    /// through a relaying peer, accepted or refused: paths that may carry
+    /// any sender's frames there.
+    relays: BTreeMap<EventId, std::collections::BTreeSet<u64>>,
+    /// The open connections that have delivered a sender's frame of a
+    /// space with no relaying peer, accepted: paths straight to it.
+    direct: BTreeMap<(EventId, DeviceId), std::collections::BTreeSet<u64>>,
+}
+
+/// The open paths that may carry a sender's ephemeral frames of a space
+/// to this device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct EphemeralPaths {
+    /// Connections that delivered frames of the space through a relaying
+    /// peer.
+    pub(crate) relays: usize,
+    /// Connections that delivered the sender's own frames of the space.
+    pub(crate) direct: usize,
 }
 
 impl EphemeralState {
@@ -205,6 +227,8 @@ impl EphemeralState {
         let dropped = self.replay.drop_space(&space.0);
         self.note(*space, ChangeCause::Forgotten, Vec::new(), dropped);
         self.their_nonces.retain(|(of, _), _| of != space);
+        self.relays.remove(space);
+        self.direct.retain(|(of, _), _| of != space);
     }
 
     /// Announces a change to the values held of a space, if any.
@@ -231,6 +255,22 @@ impl EphemeralState {
             cause,
             set,
             dropped,
+        });
+    }
+
+    /// A connection closed: it is no path of any space.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    fn forget_path(&mut self, connection: u64) {
+        self.relays.retain(|_, paths| {
+            paths.remove(&connection);
+            !paths.is_empty()
+        });
+        self.direct.retain(|_, paths| {
+            paths.remove(&connection);
+            !paths.is_empty()
         });
     }
 
@@ -424,6 +464,8 @@ impl Engine {
                 slots_sealed_under: BTreeMap::new(),
                 changes: broadcast::channel(256).0,
                 seq: 0,
+                relays: BTreeMap::new(),
+                direct: BTreeMap::new(),
             });
         }
         state.ephemeral.as_mut().ok_or(Error::Class("Missing"))
@@ -763,7 +805,28 @@ impl Engine {
         let mut state = self.lock().await;
         if let Some(ephemeral) = state.ephemeral.as_mut() {
             let dropped = ephemeral.replay.drop_connection(connection);
+            ephemeral.forget_path(connection);
             ephemeral.note_dropped(ChangeCause::Closed, dropped);
+        }
+    }
+
+    /// The open connections that may carry a sender's frames of a space
+    /// to this device now: those that delivered the space's frames through
+    /// a relaying peer, and those that delivered the sender's own.
+    pub(crate) async fn ephemeral_paths(&self, space: EventId, sender: DeviceId) -> EphemeralPaths {
+        let state = self.lock().await;
+        let Some(ephemeral) = state.ephemeral.as_ref() else {
+            return EphemeralPaths::default();
+        };
+        EphemeralPaths {
+            relays: ephemeral
+                .relays
+                .get(&space)
+                .map_or(0, std::collections::BTreeSet::len),
+            direct: ephemeral
+                .direct
+                .get(&(space, sender))
+                .map_or(0, std::collections::BTreeSet::len),
         }
     }
 
@@ -856,7 +919,14 @@ impl Engine {
         let registry = self.registry().clone();
         let fresh_only = self.fresh_only_names();
         let mut state = self.lock().await;
-        self.ephemeral_state(&mut state).await?;
+        let started = self.ephemeral_state(&mut state).await?;
+        if delivery.origin.is_some() {
+            started
+                .relays
+                .entry(space)
+                .or_default()
+                .insert(delivery.connection);
+        }
         let mut replay = std::mem::take(
             &mut state
                 .ephemeral
@@ -892,10 +962,30 @@ impl Engine {
                 stream: accepted.inner.stream,
             };
             ephemeral.replay.set_delivery(&key, delivery);
+            if delivery.origin.is_none() {
+                ephemeral
+                    .direct
+                    .entry((space, key.sender))
+                    .or_default()
+                    .insert(delivery.connection);
+            }
             // A value that takes the place of one of an older run is new,
             // not let go.
             dropped.retain(|gone| *gone != key);
             set.push(key);
+        }
+        // A slot cleared by empty data is announced as let go even when
+        // its value went before, with the connection that delivered it.
+        if accepted.delivered == Delivered::SlotCleared {
+            let key = SlotKey {
+                space: space.0,
+                sender: accepted.inner.sender.device_id(),
+                name: accepted.inner.name.clone(),
+                stream: accepted.inner.stream,
+            };
+            if !dropped.contains(&key) {
+                dropped.push(key);
+            }
         }
         ephemeral.note(space, ChangeCause::Frame, set, dropped);
         // A sender's receiver nonce, for the fresh entries this device
