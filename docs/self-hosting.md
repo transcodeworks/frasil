@@ -489,7 +489,9 @@ credential, or a device that stops reading, costs it a bounded amount:
   itself after a random wait under a bound of 5 seconds; while its
   connections keep dropping before they have served for a minute, the
   bound doubles to a minute, so each such connection dials about once a
-  minute at most. A close with a code other than `reconnect`
+  minute at most, unless its application asks it to connect meanwhile,
+  which dials at once, once for each time it asks. A device keeps one
+  such connection per peer. A close with a code other than `reconnect`
   ends the connection, and the device does not dial again for it.
 - **What one connection holds.** The peer serves a sync answer one
   message at a time, reading each from the space as it sends it, so a

@@ -87,7 +87,12 @@ difference: admission by code is not available in browsers yet (see
   over only after a WebSocket served for a minute. It keeps trying until
   `peer.close()` or `device.close()`; only a close code of the peer's other
   than `reconnect`, or a peer of another version or revision, ends it
-  (`closed`).
+  (`closed`). The device keeps one connection per peer: `device.connect(url)`
+  for a peer it has a connection to resolves to that same connection, at once
+  while it is connected; while it waits after a loss it tries at once, and
+  resolves once connected or rejects with that attempt's error while it goes
+  on trying. Once the connection has ended or is closed, `connect` opens
+  another, and the ended one leaves `device.peers()`.
 - **Durability.** A peer acknowledges what it keeps; until then a change is
   offered again, and kept at rest across reloads. A change a peer refuses
   `busy` or `rate_limited`, which says only that it did not keep it then, is

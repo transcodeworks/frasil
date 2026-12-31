@@ -590,3 +590,310 @@ async fn a_loss_after_the_device_closed_ends_the_connection() {
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(peer.opened(), 1);
 }
+
+/// The drawn wait before the newest attempt.
+fn drawn(handle: &PeerHandle) -> Duration {
+    handle.status().reconnect_wait.expect("a wait was drawn").1
+}
+
+/// Loses transports the peer granted on, each with no close code, or
+/// closes them with `reconnect` when `reconnect`, until the wait drawn
+/// after one is at least a second long; returns while the connection waits
+/// it out.
+async fn away_for_a_while(peer: &Arc<Peer>, handle: &PeerHandle, reconnect: bool) {
+    loop {
+        let (opened, attempts) = (peer.opened(), handle.status().reconnect_attempts);
+        peer.grant();
+        if reconnect {
+            peer.close_with(frasil_transport::Code::Reconnect.websocket());
+        } else {
+            peer.cut();
+        }
+        until(|| handle.status().reconnecting || peer.opened() > opened).await;
+        let status = handle.status();
+        if status.reconnecting
+            && status.reconnect_attempts == attempts
+            && drawn(handle) >= Duration::from_secs(1)
+        {
+            return;
+        }
+        until(|| peer.opened() == opened + 1 && !handle.status().reconnecting).await;
+    }
+}
+
+/// Every one of `futures`, polled together, and their outputs in order.
+async fn together<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (slot, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if let Some(future) = slot {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(out) => {
+                        *output = Some(out);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().map(Option::unwrap).collect()
+}
+
+/// An ask to dial now while a transport runs is answered at once, and
+/// opens nothing.
+#[tokio::test(start_paused = true)]
+async fn dialing_now_while_connected_opens_nothing() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    for _ in 0..3 {
+        assert_eq!(handle.dial_now().await, Ok(()));
+    }
+    assert_eq!(peer.opened(), 1);
+    assert_eq!(handle.status().reconnect_attempts, 0);
+    handle.close();
+}
+
+/// While the connection waits to connect again after a loss, an ask to
+/// dial now ends the wait: the attempt starts at once, and the answer
+/// comes once its transport runs.
+#[tokio::test(start_paused = true)]
+async fn dialing_now_after_a_loss_ends_the_wait() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    away_for_a_while(&peer, &handle, false).await;
+    let (opened, wait) = (peer.opened(), drawn(&handle));
+    let asked = tokio::time::Instant::now();
+    assert_eq!(handle.dial_now().await, Ok(()));
+    assert!(
+        asked.elapsed() < Duration::from_millis(100),
+        "{:?} of a {wait:?} wait",
+        asked.elapsed()
+    );
+    assert_eq!(peer.opened(), opened + 1);
+    assert!(!handle.status().reconnecting);
+    handle.close();
+}
+
+/// While the connection waits after the peer's `reconnect`, an ask to
+/// dial now does not shorten the wait the peer asked for: it is answered
+/// once the attempt after that wait opened.
+#[tokio::test(start_paused = true)]
+async fn dialing_now_after_reconnect_waits_as_the_peer_asked() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    away_for_a_while(&peer, &handle, true).await;
+    let (opened, wait) = (peer.opened(), drawn(&handle));
+    let asked = tokio::time::Instant::now();
+    assert_eq!(handle.dial_now().await, Ok(()));
+    // The test saw the wait start at most one of its polls late.
+    assert!(
+        asked.elapsed() + Duration::from_millis(20) >= wait,
+        "{:?} of a {wait:?} wait",
+        asked.elapsed()
+    );
+    assert_eq!(peer.opened(), opened + 1);
+    assert_eq!(handle.status().losses, 0);
+    handle.close();
+}
+
+/// Asks to dial now made together go with one attempt, and one that fails
+/// doubles the bound as any failed attempt does: an ask that comes after
+/// it starts at most one attempt more, under the doubled bound, to at most
+/// `reconnect_wait_cap`.
+#[tokio::test(start_paused = true)]
+async fn asks_to_dial_now_take_one_attempt_and_keep_the_bound_growing() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    peer.failing.store(usize::MAX, Ordering::SeqCst);
+    peer.cut();
+    until(|| handle.status().reconnecting).await;
+    assert_eq!(bound(&handle), 5);
+    let attempts = handle.status().reconnect_attempts;
+    let answers = together((0..10).map(|_| handle.dial_now()).collect()).await;
+    assert!(
+        answers.iter().all(|answer| answer
+            .as_ref()
+            .is_err_and(|why| why.contains("refused by the test"))),
+        "{answers:?}"
+    );
+    assert_eq!(
+        handle.status().reconnect_attempts,
+        attempts + 1,
+        "one attempt"
+    );
+    let mut bounds = vec![bound(&handle)];
+    for _ in 0..5 {
+        let attempts = handle.status().reconnect_attempts;
+        assert!(handle.dial_now().await.is_err());
+        assert_eq!(handle.status().reconnect_attempts, attempts + 1);
+        bounds.push(bound(&handle));
+    }
+    assert_eq!(bounds, [10, 20, 40, 60, 60, 60]);
+    peer.failing.store(0, Ordering::SeqCst);
+    assert_eq!(handle.dial_now().await, Ok(()));
+    assert_eq!(peer.opened(), 2);
+    assert_eq!(handle.status().closed, None);
+    handle.close();
+}
+
+/// Asks to dial now that come as an attempt ends, and that the
+/// connection takes only after it, go with that attempt too: they start
+/// no other. Each round makes the attempt's end and the asks reach the
+/// connection together.
+#[tokio::test(start_paused = true)]
+async fn asks_made_as_an_attempt_ends_go_with_it() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    peer.failing.store(usize::MAX, Ordering::SeqCst);
+    peer.cut();
+    until(|| handle.status().reconnecting).await;
+    for _ in 0..20 {
+        peer.dials.send_replace(false);
+        let attempts = handle.status().reconnect_attempts;
+        let late = async {
+            until(|| handle.status().reconnect_attempts == attempts + 1).await;
+            peer.dials.send_replace(true);
+            together((0..9).map(|_| handle.dial_now()).collect()).await
+        };
+        let (first, late) = tokio::join!(handle.dial_now(), late);
+        assert!(first.is_err());
+        assert!(late.iter().all(Result::is_err));
+        assert_eq!(handle.status().reconnect_attempts, attempts + 1);
+    }
+    handle.close();
+}
+
+/// A connector that opens each connection over a fresh socket of `peer`.
+struct Scripted(Arc<Peer>);
+
+impl crate::advanced::Connect for Scripted {
+    fn connect(
+        &self,
+        engine: Engine,
+        url: String,
+        spaces: Vec<frasil_events::EventId>,
+    ) -> BoxFuture<'static, crate::Result<PeerHandle>> {
+        let socket = self.0.open();
+        Box::pin(async move { connect_socket(&engine, &url, socket, spaces).await })
+    }
+}
+
+/// A device whose connections reach `peer`.
+async fn device(peer: &Arc<Peer>) -> crate::Device {
+    let options = crate::Options::new().connect_with(Arc::new(Scripted(peer.clone())));
+    // With a relay named, connecting asks the peer's URL for no discovery
+    // document: nothing here goes to the network.
+    #[cfg(feature = "iroh")]
+    let options = options.relay("https://relay.example");
+    crate::Device::open_with(crate::Storage::Memory, &[84; 32], options)
+        .await
+        .unwrap()
+}
+
+/// `Device::connect` keeps one connection per peer: called again, as
+/// with a trailing `/`, or several times at once, it returns the same
+/// `Peer` over the same transport.
+#[tokio::test(start_paused = true)]
+async fn connecting_again_to_a_connected_peer_returns_its_connection() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let (first, second) = tokio::join!(
+        device.connect("https://peer.example"),
+        device.connect("https://peer.example/"),
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert!(first.is(&second));
+    assert_eq!(peer.opened(), 1, "one opened while the other waited");
+    let third = device.connect("https://peer.example").await.unwrap();
+    assert!(third.is(&first));
+    assert_eq!(peer.opened(), 1);
+    assert!(third.status().connected);
+    assert_eq!(device.peers().len(), 1);
+    device.close().await.unwrap();
+}
+
+/// Called while its connection waits to connect again after a loss,
+/// `Device::connect` dials now and returns the same `Peer`, connected.
+#[tokio::test(start_paused = true)]
+async fn connecting_again_after_a_loss_dials_now_on_the_same_connection() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let first = device.connect("https://peer.example").await.unwrap();
+    away_for_a_while(&peer, first.handle(), false).await;
+    let opened = peer.opened();
+    let asked = tokio::time::Instant::now();
+    let again = device.connect("https://peer.example").await.unwrap();
+    assert!(asked.elapsed() < Duration::from_millis(100));
+    assert!(again.is(&first));
+    assert_eq!(peer.opened(), opened + 1, "one transport more, at once");
+    let status = again.status();
+    assert!(status.connected);
+    assert!(status.losses >= 1);
+    assert_eq!(device.peers().len(), 1);
+    device.close().await.unwrap();
+}
+
+/// Once its connection was closed, `Device::connect` opens another, and
+/// the closed one leaves `Device::peers`.
+#[tokio::test(start_paused = true)]
+async fn connecting_after_a_close_opens_another_and_drops_the_closed_one() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let first = device.connect("https://peer.example").await.unwrap();
+    first.close();
+    let second = device.connect("https://peer.example").await.unwrap();
+    assert!(!second.is(&first));
+    assert_eq!(peer.opened(), 2);
+    let peers = device.peers();
+    assert_eq!(peers.len(), 1);
+    assert!(peers[0].is(&second));
+    until(|| first.status().closed.is_some()).await;
+    assert!(second.status().connected);
+    device.close().await.unwrap();
+}
+
+/// Finishing an erasure, which the device's upkeep does at every pass,
+/// asks for no dial while the device's connection to that peer waits to
+/// connect again after a loss: the connection keeps its own waits, and the
+/// device opens no other.
+#[tokio::test(start_paused = true)]
+async fn finishing_an_erasure_dials_no_connection_that_is_away() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let url = "https://peer.example";
+    let link = device.connect(url).await.unwrap();
+    let space = device.create_space().await.unwrap().id().event();
+    device
+        .engine()
+        .keep_peer_hints(&space, &[url.to_owned()])
+        .await
+        .unwrap();
+    device.engine().enrol(&space).await.unwrap();
+    device.engine().request_erasure(space).await.unwrap();
+    device.engine().drop_for_erasure(&space).await.unwrap();
+    // The connection carries the dropped space no more.
+    device.unpresent(&space);
+    assert_eq!(device.engine().erasing().await, [space]);
+    assert_eq!(device.engine().erasure_peers(&space).await.unwrap(), [url]);
+    away_for_a_while(&peer, link.handle(), false).await;
+    let asked = tokio::time::Instant::now();
+    let (opened, attempts) = (peer.opened(), link.handle().status().reconnect_attempts);
+    for _ in 0..5 {
+        device.finish_erasure(space).await.unwrap();
+    }
+    assert_eq!(asked.elapsed(), Duration::ZERO, "no wait of the clock");
+    assert_eq!(link.handle().status().reconnect_attempts, attempts);
+    assert_eq!(peer.opened(), opened);
+    assert!(link.handle().status().reconnecting);
+    assert_eq!(device.peers().len(), 1);
+    device.close().await.unwrap();
+}

@@ -402,8 +402,26 @@ mod recovering {
             let engine = self.engine();
             let personal = engine.begin_recovery(member).await?;
             let recovered = async {
+                // The device keeps one connection to the peer, which may be
+                // open already, and may have presented the personal space
+                // under an earlier attempt's credential: it presents it
+                // afresh, under this one's, and an earlier refusal of it
+                // there is no answer to this attempt.
+                let before: Vec<(Peer, usize)> = self
+                    .peers()
+                    .into_iter()
+                    .map(|peer| {
+                        let refused = refusals(&peer, &personal);
+                        (peer, refused)
+                    })
+                    .collect();
+                self.unpresent(&personal);
                 let peer = self.connect(peer_url).await?;
-                wait_for_list(self, &peer, personal).await?;
+                let skip = before
+                    .iter()
+                    .find(|(earlier, _)| earlier.is(&peer))
+                    .map_or(0, |(_, refused)| *refused);
+                wait_for_list(self, &peer, personal, skip).await?;
                 engine.complete_recovery(unlock_key).await
             }
             .await;
@@ -464,9 +482,25 @@ mod recovering {
         Ok(device)
     }
 
+    /// How many times the peer refused a present of `space` on `peer`.
+    fn refusals(peer: &Peer, space: &EventId) -> usize {
+        peer.handle()
+            .status()
+            .refused
+            .iter()
+            .filter(|(of, _)| of == space)
+            .count()
+    }
+
     /// Waits until the merged list holds the list member (identity.md,
-    /// "Recovery", steps 1 to 4).
-    async fn wait_for_list(device: &Device, peer: &Peer, personal: EventId) -> Result<()> {
+    /// "Recovery", steps 1 to 4); the first `skip` refusals of the personal
+    /// space on `peer` answered an earlier attempt.
+    async fn wait_for_list(
+        device: &Device,
+        peer: &Peer,
+        personal: EventId,
+        skip: usize,
+    ) -> Result<()> {
         let engine = device.engine();
         let mut waited = Duration::ZERO;
         loop {
@@ -475,7 +509,8 @@ mod recovering {
                 .status()
                 .refused
                 .iter()
-                .find(|(space, _)| *space == personal)
+                .filter(|(space, _)| *space == personal)
+                .nth(skip)
             {
                 return Err(match code.as_str() {
                     "credential_refused" => Error::Class("CredentialRefused"),

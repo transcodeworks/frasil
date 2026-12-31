@@ -852,7 +852,12 @@ async fn a_space_paused_while_a_fetch_runs_fetches_no_more_until_resumed() {
         .await
         .unwrap();
     let bobs_space = within(joining.joined()).await.unwrap();
-    bob.connect(&proxy).await.unwrap();
+    // The device keeps one connection per peer URL: the second reaches the
+    // proxy by the other name of its loopback address.
+    let other_name = proxy.replace("127.0.0.1", "localhost");
+    assert_ne!(other_name, proxy);
+    bob.connect(&other_name).await.unwrap();
+    assert_eq!(bob.peers().len(), 2);
     // Three chunks and a half, which four slices carry.
     let big: Vec<u8> = (0..3_670_000u32).map(|i| (i % 251) as u8).collect();
     let blob = files.put(Some("big"), &big).await.unwrap();

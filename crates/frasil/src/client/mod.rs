@@ -687,6 +687,10 @@ pub(crate) struct Inner {
     connect: Option<Arc<dyn peers::Connect>>,
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     peers: Mutex<Vec<Peer>>,
+    /// One turn at a time, per peer, to find or open the device's
+    /// connection to it ([`Device::connect`]).
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    connecting: peers::Connecting,
     /// Held while the device stores its skeleton events at its peers, so
     /// that one administration connection at a time carries them.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
@@ -922,6 +926,8 @@ impl Device {
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             peers: Mutex::new(Vec::new()),
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+            connecting: peers::Connecting::default(),
+            #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             administering: tokio::sync::Mutex::new(()),
             #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
             administration_retries: peers::AdministrationRetries::default(),
@@ -1148,24 +1154,78 @@ impl Device {
     /// A device with no relay yet takes the relays the
     /// peer's discovery document names ([`Device::relays`]).
     ///
+    /// The device keeps one connection per peer, a URL with or without a
+    /// trailing `/` naming the same one. While a connection to it has not
+    /// ended, nor been closed, `connect` returns that same [`Peer`], once
+    /// it is connected: at once while it runs; while it waits to connect
+    /// again after a loss, it dials now, and returns once that attempt
+    /// connected, or fails with that attempt's error while the connection
+    /// goes on trying, under a wait that keeps growing; while it waits
+    /// after the peer's `reconnect`, the wait runs out as the peer asked.
+    /// Calls made together, while one of them opens the connection, wait
+    /// for it and return it. Only once every connection to the peer has
+    /// ended, or is closing, does `connect` open another, and those leave
+    /// [`Device::peers`]. To start afresh, close the connection first.
+    ///
     /// # Errors
     ///
     /// [`Error::Connection`] when the peer does not answer;
+    /// [`Error::OtherRevision`] when it runs another revision;
     /// [`Error::NotAllowed`] for a URL that is not HTTPS;
     /// [`Error::Unsupported`] in a build without the `server` feature and
     /// no [`Options::connect_with`].
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub async fn connect(&self, url: &str) -> Result<Peer> {
-        let spaces = self.inner.engine.spaces_for_peers().await;
-        let peer = self.open_connection(url, spaces).await?;
+        let peer = {
+            let _turn = self.inner.connecting.turn(url).await;
+            match self.connection_to(url) {
+                Some(peer) => peer,
+                None => {
+                    let spaces = self.inner.engine.spaces_for_peers().await;
+                    let peer = self.open_connection(url, spaces).await?;
+                    let mut peers = self
+                        .inner
+                        .peers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    // Those that ended give way to the new one.
+                    peers.retain(|other| {
+                        !crate::hints::same_peer(other.url(), url) || !other.handle().is_ending()
+                    });
+                    peers.push(peer.clone());
+                    drop(peers);
+                    #[cfg(all(feature = "iroh", feature = "server"))]
+                    self.take_relays_of(url);
+                    return Ok(peer);
+                }
+            }
+        };
+        // Every space a fresh connection would present, as it would.
+        for space in self.inner.engine.spaces_for_peers().await {
+            peer.present(space);
+        }
+        if let Err(why) = peer.handle().dial_now().await {
+            let why = peer.status().closed.unwrap_or(why);
+            return Err(if crate::peer::is_other_revision(&why) {
+                Error::OtherRevision
+            } else {
+                Error::Connection(why)
+            });
+        }
+        Ok(peer)
+    }
+
+    /// The device's connection to the peer at `url` that has not ended and
+    /// is not closing, if any.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    fn connection_to(&self, url: &str) -> Option<Peer> {
         self.inner
             .peers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(peer.clone());
-        #[cfg(all(feature = "iroh", feature = "server"))]
-        self.take_relays_of(url);
-        Ok(peer)
+            .iter()
+            .find(|peer| crate::hints::same_peer(peer.url(), url) && !peer.handle().is_ending())
+            .cloned()
     }
 
     /// A connection to the peer at `url` presenting `spaces` only, through
@@ -1244,7 +1304,9 @@ impl Device {
         }));
     }
 
-    /// The peers the device has connected to, open or closed. The
+    /// The peers the device has connected to, one connection per peer
+    /// ([`Device::connect`]): open, connecting again, or ended. One that
+    /// ended stays until the device connects to that peer again. The
     /// connections it opens on its own to follow a space that a peer handed
     /// over, which carry that space alone, are not among them.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]

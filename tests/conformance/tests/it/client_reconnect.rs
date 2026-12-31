@@ -662,6 +662,42 @@ async fn a_lost_connection_connects_again_by_itself_and_syncs() {
     peer.shutdown().await;
 }
 
+/// `Device::connect` called again at once after a WebSocket was dropped
+/// with no close frame returns the same connection, which dials now: the
+/// peer sees one WebSocket more that presents the space, not two, and the
+/// device lists one connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connecting_again_after_a_loss_keeps_one_connection() {
+    let peer = spawn_loopback().await.unwrap();
+    let front = Front::start(&peer).await;
+    let (alice, _bob, _space) = two_members().await;
+    let alice = Device::from_engine(alice, Options::new()).unwrap();
+    let link = alice.connect(&front.origin).await.unwrap();
+    until(|| async { !link.status().spaces.is_empty() }).await;
+    assert_eq!(front.presenting(), 1);
+
+    front.cut_all();
+    until(|| async { link.status().reconnecting }).await;
+    let again = within(alice.connect(&front.origin)).await.unwrap();
+    let status = again.status();
+    assert!(status.connected, "{status:?}");
+    assert_eq!(
+        (status.losses, status.reconnects),
+        (1, 1),
+        "the connection that lost its transport"
+    );
+    assert_eq!(alice.peers().len(), 1);
+    until(|| async { front.presenting() == 2 }).await;
+    // Past every wait the lost transport could have drawn: nothing else
+    // dials.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(front.presenting(), 2, "one WebSocket at the peer");
+    assert_eq!(link.status().reconnects, 1);
+    assert_eq!(alice.peers().len(), 1);
+    link.close();
+    peer.shutdown().await;
+}
+
 /// A transport opened again that the peer drops right after its
 /// `PeerHello`, with no close code, is lost before any `Granted` or
 /// acknowledgement: the device tries again under a doubled bound, as
@@ -885,9 +921,20 @@ async fn a_library_attach_lost_with_a_closed_connection_goes_on_another() {
         .unwrap();
     let wall = peer.clock.now().wall.expect("the wall clock");
     let library = LibraryId::new("project:sheets").unwrap();
-    let mut link = alice.connect(&peer.origin).await.unwrap();
+    // The device keeps one connection per peer URL, so the two connections
+    // open at once reach the peer by two names of its loopback address.
+    let names = [
+        peer.origin.clone(),
+        peer.origin.replace("127.0.0.1", "localhost"),
+    ];
+    assert_ne!(names[0], names[1]);
+    let mut link = alice.connect(&names[0]).await.unwrap();
     for round in 1..=12u8 {
-        let fresh = alice.connect(&peer.origin).await.unwrap();
+        let fresh = alice.connect(&names[usize::from(round % 2)]).await.unwrap();
+        assert!(
+            fresh.url() != link.url(),
+            "round {round}: another connection"
+        );
         until(|| async { fresh.status().connected }).await;
         let space = alice.create_space().await.unwrap();
         let note = space.create_document().unwrap();

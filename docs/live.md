@@ -203,9 +203,12 @@ starts at 5 seconds and doubles to a minute. Meanwhile
 that peer and is in nobody's list until the connection is back. No event
 says so.
 
-An application does not call `Device::connect` again for this. Calling
-it while the first connection is away opens a second one to the same
-peer.
+An application does not need to call `Device::connect` again for this.
+The device keeps one connection per peer, so calling it again returns
+the same `Peer`. While the connection is away after a loss, the call
+makes it try at once, and returns once it is connected, or fails with
+that attempt's error while the connection goes on trying. After the
+peer's `reconnect`, the wait runs out as the peer asked.
 
 The connection ends only when the application closes it, when the peer
 closes it with a code other than `reconnect`, or when the peer runs
@@ -221,7 +224,9 @@ if status.other_revision {
 }
 ```
 
-`device.peers()` keeps the connections that ended beside the open ones.
+`device.peers()` lists one connection per peer. One that ended stays
+listed until the device connects to that peer again, which opens a new
+connection in its place.
 A transport that stops carrying data with no error, as on some network
 changes, is found lost only when a write fails, which can take minutes.
 The first `connect` still fails when the peer cannot be reached; nothing

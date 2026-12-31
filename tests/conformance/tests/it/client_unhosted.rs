@@ -423,8 +423,9 @@ async fn a_new_device_of_a_person_shows_the_peer_none_of_its_unhosted_spaces() {
 
     let laptop = device(25).await;
     laptop.connect(&peer.origin).await.unwrap();
-    // The laptop reconnects to the peer throughout the join, as an upkeep
-    // pass or the application would, presenting what it holds each time.
+    // The laptop connects to the peer again throughout the join, as an
+    // upkeep pass or the application would: each call keeps its one
+    // connection and presents on it what the device holds by then.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reconnecting = {
         let (laptop, stop, origin) = (laptop.clone(), stop.clone(), peer.origin.clone());
