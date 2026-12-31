@@ -1,14 +1,16 @@
 //! Checkpoints (roster.md, 3.15 Checkpoints; identity.md, 3.16 List
 //! checkpoints), as JavaScript objects: a space's checkpoint status, its
-//! late changes, a device list's checkpoint status, and the device's
-//! checkpoint policy. Every ID crosses as hexadecimal text, every count as a
-//! `number`.
+//! late changes, what it needs of a later version and the features its
+//! devices state, a device list's checkpoint status, and the device's
+//! checkpoint policy. Every ID crosses as hexadecimal text, every count and
+//! feature number as a `number`.
 
 use crate::convert::{Obj, array, field, unsigned_in};
 use crate::error::invalid;
 use frasil::{
-    BackdatedCheckpoint, CheckpointId, CheckpointPolicy, CheckpointStatus, LateChange,
-    LateChangeKind, ListCheckpointStatus, PendingCheckpoint, PendingListCheckpoint, UpdateState,
+    BackdatedCheckpoint, CheckpointId, CheckpointPolicy, CheckpointStatus, DeviceFeatures,
+    LateChange, LateChangeKind, ListCheckpointStatus, PendingCheckpoint, PendingListCheckpoint,
+    UpdateState,
 };
 use wasm_bindgen::JsValue;
 
@@ -34,7 +36,15 @@ fn pending_out(pending: &PendingCheckpoint) -> JsValue {
         .set("epoch", count(pending.epoch))
         .set("proposedBy", pending.proposed_by.to_string())
         .set("waitingFor", ids(&pending.waiting_for))
+        .set("slotsLeftOut", ids(&pending.slots_left_out))
+        .set("uses", features(&pending.uses))
+        .set("notStated", ids(&pending.not_stated))
         .build()
+}
+
+/// Feature numbers (overview.md, 5.6) as an array of `number`s.
+fn features(numbers: &[u16]) -> JsValue {
+    array(numbers, |number| JsValue::from(*number))
 }
 
 fn backdated_out(backdated: &BackdatedCheckpoint) -> JsValue {
@@ -102,12 +112,25 @@ pub(crate) fn late_change_out(change: &LateChange) -> JsValue {
 pub(crate) fn update_state_out(state: &UpdateState) -> JsValue {
     Obj::new()
         .set("need", state.need.name())
-        .set(
-            "missing",
-            array(&state.missing, |number| JsValue::from(*number)),
-        )
+        .set("missing", features(&state.missing))
         .set("askedBy", ids(&state.asked_by))
         .build()
+}
+
+/// The features each device of a space states it implements, as
+/// `Space.deviceFeatures` resolves to them: `[{ device, level, stated }]`,
+/// `stated` `null` when this device holds no statement of that device.
+pub(crate) fn device_features_out(devices: &[DeviceFeatures]) -> JsValue {
+    array(devices, |device| {
+        Obj::new()
+            .set("device", device.device.to_string())
+            .set("level", device.level.name())
+            .set(
+                "stated",
+                device.stated.as_deref().map_or(JsValue::NULL, features),
+            )
+            .build()
+    })
 }
 
 /// Late membership changes, as an array.

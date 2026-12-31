@@ -207,9 +207,11 @@ impl Space {
     /// Checkpoints): `{ inEffect, epoch, pending, following, bad, late,
     /// mixed, rosterEventsSince, frameBytesSince, forgot, refused, checking,
     /// withheld, rivals, backdated }`. Each pending checkpoint is `{ id,
-    /// epoch, proposedBy, waitingFor }`, each backdated one `{ checkpoint,
-    /// proposedBy, removal }`; `inEffect` and `following` are `null` with
-    /// none.
+    /// epoch, proposedBy, waitingFor, slotsLeftOut, uses, notStated }`,
+    /// `uses` the feature numbers its record uses and `notStated` those of
+    /// `waitingFor` that have stated none of them; each backdated one `{
+    /// checkpoint, proposedBy, removal }`; `inEffect` and `following` are
+    /// `null` with none.
     pub fn checkpoints(&self) -> Promise {
         let space = self.inner.clone();
         promise(async move {
@@ -257,6 +259,22 @@ impl Space {
         promise(async move {
             Ok(crate::checkpoints::update_state_out(
                 &space.update_state().await.js()?,
+            ))
+        })
+    }
+
+    /// The features each device that reaches the space states it
+    /// implements, from its latest feature statement there (units.md, 3.11
+    /// "Feature statements"): `[{ device, level, stated }]`, `stated` the
+    /// feature numbers, ascending, or `null` when this device holds no
+    /// statement of it. A statement is a device's own claim, never its
+    /// application's version, and only informs.
+    #[wasm_bindgen(js_name = deviceFeatures)]
+    pub fn device_features(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move {
+            Ok(crate::checkpoints::device_features_out(
+                &space.device_features().await.js()?,
             ))
         })
     }

@@ -136,6 +136,7 @@ export {
   type BackdatedCheckpoint,
   type CheckpointId,
   type CheckpointStatus,
+  type DeviceFeatures,
   Ephemeral,
   type ImportedSpaceFile,
   type LateChange,

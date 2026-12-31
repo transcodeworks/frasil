@@ -448,6 +448,18 @@ pub struct PendingCheckpoint {
     /// One that will not return can be removed by another administrator,
     /// which excuses it.
     pub waiting_for: Vec<String>,
+    /// The administrators its record gives no slot although the skeleton
+    /// holds one for them (roster.md, 3.15.7, "A record that leaves out an
+    /// administrator's slot"); empty for any other checkpoint. Once it is in
+    /// effect, each of them takes its slot back with the next checkpoint.
+    pub slots_left_out: Vec<String>,
+    /// The feature numbers its record uses (overview.md, 5.6), ascending;
+    /// empty for a record in the first form.
+    pub uses: Vec<u16>,
+    /// Those of `waiting_for` whose latest feature statement does not state
+    /// each feature of `uses`, or that stated none: such an administrator
+    /// may need a later version before it can vote. Empty when `uses` is.
+    pub not_stated: Vec<String>,
 }
 
 /// A checkpoint whose proposer a removal concurrent with it removes
@@ -484,6 +496,34 @@ impl From<frasil::UpdateState> for UpdateState {
             need: state.need.name().to_owned(),
             missing: state.missing,
             asked_by: ids(&state.asked_by),
+        }
+    }
+}
+
+/// The features a device of a space states it implements (units.md, 3.11
+/// "Feature statements").
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceFeatures {
+    /// The device's member ID.
+    pub device: String,
+    /// Its level in this device's view of the space: `read`, `write` or
+    /// `administer`.
+    pub level: String,
+    /// The feature numbers (overview.md, 5.6) its latest statement says it
+    /// implements, ascending; none when this device holds no statement of
+    /// it, or its latest one says nothing of them. A device states nothing
+    /// until it writes a unit in the space, and a build that writes no
+    /// statements never does: show none as "not confirmed", not as "out of
+    /// date".
+    pub stated: Option<Vec<u16>>,
+}
+
+impl From<frasil::DeviceFeatures> for DeviceFeatures {
+    fn from(features: frasil::DeviceFeatures) -> Self {
+        Self {
+            device: features.device.to_string(),
+            level: features.level.name().to_owned(),
+            stated: features.stated,
         }
     }
 }
@@ -546,6 +586,9 @@ impl From<frasil::CheckpointStatus> for CheckpointStatus {
                     epoch: pending.epoch,
                     proposed_by: pending.proposed_by.to_string(),
                     waiting_for: ids(&pending.waiting_for),
+                    slots_left_out: ids(&pending.slots_left_out),
+                    uses: pending.uses.clone(),
+                    not_stated: ids(&pending.not_stated),
                 })
                 .collect(),
             following: status.following.map(|id| id.to_string()),
@@ -1968,6 +2011,17 @@ impl Space {
         Ok(run(async move { space.update_state().await }).await?.into())
     }
 
+    /// The features each device that reaches the space states it
+    /// implements, with its level, from its latest feature statement in the
+    /// space (units.md, 3.11 "Feature statements"). A statement is a
+    /// device's own claim, never its application's version, and only
+    /// informs.
+    pub async fn device_features(&self) -> Result<Vec<DeviceFeatures>> {
+        let space = self.inner.clone();
+        let features = run(async move { space.device_features().await }).await?;
+        Ok(features.into_iter().map(Into::into).collect())
+    }
+
     /// Proposes a checkpoint of the space now, whatever the device's
     /// checkpoint policy: once every administrator has written anything
     /// after it, it takes effect. Returns its ID. Fails unless this device
@@ -2340,7 +2394,8 @@ impl Blobs {
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckpointPolicy, FrasilError};
+    use super::{CheckpointPolicy, CheckpointStatus, DeviceFeatures, FrasilError};
+    use frasil::advanced::{AdapterRegistry, Engine, Platform};
 
     /// A refusal in an unhosted space crosses as its own case, with the
     /// crate's description; every other failure as `Failed`.
@@ -2373,6 +2428,111 @@ mod tests {
         assert_eq!(frasil::CheckpointPolicy::from(crossed), Default::default());
         assert_eq!(crossed.roster_events, frasil::PROPOSE_AT_ROSTER_EVENTS);
         assert_eq!(crossed.frame_bytes, frasil::PROPOSE_AT_FRAME_BYTES);
+    }
+
+    async fn engine(key: u8) -> Engine {
+        let (device, _) = Engine::create(
+            Platform::memory(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        device.set_checkpoint_policy(frasil::CheckpointPolicy::MANUAL.forgetting(false));
+        device
+    }
+
+    /// Hands `to` every event and object of `space` that `from` holds.
+    macro_rules! carry {
+        ($from:expr, $to:expr, $space:expr) => {{
+            let (from, to, space) = (&$from, &$to, $space);
+            to.follow(space).await;
+            let _ = to.ingest(space, from.events(&space).await).await;
+            for locator in to.missing_objects(&space).await {
+                if let Some(object) = from.stored_object(&space, &locator).await {
+                    let _ = to.receive_object(space, &locator, &object).await;
+                }
+            }
+        }};
+    }
+
+    /// Alice checkpoints her space alone, then admits Dave as an
+    /// administrator, who enrols, and writes. Her next checkpoint's record
+    /// is in the second form (roster.md, 3.15.7, "The form of a proposal"):
+    /// it crosses with the features it uses, and with Dave, who has
+    /// written nothing, among those it waits for that stated none of them.
+    /// Each device's stated features cross as Alice holds them.
+    #[tokio::test]
+    async fn a_pending_checkpoint_crosses_with_its_features_and_who_has_not_stated_them() {
+        let alice = engine(1).await;
+        let dave = engine(4).await;
+        let space = alice.create_space().await.unwrap();
+        alice.propose_checkpoint(space).await.unwrap();
+        let _ = alice.acknowledge_checkpoint(space).await;
+        let first = CheckpointStatus::from(alice.checkpoint_status(&space).await.unwrap());
+        assert!(first.in_effect.is_some(), "{first:?}");
+        assert!(first.pending.is_empty(), "{first:?}");
+
+        alice
+            .grant_administrator(
+                space,
+                dave.public_keys().clone(),
+                7,
+                frasil::HistoryMode::WithHistory,
+                frasil::Via::Code,
+            )
+            .await
+            .unwrap();
+        carry!(alice, dave, space);
+        dave.enrol(&space).await.unwrap();
+        carry!(dave, alice, space);
+        let doc = alice.new_document().unwrap();
+        alice
+            .edit_document(space, &doc, |d| {
+                d.get_text("body").insert(0, "Alice").unwrap();
+            })
+            .await
+            .unwrap();
+        let next = alice.propose_checkpoint(space).await.unwrap();
+
+        let dave_id = frasil::MemberId::from_bytes(dave.device_id().0).to_string();
+        let alice_id = frasil::MemberId::from_bytes(alice.device_id().0).to_string();
+        let status = CheckpointStatus::from(alice.checkpoint_status(&space).await.unwrap());
+        let [pending] = status.pending.as_slice() else {
+            panic!("one checkpoint waits: {status:?}");
+        };
+        assert_eq!(
+            pending.id,
+            frasil::CheckpointId::from_bytes(next.0).to_string()
+        );
+        assert_eq!(pending.uses, vec![4]);
+        assert_eq!(pending.waiting_for, vec![dave_id.clone()]);
+        assert_eq!(pending.not_stated, vec![dave_id.clone()]);
+        assert!(pending.slots_left_out.is_empty(), "{pending:?}");
+
+        let features: Vec<DeviceFeatures> = alice
+            .device_features(&space)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let of = |id: &str| {
+            features
+                .iter()
+                .find(|features| features.device == id)
+                .unwrap_or_else(|| panic!("{id} is listed: {features:?}"))
+        };
+        assert_eq!(of(&alice_id).level, "administer");
+        assert!(
+            of(&alice_id)
+                .stated
+                .as_ref()
+                .is_some_and(|stated| stated.contains(&4)),
+            "{features:?}"
+        );
+        assert_eq!(of(&dave_id).level, "administer");
+        assert_eq!(of(&dave_id).stated, None);
     }
 
     /// A threshold of 0 counts as 1, and the flags cross as they are.
