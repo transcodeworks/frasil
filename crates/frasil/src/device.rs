@@ -452,6 +452,11 @@ struct Shared {
     /// their record objects, and uploads none of them later, as a client
     /// that does not would: for tests of the state such a client leaves.
     cuts_without_records: std::sync::atomic::AtomicBool,
+    /// Whether this device writes its checkpoint records in the first form
+    /// whatever the space needs, as a client without roster.md, 3.15.7,
+    /// "The form of a proposal", does: for tests of the state such a client
+    /// leaves.
+    first_form_only: std::sync::atomic::AtomicBool,
     /// Whether this device keeps the witnesses of a partial replica in
     /// memory only, as a client that does not store them would: for tests
     /// of a store without them.
@@ -747,6 +752,7 @@ impl Engine {
                 part_writes: Arc::default(),
                 unchecked_ranks: std::sync::atomic::AtomicBool::new(false),
                 cuts_without_records: std::sync::atomic::AtomicBool::new(false),
+                first_form_only: std::sync::atomic::AtomicBool::new(false),
                 witnesses_in_memory: std::sync::atomic::AtomicBool::new(false),
                 takes_in_forgotten: std::sync::atomic::AtomicBool::new(false),
                 collects_own_last: std::sync::atomic::AtomicBool::new(false),
@@ -1211,6 +1217,27 @@ impl Engine {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Makes this device write the record of each checkpoint it proposes in
+    /// the first form (roster.md, 2.8, "The two forms") whatever the space
+    /// needs, and sign it whatever slot entries that form gives, as a client
+    /// without roster.md, 3.15.7, "The form of a proposal", does, so that a
+    /// test can put a space in the state such a client leaves. Never for an
+    /// application.
+    #[doc(hidden)]
+    pub fn propose_in_the_first_form(&self, on: bool) {
+        self.shared
+            .first_form_only
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`propose_in_the_first_form`](Self::propose_in_the_first_form)
+    /// is on.
+    pub(crate) fn proposes_first_form_only(&self) -> bool {
+        self.shared
+            .first_form_only
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Makes this device keep the witnesses of its partial replicas in
     /// memory only from now on, and drop those its store holds, as a client
     /// that does not store them would, so that a test can open a store
@@ -1413,17 +1440,34 @@ impl Engine {
             return Ok(None);
         };
         let author = *pseudonym.device_id();
-        // A late pseudonym signs nothing after the checkpoint; nor does any,
-        // an acknowledgement or a vote, while the skeleton and the roster
-        // differ in this view (peers.md, 3.15).
-        if Self::pseudonym_late(state, &space)
-            || state
-                .replicas
-                .get(&space)
-                .is_some_and(crate::replica::Replica::skeleton_differs)
-        {
+        if Self::pseudonym_late(state, &space) {
             return Ok(None);
         }
+        // A late pseudonym signs nothing after the checkpoint; nor does any,
+        // an acknowledgement or a vote, while the skeleton and the roster
+        // differ in this view, but a vote for a waiting checkpoint whose
+        // record uses feature 4, and the vote owed for the cut of the
+        // checkpoint in effect while they differ only by administrators its
+        // record gives no slot, which acknowledges nothing else (peers.md,
+        // 3.15).
+        let in_effect_owed;
+        let (awaited, alone) = match state.replicas.get(&space) {
+            Some(replica) if replica.skeleton_differs() && !replica.votes_for_feature_slots() => {
+                let last = replica.checkpoint_facts().last();
+                match Self::cut_vote_owed_for(state, &space) {
+                    Some(c)
+                        if Some(c) == last
+                            && awaited.contains(&c)
+                            && replica.votes_for_cut_in_effect() =>
+                    {
+                        in_effect_owed = [c];
+                        (&in_effect_owed[..], true)
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            _ => (awaited, false),
+        };
         let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
         // Nothing is signed in a space that needs a later version.
         if replica.needs_later_version() {
@@ -1467,7 +1511,15 @@ impl Engine {
             return Ok(None);
         }
         let (seq, prev) = Self::next(state, &space, &author);
-        let mut parents = replica.parents(prev);
+        // The vote owed for the cut in effect while the skeleton and the
+        // roster differ cites that checkpoint and the pseudonym's own last
+        // event alone, so that it acknowledges nothing else (peers.md,
+        // 3.15).
+        let mut parents = if alone {
+            prev.into_iter().collect()
+        } else {
+            replica.parents(prev)
+        };
         parents.extend(held);
         // An awaiting report can have been sent before a cut took effect.
         // Adding its requests must not reintroduce a concurrent event that
@@ -7432,7 +7484,7 @@ impl Engine {
         }
         refuses_from_now_on(replica, &changes)?;
         reserved_capabilities(replica, &changes)?;
-        marks_no_left_out_dormant(replica, &changes)?;
+        lowers_as_the_waiting_world_asks(replica, &changes)?;
         // A client signs no grant of a space that would, in its own view,
         // close a cycle or pass the depth (roster.md, 3.3 Grants of spaces
         // and effective membership).
@@ -7592,7 +7644,19 @@ impl Engine {
                 others,
             }
         };
-        let administers = administer_changes(&changes, replica.roster());
+        let mut administers = administer_changes(&changes, replica.roster());
+        // "A lowering without a slot" (roster.md, 3.8): in the world of a
+        // checkpoint whose record uses feature 4, a lowering of an
+        // administrator that world makes no slot for takes no twin.
+        let slotless: Vec<DeviceId> = administers
+            .lowers
+            .iter()
+            .copied()
+            .filter(|device| replica.lowers_without_twin(device))
+            .collect();
+        administers
+            .lowers
+            .retain(|device| !slotless.contains(device));
         // Spaces this event grants: a notice of each one's current grant
         // rotation, its heads in the refs as its known past (roster.md,
         // "Checks across logs"), and a space wrap to the new principal
@@ -7694,6 +7758,11 @@ impl Engine {
             principals,
             grantless: !Self::draws_grant(replica),
         };
+        // Before a lowering with no twin, the cut's slots that no entry
+        // names are disowned (roster.md, 3.15.7, "Repair").
+        if !slotless.is_empty() {
+            self.disown_unnamed(state, &space, &slotless).await?;
+        }
         if administers.changes_administration() {
             // The twin first, signed by this device's enrolled pseudonym,
             // its commitment from the roster event's body key (roster.md,
@@ -7892,24 +7961,6 @@ impl Engine {
         let salt = *self.shared.platform.draw::<32>()?;
         let c = twin_commitment(&me, plan.seq, &twin_secret(&plan.body_key(&me)), &salt);
         let effect = if let Some(lowered) = administers.lowers.first() {
-            // While the checkpoint this device follows waits for votes and
-            // its record leaves out the lowered administrator's slot, the
-            // device lowers no such administrator (roster.md, 3.15.7, "A
-            // record that leaves out an administrator's slot").
-            let facts = replica.checkpoint_facts();
-            if let Some(following) = facts.following
-                && facts.pending.iter().any(|p| p.checkpoint == following)
-                && administers.lowers.iter().any(|lowered| {
-                    facts
-                        .left_out
-                        .get(&following)
-                        .is_some_and(|devices| devices.contains(lowered))
-                })
-            {
-                return Err(Error::NotAllowed(
-                    "the checkpoint this device follows waits for votes and its record gives this administrator no slot: it is not lowered or removed while that checkpoint waits",
-                ));
-            }
             let slot = replica
                 .slot_of(lowered)
                 .map(|info| info.slot)
@@ -7989,6 +8040,80 @@ impl Engine {
             },
         );
         self.commit_own(state, *space, &signed, None).await
+    }
+
+    /// roster.md, 3.15.7, "Repair": before a roster event that lowers
+    /// `lowered`, administrators the world makes no slot for, with no twin,
+    /// this device's pseudonym disowns each slot of the cut of the
+    /// checkpoint in effect that is in and that no entry of its record
+    /// names, unless another administrator of the roster still has no slot
+    /// in that world. It leaves out a slot of a higher rank than its own
+    /// (peers.md, 3.12, `HigherRank`), and disowns nothing while it holds
+    /// no slot, or its pseudonym is late.
+    async fn disown_unnamed(
+        &self,
+        state: &mut State,
+        space: &EventId,
+        lowered: &[DeviceId],
+    ) -> Result<()> {
+        let me = self.device_id();
+        let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+        let Some(my_slot) = replica.slot_of(&me).map(|info| info.slot) else {
+            return Ok(());
+        };
+        if Self::pseudonym_late(state, space) {
+            return Ok(());
+        }
+        let others_lack = replica
+            .roster()
+            .members_in()
+            .filter(|(_, state)| state.level == Level::Administer)
+            .filter_map(|(member, _)| member.device_id())
+            .any(|device| !lowered.contains(&device) && replica.lowers_without_twin(&device));
+        let mine = replica
+            .roster()
+            .state(&MemberRef::device(me))
+            .and_then(|state| state.rank)
+            .unwrap_or_default();
+        let unnamed: Vec<SlotId> = replica
+            .unnamed_slots()
+            .iter()
+            .filter(|(_, rank)| *rank <= mine)
+            .map(|(slot, _)| *slot)
+            .collect();
+        if others_lack || unnamed.is_empty() {
+            return Ok(());
+        }
+        for slot in unnamed {
+            let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
+            let (_, mine_prev) = Self::next(state, space, &me);
+            let cuts = replica.cuts_for(&replica.parents(mine_prev))?;
+            let pseudonym = state
+                .pseudonyms
+                .get(space)
+                .and_then(|held| held.iter().rfind(|(held, _)| *held == my_slot))
+                .map(|(_, signer)| signer)
+                .ok_or(Error::NotAllowed(
+                    "this device has not enrolled in its slot",
+                ))?;
+            let author = *pseudonym.device_id();
+            let (seq, prev) = Self::next(state, space, &author);
+            let mut parents = replica.skeleton_heads_after(prev);
+            parents.extend(cuts.iter().copied());
+            parents.sort_unstable();
+            parents.dedup();
+            let signed = writer::storage_event(
+                pseudonym,
+                *space,
+                seq,
+                prev,
+                parents,
+                cuts,
+                &StorageBody::Disown { slot },
+            );
+            self.commit_own(state, *space, &signed, None).await?;
+        }
+        Ok(())
     }
 
     /// Enrols a fresh pseudonym in this device's administrator slot, if it
@@ -10119,40 +10244,59 @@ fn reserved_capabilities(replica: &Replica, changes: &[Change]) -> Result<()> {
     Ok(())
 }
 
-/// roster.md, 3.15.7, "A record that leaves out an administrator's slot":
-/// while the checkpoint this device follows waits for votes, the device
-/// extends `frasil.dormant` to no administrator whose slot that
-/// checkpoint's record leaves out, as it removes and lowers none
-/// (`Engine::sign_twin`). A change that carries the capability over from
-/// the state the member holds now marks nothing.
-fn marks_no_left_out_dormant(replica: &Replica, changes: &[Change]) -> Result<()> {
+/// What a roster event that lowers an administrator asks of its twin in a
+/// world (roster.md, 3.8): a twin that lowers a slot, no twin, or nothing
+/// that passes.
+#[derive(Debug, PartialEq, Eq)]
+enum TwinNeed {
+    Lowers(SlotId),
+    None,
+    Unsignable,
+}
+
+/// roster.md, 3.15.7, "A lowering while a checkpoint waits": while the
+/// checkpoint this device follows waits for votes, a change that lowers an
+/// administrator its record holds at `administer` is signed only when that
+/// checkpoint's world asks of it what the world in effect asks: a twin that
+/// lowers the slot its record names for the administrator, or no twin
+/// where its record uses feature 4 and names none. Once the checkpoint
+/// takes effect the event is judged in its world.
+fn lowers_as_the_waiting_world_asks(replica: &Replica, changes: &[Change]) -> Result<()> {
     let facts = replica.checkpoint_facts();
-    let Some(left_out) = facts
+    let Some(record) = facts
         .following
+        .filter(|&following| Some(following) != facts.last())
         .filter(|following| facts.pending.iter().any(|p| p.checkpoint == *following))
-        .and_then(|following| facts.left_out.get(&following))
+        .and_then(|following| replica.checkpoints.records.get(&following))
     else {
         return Ok(());
     };
-    let marks = changes.iter().any(|change| {
-        let Some(member) = change.member else {
-            return false;
+    for device in administer_changes(changes, replica.roster()).lowers {
+        let Some(entry) = record
+            .entry(&MemberRef::device(device))
+            .filter(|entry| entry.is_in() && entry.level == Level::Administer)
+        else {
+            continue;
         };
-        member.kind == frasil_space::MemberType::Device
-            && left_out.contains(&DeviceId(member.id))
-            && change.capabilities.iter().flatten().any(|capability| {
-                capability.name == frasil_space::checkpoint::DORMANT
-                    && capability.mode == frasil_space::CapabilityMode::Extends
-                    && !replica
-                        .roster()
-                        .state(&member)
-                        .is_some_and(|state| state.capabilities.contains(capability))
-            })
-    });
-    if marks {
-        return Err(Error::NotAllowed(
-            "the checkpoint this device follows waits for votes and its record gives this administrator no slot: it is not marked dormant while that checkpoint waits",
-        ));
+        let now = if replica.lowers_without_twin(&device) {
+            TwinNeed::None
+        } else {
+            replica
+                .slot_of(&device)
+                .map_or(TwinNeed::Unsignable, |info| TwinNeed::Lowers(info.slot))
+        };
+        let there = match &entry.slot {
+            Some(slot) => u8::try_from(slot.index).map_or(TwinNeed::Unsignable, |index| {
+                TwinNeed::Lowers(SlotId::new(slot.commitment, index, slot.maker))
+            }),
+            None if record.uses(frasil_space::checkpoint_record::FEATURE_SLOTS) => TwinNeed::None,
+            None => TwinNeed::Unsignable,
+        };
+        if now != there {
+            return Err(Error::NotAllowed(
+                "the checkpoint this device follows waits for votes, and its world asks another twin of this change: make it again once that checkpoint has taken effect",
+            ));
+        }
     }
     Ok(())
 }

@@ -18,6 +18,7 @@ mod client_bound_keys;
 mod client_catch_up;
 mod client_checkpoint_newcomers;
 mod client_checkpoint_records;
+mod client_checkpoint_repair;
 mod client_checkpoints;
 mod client_client;
 mod client_cluster_takeover;

@@ -143,11 +143,12 @@ def recovery(prefix: str, uses=None):
 SECOND_SCENES = {**SCENES, "recovery": recovery}
 
 
-def left_out(prefix: str):
+def left_out(prefix: str, late: bool = False):
     """P checkpoints; P grants A administer at rank 200 and B at 255, A1
     and B1 enrolling their slots; P checkpoints again in the first form,
     which gives A and B no `slot` entry; every administrator votes, so the
-    second checkpoint takes effect."""
+    second checkpoint takes effect. With `late`, B1 enrols only after the
+    second checkpoint, whose cut carries B's slot with no pseudonym."""
     r = _space(prefix)
     c1, _ = SC.make_cut(r, "P", "P0", "P checkpoints (1)")
     r.sync(*r.everyone())
@@ -155,11 +156,23 @@ def left_out(prefix: str):
     for who, p, rank in (("A", "A1", 200), ("B", "B1", S.MAX_RANK)):
         made, _ = r.grant_admin("P", "P0", who, f"P grants {who} administer", rank=rank)
         r.sync(*r.everyone())
+        if who == "B" and late:
+            rb = made
+            continue
         r.enrol(p, who, made, 0, f"{p} enrols")
         r.sync(*r.everyone())
     c2, _ = SC.make_cut(r, "P", "P0", "P checkpoints (2)", uses=None)
     r.sync(*r.everyone())
-    _votes(r, 2, ("P", "A", "B"))
+    if not late:
+        _votes(r, 2, ("P", "A", "B"))
+        return r, [c1, c2]
+    _votes(r, 2, ("P", "A"))
+    r.anchor("B", "B votes (2)")
+    r.sync(*r.everyone())
+    r.enrol("B1", "B", rb, 0, "B1 enrols after the checkpoint")
+    r.sync(*r.everyone())
+    r.request("B1", S.ack_body(), "B1 votes (2)", view=r.hist.view["B1"] | r.hist.view["B"])
+    r.sync(*r.everyone())
     return r, [c1, c2]
 
 
@@ -180,6 +193,9 @@ def _claiming(r, slot_of: str, pseudonym: str):
 AUTHOR_CASES = {
     # By the pseudonym its predecessor's cut enrols in its slot.
     "rightful": dict(pseudonym="B1"),
+    # By the pseudonym enrolled in its slot after the predecessor's cut,
+    # which carries that slot with none.
+    "enrolled_after_cut": dict(pseudonym="B1", late=True),
     # Its cut signed by another administrator's pseudonym, its record naming
     # its own slot.
     "other_pseudonym": dict(pseudonym="P0", tamper=("B", "B1")),
@@ -193,7 +209,7 @@ AUTHOR_CASES = {
 
 
 def author_case(prefix: str, case: dict):
-    r, made = left_out(prefix)
+    r, made = left_out(prefix, case.get("late", False))
     if case.get("disown"):
         r.request("P0", S.disown_body(r.admin_slot["B"]), "P0 disowns B's administrator slot",
                   view=r.hist.view["P0"] | r.hist.view["P"])
@@ -220,7 +236,8 @@ def claimed(prefix: str):
 # an event that grants C administer with the twin of that grant and removes
 # A, which an administer change does not share (AdminAlone), with no twin;
 # in the world of the rightful third checkpoint, whose record uses feature 4, and
-# in the world of the first-form one before it.
+# in the world of the first-form one before it, with no twin and with one
+# naming A's slot of the cut, which no entry names.
 def lowering(prefix: str, world: str, how: str):
     r, made = claimed(prefix) if world == "second" else left_out(prefix)
     if how == "twin":
@@ -403,7 +420,8 @@ def record_form_vectors(prefix: str) -> dict:
                 f"{prefix}/lowering/{world}/{how}",
                 lowering(f"{prefix}/lowering/{world}/{how}", world, how))
             for world, how in (("second", "no_twin"), ("second", "twin"),
-                               ("second", "after_shared"), ("first", "no_twin"))},
+                               ("second", "after_shared"), ("first", "no_twin"),
+                               ("first", "twin"))},
         "refused": {
             **{name: history_vector(f"{prefix}/refused/{name}",
                                     refused(f"{prefix}/refused/{name}", change))
@@ -422,14 +440,20 @@ def self_test() -> None:
     vectors = record_form_vectors("checkpoints/record-forms")
     for name, x in vectors["second_form"].items():
         assert all(c["verdict"] == "valid" for c in x["checkpoints"]), (name, x["checkpoints"])
-    want = {"rightful": "valid", "other_pseudonym": "BadCheckpoint", "named_slot": "BadTwin",
+    want = {"rightful": "valid", "enrolled_after_cut": "valid",
+            "other_pseudonym": "BadCheckpoint", "named_slot": "BadTwin",
             "other_rank": "BadCheckpoint", "out_slot": "BadTwin"}
     assert set(want) == set(AUTHOR_CASES)
     for name, x in vectors["author_with_no_slot"].items():
         assert x["checkpoints"][-1]["verdict"] == want[name], (name, x["checkpoints"][-1])
+    for name in ("rightful", "enrolled_after_cut"):
+        x = vectors["author_with_no_slot"][name]["checkpoints"]
+        # The second record gives B no entry; the third, B's, gives it its slot.
+        assert x[1]["slots"]["B"] is None and x[2]["slots"]["B"] is not None, (name, x)
     lowered = vectors["lowering_without_slot"]
     for name, verdict in (("second_form_no_twin", "valid"), ("second_form_twin", "UnexpectedTwin"),
-                          ("first_form_no_twin", "TwinRequired")):
+                          ("first_form_no_twin", "TwinRequired"),
+                          ("first_form_twin", "BadTwin")):
         assert lowered[name]["verdicts"]["removal"]["verdict"] == verdict, name
     x = lowered["second_form_after_shared"]
     assert (x["verdicts"]["shared"]["verdict"], x["verdicts"]["removal"]["verdict"]) \
@@ -479,20 +503,33 @@ class _Model:
         self.gone = set()
         self.form = {}               # checkpoint -> "old" or "updated"
         self.twinless = []           # lowerings signed with no twin
+        self.waited = 0              # lowerings a waiting checkpoint held back
+        self.disowned = []           # slots disowned before a twinless lowering
+        self.left_in = []            # slots such a lowering left in
         self.own_checkpoints = 0
         self.n = 0
         # How readily an administrator with no slot entry checkpoints itself,
         # rather than being lowered.
         self.claim_rate = self.rng.choice((0.6, 0.15))
+        # Histories that leave a slot in where "Repair" disowns it, drawn
+        # apart so that the rest of a history is as its seed gives it.
+        self.keep_slots = random.Random(f"keep/{seed}").random() < 0.3
+        # Histories where one of A and B enrols only after the cut of the
+        # first-form checkpoint that leaves it out, so that its cut carries
+        # the slot with no pseudonym ("An author with no slot"), drawn apart
+        # as `keep_slots` is.
+        late = random.Random(f"late/{seed}")
+        self.enrols_late = late.choice(("A", "B")) if late.random() < 0.35 else None
+        self.waiting, self.records, self._now = [], {}, None
         self.slotless = []
         if self.rng.random() < LEFT_OUT:
             self.leave_out()
 
     def leave_out(self) -> None:
         """A checkpoint in effect; P grants A and B administer, each
-        enrolling; a proposer checkpoints in the first form, whose record
-        gives A and B no `slot` entry, and every
-        administrator votes, so that it takes effect."""
+        enrolling, `enrols_late` only after the next cut; a proposer
+        checkpoints in the first form, whose record gives A and B no `slot`
+        entry, and every administrator votes, so that it takes effect."""
         r = self.r
         self.propose("P", False)
         self.sync()
@@ -500,11 +537,18 @@ class _Model:
             made, _ = r.grant_admin("P", "P0", who, self.label(f"P grants {who} administer"),
                                     rank=rank)
             self.sync()
-            r.enrol(FIRST[who], who, made, 0, self.label(f"{FIRST[who]} enrols"))
-            self.sync()
-            self.rank[who], self.granted[who], self.pseudonym[who] = rank, made, FIRST[who]
+            self.rank[who], self.granted[who] = rank, made
+            if who != self.enrols_late:
+                r.enrol(FIRST[who], who, made, 0, self.label(f"{FIRST[who]} enrols"))
+                self.sync()
+                self.pseudonym[who] = FIRST[who]
         self.propose("P", True)
         self.sync()
+        late = self.enrols_late
+        if late is not None:
+            r.enrol(FIRST[late], late, self.granted[late], 0, self.label(f"{FIRST[late]} enrols"))
+            self.sync()
+            self.pseudonym[late] = FIRST[late]
         for w in ("P", "A", "B"):
             r.anchor(w, self.label(f"{w} votes"))
             r.sync(w, self.pseudonym[w])
@@ -557,6 +601,68 @@ class _Model:
         found = [s_ for s_ in tv.sk.slots if tv.slot_device(s_) == d]
         return found
 
+    def _no_entry(self, rec, who) -> bool:
+        """Whether record `rec` holds `who` at administer with no `slot`
+        entry."""
+        if not isinstance(rec, dict):
+            return False
+        return any(m["member"] == self.r.member(who) and m["level"] == R.ADMINISTER
+                   and m["slot"] is None for m in rec["members"])
+
+    @staticmethod
+    def _need(slot, feature: bool):
+        """What a lowering asks for in a world: a twin lowering `slot`; no
+        twin ("none") where the world's record uses feature 4 and no slot is
+        made for the device; or nothing that passes ("no twin passes")."""
+        if slot is not None:
+            return slot
+        return "none" if feature else "no twin passes"
+
+    def _asks(self, c, who):
+        """What waiting checkpoint `c`'s world asks of a lowering of `who`:
+        by the slot its record's entry names, or with no entry by its form;
+        as the world in effect where the record does not hold `who` at
+        administer."""
+        rec = self.records.get(c)
+        entry = None if not isinstance(rec, dict) else next(
+            (m for m in rec["members"] if m["member"] == self.r.member(who)), None)
+        if entry is None or entry["level"] != R.ADMINISTER:
+            return self._now
+        slot = None if entry["slot"] is None else tuple(entry["slot"][:3])
+        return self._need(slot, CP.FEATURE_SLOTS in rec.get("uses", ()))
+
+    def _disown_unnamed(self, sp, by: str, who: str) -> None:
+        """roster.md, 3.15.7, "Repair": before a lowering with no twin, `by`'s
+        pseudonym disowns each slot of the world's cut that is in and that no
+        entry of its record names, unless another administrator still has no
+        slot in the world; it leaves out one of a higher rank than its own.
+        With `keep_slots`, the history leaves them in, so that the peer's
+        stability set can be read with such a slot in it."""
+        r = self.r
+        if any(not self.slot_of(sp, w) for w in self.admins(sp) if w != who):
+            return
+        cut = r.twin_names[sp.base["id"]]
+        body = SC.PCtx(r.log).body(cut)
+        named = {tuple(m["slot"][:3]) for m in sp.base["record"]["members"]
+                 if m["slot"] is not None}
+        tv = sp.storage
+        tv.space = sp
+        unnamed = [x for x in body["slots"] if x["slot"] not in named
+                   and tv.sk.merged.get(x["slot"], {}).get("in")
+                   and x["rank"] <= self.rank[by]]
+        if not unnamed:
+            return
+        if self.keep_slots:
+            self.left_in.extend(x["slot"] for x in unnamed)
+            return
+        p = self.pseudonym[by]
+        self.follow(by)
+        for x in unnamed:
+            r.request(p, S.disown_body(x["slot"]), self.label(f"{p} disowns a slot of the cut"),
+                      view=r.hist.view[p] | r.hist.view[by])
+            r.sync(by, p)
+            self.disowned.append(x["slot"])
+
     def step(self) -> None:
         r, rng = self.r, self.rng
         ctx, world = self.world()
@@ -565,10 +671,18 @@ class _Model:
         signers = [w for w in admins if self.signs(sp, w)]
         waiting = [c for c in r.checkpoints if world.status.get(c, (False,))[0]
                    and c not in world.chain]
+        self.waiting = waiting
+        self.records = {c: ctx.record(c) for c in waiting}
         # An administrator the record in effect gives no slot, enrolled in
         # a slot of its cut that no entry names, checkpoints itself.
         slotless = [w for w in admins if w not in signers and w not in self.unenrolled
                  and w in self.pseudonym and world.chain]
+        # So does `enrols_late`, whose pseudonym the skeleton after the cut
+        # binds, while the record in effect gives it no `slot` entry.
+        late = self.enrols_late
+        if late in admins and late not in slotless and late not in self.unenrolled \
+                and world.chain and self._no_entry(ctx.record(world.chain[-1]), late):
+            slotless.append(late)
         self.slotless = slotless
         if slotless and not waiting and rng.random() < self.claim_rate:
             self.propose(rng.choice(slotless), False)
@@ -659,15 +773,28 @@ class _Model:
             else R.Change(R.CHANGE, r.member(who), level=R.WRITE)
         what = "removes" if remove else "lowers"
         slots = self.slot_of(sp, who)
-        if slots:
+        lowered = (r.admin_slot[who] if r.admin_slot.get(who) in slots else slots[0]) \
+            if slots else None
+        feature = sp.base is not None and CP.FEATURE_SLOTS in sp.base["record"].get("uses", ())
+        if lowered is None and not feature:
+            return  # no twin it could sign passes, and none is due
+        self._now = self._need(lowered, feature)
+        # roster.md, 3.15.7, "A lowering while a checkpoint waits": the
+        # event follows each valid checkpoint waiting in `by`'s view, and is
+        # signed only when each such checkpoint's world asks the same twin,
+        # or none, as the world in effect.
+        if any(self._asks(c, who) != self._now for c in self.waiting
+               if c in r.hist.view[by]):
+            self.waited += 1
+            return
+        if lowered is not None:
             self.follow(by)
             r.named(by, self.pseudonym[by], self.label(f"{by} {what} {who}"), [change],
-                    lower=r.admin_slot[who] if r.admin_slot.get(who) in slots else slots[0])
-        elif sp.base is not None and CP.FEATURE_SLOTS in sp.base["record"].get("uses", ()):
+                    lower=lowered)
+        else:
+            self._disown_unnamed(sp, by, who)
             e = r.act(by, [change], self.label(f"{by} {what} {who}, no slot"))
             self.twinless.append(e)
-        else:
-            return  # no twin it could sign passes, and none is due
         if remove:
             self.gone.add(who)
             self.unenrolled.discard(who)
@@ -691,13 +818,22 @@ def check_history(seed: int, steps: int = 20) -> dict:
        gives an administrator no `slot` entry;
     4. an entry "An author with no slot" gives names a slot of the
        predecessor's cut that its record leaves unnamed only for the
-       checkpoint's author, enrolled there to the pseudonym signing its
-       cut, at the author's rank; no two entries name one slot;
+       checkpoint's author, enrolled to the pseudonym signing its cut, the
+       predecessor's cut enrolling it too or none (counted as
+       `claimed_late`), at the author's rank; no two entries name one
+       slot;
     5. a slot that is in at the peer, of the cut's or made for a roster
        event the replica holds valid, maps at the replica to no device but
        an administrator;
     6. a checkpoint whose proposer chose its form is never BadCheckpoint,
-       and BadTwin only while the peer holds its cut pending."""
+       and BadTwin only while the peer holds its cut pending;
+    7. a lowering signed with no twin, by roster.md, 3.15.7, "A lowering
+       while a checkpoint waits", is valid, `Late` or held, never voided
+       for its twin (`TwinRequired`, `UnexpectedTwin`, `BadTwin`);
+    8. at the peer, a slot that "Repair" disowned before such a lowering
+       is out of the stability set once the disown has settled or waited
+       T, and one a history left in stays in it while it is in
+       (peers.md, 3.14 Stability at the peer)."""
     m = _Model(seed)
     for _ in range(steps):
         m.step()
@@ -706,9 +842,10 @@ def check_history(seed: int, steps: int = 20) -> dict:
     ctx, world, new, records = _judged(r)
     _, old_world, old, _ = _judged(r, old=True)
     out = {"events": len(final), "checkpoints": len(r.checkpoints),
-           "second_form": 0, "claimed": 0, "twinless_valid": 0, "old_held": 0,
+           "second_form": 0, "claimed": 0, "claimed_late": 0, "twinless_valid": 0, "old_held": 0,
            "old_form": sum(v == "old" for v in m.form.values()), "own_checkpoints": m.own_checkpoints,
-           "twinless": len(m.twinless), "old_before": 0}
+           "twinless": len(m.twinless), "old_before": 0, "waited": m.waited,
+           "disowned": len(m.disowned), "left_in": 0, "released": 0}
     behind = any(not old[c][0] and old[c][1] in CP.HELD for c in world.chain)
     for i, v in new.items():
         o = old.get(i, v)
@@ -754,12 +891,28 @@ def check_history(seed: int, steps: int = 20) -> dict:
                 continue
             s_ = p_cut[tuple(x["slot"][:3])]
             assert x["member"][1] == r.log.events[c].author, ("4: claimed by another", seed)
-            assert s_["pseudonym"] is not None \
-                and r.log.events[s_["pseudonym"]].author == cut_author, ("4: pseudonym", seed)
+            assert s_["pseudonym"] is None \
+                or r.log.events[s_["pseudonym"]].author == cut_author, ("4: pseudonym", seed)
+            assert x["slot"][3] == cut_author, ("4: enrolled", seed)
             assert s_["rank"] == x["rank"], ("4: rank", seed)
             out["claimed"] += 1
+            out["claimed_late"] += s_["pseudonym"] is None
     for e in m.twinless:
-        out["twinless_valid"] += bool(new.get(e, (False,))[0])
+        v = new.get(e, (False, "Pending"))
+        out["twinless_valid"] += bool(v[0])
+        assert v[0] or v[1] == CP.LATE or v[1] in CP.HELD, ("7", seed, r.name(e), v)
+    sk = SC.skeleton_of(pctx, final)
+    lowerings = sk.lowerings()
+    # Every lowering seen long ago: it is settled by now at the latest.
+    in_set = set(sk.stability_set(({x: {"timeline": 0} for x in lowerings},
+                                   {"timeline": 1 << 62}, 1)))
+    for s_ in m.disowned:
+        assert s_ not in in_set, ("8: a disowned slot holds stability back", seed)
+        out["released"] += 1
+    for s_ in m.left_in:
+        if sk.merged.get(s_, {}).get("in"):
+            assert s_ in in_set, ("8: a slot left in is out of the stability set", seed)
+            out["left_in"] += 1
     sp = world.space
     if sp.storage is not None:
         tv = sp.storage

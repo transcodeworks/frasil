@@ -86,6 +86,14 @@ pub trait RosterFacts {
     /// from it; for the genesis, its founder.
     fn administer_changes(&self, event: EventId) -> AdministerChanges;
 
+    /// The devices an opened roster event grants `administer`, in order:
+    /// the `grants` of [`administer_changes`](Self::administer_changes),
+    /// which a rule about lowerings never changes. The slot an event makes
+    /// is read from them alone.
+    fn administer_grants(&self, event: EventId) -> Vec<DeviceId> {
+        self.administer_changes(event).grants
+    }
+
     /// The rank each grant of an opened roster event gives (roster.md, 2.3
     /// Changes, key 15), one per device of
     /// [`administer_changes`](Self::administer_changes)'s `grants`, in that
@@ -309,8 +317,7 @@ impl<'s, 'a, R: RosterFacts> TwinChecks<'s, 'a, R> {
             return None;
         }
         self.roster
-            .administer_changes(event)
-            .grants
+            .administer_grants(event)
             .get(usize::from(slot.reference.index))
             .copied()
     }

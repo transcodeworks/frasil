@@ -99,21 +99,39 @@ for its vote as for any administrator that has not voted, until the
 member is excused, for example removed or marked dormant. Admit
 administrators with history.
 
-A device proposes no checkpoint whose record would give an administrator
-no slot while the space's skeleton holds one for it, as for an
-administrator admitted, or raised to administer again, since the
-checkpoint in effect (`propose_checkpoint` fails with
-`Error::NotAllowed`), and it votes for no such checkpoint that another
-device proposed. `Space::checkpoints` lists, for each pending checkpoint,
-the administrators its record leaves out (`slots_left_out` in Rust). A
-device that follows such a checkpoint, the one that proposed it for
-example, does not remove or demote those administrators, or mark them
-dormant, while it waits (`Error::NotAllowed`). A space with an
-administrator admitted, or raised to administer again, since its last
-checkpoint takes no further checkpoint while that administrator
-administers. With the automatic policy the device proposes none and
-reports no error: `Space::checkpoints` then lists no pending checkpoint
-while `roster_events_since` grows.
+A device writes a checkpoint's record in the second form, with feature 4,
+when the first form would not name the administrator slots its cut
+carries: after an administrator was admitted, enrolled, or raised to
+administer again since the checkpoint in effect, or while the record in
+effect gives an administrator no slot. The next record is in the first
+form again once the first form names them. A device of a version that
+reads only the first form holds such a checkpoint, and its space reports
+that it needs a later version (`Space::needs_later_version`).
+`Space::checkpoints` lists, for each pending checkpoint, the features its
+record uses (`uses`), the administrators it waits for that have stated
+none of them (`not_stated`), and the administrators whose slots its record
+leaves out (`slots_left_out` in Rust).
+
+A device votes for a checkpoint whose record leaves an administrator's
+slot out as for any other, and its pseudonym votes for that checkpoint's
+cut also once the checkpoint is in effect in its view, whichever device
+voted last. Once it is in effect, that administrator's device proposes
+the next checkpoint itself, as soon as none waits for votes and its rank
+delay among the administrators left without a slot has passed, signed by
+the pseudonym enrolled in its slot: its record names the slot again.
+Where that device does not answer, another administrator marks it
+dormant if the next checkpoint would wait for it, has a checkpoint in the
+second form take effect, and then removes or demotes it: the device signs
+the change with no twin, and first disowns the slot no record entry
+names, unless another administrator still lacks a slot. In the world of
+a first-form checkpoint that leaves an administrator without a slot, no
+device removes or demotes that administrator (`Error::NotAllowed`).
+
+While the checkpoint a device follows waits for votes, the device removes
+or demotes an administrator only when that checkpoint's record asks the
+same of the change as the record in effect: the same slot lowered, or
+none. Otherwise the change fails with `Error::NotAllowed`; make it again
+once the checkpoint has taken effect.
 
 ### What a device keeps of the past
 

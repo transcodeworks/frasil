@@ -512,8 +512,8 @@ A **member entry** is a map:
   `p`'s record gives the checkpoint's author, an administrator there, no
   `slot` entry, a slot of `p`'s cut is made for the author as well, in
   that skeleton, when it is in there, no entry of `p`'s record names it,
-  `p`'s cut and that skeleton both enrol in it the pseudonym that signs
-  the checkpoint's cut, and its rank ([peers.md](peers.md), section 2.4)
+  that skeleton enrols in it the pseudonym that signs the checkpoint's
+  cut, `p`'s cut enrolling that pseudonym in it too or none, and its rank ([peers.md](peers.md), section 2.4)
   is the author's rank in `p`'s record. Only the holder of that pseudonym's key signs such a cut
   ([peers.md](peers.md), section 3.21, step 5), and the rank gives the
   author no more than the roster already does; no skeleton event is added
@@ -2421,7 +2421,7 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   its view, and the cut of the last one in effect is in effect in its view
   by peers.md's rule (every enrolled slot acknowledged it), since its own
   cut is otherwise `CutPending` and the checkpoint `BadTwin`; the most senior administrator proposes first, the others
-  after their rank delay ([keys.md](keys.md), "The rank and the delay")
+  after their rank delay ([keys.md](keys.md), 3.11 The rank and the delay)
   with the epoch as trigger. An application MAY propose more often, and
   MAY turn proposing off. A device that collected an event after the last
   checkpoint in effect, or any event while none is in effect
@@ -2436,10 +2436,28 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   place against it is not known yet: the record reads that unit's height
   and tip, which it holds no past to derive. It does not ask for such a
   unit, as its base stops it there, and proposes once it holds every such
-  unit. It proposes no checkpoint whose record leaves out an
-  administrator's slot (below). It writes its record in the first form
-  (section 2.8, "The two forms"); it judges and votes for a checkpoint
-  in either form.
+  unit. It writes its record in the form "The form of a proposal"
+  (below) chooses, proposes no checkpoint whose record leaves out an
+  administrator's slot (below), and judges and votes for a checkpoint in
+  either form (section 2.8, "The two forms"). An administrator that has
+  no slot proposes as "Repair" (below) says.
+- **The form of a proposal.** A client writes its record in the second
+  form with feature 4 (section 2.8, "The two forms") exactly when the
+  checkpoint has a predecessor `p` and:
+  - (a) the `slot` entries the first form gives are not those the second
+    form with feature 4 gives, which read the skeleton after `p`'s cut
+    (section 2.8, "Slot entries"); or
+  - (b) that skeleton holds no slot, in or out, made for a device at
+    `administer` in its view.
+
+  Otherwise it leaves feature 4 out, and with no other feature it writes
+  the first form. It never signs a checkpoint in the first form for which
+  (a) or (b) holds. (a) holds after an administrator is granted, or raised
+  to `administer` again, after `p`, and after a slot of `p`'s cut is
+  enrolled after `p`; (b) holds only where the record of `p`, or of a
+  checkpoint before it, in the first form after a predecessor, gives an
+  administrator no `slot` entry. The next checkpoint is in the first form
+  again unless (a) or (b) holds for it too.
 - **Voting.** An administrator's client that judges a checkpoint valid
   votes promptly, by any event after it (an anchor if it has nothing to
   write), unless it holds a concurrent checkpoint it has voted for, and
@@ -2447,41 +2465,90 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   derives: it first fetches the granted spaces' logs and the lists that
   the key events of the checkpoint's past wait on, and one whose entries
   differ from its own it never votes for, and lists for the
-  administrator. Nor does it vote for one whose record leaves out an
-  administrator's slot (below). One that judges it void, or holds it
+  administrator. It votes for one whose record leaves out an
+  administrator's slot as for any other (below). One that judges it void, or holds it
   (`Sealed`, `ExtensionRequired`), does not cite it. In a space with a skeleton, it
   votes only once each always-on peer of the space that it reaches has
   acknowledged the checkpoint's cut (at once when it reaches none), and with its pseudonym too, by a skeleton event
   after the checkpoint ([peers.md](peers.md), "The administrator's
   duties"): the peer counts the pseudonym's vote where replicas count the
-  device's.
+  device's. Its pseudonym votes for the cut of the checkpoint in effect
+  in its view also while the skeleton and the roster differ there only
+  by administrators that checkpoint's record gives no `slot` entry
+  ([peers.md](peers.md), 3.15).
 - **A record that leaves out an administrator's slot.** A client
-  proposes no checkpoint, and votes for none, whose record gives no `slot`
-  entry (section 2.8, key 13) to an administrator of that record for which
-  the skeleton its `slot` entries read (section 3.15.5, Skeleton: the
-  skeleton after the predecessor's cut, or the one from the root without a
-  predecessor) holds a slot that is in. Nor does it propose one with a
-  `slot` entry that the cut it would sign fails at step 9 of section
-  3.15.2 (section 3.15.8, "Twins and the skeleton"). For such a proposal
-  it signs nothing, neither the cut nor the checkpoint, and tells the
-  application. A waiting checkpoint whose record leaves out such a slot
-  and that waits for its vote it builds on no event of, as one whose
-  record it refuses ("Following"); of every waiting checkpoint it tells
-  the application which administrators the record leaves out. It reads
-  this from the waiting checkpoint's own record and cut, never from its
-  current roster: a slot of the cut that no entry names maps to the
+  proposes no checkpoint whose record gives no `slot` entry (section 2.8,
+  key 13) to an administrator of that record for which the skeleton its
+  `slot` entries read (section 3.15.5, Skeleton: the skeleton after the
+  predecessor's cut, or the one from the root without a predecessor)
+  holds a slot that is in, which the form "The form of a proposal"
+  chooses never gives. Nor does it propose one with a `slot` entry that
+  the cut it would sign fails at step 9 of section 3.15.2 (section 3.15.8,
+  "Twins and the skeleton"). For such a proposal it signs nothing,
+  neither the cut nor the checkpoint, and tells the application. A
+  waiting checkpoint whose record leaves out an administrator's slot it
+  judges, follows and votes for as any other; of every waiting checkpoint
+  it tells the application which administrators the record leaves out. It
+  reads this from the waiting checkpoint's own record and cut, never from
+  its current roster: a slot of the cut that no entry names maps to the
   device whose entry in the predecessor's record names it, else to the
   device the roster event whose twin made the slot grants `administer` at
   the slot's index ([peers.md](peers.md), section 3.10), so an
-  administrator its view has removed since still counts. A device that
-  follows such a checkpoint while it waits for votes, as its author and a
-  device whose own events already follow it do, does not remove an
-  administrator whose slot the record leaves out, lower it below
-  `administer` or extend `frasil.dormant` to it while the checkpoint
-  waits: it signs neither the roster event nor a twin for it, and tells
-  the application why. These are rules for clients alone: no verdict of
+  administrator its view has removed since still counts. Once such a
+  checkpoint is in effect, the administrators it leaves out are repaired
+  as "Repair" says. These are rules for clients alone: no verdict of
   section 3.15.2, and nothing a replica or a peer accepts, depends on
   them.
+- **Repair.** Where the record of the checkpoint in effect gives an
+  administrator no `slot` entry, as a record in the first form after a
+  predecessor can (section 2.8, "Slot entries"):
+  - An administrator's client that finds no slot made for its device in
+    the world of the checkpoint in effect, and holds the key of the
+    pseudonym that world's skeleton enrols in a slot of that checkpoint's
+    cut that is in, that the cut enrols it in too or enrols none in, that
+    no entry of its record names and whose rank is its own rank in that
+    record, proposes the next checkpoint itself once no checkpoint waits
+    for votes in its view and its rank delay, counted among the
+    administrators that record gives no `slot` entry, has passed
+    ([keys.md](keys.md), 3.11 The rank and the delay), whatever the history
+    since the last one: in the second form with feature 4, its cut signed by
+    that pseudonym, so that its record gives it that slot (section 2.8,
+    "An author with no slot").
+  - A client that removes such an administrator, or demotes it below
+    `administer`, in the world of a checkpoint whose record uses feature
+    4 signs the roster event with no twin (section 3.8, "A lowering
+    without a slot"). Before it, by its own pseudonym, it disowns each
+    slot of that checkpoint's cut that is in there and that no entry of
+    its record names, unless another administrator of its roster, the
+    lowered ones left out, still has no slot made for it in that world;
+    it leaves out a disown its slot's rank does not allow
+    ([peers.md](peers.md), section 3.12, `HigherRank`). A peer keeps such
+    a slot in its stability set until it is disowned ([peers.md](peers.md),
+    3.14 Stability at the peer). A slot disowned stays out when the
+    roster event is then not signed: the administrator can no longer take
+    it back itself, and is lowered with no twin; a grant after that gives
+    it a new slot.
+  - In the world of a checkpoint whose record is in the first form, no
+    roster event that lowers such an administrator can be signed: a
+    client has a checkpoint in the second form take effect first, and
+    marks the administrator `frasil.dormant` before it proposes that
+    checkpoint when the checkpoint would otherwise wait for its vote.
+- **A lowering while a checkpoint waits.** While the checkpoint a client
+  follows waits for votes, it signs a roster event that removes an
+  administrator, or demotes it below `administer`, only when that
+  checkpoint's world asks of the event the twin that the world in effect
+  asks: a twin that lowers the slot the waiting record's `slot` entry for
+  that administrator names, which is the slot the world in effect holds
+  for it, or no twin in either, where both records use feature 4 and the
+  waiting record gives that administrator no `slot` entry. The event
+  follows the checkpoint, and once the checkpoint takes effect it is
+  judged in that checkpoint's world (section 3.15.5), where a twin the
+  world before asked for, or its absence, voids it (`BadTwin`,
+  `TwinRequired`, `UnexpectedTwin`). Otherwise the client signs nothing,
+  neither the roster event nor a twin, and tells the application to make
+  the change again once the checkpoint has taken effect or no longer
+  waits. An administrator the waiting record does not list at
+  `administer` is lowered as in the world in effect.
 - **Forgetting.** A client forgets what came before a checkpoint in effect
   (section 3.15.6), and what came before a list checkpoint in effect in
   its person's device list ([identity.md](identity.md), 3.16 List
@@ -3330,7 +3397,9 @@ view says which events of each list it holds.
   administrator granted after the predecessor (`recovery`).
   `author_with_no_slot`: B, which the second checkpoint's record gives no
   entry, checkpoints in the second form: signed by the pseudonym that
-  checkpoint's cut enrols in its unnamed slot (`rightful`, valid); signed
+  checkpoint's cut enrols in its unnamed slot (`rightful`, valid); by the
+  pseudonym B enrols in that slot after the cut, which carries it with
+  none (`enrolled_after_cut`, valid, its record naming the slot); signed
   by another administrator's pseudonym, its record naming its own slot
   (`other_pseudonym`, `BadCheckpoint`); naming a slot an entry names
   (`named_slot`, `BadTwin`); naming a slot of another rank (`other_rank`,
@@ -3340,8 +3409,10 @@ view says which events of each list it holds.
   checkpoint whose record uses feature 4 (valid; `UnexpectedTwin`), with
   no twin there after an event that grants C administer, with the twin
   of that grant, and removes A (`after_shared`: that event `AdminAlone`,
-  the removal valid), and with no twin in the world of one in the first
-  form (`TwinRequired`).
+  the removal valid), and in the world of one in the first form with no
+  twin (`TwinRequired`) and with a twin that names A's slot of the cut
+  (`first_form_twin`, `BadTwin`: a slot of the cut that no entry names
+  maps to no device, section 3.15.8).
   `refused`: the second checkpoint's record in the second form, changed:
   key 10 with key 3 an ID, key 3 an array without key 10, `uses` empty,
   `[4, 4]` or `[0, 4]` (`Malformed`, `BadCheckpoint`), `uses` naming

@@ -709,9 +709,10 @@ def _author_slot(sp: R.Space, prev: dict, m, slot, pseudonym: bytes):
     """roster.md, "Slot entries", an author with no slot: when the
     predecessor's record gives the author, an administrator there, no
     `slot` entry, a slot of the predecessor's cut that is in, that no entry
-    of that record names, in which that cut enrols the pseudonym signing
-    the checkpoint's cut, and whose rank is the author's rank there, is made
-    for the author too; the entry is the most senior slot made for it."""
+    of that record names, in which that skeleton enrols the pseudonym
+    signing the checkpoint's cut, that cut enrolling it too or none, and
+    whose rank is the author's rank there, is made for the author too; the
+    entry is the most senior slot made for it."""
     before = prev.get(m)
     if before is None or before["level"] != R.ADMINISTER or before["slot"] is not None:
         return slot
@@ -723,7 +724,8 @@ def _author_slot(sp: R.Space, prev: dict, m, slot, pseudonym: bytes):
         if state is None or not state["in"] or s_ in named or b["rank"] != before["rank"]:
             continue
         pe = b["pseudonym"]
-        if pe is None or tv.log.events[pe].author != pseudonym or state["enrolled"] != pseudonym:
+        if (pe is not None and tv.log.events[pe].author != pseudonym) \
+                or state["enrolled"] != pseudonym:
             continue
         found.append((tv.sk.seniority(s_), s_))
     if slot is not None:

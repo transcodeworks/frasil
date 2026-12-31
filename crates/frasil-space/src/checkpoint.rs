@@ -522,6 +522,8 @@ struct Outcome {
     /// The slots of the cut that are in there and that no entry of the
     /// checkpoint's record names: what "An author with no slot" reads.
     unnamed: Vec<UnnamedSlot>,
+    /// Whether the view has an administrator skeleton.
+    has_skeleton: bool,
     /// Each invite key in, or out only by valid successors, with what its
     /// successors in the view say of it (roster.md, 2.8).
     invites: Vec<InviteFact>,
@@ -652,9 +654,9 @@ fn slot_entry(slot: SlotId, enrolled: Option<DeviceId>) -> SlotEntry {
 /// made for it in the skeleton after the predecessor's cut, `found`; and
 /// for the checkpoint's author, when the predecessor's record gives it, an
 /// administrator there, no entry, also each slot of the cut that is in, no
-/// entry names, enrols there and at the cut the pseudonym that signs the
-/// checkpoint's cut, and whose rank is the author's rank there ("An author
-/// with no slot").
+/// entry names, enrols there the pseudonym that signs the checkpoint's cut,
+/// the cut enrolling it too or none, and whose rank is the author's rank
+/// there ("An author with no slot").
 fn author_slot(
     outcome: &Outcome,
     before: Option<&Record>,
@@ -674,7 +676,9 @@ fn author_slot(
                 .unnamed
                 .iter()
                 .filter(|u| {
-                    u.rank == rank && u.enrolled == Some(pseudonym) && u.at_cut == Some(pseudonym)
+                    u.rank == rank
+                        && u.enrolled == Some(pseudonym)
+                        && u.at_cut.is_none_or(|at| at == pseudonym)
                 })
                 .min_by(|a, b| a.seniority.cmp(&b.seniority))
                 .map(|u| (u.seniority, slot_entry(u.slot, u.enrolled)))
@@ -793,6 +797,7 @@ impl Outcome {
             slots_after,
             out_after,
             unnamed,
+            has_skeleton: space.skeleton().is_some(),
             statuses,
             roster: space.roster().clone(),
             policy: *space.policy(),
@@ -2651,6 +2656,48 @@ impl<'a> Checkpointed<'a> {
         self.record_of(&outcome, previous, form)
     }
 
+    /// The form a client writes the record of a checkpoint over `past` that
+    /// names `previous` in (roster.md, 3.15.7, "The form of a proposal"),
+    /// its cut to be signed by the pseudonym `claim` names for its author:
+    /// the second form with feature 4 when the first form's `slot` entries
+    /// are not those the second form gives, or when the skeleton after the
+    /// predecessor's cut holds no slot, in or out, made for a device at
+    /// `administer` in the view; the first form otherwise, and always
+    /// without a predecessor or a skeleton. `None` as for the record.
+    pub fn form_for(
+        &self,
+        past: &BTreeSet<EventId>,
+        previous: Option<EventId>,
+        claim: Option<(DeviceId, DeviceId)>,
+    ) -> Option<RecordForm> {
+        let outcome = self.outcome_naming(past, previous)?;
+        if previous.is_none() || !outcome.has_skeleton {
+            return Some(RecordForm::first());
+        }
+        let second = RecordForm {
+            uses: vec![crate::checkpoint_record::FEATURE_SLOTS],
+            claim,
+        };
+        let first = self.record_of(&outcome, previous, &RecordForm::first())?;
+        let after = self.record_of(&outcome, previous, &second)?;
+        let slots = |record: &Record| -> Vec<Option<SlotEntry>> {
+            record
+                .members
+                .iter()
+                .map(|entry| entry.slot.clone())
+                .collect()
+        };
+        // (b): an administrator for which that skeleton makes no slot.
+        let slotless = after.administrators().any(|device| {
+            !outcome.slots_after.contains_key(&device) && !outcome.out_after.contains_key(&device)
+        });
+        Some(if slots(&first) != slots(&after) || slotless {
+            second
+        } else {
+            RecordForm::first()
+        })
+    }
+
     /// The resolution a record over `past` naming `previous` reads: `past`
     /// with no checkpoint in effect, or `previous`'s world over it and the
     /// events of `past` its heads reach through events after it. `None`
@@ -3612,6 +3659,7 @@ fn unusable(view: &BTreeSet<EventId>, class: RosterClass) -> Outcome {
         slots_after: BTreeMap::new(),
         out_after: BTreeMap::new(),
         unnamed: Vec::new(),
+        has_skeleton: false,
         invites: Vec::new(),
         spaces: BTreeMap::new(),
         excusals: Vec::new(),

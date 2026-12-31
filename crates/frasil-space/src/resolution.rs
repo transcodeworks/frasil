@@ -818,11 +818,6 @@ pub struct Facts<'j, 's> {
     /// judge holds, so places read from those pasts.
     valid_in_pasts: bool,
     administration: AdministrationMemo,
-    /// Set while [`Self::drop_slotless`] reads which device each slot was
-    /// made for: that reads the grants of the roster event that made it,
-    /// which the rule never changes, so the changes read meanwhile are
-    /// those the event makes before the rule.
-    dropping: std::cell::Cell<bool>,
 }
 
 impl<'j, 's> Facts<'j, 's> {
@@ -836,10 +831,11 @@ impl<'j, 's> Facts<'j, 's> {
         let (Some(world), Some(skeleton)) = (self.judge.world, self.judge.skeleton) else {
             return;
         };
-        if !world.slots_feature || changes.lowers.is_empty() || self.dropping.get() {
+        if !world.slots_feature || changes.lowers.is_empty() {
             return;
         }
-        self.dropping.set(true);
+        // Which device each slot was made for reads the grants alone
+        // (`administer_grants`), which this rule never changes.
         let checks = TwinChecks::new(skeleton, self);
         changes.lowers.retain(|device| {
             skeleton.merged().keys().any(|&slot| {
@@ -847,7 +843,6 @@ impl<'j, 's> Facts<'j, 's> {
                     && checks.slot_device(slot) == Some(*device)
             })
         });
-        self.dropping.set(false);
     }
 
     /// The roster's facts over `valid`, the genesis and valid roster events.
@@ -877,7 +872,6 @@ impl<'j, 's> Facts<'j, 's> {
             valid,
             valid_in_pasts,
             administration,
-            dropping: std::cell::Cell::new(false),
         }
     }
 
@@ -939,6 +933,18 @@ impl RosterFacts for Facts<'_, '_> {
         let mut changes = administer_changes(self.judge.changes(event), &self.roster_at(event));
         self.drop_slotless(event, &mut changes);
         changes
+    }
+
+    fn administer_grants(&self, event: EventId) -> Vec<DeviceId> {
+        if let Some(world) = self.judge.world
+            && event == world.root
+        {
+            return administer_changes(&world.changes, &Roster::default()).grants;
+        }
+        if event == self.judge.log.id() {
+            return vec![self.judge.author(event)];
+        }
+        administer_changes(self.judge.changes(event), &self.roster_at(event)).grants
     }
 
     fn grant_ranks(&self, event: EventId) -> Vec<u8> {

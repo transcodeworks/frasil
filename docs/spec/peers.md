@@ -1181,7 +1181,14 @@ place is one: it has no twin, though the member it removes may be an
 administrator in the merged roster. Replicas run this resolution over the
 same storage events and compare. An administrator disowns an administrator slot the peer keeps for
 a device that is not an administrator, and demotes and re-grants an
-administrator the peer has left without one.
+administrator the peer has left without one. Where the record of the
+checkpoint in effect gives an administrator no `slot` entry
+([roster.md](roster.md), section 2.8, "Slot entries"), no twin can lower
+it, and the repair is roster.md's (section 3.15.7, "Repair"): that
+administrator checkpoints itself in the second form and takes back the
+slot its pseudonym is enrolled in, or another administrator removes or
+demotes it with no twin in the world of a checkpoint in the second form
+and disowns the slot.
 
 ### 3.13 What replicas check
 
@@ -1298,7 +1305,20 @@ client:
 - MUST NOT, while the administrators the skeleton resolves differ from the
   roster's in its view (section 3.12), sign an acknowledgement, a cut, or
   any other skeleton event but the twins of the roster events that repair
-  the difference (a disown, or a demotion and a new grant). Every skeleton
+  the difference (a disown, or a demotion and a new grant), and the cut of
+  a checkpoint whose record uses feature 4 ([roster.md](roster.md),
+  section 2.8, "The two forms") with the skeleton events after that
+  checkpoint that vote for it: such a record names each administrator's
+  slot of the skeleton after its predecessor's cut, and gives its author
+  one by "An author with no slot". The third exception is the vote of a
+  pseudonym the cut of the checkpoint in effect in its device's view
+  names, for that cut, when it has not voted and the administrators that
+  differ are those that checkpoint's record gives no `slot` entry: the
+  withholding keeps a cut from taking effect before the difference is
+  repaired, but once the checkpoint is in effect at replicas the only
+  repair is the next checkpoint ([roster.md](roster.md), section 3.15.7,
+  "Repair"), which needs this cut in effect. That vote acknowledges
+  nothing else. Every skeleton
   event after a checkpoint is a vote for its cut, so this withholds its
   votes too; a repair twin after the checkpoint is a vote as well, which
   is sound, since the demotion it carries excuses the member at replicas
@@ -1829,7 +1849,10 @@ afresh from it.
   entry: the peer neither waits for it nor lets it excuse, and honest
   administrators withhold their votes while the skeleton holds no slot for
   an administrator (section 3.15), so that difference is repaired, by a new
-  grant, before the cut takes effect. These are the replicas' excuses, read from
+  grant, before the cut takes effect. A cut whose checkpoint's record
+  gives an administrator no `slot` entry is voted for all the same
+  (section 3.15), and the next checkpoint repairs that administrator
+  ([roster.md](roster.md), section 3.15.7, "Repair"). These are the replicas' excuses, read from
   the skeleton: removed, demoted or marked dormant by a member that
   outranks it, by itself, or by a recovery member of a rank at least its
   own, since a twin lowers a slot exactly when its roster event does one of
