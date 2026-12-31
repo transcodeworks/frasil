@@ -69,7 +69,7 @@ pub use coverage::{CoverageEvent, coverage};
 pub use cuts::{Checkpoints, Cuts, CutsCheck, HeldEnvelopes, MAX_CUTS, NoCheckpoints};
 pub use decode::{Event, VerifiedEvent, decode};
 pub use envelope::{Envelope, EventId};
-pub use log::{Ancestry, Log, Placement, SignatureState, Stub, check_path};
+pub use log::{Ancestry, Log, MarkedPasts, Placement, SignatureState, Stub, check_path};
 pub use proofs::{Equivocation, ProofType, encode_proof, verify_proof};
 pub use refs::Ref;
 
