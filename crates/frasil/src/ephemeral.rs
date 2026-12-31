@@ -369,6 +369,10 @@ impl View for Viewing<'_> {
     }
 }
 
+#[cfg(all(test, feature = "iroh"))]
+#[path = "ephemeral_close_tests.rs"]
+mod close_tests;
+
 impl Engine {
     /// Starts the ephemeral state on first use: the epoch from the `epoch`
     /// table, committed for this run.

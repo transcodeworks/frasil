@@ -1181,6 +1181,12 @@ pub(crate) async fn run_member_led(
     let mut outgoing: Outgoing = device.ephemeral_outgoing().await?;
     #[cfg(not(feature = "ephemeral"))]
     let mut outgoing: Outgoing = ();
+    #[cfg(feature = "ephemeral")]
+    let closed = ClosedReport {
+        device: device.clone(),
+        connection: crate::ephemeral::ephemeral_connection(),
+        reported: false,
+    };
     let mut driver = Driver {
         device: device.clone(),
         connection,
@@ -1214,7 +1220,7 @@ pub(crate) async fn run_member_led(
         reached: BTreeMap::new(),
         reannounce: Reannounce::default(),
         #[cfg(feature = "ephemeral")]
-        ephemeral_connection: crate::ephemeral::ephemeral_connection(),
+        ephemeral_connection: closed.connection,
         #[cfg(test)]
         deferred_checks: Vec::new(),
         #[cfg(test)]
@@ -1235,8 +1241,42 @@ pub(crate) async fn run_member_led(
     // The ephemeral slot values this connection delivered go with it
     // (ext-ephemeral.md, "Relaying").
     #[cfg(feature = "ephemeral")]
-    device.ephemeral_closed(driver.ephemeral_connection).await;
+    closed.report().await;
     ended.map(|()| driver.refused_lead)
+}
+
+/// A member connection's close, reported to the device's ephemeral state
+/// so that the ephemeral slot values the connection delivered go with it
+/// (ext-ephemeral.md, 3.7 Relaying): awaited where the connection ends,
+/// or, when its task ends otherwise, by abort as a node closes or by
+/// panic, as the task drops it.
+#[cfg(feature = "ephemeral")]
+struct ClosedReport {
+    device: Engine,
+    connection: u64,
+    reported: bool,
+}
+
+#[cfg(feature = "ephemeral")]
+impl ClosedReport {
+    async fn report(mut self) {
+        self.device.ephemeral_closed(self.connection).await;
+        self.reported = true;
+    }
+}
+
+#[cfg(feature = "ephemeral")]
+impl Drop for ClosedReport {
+    fn drop(&mut self) {
+        if self.reported {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (device, connection) = (self.device.clone(), self.connection);
+        runtime.spawn(async move { device.ephemeral_closed(connection).await });
+    }
 }
 
 /// A member connection's traffic, until it closes.
