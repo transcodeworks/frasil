@@ -13,7 +13,7 @@ use frasil_space::{HistoryMode, Level, Via};
 use std::time::Duration;
 use tokio::sync::broadcast::{self, error::TryRecvError};
 
-async fn engine(key: u8) -> Engine {
+pub(in crate::client) async fn engine(key: u8) -> Engine {
     Engine::create(
         Platform::memory(),
         &[key; 32],
@@ -50,14 +50,14 @@ async fn alice_and_bob() -> (Space, Space) {
 /// A path from one device to another: the frames the sender sends,
 /// delivered to the receiver on each of its connections, numbered as the
 /// receiver numbers them, a relaying peer's with an origin.
-struct Wire {
+pub(in crate::client) struct Wire {
     frames: broadcast::Receiver<crate::ephemeral::OutgoingFrame>,
-    to: Engine,
-    paths: Vec<Delivery>,
+    pub(in crate::client) to: Engine,
+    pub(in crate::client) paths: Vec<Delivery>,
 }
 
 impl Wire {
-    async fn open(from: &Space, to: &Space, paths: Vec<Delivery>) -> Self {
+    pub(in crate::client) async fn open(from: &Space, to: &Space, paths: Vec<Delivery>) -> Self {
         let frames = from.device.engine().ephemeral_outgoing().await.unwrap();
         Self {
             frames,
@@ -68,7 +68,7 @@ impl Wire {
 
     /// Carries every frame sent so far on each open path, and gives how
     /// many there were.
-    async fn carry(&mut self) -> usize {
+    pub(in crate::client) async fn carry(&mut self) -> usize {
         settle().await;
         let mut count = 0;
         loop {
@@ -88,7 +88,7 @@ impl Wire {
     }
 
     /// Loses every frame sent so far, and gives how many there were.
-    fn lose(&mut self) -> usize {
+    pub(in crate::client) fn lose(&mut self) -> usize {
         let mut count = 0;
         while let Ok(_) | Err(TryRecvError::Lagged(_)) = self.frames.try_recv() {
             count += 1;
@@ -97,21 +97,21 @@ impl Wire {
     }
 
     /// One path closes at the receiver.
-    async fn close(&mut self, connection: u64) {
+    pub(in crate::client) async fn close(&mut self, connection: u64) {
         self.paths.retain(|path| path.connection != connection);
         self.to.ephemeral_closed(connection).await;
         settle().await;
     }
 }
 
-fn direct(connection: u64) -> Delivery {
+pub(in crate::client) fn direct(connection: u64) -> Delivery {
     Delivery {
         connection,
         origin: None,
     }
 }
 
-fn relayed(connection: u64) -> Delivery {
+pub(in crate::client) fn relayed(connection: u64) -> Delivery {
     Delivery {
         connection,
         origin: Some([7; 8]),
@@ -119,7 +119,7 @@ fn relayed(connection: u64) -> Delivery {
 }
 
 /// Lets the background tasks take what has arrived, with no time passing.
-async fn settle() {
+pub(in crate::client) async fn settle() {
     for _ in 0..32 {
         tokio::task::yield_now().await;
     }

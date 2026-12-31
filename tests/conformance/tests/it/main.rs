@@ -53,6 +53,8 @@ mod client_pause_sync;
 mod client_peer;
 mod client_person_grants;
 mod client_person_reach;
+#[cfg(feature = "ephemeral")]
+mod client_presence;
 mod client_presents_for_now;
 mod client_published;
 mod client_put_release;

@@ -86,6 +86,8 @@ mod live;
 #[cfg(feature = "iroh")]
 mod local_admission;
 mod membership;
+#[cfg(feature = "ephemeral")]
+mod presence;
 #[cfg(feature = "adapter-blobs")]
 mod reader;
 #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]
@@ -163,6 +165,8 @@ pub use new_device::JoiningPerson;
 pub use observe::{Observation, Observed, Status};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub use peers::{Peer, PeerStatus};
+#[cfg(feature = "ephemeral")]
+pub use presence::Presence;
 #[cfg(feature = "adapter-blobs")]
 pub use reader::{BlobReader, MAX_READ_AHEAD, READ_AHEAD, Verified};
 #[cfg(feature = "adapter-blobs")]
@@ -1138,6 +1142,9 @@ impl Device {
     /// never is, on this connection or any other. The connection runs until [`Peer::close`] or
     /// [`Device::close`]; when the peer asks the device to connect again,
     /// it does, and the same [`Peer`] goes on ([`PeerStatus::reconnecting`]).
+    /// A connection whose transport is lost with no close ends, and the
+    /// device does not open it again: [`PeerStatus::closed`] says why, no
+    /// event reports it, and the application calls `connect` again.
     /// A device with no relay yet takes the relays the
     /// peer's discovery document names ([`Device::relays`]).
     ///

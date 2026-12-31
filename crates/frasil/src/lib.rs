@@ -300,6 +300,28 @@
 //! a channel only while its `ephemeral` extension is on, and no call
 //! reports one that does not.
 //!
+//! `Space::presence` gives who is here: the channel named `presence`,
+//! where a device enters with a value of the application's type and
+//! leaves (`enter`, `leave`), and every other device lists the devices
+//! that are here (`list`, `watch`), never itself. `Document::presence`
+//! narrows it to one document. A device is here while it has entered, is
+//! a member, and its value is still shown by the rules above.
+//!
+//! ```no_run
+//! # #[cfg(all(feature = "ephemeral", feature = "adapter-loro"))]
+//! # async fn run(note: frasil::Document) -> frasil::Result<()> {
+//! let here = note.presence::<String>();
+//! here.enter(&"Ada".to_owned()).await?;
+//! let mut watch = here.watch();
+//! while let Some(others) = watch.next().await {
+//!     let names: Vec<&str> = others.iter().map(|entry| entry.data.as_str()).collect();
+//!     println!("also here: {}", names.join(", "));
+//! }
+//! here.leave().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Errors
 //!
 //! Every fallible call returns an [`Error`]. Its message says what
@@ -316,8 +338,8 @@
 //!   runs live and lent documents on its own tasks, natively and on wasm32.
 //! - `server-socket`: for bindings.
 //! - `ephemeral` (default): live channels (`Space::channel`,
-//!   `Space::raw_channel`), and the space's ephemeral channel
-//!   (`Space::ephemeral`).
+//!   `Space::raw_channel`), presence (`Space::presence`), and the space's
+//!   ephemeral channel (`Space::ephemeral`).
 //! - `index`, `index-diesel`, `index-vendored-openssl`: `frasil::index`, a typed
 //!   local SQLite cache over many spaces' Records tables.
 //! - `ext-invite-links` (default): invite links.
@@ -658,7 +680,7 @@ pub use client::{BlobChange, BlobChanges};
 #[cfg(feature = "adapter-loro")]
 pub use client::{Changes, Live, OnLimit, SetText};
 #[cfg(feature = "ephemeral")]
-pub use client::{Channel, ChannelValue, Message, Messages, RawChannel, Sender, Values};
+pub use client::{Channel, ChannelValue, Message, Messages, Presence, RawChannel, Sender, Values};
 #[cfg(feature = "ext-app-requests")]
 pub use client::{DeviceLists, NonceStore, RequestVerifier, SignedHeaders, VerifiedRequest};
 #[cfg(feature = "ext-drive")]
