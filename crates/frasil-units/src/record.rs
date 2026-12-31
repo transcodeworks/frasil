@@ -671,6 +671,7 @@ mod tests {
             tips: BTreeMap::new(),
             forks: BTreeMap::new(),
             heard: Vec::new(),
+            uses: Vec::new(),
         });
         let record = typed.encode();
         let sealed = seal_record(&SPACE, &K_R, own, &record).unwrap();

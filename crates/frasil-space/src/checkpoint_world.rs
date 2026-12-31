@@ -156,6 +156,7 @@ impl WorldRoot {
             raced,
             floors,
             cut_slots,
+            slots_feature: record.uses(crate::checkpoint_record::FEATURE_SLOTS),
         }
     }
 }

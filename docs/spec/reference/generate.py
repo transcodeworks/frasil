@@ -74,7 +74,7 @@ MODULES = [
     "guests", "ephemeral", "handshakes", "signed_request", "at_rest",
     "ext_invite_links", "ext_restricted", "ext_drive", "ext_space_files",
     "ext_file_versions", "ext_next_endpoints", "voprf", "ext_deposit_tokens", "checkpoints",
-    "list_checkpoints", "skeleton_cuts", "ext_unhosted",
+    "list_checkpoints", "skeleton_cuts", "ext_unhosted", "record_forms",
 ]
 
 

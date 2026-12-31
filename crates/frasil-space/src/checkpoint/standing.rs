@@ -186,8 +186,19 @@ impl Checkpointed<'_> {
         past: &BTreeSet<EventId>,
         previous: Option<EventId>,
     ) -> Option<Vec<StandingEntry>> {
+        self.standing_naming_in(past, previous, &super::RecordForm::first())
+    }
+
+    /// [`Self::standing_naming`] for a record in `form` (roster.md, 2.8,
+    /// "The two forms").
+    pub fn standing_naming_in(
+        &self,
+        past: &BTreeSet<EventId>,
+        previous: Option<EventId>,
+        form: &super::RecordForm,
+    ) -> Option<Vec<StandingEntry>> {
         let outcome = self.outcome_naming(past, previous)?;
-        let record = self.record_of(&outcome, previous)?;
+        let record = self.record_of(&outcome, previous, form)?;
         Some(self.standing_of(&record, &outcome))
     }
 
@@ -205,8 +216,15 @@ impl Checkpointed<'_> {
     pub(super) fn standing_of(&self, record: &Record, outcome: &Outcome) -> Vec<StandingEntry> {
         let previous = record.previous.and_then(|p| self.record(p));
         let log = self.log();
-        let heard_slots: BTreeMap<DeviceId, Named> = outcome
-            .out_slots
+        // The first form with a predecessor reads that predecessor's cut
+        // alone, where no slot is out (roster.md, 2.8, "Slot entries").
+        let out =
+            if record.previous.is_some() && record.uses(crate::checkpoint_record::FEATURE_SLOTS) {
+                &outcome.out_after
+            } else {
+                &outcome.out_slots
+            };
+        let heard_slots: BTreeMap<DeviceId, Named> = out
             .iter()
             .map(|(device, (_, slot, pseudonym))| (*device, (*slot, *pseudonym)))
             .collect_map();
@@ -300,6 +318,7 @@ mod tests {
             tips: BTreeMap::new(),
             forks: BTreeMap::new(),
             heard,
+            uses: Vec::new(),
         }
     }
 

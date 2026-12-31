@@ -41,6 +41,9 @@ pub struct RecordSummary {
     pub epoch: u64,
     /// Key 3.
     pub previous: Option<EventId>,
+    /// Key 10: the features of a record in the second form; empty in the
+    /// first.
+    pub uses: Vec<u16>,
     /// SHA-256 of the compared encoding.
     pub compared_digest: [u8; 32],
     /// Keys 18 through 20 by space ID.
@@ -362,6 +365,20 @@ impl RecordStream {
         } else {
             None
         };
+        // Key 10 holds the record when it names a feature this
+        // implementation gives no meaning in a record (roster.md, 2.8, step
+        // 3), whatever else it holds.
+        let in_root_value = |key: u64| {
+            self.frames.len() == 2
+                && self.frames[0].key == Some(key)
+                && matches!(self.frames[1].value, Value::Array(_))
+        };
+        if in_root_value(crate::checkpoint_record::key::USES)
+            && let Token::Unsigned(feature) = token
+            && crate::checkpoint_record::names_later_feature(feature)
+        {
+            self.extension = true;
+        }
         // Still validate every skipped subtree's CBOR, without retaining its values.
         let discard = self.frames.last().is_some_and(|f| f.discard)
             || (row.is_some() && self.frames.len() >= 3 && self.row_fault)
@@ -372,10 +389,21 @@ impl RecordStream {
             || (self.frames.len() == 1
                 && self.frames[0].key.is_some_and(|key| match key {
                     1 | 2 => !matches!(token, Token::Unsigned(_)),
-                    3 | 5 => !matches!(token, Token::Bytes(_) | Token::Long { text: false, .. }),
+                    // The second form's key 3 is an array of one.
+                    3 => !matches!(
+                        token,
+                        Token::Bytes(_) | Token::Long { text: false, .. } | Token::Array(1)
+                    ),
+                    5 => !matches!(token, Token::Bytes(_) | Token::Long { text: false, .. }),
                     4 | 6..=8 => !matches!(token, Token::Array(_)),
+                    10 => !matches!(token, Token::Array(n)
+                        if n <= crate::checkpoint_record::MAX_USES as u64),
                     _ => true,
                 }))
+            || (in_root_value(crate::checkpoint_record::key::PREVIOUS)
+                && !matches!(token, Token::Bytes(b) if b.len() == 32))
+            || (in_root_value(crate::checkpoint_record::key::USES)
+                && !matches!(token, Token::Unsigned(_)))
             || (self.frames.len() == 2
                 && self.frames[1].rows.is_some_and(|key| {
                     if key == 4 {
@@ -477,7 +505,7 @@ impl RecordStream {
                             // a later document's hold the record, and a root
                             // key 0 is noted.
                             let kept = match depth {
-                                1 => (1..=8).contains(&key),
+                                1 => (1..=8).contains(&key) || key == 10,
                                 _ if entry => key < 22,
                                 _ => true,
                             };
@@ -491,7 +519,9 @@ impl RecordStream {
                             }
                             frame.last = Some(key);
                             frame.key = Some(key);
-                            if (depth == 1 && key >= 9) || (entry && key >= 22) {
+                            if (depth == 1 && crate::checkpoint_record::reserved_record_key(key))
+                                || (entry && key >= 22)
+                            {
                                 self.extension = true;
                             }
                             if depth == 1 && key == 0 {
@@ -541,7 +571,27 @@ impl RecordStream {
         if ![1, 2, 4, 5, 6, 7].iter().all(|k| map.contains_key(k)) || self.stray {
             return Err(class(Malformed.into()));
         }
-        let (epoch, previous) = link.map_err(|e| class(e.into()))?;
+        // The two forms (roster.md, 2.8): key 10, and key 3 as it gives it.
+        let (epoch, previous, uses) = (|| -> Result<_, SpaceClass> {
+            let epoch = map.get(&2).ok_or(Malformed)?.as_unsigned()?;
+            if epoch == 0 || map.contains_key(&3) != (epoch > 1) {
+                return Err(Malformed.into());
+            }
+            let uses = map
+                .get(&10)
+                .map(crate::checkpoint_record::read_uses)
+                .transpose()?;
+            let previous = map
+                .get(&3)
+                .map(|v| crate::checkpoint_record::read_previous(v, uses.is_some()))
+                .transpose()?;
+            let uses = uses.unwrap_or_default();
+            if epoch == 1 && uses.contains(&crate::checkpoint_record::FEATURE_SLOTS) {
+                return Err(Malformed.into());
+            }
+            Ok((epoch, previous, uses))
+        })()
+        .map_err(class)?;
         let policy_bytes = map[&5].as_bytes().map_err(|e| class(e.into()))?;
         for (i, k) in [4, 6, 7, 8].iter().enumerate() {
             if let Some(v) = map.get(k) {
@@ -570,10 +620,12 @@ impl RecordStream {
                 tips: self.tips,
                 forks: self.forks,
                 heard: self.heard,
+                uses,
             }),
             RecordMode::Summary => ReadRecord::Summary(RecordSummary {
                 epoch,
                 previous,
+                uses,
                 compared_digest: self.hash.finish(),
                 space_fields: self.fields,
             }),

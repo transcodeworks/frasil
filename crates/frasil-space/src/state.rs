@@ -165,6 +165,10 @@ pub struct WorldRoot {
     /// cut maps the cut's slots and pseudonyms to devices (roster.md,
     /// 3.15.5 The world after a checkpoint, Skeleton).
     pub cut_slots: BTreeMap<frasil_peers::body::SlotId, (DeviceId, Option<DeviceId>)>,
+    /// Whether the record uses feature 4: in this world, lowering an
+    /// administrator for which the skeleton holds no slot does not change
+    /// who administers (roster.md, 3.8, "A lowering without a slot").
+    pub slots_feature: bool,
 }
 
 /// The space events in the past of each event of a view, found once from

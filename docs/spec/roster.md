@@ -402,16 +402,35 @@ the checkpoint judges what follows it as one that holds everything.
 |---|---|---|
 | 1 | `version` | 1 |
 | 2 | `epoch` | 1 for a checkpoint whose past has none in effect; otherwise one more than its predecessor's |
-| 3 | `previous` | bytes(32): the predecessor, the checkpoint in effect in its past; present exactly when `epoch` > 1 |
+| 3 | `previous` | bytes(32): the predecessor, the checkpoint in effect in its past; in the second form (below), an array holding that one value; present exactly when `epoch` > 1 |
 | 4 | `members` | array of member entries, one per member in at the checkpoint's past, strictly ascending by the bytes of their member references |
 | 5 | `policy` | bytes: the merged space policy (section 2.6) |
 | 6 | `tips` | array of `[author (bytes 32), seq, event ID (bytes 32)]`, strictly ascending by author: each author's greatest `seq` there, the smaller ID on a tie |
 | 7 | `forks` | array of `[author (bytes 32), seq]`, strictly ascending by author: each author's fork point there; possibly empty |
 | 8 | `heard` | array of `[device ID (bytes 32), [epoch, height, grant], rank, Ed25519 key, ML-DSA-65 key, X-Wing key]`, strictly ascending by device ID: each member the checkpoint hears (section 3.15.4), with its seniority (the most senior of its seniorities at the places of the events that lowered it), as key 9 of a member entry writes it, its rank there (the highest), and the keys that give its device ID; present exactly when there are some |
+| 10 | `uses` | array of 1 to 16 feature numbers ([overview.md](overview.md), 5.6), each from 1 to 65,535, strictly ascending: the features the checkpoint is judged by; present exactly in the second form |
 
 `heard` reads as `members` does: deterministic CBOR, the types above
 (`Malformed`), each key valid (`InvalidKey`) and giving its device ID
 (`NotCommitted`).
+
+**The two forms.** A record that carries key 10 is in the **second
+form**; any other is in the **first form**. With `epoch` above 1, key 3 of
+a record in the second form is an array of one bytes(32). A record with
+key 10 whose key 3 is bytes, or with an array as key 3 and no key 10, is
+`Malformed`, and so is one whose `uses` names feature 4 with `epoch` 1.
+The features a record may use are those whose documents say how a
+checkpoint whose record uses them is judged: feature 4, "Slot entries"
+below and section 3.8. A replica for which a feature `uses` names has no
+such meaning holds the checkpoint as `ExtensionRequired` (step 3), and
+with key 3 an array it runs no step of section 3.15.2 on it, since key 3
+does not read as the first form types it (section 3.15.2, "A record held
+for a later document's key"). An implementation that does not define
+key 10 holds such a record the same way, by step 3, and reads no
+predecessor from its key 3 either. The author
+of a checkpoint chooses its form (section 3.15.7); a replica derives the
+record of the checkpoint's past in the form the checkpoint's record has
+(section 3.15.3), and never asks whether that form was needed.
 
 `members` holds one entry per member in at the merged roster of that view,
 and one per invite key out only by valid successors there, which no close
@@ -432,7 +451,7 @@ A **member entry** is a map:
 | 9 | `seniority` | `[epoch, height, grant]` of the member's most senior grant in force (section 3.2), `grant` its event ID (bytes 32) | always, but for a claimed invite key |
 | 21 | `rank` | the administrator's rank, 0 to 255 (section 2.3) | exactly at `administer` |
 | 10, 11, 12 | keys | the Ed25519, ML-DSA-65 and X-Wing keys, which give the member ID (section 2.4) | exactly for a device member and an invite key |
-| 13 | `slot` | `[c, index, maker, pseudonym]`: the reference of the administrator slot the skeleton holds for this device that is in, the most senior of several, and the device ID, bytes(32), of the pseudonym enrolled in it, or empty bytes when none is ([peers.md](peers.md), "Storage events") | an administrator for which the skeleton holds such a slot |
+| 13 | `slot` | `[c, index, maker, pseudonym]`: the reference of an administrator slot that is in, and the device ID, bytes(32), of the pseudonym enrolled in it, or empty bytes when none is ([peers.md](peers.md), "Storage events"), as "Slot entries" below reads them | an administrator for which that reading gives one |
 | 14 | `expires_at` | unsigned | a guest's state that has one; an invite key's, always |
 | 15 | `claims` | 0 or 1, as the invite grant's | exactly for an invite key |
 | 16 | `invite` | 0 open, 1 claimed, 2 raced, 3 used (below) | exactly for an invite key |
@@ -470,6 +489,36 @@ A **member entry** is a map:
   cost 32 bytes per event of the granted space that this space ever
   responded to, carried from record to record.
 
+**Slot entries.** Key 13 reads the administrator skeleton
+([peers.md](peers.md)) by the record's form and predecessor:
+
+- **Without a predecessor**, the entry of an administrator is the slot
+  that the skeleton from the root, over the checkpoint's past, holds for
+  the device and that is in, the most senior of several, with the
+  pseudonym enrolled in it.
+- **In the first form with a predecessor `p`**, the skeleton read is `p`'s
+  cut alone, its slots in and mapped as `p`'s record names them: the entry
+  of an administrator is the entry `p`'s record gives that device,
+  unchanged, and an administrator that `p`'s record gives no entry has
+  none. No slot is out in that skeleton, so the checkpoint's cut gives a
+  member it hears no standing entry ([peers.md](peers.md), "Storage
+  events").
+- **In the second form with feature 4**, the skeleton read is the skeleton
+  after `p`'s cut over the skeleton events after `p` of the checkpoint's
+  past (section 3.15.5, Skeleton): the entry is the slot made for the
+  device there that is in, the most senior of several, with the pseudonym
+  enrolled in it.
+- **An author with no slot.** In the second form with feature 4, when
+  `p`'s record gives the checkpoint's author, an administrator there, no
+  `slot` entry, a slot of `p`'s cut is made for the author as well, in
+  that skeleton, when it is in there, no entry of `p`'s record names it,
+  `p`'s cut and that skeleton both enrol in it the pseudonym that signs
+  the checkpoint's cut, and its rank ([peers.md](peers.md), section 2.4)
+  is the author's rank in `p`'s record. Only the holder of that pseudonym's key signs such a cut
+  ([peers.md](peers.md), section 3.21, step 5), and the rank gives the
+  author no more than the roster already does; no skeleton event is added
+  for it.
+
 Every field but keys 18 to 20 of a space member's entry is derived from
 the view alone: roster events never wait on another log, and neither do
 successors, tips or forks, so every replica that holds the view derives
@@ -484,13 +533,17 @@ Reading a record, in order:
 
 1. Deterministic CBOR, a map with an unsigned key 1. Else `Malformed`.
 2. Key 1 is 1. Else `UnsupportedVersion`.
-3. A key from 9 of the record, a key from 22 of a member entry, or a
-   member reference of a type from 4 is a later document's: at an
+3. Record key 9 or a key from 11, a key from 22 of a member entry, a
+   member reference of a type from 4, or a key 10 that is an array
+   holding an unsigned integer from 1 to 65,535 naming a feature whose use
+   in a record the implementation does not define (above), is a later
+   document's: at an
    implementation that does not implement it, `ExtensionRequired`
    (held), and nothing more is read.
-4. Keys 1 to 7, and key 8 when present, with their types, `previous`
-   present exactly when `epoch` > 1; `members`, `tips` and `forks`
-   strictly ascending. Each
+4. Keys 1 to 7, and keys 8 and 10 when present, with their types,
+   `previous` present exactly when `epoch` > 1, in the form key 10 gives
+   it (above), and `uses` naming feature 4 only with `epoch` above 1;
+   `members`, `tips` and `forks` strictly ascending. Each
    member entry has exactly the keys its row and member type allow, with
    their types: levels, capabilities, labels, history and `via` as
    section 2.3 reads them, an invite key's level `read` or `write` and its
@@ -506,15 +559,18 @@ Reading a record, in order:
    (section 2.4), and each heard member's its device ID. Else
    `NotCommitted`.
 
-**Reserved record keys.** Record keys from 9, member-entry keys from 22
-and member types from 4 are reserved for later documents. A replica that
+**Reserved record keys.** Record key 9 and keys from 11, member-entry
+keys from 22 and member types from 4 are reserved for later documents.
+Key 9 is never given a meaning, as feature 65,535 is not; a later document
+takes a key from 11, or a feature number that key 10 names. A replica that
 holds a checkpoint as `ExtensionRequired` by step 3 holds every event after
 it too, never votes for it, never starts from it (section 3.15.6), and
 tells the application that the space needs a version it lacks. An
 extension that changes how a space's events are judged, a roster part of
 a type from 3 among them (section 3.16), MUST set a record key of its own,
-from 9, in the record of every checkpoint whose past holds an event that
-uses it, and an implementation of the extension derives that key as it
+from 11, or name a feature number of its own in key 10, in the record of
+every checkpoint whose past holds an event that uses it, and an
+implementation of the extension derives that key as it
 derives the rest of the record (section 3.15.3). A replica that lacks the
 extension, a newcomer starting from such a checkpoint included, then holds
 the checkpoint instead of judging what follows it by the core's rules,
@@ -1106,6 +1162,18 @@ so the twin can be built first. Section 3.6, step 6, in order:
   fault, as a wrong seal is.
 - Under an assignment of section 3.7, step 3, the check is computed at the
   event's place under that assignment.
+- **A lowering without a slot.** In the world of a checkpoint whose record
+  uses feature 4 (section 2.8, "The two forms"), a change that removes a
+  device at `administer`, or demotes it below `administer`, for which no
+  administrator slot of that world's skeleton (section 3.15.5, Skeleton)
+  is made, in or out, among the slots of the checkpoint's cut and those
+  that skeleton events in the event's past make, does not change who
+  administers: the event's twin, if it has one, is for its other changes
+  alone, and an event with no other change that changes who administers
+  names none (`UnexpectedTwin` if it names one). Its effect on the roster,
+  and on votes and excuses (section 3.15.4), is that of any removal or
+  demotion. In any other world, and with no checkpoint in effect, such a
+  change changes who administers as above.
 
 ### 3.9 Space events a replica cannot open
 
@@ -1668,8 +1736,8 @@ holds it when valid. In order:
    of the checkpoint is in the cut's past; and the cut passes
    peers.md's checks of a cut (section 3.21, steps 1 to 7).        else TwinRequired / BadTwin
 8. Its record equals, byte for byte, the record of its past
-   (section 3.15.3), each space member's keys 18 to 20 left out
-   of both (section 2.8). A replica may compare the two as the
+   in its own form (section 3.15.3), each space member's keys 18
+   to 20 left out of both (section 2.8). A replica may compare the two as the
    record streams, or compare a SHA-256 of each compared form;
    either gives this step's verdict.                               else BadCheckpoint
    A record that differs while a space event of that past is
@@ -1688,14 +1756,18 @@ section 3.15.5 resolves it.
   checkpoint the same way in every respect, a rival included, holds the
   checkpoint only while the steps that read no record pass. Steps 2 to 6 run in
   order, as for any checkpoint, with the predecessor that keys 2 and 3 of
-  the record's map name, or none: the predecessor and its order (step 2),
+  the record's map name as the first form types them, or none: the
+  predecessor and its order (step 2),
   the signature (step 3), the fork point (step 4), the authority (step 5)
   and keys.md's checks (step 6). A failure of one of them is final. A step
   that holds the checkpoint (`NoHybridKey` at step 3, or a checkpoint in
   its past held for its record) holds it there, and the later steps wait,
   as they wait for any checkpoint. One that passes all of them stays
   `ExtensionRequired`. A replica that forgot the checkpoint's past cannot
-  run them, and holds it.
+  run them, and holds it. Where keys 2 and 3 do not read so, as in a
+  record in the second form with a predecessor, whose key 3 is an array
+  (section 2.8, "The two forms"), no step runs, whatever the replica
+  kept, and the checkpoint stays held.
 - **Step 8 at a replica that cannot open part of the past.** Such a
   replica derives the record without the `Sealed` event and every event
   after it (section 3.9), so a record that differs from that derivation
@@ -1710,9 +1782,11 @@ section 3.15.5 resolves it.
   checkpoint again once it receives the unit's body key, as it judges any
   event again whose past it could not open.
 - **Why the twin comes before the record.** The record's `slot` entries
-  (key 13) read the skeleton of the past: from the root without a
-  predecessor, and from `p`'s cut with one (section 3.15.5, Skeleton). A
-  cut that passes step 7 proves, by peers.md's epoch check, that `p`'s cut
+  (key 13) read the skeleton of the past by the record's form (section
+  2.8, "Slot entries"): from the root without a predecessor, and from
+  `p`'s cut with one, over the skeleton events after `p` in the second
+  form with feature 4 (section 3.15.5, Skeleton). A cut that passes step
+  7 proves, by peers.md's epoch check, that `p`'s cut
   is in effect in its past and that no later cut is, so a replica that
   keeps everything and one that forgot read that skeleton alike; and since
   the checkpoint's past is the cut's past and the cut, the skeleton a peer
@@ -1786,7 +1860,8 @@ section 3.15.5 resolves it.
 
 #### 3.15.3 The record of a view
 
-The record of checkpoint `c`'s past is: `epoch` and `previous` as section
+The record of checkpoint `c`'s past, in a form (section 2.8, "The two
+forms"), is: `epoch` and `previous` as section
 2.8 says; `members`, every member in at the merged roster of that view,
 and every invite key out only by valid successors, each with its state,
 its seniority and, for a device member and an invite key, its keys (any
@@ -1802,7 +1877,9 @@ holds them (section 3.15.5), merged with those of the events after it as
 if the predecessor carried them, its notices superseded by any event
 after it that carries one for that space, its floor and names kept; an
 invite key's status reads the
-predecessor's status as one more successor where it is not 0.
+predecessor's status as one more successor where it is not 0. `uses` is
+the form's, and the `slot` entries are those the form reads (section 2.8,
+"Slot entries"); every other field is the same in both forms.
 
 #### 3.15.4 Votes and effect
 
@@ -1978,7 +2055,8 @@ too, when it is after `c`):
 - **Skeleton.** In a space with an administrator skeleton
   ([peers.md](peers.md)), the skeleton a replica reads in `c`'s world (for
   twins, section 3.8, for pseudonym keys, section 3.12, and for the
-  `slot` entries of the record of a checkpoint whose predecessor is `c`)
+  `slot` entries of the record of a checkpoint whose predecessor is `c`
+  and whose record uses feature 4, section 2.8, "Slot entries")
   is the skeleton after `c`'s cut ([peers.md](peers.md), "The skeleton
   after a cut") over the skeleton events after `c` that it holds: `c`'s
   cut stands as its root, its slots in and enrolled to the pseudonyms of
@@ -2355,7 +2433,9 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   and tip, which it holds no past to derive. It does not ask for such a
   unit, as its base stops it there, and proposes once it holds every such
   unit. It proposes no checkpoint whose record leaves out an
-  administrator's slot (below).
+  administrator's slot (below). It writes its record in the first form
+  (section 2.8, "The two forms"); it judges and votes for a checkpoint
+  in either form.
 - **Voting.** An administrator's client that judges a checkpoint valid
   votes promptly, by any event after it (an anchor if it has nothing to
   write), unless it holds a concurrent checkpoint it has voted for, and
@@ -2636,8 +2716,10 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   declares the same cuts as the checkpoint, and each `slot` entry of the
   record's administrators names a slot of the cut whose `pseudonym` names
   a root or enrolment by that entry's pseudonym, or is empty exactly when
-  the entry's is. Slots of the cut that no entry names map to no device. A
-  checkpoint whose cut fails either is void (`BadTwin`). A pseudonym's
+  the entry's is. Slots of the cut that no entry names map to no device;
+  section 2.8, "Slot entries", gives the one an author with no slot
+  holds an entry. A checkpoint whose cut fails either is void
+  (`BadTwin`). A pseudonym's
   skeleton events follow the checkpoint its device follows; a twin cites,
   beside skeleton events, the checkpoints its roster event follows, and
   declares the same cuts. Once the checkpoint is in effect at a replica,
@@ -3224,7 +3306,46 @@ view says which events of each list it holds.
   a floor and a name, its principal the same before and after the
   checkpoint, at both replicas (`granted`). A replica that forgot holds
   the genesis, the checkpoint, the envelopes its cuts reach, the late
-  events and the events after it, and nothing else.
+  events and the events after it, and nothing else. `record_forms`
+  (section 2.8, "The two forms" and "Slot entries"; section 3.8, "A
+  lowering without a slot"): histories of a space with an administrator
+  skeleton, each checkpoint with its cut, its record byte for byte, the
+  class reading the record gives (`read`), the `slot` entries of its
+  administrators, the members it hears, its cut's standing entries and
+  its verdict at a replica that kept everything, then the chain in effect
+  and the verdicts of the roster events a history names (`verdicts`). In
+  the first form after a predecessor (`first_form`): an administrator
+  granted after it has no `slot` entry and the checkpoint is valid
+  (`admitted`); an administrator whose slot is enrolled after it, or that
+  is lowered and raised again after it, keeps the predecessor's entry,
+  which its cut does not carry (`enrolled`, `raised`, `BadTwin`); and a
+  member heard has no standing entry (`heard`). The same scenes in the
+  second form with feature 4 (`second_form`), where each entry and the
+  heard member's standing entry are those of the skeleton after the
+  predecessor's cut and each checkpoint is valid, and a dormant
+  administrator granted after the predecessor (`recovery`).
+  `author_with_no_slot`: B, which the second checkpoint's record gives no
+  entry, checkpoints in the second form: signed by the pseudonym that
+  checkpoint's cut enrols in its unnamed slot (`rightful`, valid); signed
+  by another administrator's pseudonym, its record naming its own slot
+  (`other_pseudonym`, `BadCheckpoint`); naming a slot an entry names
+  (`named_slot`, `BadTwin`); naming a slot of another rank (`other_rank`,
+  `BadCheckpoint`); naming its own slot, out after a disown
+  (`out_slot`, `BadTwin`). `lowering_without_slot`: P removes A, for which
+  the world holds no slot, with no twin and with one, in the world of a
+  checkpoint whose record uses feature 4 (valid; `UnexpectedTwin`), with
+  no twin there after an event that grants C administer, with the twin
+  of that grant, and removes A (`after_shared`: that event `AdminAlone`,
+  the removal valid), and with no twin in the world of one in the first
+  form (`TwinRequired`).
+  `refused`: the second checkpoint's record in the second form, changed:
+  key 10 with key 3 an ID, key 3 an array without key 10, `uses` empty,
+  `[4, 4]` or `[0, 4]` (`Malformed`, `BadCheckpoint`), `uses` naming
+  65,535 with key 3 an array or an ID (`ExtensionRequired`); and a first
+  checkpoint whose record uses feature 4 (`feature_without_predecessor`,
+  `Malformed`). `removal`: in the world of a second-form checkpoint that
+  waits for B, P removes B, which excuses it, and grants B administer
+  again.
 - `procedure_tables`: section 3.7 over events, attacks and authority given
   as tables rather than signed events: each event with its parents, in
   canonical order; each attack that counts, with its class; each authority

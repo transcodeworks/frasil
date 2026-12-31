@@ -501,7 +501,10 @@ given there.
   extensions. A key from 9 of a skeleton cut's body is such a hook
   ([peers.md](peers.md), section 2.4), held by peers and replicas alike,
   so that a later document can list administrator slots beyond one cut's
-  512 without a new protocol.
+  512 without a new protocol. A checkpoint record's key 10 is another
+  ([roster.md](roster.md), section 2.8, "The two forms"): the features a
+  record of the second form names, which a replica that lacks one holds,
+  as an implementation that does not define key 10 holds the record.
 - **One validity rule changed within protocol 1.** From implementation
   version 0.3.0, an event passes on only the cuts its own parents give it:
   an event that declares an ID none of its parents gives is void, as
@@ -552,6 +555,9 @@ given there.
   | 1 | invite links, [ext-invite-links.md](ext-invite-links.md) |
   | 2 | restricted spaces, [ext-restricted-spaces.md](ext-restricted-spaces.md) |
   | 3 | unhosted spaces, [ext-unhosted-spaces.md](ext-unhosted-spaces.md) |
+  | 4 | administrator slots after a checkpoint, [roster.md](roster.md), 2.8 and 3.8 |
+  | 5 | reserved |
+  | 6 | reserved |
   | 65,535 | for tests; never a feature |
 - A **revision** number marks the protocol an implementation follows.
   Protocol 1's revision is 1, and it MUST NOT change within protocol 1.

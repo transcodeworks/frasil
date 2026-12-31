@@ -893,18 +893,26 @@ async fn a_forked_administrators_need_does_not_count() {
     assert_eq!(state(&bob, space).await, UpdateState::default());
 }
 
-/// Each feature numbered 1 to 3 that this build has is not missing; one
-/// it lacks is.
+/// Each feature numbered 1 to 4 that this build has is not missing; one
+/// it lacks is. Feature 4 is in every build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_numbered_features_this_build_has_are_not_missing() {
-    use frasil_units::features::{INVITE_LINKS, RESTRICTED_SPACES, UNHOSTED_SPACES};
+    use frasil_units::features::{
+        ADMINISTRATOR_SLOTS, INVITE_LINKS, RESTRICTED_SPACES, UNHOSTED_SPACES,
+    };
     let alice = device(43).await;
     let bob = device(44).await;
     let space = shared(&alice, &[(&bob, Level::Write)]).await;
     needs(
         &alice,
         space,
-        &[INVITE_LINKS, RESTRICTED_SPACES, UNHOSTED_SPACES, 1000],
+        &[
+            INVITE_LINKS,
+            RESTRICTED_SPACES,
+            UNHOSTED_SPACES,
+            ADMINISTRATOR_SLOTS,
+            1000,
+        ],
     )
     .await;
     carry(&alice, &bob, space).await;
@@ -912,6 +920,7 @@ async fn the_numbered_features_this_build_has_are_not_missing() {
         (cfg!(feature = "ext-invite-links"), INVITE_LINKS),
         (cfg!(feature = "ext-restricted-spaces"), RESTRICTED_SPACES),
         (cfg!(feature = "ext-unhosted-spaces"), UNHOSTED_SPACES),
+        (true, ADMINISTRATOR_SLOTS),
         (false, 1000),
     ]
     .into_iter()

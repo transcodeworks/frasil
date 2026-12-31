@@ -32,6 +32,9 @@ from formats import example
 from primitives import SpecError, sha256
 
 LATE = "Late"
+# overview.md, 5.6, the feature numbers a checkpoint record's `uses` names:
+# administrator slots after a checkpoint (roster.md, 2.8, member key 13).
+FEATURE_SLOTS = 4
 HELD = ("Sealed", "Pending", "NoHybridKey", "ExtensionRequired", "BadSeal")
 
 
@@ -595,10 +598,23 @@ def _space_entry(sp: R.Space, space: bytes, prev: dict) -> dict:
     return {"notices": tuple(notices), "floor": floor, "named": tuple(sorted(named))}
 
 
-def record_of(ctx: Ctx, sp: R.Space, previous: bytes | None) -> dict:
+def reads_skeleton_after(record_uses, previous) -> bool:
+    """roster.md, "The checkpoint record", member key 13: whether the `slot`
+    entries of a record in the form `record_uses` names (None for the first
+    form), with predecessor `previous`, read the skeleton after the
+    predecessor's cut over the skeleton events after it. Without a
+    predecessor they read the skeleton from the root; in the first form with
+    one, the predecessor's entries unchanged."""
+    return previous is None or FEATURE_SLOTS in (record_uses or ())
+
+
+def record_of(ctx: Ctx, sp: R.Space, previous: bytes | None, uses=None,
+              claim=None) -> dict:
     """roster.md, "The checkpoint record": the roster, policy, chain tips and
     fork points of a world, with the epoch, each invite key's status and each
-    granted space's notices, floor and names."""
+    granted space's notices, floor and names, in the form `uses` names (None
+    for the first form). `claim` is the checkpoint's author and the
+    pseudonym that signs its cut, for "An author with no slot"."""
     if previous is None:
         tips, epoch, prev = {}, 1, {}
     else:
@@ -635,7 +651,14 @@ def record_of(ctx: Ctx, sp: R.Space, previous: bytes | None) -> dict:
             entry["ed25519"], entry["mldsa"], entry["xwing"] = keys
             entry["expires_at"] = st.expires_at if st.session is not None else None
             if st.level == R.ADMINISTER and sp.storage is not None:
-                slot = sp.storage.slot_entry(sp, m[1])
+                if reads_skeleton_after(uses, previous):
+                    slot = sp.storage.slot_entry(sp, m[1])
+                    if previous is not None and claim is not None and claim[0] == m[1]:
+                        slot = _author_slot(sp, prev, m, slot, claim[1])
+                else:
+                    # The first form with a predecessor: the entry the
+                    # predecessor's record gives that device, unchanged.
+                    slot = prev.get(m, {}).get("slot")
                 entry["slot"] = None if slot is None else tuple(slot)
         if m[0] == R.SPACE:
             entry.update(_space_entry(sp, m[1], prev))
@@ -652,9 +675,63 @@ def record_of(ctx: Ctx, sp: R.Space, previous: bytes | None) -> dict:
             tips[e.author] = (e.seq, i)
     kept = {m["member"][1] for m in members if m["member"][0] == R.DEVICE
             and m["level"] == R.ADMINISTER and (R.DORMANT, R.EXTENDS) not in m["caps"]}
-    return {"epoch": epoch, "previous": previous, "members": members,
-            "policy": dict(sp.space_policy), "tips": tips, "forks": forks,
-            "heard": heard_of(sp, kept)}
+    out = {"epoch": epoch, "previous": previous, "members": members,
+           "policy": dict(sp.space_policy), "tips": tips, "forks": forks,
+           "heard": heard_of(sp, kept)}
+    if uses is not None:
+        out["uses"] = tuple(uses)
+    return out
+
+
+def form_for(ctx: Ctx, sp: R.Space, previous, claim) -> tuple | None:
+    """The form whose `slot` entries name every administrator's slot: with a
+    predecessor and a skeleton, the second form with feature 4 when the
+    first form's entries are not those of the skeleton after the
+    predecessor's cut, or when that skeleton holds no slot, in or out, made
+    for a device at administer in the view; the first form (None)
+    otherwise."""
+    if previous is None or sp.storage is None or not ctx.skeleton:
+        return None
+    first = record_of(ctx, sp, previous, None)
+    after = record_of(ctx, sp, previous, (FEATURE_SLOTS,), claim if claim[1] else None)
+    if [m["slot"] for m in first["members"]] != [m["slot"] for m in after["members"]]:
+        return (FEATURE_SLOTS,)
+    tv = sp.storage
+    tv.space = sp
+    for m in after["members"]:
+        if m["member"][0] == R.DEVICE and m["level"] == R.ADMINISTER and not any(
+                tv.slot_device(s_) == m["member"][1] for s_ in tv.sk.slots):
+            return (FEATURE_SLOTS,)
+    return None
+
+
+def _author_slot(sp: R.Space, prev: dict, m, slot, pseudonym: bytes):
+    """roster.md, "Slot entries", an author with no slot: when the
+    predecessor's record gives the author, an administrator there, no
+    `slot` entry, a slot of the predecessor's cut that is in, that no entry
+    of that record names, in which that cut enrols the pseudonym signing
+    the checkpoint's cut, and whose rank is the author's rank there, is made
+    for the author too; the entry is the most senior slot made for it."""
+    before = prev.get(m)
+    if before is None or before["level"] != R.ADMINISTER or before["slot"] is not None:
+        return slot
+    tv = sp.storage
+    named = {tuple(e["slot"][:3]) for e in prev.values() if e.get("slot") is not None}
+    found = []
+    for s_, b in tv.sk.base_slots.items():
+        state = tv.sk.merged.get(s_)
+        if state is None or not state["in"] or s_ in named or b["rank"] != before["rank"]:
+            continue
+        pe = b["pseudonym"]
+        if pe is None or tv.log.events[pe].author != pseudonym or state["enrolled"] != pseudonym:
+            continue
+        found.append((tv.sk.seniority(s_), s_))
+    if slot is not None:
+        found.append((tv.sk.seniority(tuple(slot[:3])), tuple(slot[:3])))
+    if not found:
+        return slot
+    best = min(found)[1]
+    return (best[0], best[1], best[2], tv.sk.merged[best]["enrolled"] or b"")
 
 
 def checkpoint_validity(ctx: Ctx, c: bytes) -> tuple:
@@ -769,7 +846,10 @@ def _validity(ctx: Ctx, c: bytes) -> tuple:
     # 8. The record, byte for byte. One that differs while a space event of
     # that past is Sealed here holds the checkpoint: the view derived
     # without that event and those after it is not its past.
-    derived = record_of(ctx, sp, previous)
+    claim = None
+    if ctx.skeleton and previous is not None and FEATURE_SLOTS in record.get("uses", ()):
+        claim = (e.author, ctx.log.events[twin_of(ctx, c)].author)
+    derived = record_of(ctx, sp, previous, record.get("uses"), claim)
     if R.encode_record(_compared(derived)) != R.encode_record(_compared(record)):
         if any(v[1] == "Sealed" and ctx.log.events[i].kind == KIND_SPACE
                for i, v in sp.status.items() if i in ctx.log.events):
@@ -813,7 +893,9 @@ def standing_of(ctx: Ctx, record: dict, sp: R.Space) -> list:
         if m["slot"] is not None:
             entries[d] = (tuple(m["slot"][:3]), None)
     tv = sp.storage
-    if tv is not None:
+    # The first form with a predecessor reads no slot that is out: its
+    # entries are the predecessor's, which its cut carries in.
+    if tv is not None and reads_skeleton_after(record.get("uses"), record["previous"]):
         for d in heard_rows:
             found = sorted((tv.sk.seniority(sl), sl) for sl, v in tv.sk.merged.items()
                            if not v["in"] and tv.slot_device(sl) == d)
@@ -1519,13 +1601,16 @@ def contested(r: R.Roster, name: str, c: bytes, w) -> bool:
     return out
 
 
+AUTO = object()  # make_checkpoint's form: the one that names every administrator's slot
 _CHAIN = object()  # make_checkpoint's predecessor: the last in effect in its past
 
 
 def make_checkpoint(r: R.Roster, by: str, label: str, *, tamper=None, twin_maker=None,
                     fence: bool = True, previous=_CHAIN, grant_rotation=None,
-                    tamper_plain=None, **kw) -> bytes:
-    """`by` signs a checkpoint over its view: the record of its past. An
+                    tamper_plain=None, uses=AUTO, claim=None, **kw) -> bytes:
+    """`by` signs a checkpoint over its view: the record of its past, in the
+    form `uses` names (None for the first form; AUTO, `form_for`). `claim`
+    is the device ID of the pseudonym that signs its cut. An
     honest client follows (`fence`) and names the last checkpoint in effect in
     its past; a dishonest administrator may cite every head of its view,
     concurrent checkpoints included (`fence=False`), and name any
@@ -1560,7 +1645,9 @@ def make_checkpoint(r: R.Roster, by: str, label: str, *, tamper=None, twin_maker
         for p in probe:
             held |= p_past(ctx, previous, p, {x for x in past if ctx.follows(x, previous)})
         sp = world_space(ctx, previous, held)
-    record = record_of(ctx, sp, previous)
+    if uses is AUTO:
+        uses = form_for(ctx, sp, previous, (author, claim))
+    record = record_of(ctx, sp, previous, uses, (author, claim) if claim else None)
     if tamper is not None:
         record = tamper(record)
     plain = R.encode_record(record)
@@ -4114,7 +4201,13 @@ def checkpoint_vectors() -> dict:
         **_scenario_vectors("checkpoints/vector"),
         "adversarial": _adversarial_vectors("checkpoints/vector"),
         "granted_reentry": _granted_reentry_vectors("checkpoints/granted-reentry"),
+        "record_forms": _record_form_vectors("checkpoints/record-forms"),
     }
+
+
+def _record_form_vectors(prefix: str) -> dict:
+    import record_forms
+    return record_forms.record_form_vectors(prefix)
 
 
 if __name__ == "__main__":

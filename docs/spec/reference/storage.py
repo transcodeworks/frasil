@@ -1351,7 +1351,9 @@ def administer_changes(sp, i: bytes, place) -> dict:
             ranks.append(c.rank)
         elif c.op in (roster.REMOVE, roster.CHANGE) and was and (
                 c.op == roster.REMOVE or c.level is not None and c.level < roster.ADMINISTER):
-            lowers.append(c.member[1])
+            # roster.md, section 3.8, "A lowering without a slot".
+            if not sp.slotless_lowering(i, c.member[1]):
+                lowers.append(c.member[1])
     return {"grants": grants, "lowers": lowers, "ranks": ranks}
 
 
@@ -1624,6 +1626,14 @@ class ReplicaTwinView(TwinView):
             entry = self.mapping.get(slot)
             return None if entry is None else entry[0]
         return super().slot_device(slot)
+
+    def slot_made_for(self, space, device: bytes, event: bytes) -> bool:
+        if self.mapping is None:
+            return True
+        self.space = space
+        past = self.log.anc.get(event, set())
+        return any(self.slot_device(s_) == device for s_, v in self.sk.slots.items()
+                   if s_ in self.sk.base_slots or v["creator"] in past)
 
     def _binding(self, pseudonym: bytes):
         slot = self.sk.slot_of.get(pseudonym)
