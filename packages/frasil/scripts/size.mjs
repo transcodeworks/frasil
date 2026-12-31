@@ -50,7 +50,10 @@ const budgets = {
   // 13,172,668 and 3,940,325 on 2026-12-18, each budget a tenth above: feature statements and the
   // update state took the raw size over its budget; the rest came after 2026-12-05 with the
   // checkpoint and key fixes, before any budget was raised.
-  module: { raw: 14_489_935, gzip: 4_334_358 },
+  // 14,465,305 and 4,276,414 on 2026-12-31, each budget a tenth above: 214,545 and 51,276 are live
+  // channels and presence, which the browser build never reached before (the channel hub, typed
+  // and raw channels, presence); the rest came after 2026-12-18, before any budget was raised.
+  module: { raw: 15_911_836, gzip: 4_704_055 },
   // 118,346 and 17,923 on 2026-10-27 (85,780 and 14,309 on 2026-10-22): the glue of the root API's
   // bindings with those extensions; 2,721 and 520 of the growth are the space-files bindings.
   // 132,346 and 20,036 on 2026-11-04, each budget a tenth above: the drive's versions, conflicts,
@@ -79,7 +82,9 @@ const budgets = {
   // (5,192 raw), the media helper and the service worker's handler (14,129 raw), a read's
   // options, keeping and dropping a blob, and the cache's budget under the browser's quota. The
   // service worker's script, which repeats its handler, is not counted.
-  layer: { raw: 101_881, gzip: 21_347 },
+  // 108,070 and 22,920 on 2026-12-31, each budget a tenth above: 7,643 and 1,706 are live
+  // channels and presence (`Channel`, `RawChannel`, `Presence` and the calls that open them).
+  layer: { raw: 118_877, gzip: 25_212 },
 };
 
 /** @type {string[]} */

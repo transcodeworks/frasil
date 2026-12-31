@@ -5,6 +5,7 @@
  * @module
  */
 
+import { Channel, type ChannelOptions, Presence } from "./channels.js";
 import type { MemberId } from "./device.js";
 import { FrasilError } from "./errors.js";
 import { asyncSource, identityOf, milliseconds, type Observable, sharedStore } from "./observe.js";
@@ -550,6 +551,30 @@ export class LoroDocument extends Handle<raw.Document> {
   /** Reads a suggestion for review: what it changes against the version it was made on. */
   review(id: SuggestionId): Promise<Review> {
     return callAsync(() => this.raw().review(id) as Promise<Review>);
+  }
+
+  /**
+   * A live channel of this document: the space's channel of `name` narrowed to the document
+   * ({@link Channel.scoped}), apart from the space's own. Throws `invalid_input` for a name the
+   * channel refuses, as {@link Space.channel} does.
+   *
+   * ```ts
+   * const cursors = board.channel<{ x: number; y: number }>("cursor");
+   * ```
+   */
+  channel<T>(name: string, options?: ChannelOptions<T>): Channel<T> {
+    return Channel.wrap<T>(
+      call(() => this.raw().rawChannel(name)),
+      options,
+    );
+  }
+
+  /**
+   * Who has this document open: the space's presence narrowed to the document
+   * ({@link Presence.scoped}).
+   */
+  presence<T>(options?: ChannelOptions<T>): Presence<T> {
+    return Presence.wrap(this.channel<T>("presence", options));
   }
 }
 

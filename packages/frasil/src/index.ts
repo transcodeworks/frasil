@@ -17,6 +17,16 @@
  */
 
 export {
+  Channel,
+  type ChannelOptions,
+  type ChannelParser,
+  type ChannelValue,
+  type Message,
+  Presence,
+  RawChannel,
+  type Sender,
+} from "./channels.js";
+export {
   Advanced,
   type BackdatedCheckpointEvent,
   type BadCheckpointEvent,

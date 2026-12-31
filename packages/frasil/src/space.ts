@@ -4,6 +4,7 @@
  * @module
  */
 
+import { Channel, type ChannelOptions, Presence, RawChannel } from "./channels.js";
 import type {
   Confirm,
   Device,
@@ -854,6 +855,33 @@ export class Space extends Handle<raw.Space> {
   /** The space's ephemeral channel: messages to the members online now, kept nowhere. */
   ephemeral(): Ephemeral {
     return Ephemeral.wrap(call(() => this.#raw().ephemeral()));
+  }
+
+  /**
+   * The space's live channel of `name`, whose messages and values are JSON of `T`
+   * ({@link Channel}). What it carries is never stored: other members receive it only while they
+   * are connected through an always-on peer whose `ephemeral` extension is on. `name` is 1 to 64
+   * bytes of UTF-8, with no control character, not only white space, and not beginning `frasil/`;
+   * any other throws `invalid_input`. `options.parse` checks what other devices send.
+   */
+  channel<T>(name: string, options?: ChannelOptions<T>): Channel<T> {
+    return Channel.wrap<T>(
+      call(() => this.#raw().rawChannel(name)),
+      options,
+    );
+  }
+
+  /** The same channel over bytes, for data that is not JSON ({@link RawChannel}). */
+  rawChannel(name: string): RawChannel {
+    return RawChannel.wrap(call(() => this.#raw().rawChannel(name)));
+  }
+
+  /**
+   * Who is here in the space: the live channel named `presence`, with a value of `T` per device
+   * that entered ({@link Presence}).
+   */
+  presence<T>(options?: ChannelOptions<T>): Presence<T> {
+    return Presence.wrap(this.channel<T>("presence", options));
   }
 
   /** Attaches the space to a library by the ticket its operator gave. */

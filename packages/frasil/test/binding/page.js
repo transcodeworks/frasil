@@ -84,6 +84,12 @@ async function unlessUnknown(body) {
   }
 }
 
+/** A presence value with a name, or throws: the strict scenarios' parser. */
+function livePerson(data) {
+  if (typeof data?.name !== "string") throw new Error("no name");
+  return data;
+}
+
 /** The text container the scenarios write. */
 const BODY = "body";
 
@@ -678,6 +684,101 @@ const agent = {
       () => this.peer.status().refused.find((refusal) => refusal.space === space)?.code,
       "the peer to refuse the space",
     );
+  },
+
+  /** Live channels and presence by the scenario's own keys, with what each one heard. */
+  live: new Map(),
+  heard: new Map(),
+
+  /**
+   * Opens the presence of `space`, or of its document `doc`, as `key`: from the document handle
+   * when this page made it, and as the space's presence narrowed to it otherwise. With `strict`,
+   * a parser that refuses a value with no `name`.
+   */
+  async openPresence(key, space, doc, strict) {
+    const options = strict ? { parse: livePerson } : {};
+    const held = await this.device.space(space);
+    const made = doc === undefined ? undefined : this.made.get(doc);
+    const presence = made
+      ? made.presence(options)
+      : doc === undefined
+        ? held.presence(options)
+        : held.presence(options).scoped(doc);
+    this.live.set(key, presence);
+  },
+
+  /** Opens the space's channel of `name` as `key`, and follows its messages into `heard`. */
+  async openChannel(key, space, name) {
+    const channel = (await this.device.space(space)).channel(name);
+    this.live.set(key, channel);
+    this.heard.set(key, []);
+    await channel.subscribe((message) => this.heard.get(key).push(message));
+  },
+
+  /** Follows the store of the presence or channel `key` into `heard`, each list as its data. */
+  watchLive(key) {
+    const store = this.live.get(key).watch();
+    this.heard.set(key, []);
+    store.subscribe(() => {
+      const now = store.get();
+      if (now.status === "ready") this.heard.get(key).push(now.value.map((entry) => entry.data));
+    });
+  },
+
+  async enter(key, value) {
+    await this.live.get(key).enter(value);
+  },
+
+  async leavePresence(key) {
+    await this.live.get(key).leave();
+  },
+
+  async setLive(key, value) {
+    await this.live.get(key).set(value);
+  },
+
+  async me(key) {
+    return this.live.get(key).me();
+  },
+
+  async list(key) {
+    const live = this.live.get(key);
+    return live.list ? live.list() : live.values();
+  },
+
+  /**
+   * Waits until the list of `key` holds exactly `expected`, each entry's data in device ID order.
+   * Resolves to the list and the milliseconds it took.
+   */
+  async waitList(key, expected, deadline = 30_000) {
+    const started = performance.now();
+    const want = JSON.stringify(expected);
+    const list = await until(
+      async () => {
+        const now = await this.list(key);
+        return JSON.stringify(now.map((entry) => entry.data)) === want ? now : undefined;
+      },
+      `the list ${want}`,
+      deadline,
+    );
+    return { list, elapsed: performance.now() - started };
+  },
+
+  async send(key, data) {
+    await this.live.get(key).send(data);
+  },
+
+  async sendTo(key, devices, data) {
+    await this.live.get(key).sendTo(devices, data);
+  },
+
+  /** What `key` heard: messages as `{ from, data }`, or the store's lists. */
+  heardBy(key) {
+    return this.heard.get(key);
+  },
+
+  invalidCount(key) {
+    return this.live.get(key).invalidCount();
   },
 
   /** Waits until the document's text is `expected`. */

@@ -12,6 +12,9 @@ behind the `ephemeral` feature of `frasil`, which is in its default build.
 Messages and values are JSON of a type of the application's, so the
 application also depends on `serde` with its `derive` feature.
 
+In a browser, `@frasil/client` has the same calls in TypeScript; see
+[In a browser](#in-a-browser).
+
 An always-on peer carries live channels only when its operator turns its
 `ephemeral` extension on; see [Through an always-on peer](#through-an-always-on-peer)
 before you rely on one.
@@ -47,7 +50,9 @@ when this device knows it, and its level), `data`, and `age`, how long ago
 this device last heard the value.
 
 `space.raw_channel(name)` has the same calls over bytes, for data that is
-not JSON. `space.ephemeral()` carries the messages of `raw_channel("app")`.
+not JSON, and `me()`: this device's own value as an entry, in the shape
+of the entries of `values()`, which never hold it. `space.ephemeral()`
+carries the messages of `raw_channel("app")`.
 
 ### Cursors
 
@@ -291,6 +296,187 @@ The peer relays at most 200 frames a second from one connection, over
 every space, and queues at most 64 for a slow receiver; what is past
 either is dropped and nobody is told. The throttle of `set` keeps a value
 under it; `send` has none, so keep messages under about 50 a second.
+
+## In a browser
+
+`@frasil/client` has the same channels and presence, in TypeScript:
+`space.channel<T>(name, options?)`, `space.rawChannel(name)` and
+`space.presence<T>(options?)`, and on a document `document.channel<T>(name,
+options?)` and `document.presence<T>(options?)`. A browser reaches the
+other devices only through an always-on peer, so its peer's `ephemeral`
+extension must be on (see above).
+
+The calls differ from Rust's in these ways:
+
+- **`subscribe(callback, onError?)` returns a promise of the function that
+  stops it**, not the function itself. The promise resolves once the
+  subscription follows the channel: every message that arrives after that
+  is handed to `callback`, and none from before, as in Rust, where
+  `subscribe().await` returns once it follows. A function returned at once
+  would leave a moment in which a message that arrived is missed, with
+  nothing to tell the application. `onError` gets the error that ends it,
+  if any. Await it: a subscription whose promise is dropped runs until the
+  page closes. Where the stop function must be returned at once, as from
+  an effect, stop it through the promise:
+  `const stopping = pings.subscribe(show); return () => void stopping.then((stop) => stop());`
+- **`watch()` returns a store**, an `Observable` of the list: `get()` gives
+  `{ status, value }`, and `subscribe(listener)` its stop function. The
+  status is `"loading"` until the first list is read, and the listener is
+  called for that list too. The React, Svelte and Solid entries of the
+  package take it as they take every other store. The same handle gives the
+  same store, so `handle.watch()` can be asked for during a render.
+  `channel()` and `presence()` make a new handle, and so a new store, at
+  each call: keep the handle, as in `useMemo`, not the call.
+- **`age` is in milliseconds.** The browser build counts it in whole
+  seconds, so an age there is a multiple of 1,000.
+- **`parse`** in the options checks what other devices send: a Standard
+  Schema validator, or a function that returns the data or throws. What
+  it refuses, and data that is not JSON, is skipped and counted in
+  `invalidCount()`, a value read again once. Without it, JSON is taken to
+  be `T` as it is.
+- **`mine()`** reads this device's own value back from its JSON, without
+  `parse`: a `Date` set comes back as its text.
+- `send_to` is `sendTo`, and `invalid_count` is `invalidCount`. A raw
+  channel narrowed to a document is `space.rawChannel(name).scoped(id)`.
+- An error rejects with a `FrasilError` whose `code` is `too_large`,
+  `invalid_input`, `not_allowed`, `left`, `session_ended`,
+  `window_elapsed` or `not_online`, where Rust returns `TooLarge`,
+  `Invalid` and the others.
+- A connection is lost in a browser as anywhere, as when the computer
+  sleeps, and the device does not open it again by itself
+  ([Staying connected](#staying-connected)): `peer.status().closed` then
+  holds the reason, and `device.connect(url)` opens it again. Until then
+  the lists are empty, and nobody lists this device.
+
+Data is the UTF-8 of `JSON.stringify`, which a Rust device's `serde_json`
+reads, and the reverse. Two differences are of form and not of value:
+
+- A whole-number float is written `120.0` by Rust and `120` by the
+  browser. Each reads the other's: `serde_json` reads `120` into an `f32`
+  or `f64`, and `JSON.parse` reads `120.0` as the number 120.
+- The browser leaves out a field whose value is `undefined`. Rust reads a
+  missing `Option` field as `None`, and writes `None` as `null`, which the
+  browser reads as `null`: type such a field `T | null` in TypeScript.
+
+Data that has no JSON, as `undefined`, a function or a `BigInt`, is
+refused with `invalid_input` before anything is sent.
+
+Other data is sent, and a Rust device whose type does not read it skips
+it and counts it in `invalid_count`, with nothing to tell the browser. When
+the same channel is read in Rust, keep to these rules in the browser:
+
+- **Integers.** A Rust integer field reads the browser's whole numbers
+  and refuses a number with a fraction, and a negative one where the field
+  is unsigned. Round what Rust declares as an integer, as a pointer's
+  `offsetX`. The browser reads an integer above 2^53 as the nearest number
+  it holds: carry a larger one as text.
+- **`NaN` and the infinities** are written `null`, by Rust too. A Rust
+  `f32` or `f64` field refuses `null`; an `Option` of one reads `None`.
+- **A missing field.** Rust refuses a value that leaves out a field which
+  is no `Option` and has no `#[serde(default)]`: a field set to `undefined`
+  in the browser is such a one.
+- **Bytes and collections.** `JSON.stringify` writes a `Uint8Array` as an
+  object of its indexes, and a `Map` or a `Set` as `{}`. A Rust `Vec<u8>`
+  is an array of numbers: send `Array.from(bytes)`, or use a raw channel.
+  A `Date` is written as its ISO 8601 text.
+- **Text cut inside a character.** `name.slice(0, 20)` may cut an emoji in
+  two, and `serde_json` refuses a string that holds half of one. Cut by
+  character: `[...name].slice(0, 20).join("")`.
+
+### Cursors, in a browser
+
+```ts
+const cursors = board.channel<{ x: number; y: number }>("cursor"); // board: a LoroDocument
+// On every pointer move: at most 30 frames a second leave, the latest value winning.
+canvas.onpointermove = (event) => void cursors.set({ x: event.offsetX, y: event.offsetY });
+
+const store = cursors.watch();
+const stop = store.subscribe(() => {
+  for (const cursor of store.get().value ?? []) {
+    drawCursor(cursor.from.device, cursor.data.x, cursor.data.y);
+  }
+});
+
+// When the board closes:
+stop();
+await cursors.clear();
+cursors.free();
+```
+
+Freeing the handle does not clear the value, as dropping it does not in
+Rust: clear it first.
+
+### A typing indicator, in a browser
+
+```ts
+const typing = chat.channel<boolean>("typing"); // chat: a Space
+let idle: ReturnType<typeof setTimeout> | undefined;
+input.oninput = () => {
+  void typing.set(true);
+  clearTimeout(idle);
+  idle = setTimeout(() => void typing.clear(), 3000);
+};
+
+const store = typing.watch();
+store.subscribe(() => {
+  showTyping((store.get().value ?? []).map((value) => value.from.person ?? value.from.device));
+});
+```
+
+### Presence, in a browser
+
+```ts
+const here = note.presence<{ name: string; colour: string }>(); // note: a LoroDocument
+await here.enter({ name: "Ada", colour: "#7a5cff" });
+
+const store = here.watch();
+const stop = store.subscribe(async () => {
+  // This device first, then the others: a list never holds this device.
+  const me = await here.me();
+  const everyone = [...(me ? [me] : []), ...(store.get().value ?? [])];
+  showAvatars(everyone.map((entry) => ({ name: entry.data.name, level: entry.from.level })));
+});
+
+// When the note closes:
+stop();
+await here.leave();
+here.free();
+```
+
+The store changes when the other devices do. This device's own `enter`
+and `leave` are no change to it, so draw this device's entry again after
+them.
+
+### Messages, in a browser
+
+```ts
+const pings = chat.channel<{ text: string }>("ping");
+const stop = await pings.subscribe((message) => {
+  console.log(message.from.device, message.data.text);
+});
+await pings.send({ text: "to everyone connected" });
+await pings.sendTo([target], { text: "to one device" });
+```
+
+### A hidden tab
+
+The keep-alive runs on a timer of the page, and a browser slows the
+timers of a page that is hidden, as a tab behind another. Chrome runs them
+once a second at most, and after five minutes hidden it runs once a minute
+those that follow one another in a chain. A keep-alive once a minute is
+still inside the 75 seconds, with little to spare.
+
+Measured: a tab kept hidden for six minutes in Chrome sent its value every
+14 to 17 seconds throughout, and stayed in the other device's list, while a
+chain of one-second timers in the same page ran once a minute after the
+fifth. Other browsers were not measured. Do not build on a hidden tab
+staying listed: show a device that goes and comes back as it is.
+
+A page that the browser freezes or discards, as a phone may do to a tab in
+the background, sends nothing more: the others drop it when its connection
+closes, and after 75 seconds of silence otherwise. A discarded tab loads
+again when it is shown, with nothing entered, and the application enters
+again as on any load.
 
 ## Limits
 

@@ -170,6 +170,9 @@ difference: admission by code is not available in browsers yet (see
 | `space.createRestricted()`, `document.moveTo(restricted)` | restricted spaces, and documents moved into them |
 | `space.erase()` | erases the whole space at its peers |
 | `space.ephemeral()` | `send(bytes)`, `subscribe((from, bytes) => …)` returning its stop function |
+| `space.channel<T>(name, { parse? })`, `document.channel<T>(name, { parse? })` | a named live channel of JSON of `T`, never stored ([docs/live.md](https://github.com/transcodeworks/frasil/blob/main/docs/live.md)): messages with `send`, `sendTo(devices, data)` and `await subscribe(callback)`, which resolves to its stop function once it follows the channel; one value per device with `set`, `clear`, `mine`, `values()` and the store `watch()`; `scoped(stream)`; `invalidCount()`. Rejects with `too_large` over 16,384 bytes of JSON. Needs a peer whose `ephemeral` extension is on |
+| `space.rawChannel(name)` | the same channel over bytes; `rawChannel("app")` carries `space.ephemeral()`'s messages |
+| `space.presence<T>({ parse? })`, `document.presence<T>({ parse? })` | who is here: `enter(value)`, `leave()`, `list()` and the store `watch()` of the other devices, `me()` this device's own entry, `mine()` its value |
 | `space.attachLibrary(ticket)`, `device.setLibraryTicket(ticket)`, `{ libraryTicket }` at `Device.open` | library tickets |
 | `device.giveDepositGrant(peerUrl, grant)`, `device.depositTokens(peerUrl)`, `device.trustDepositKeys(peerUrl)` | deposit tokens: a grant from the library's issuer, which the device draws with once and never keeps; `{held, paused, distrusted, grant}`; trusting a peer again after a `"depositPeerDistrusted"` event |
 | `device.waitingDeposits()` | how many deposits in device mailboxes wait to be sent again |
@@ -688,16 +691,16 @@ what changed after.
 ## Size
 
 `scripts/size.mjs --check` (`pnpm size`) fails when a file is over its budget.
-Measured on 2026-12-05, in bytes:
+Measured on 2026-12-31, in bytes:
 
 | | raw | gzip | brotli | budget (raw, gzip) |
 |---|---|---|---|---|
-| the WebAssembly module | 12,468,619 | 3,765,619 | 2,468,423 | 13,166,370, 3,961,819 |
+| the WebAssembly module | 14,465,305 | 4,276,414 | 2,774,349 | 15,911,836, 4,704,055 |
 | the module as shipped, as a file (`dist/wasm/…_bg.wasm`) | the module's | the module's | the module's | — |
-| the module inlined, base64 (`@frasil/client/embedded`) | 16,624,914 | 5,322,456 | 3,316,900 | — |
-| the index entry's module, with SQLite (`@frasil/client/index`) | 13,991,014 | 4,454,237 | 2,979,143 | — |
-| wasm-bindgen's glue | 202,046 | 30,082 | 24,289 | 219,224, 32,405 |
-| the TypeScript layer, without comments | 100,156 | 21,162 | 18,041 | 101,881, 21,347 |
+| the module inlined, base64 (`@frasil/client/embedded`) | 19,287,162 | 6,050,333 | 3,737,076 | — |
+| the index entry's module, with SQLite (`@frasil/client/index`) | 15,987,325 | 4,965,435 | 3,286,902 | — |
+| wasm-bindgen's glue | 211,420 | 31,455 | 25,321 | 219,224, 32,405 |
+| the TypeScript layer, without comments | 108,070 | 22,920 | 19,329 | 118,877, 25,212 |
 | the media service worker's script (`dist/media-sw.js`) | 8,646 | — | — | — |
 
 The module's budget covers it with ext-invite-links, ext-restricted-spaces,
