@@ -40,8 +40,8 @@ you iterate.
 By area:
 
 - Features of `frasil`: `scripts/check-features.sh` (Clippy on no
-  features, each alone, the defaults plus each, the browser set and every
-  feature).
+  features, each alone, the defaults, the defaults without their
+  extensions, the defaults plus each, the browser set and every feature).
 - Browser: `scripts/check-wasm.sh` (`frasil-wasm` on wasm32 in Node.js),
   `scripts/check-browser.sh` (`frasil`'s `browser` feature in headless
   Chromium, in a page and a worker),
@@ -97,7 +97,8 @@ change to protocol behaviour starts in the specification, and one pull
 request carries all of it, in this order:
 
 1. The text of the affected documents. New capabilities go in an extension
-   (`ext-*.md`, a Cargo feature that is off by default) where they can.
+   (`ext-*.md`, a Cargo feature) where they can. A new extension is off
+   by default.
 2. The reasoning, in [`docs/spec/rationale.md`](docs/spec/rationale.md),
    which is informative.
 3. The reference code in `docs/spec/reference/`.

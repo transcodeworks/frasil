@@ -11,7 +11,9 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["sqlite", "iroh", "server", "adapter-loro", "adapter-records", "adapter-blobs"]
+# The bindings, the built-in adapters, and the extensions applications use:
+# live channels, the drive and invite links. Every other extension is off.
+default = ["sqlite", "iroh", "server", "adapter-loro", "adapter-records", "adapter-blobs", "ephemeral", "ext-drive", "ext-invite-links"]
 # The SQLite store (at-rest.md), through frasil-store's backend.
 sqlite = ["frasil-store/sqlite"]
 # Member connections, local discovery and nearby pairing over the iroh

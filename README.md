@@ -135,7 +135,7 @@ peers by URL. A space holds Loro documents, record tables and files.
 Add it with `cargo add frasil`, or in `Cargo.toml`:
 
 ```toml
-frasil = "0.1"
+frasil = "0.2"
 ```
 
 In a clone of this repository, these commands run the peer and an example:
@@ -211,8 +211,12 @@ once.
 
 ## Extensions
 
-The core protocol is the default build. Each extension of the specification
-is a Cargo feature, off by default, on `frasil` and on the crates it touches.
+Each extension of the specification is a Cargo feature, on `frasil` and on
+the crates it touches. `frasil`'s default build is the core protocol and the
+three extensions applications use: `ephemeral` (live channels), `ext-drive`
+and `ext-invite-links`. Every other extension is off by default, and so is
+every extension of a protocol crate; `default-features = false` leaves out
+those three as well.
 `frasil-relay` builds in every extension a peer serves, and its operator
 turns each on when it starts, with `FRASIL_EXTENSIONS`; `libraries` and
 `deposit-tokens` are on unless the operator names other extensions, so
@@ -237,7 +241,8 @@ and a deposit in a device mailbox can be paid for with a token
 | `ephemeral` | [ext-ephemeral.md](https://github.com/transcodeworks/frasil/blob/main/docs/spec/ext-ephemeral.md) | `ephemeral`, to relay the channel |
 
 Other features of `frasil`: `sqlite`, `iroh`, `server`, `adapter-loro`,
-`adapter-records` and `adapter-blobs` are on by default. `server-socket`
+`adapter-records` and `adapter-blobs` are on by default, with `ephemeral`,
+`ext-drive` and `ext-invite-links`. `server-socket`
 runs the server binding over a WebSocket and HTTP the application supplies;
 `browser` builds a device for `wasm32-unknown-unknown`, with the browser's
 tasks, clocks and `fetch`, and `Storage::indexed_db`. `index` adds a typed

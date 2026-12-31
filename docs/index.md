@@ -9,7 +9,7 @@ through Records, never through the cache.
 
 ```toml
 [dependencies]
-frasil = { version = "0.1", features = ["index"] }
+frasil = { version = "0.2", features = ["index"] }
 ```
 
 ## Tables
