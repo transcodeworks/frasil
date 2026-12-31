@@ -713,7 +713,8 @@ impl Device {
 
     /// Sets what the device does about checkpoints by itself (roster.md,
     /// 3.15.7 Clients): `{ propose, forget, rosterEvents, frameBytes }`,
-    /// each field left out taking the default's value.
+    /// each field left out taking the default's value. The default proposes
+    /// and forgets nothing; `{ forget: true }` turns forgetting on.
     #[wasm_bindgen(js_name = setCheckpointPolicy)]
     pub fn set_checkpoint_policy(&self, policy: JsValue) -> Result<(), JsValue> {
         let policy = crate::checkpoints::policy_in(&policy)?;

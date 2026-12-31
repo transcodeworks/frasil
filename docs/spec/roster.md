@@ -2398,6 +2398,13 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   the application why. These are rules for clients alone: no verdict of
   section 3.15.2, and nothing a replica or a peer accepts, depends on
   them.
+- **Forgetting.** A client forgets what came before a checkpoint in effect
+  (section 3.15.6), and what came before a list checkpoint in effect in
+  its person's device list ([identity.md](identity.md), 3.16 List
+  checkpoints), only when its application asks it to. Otherwise it keeps
+  the whole history, and judges as a replica that kept everything. Whether
+  a client forgets changes no verdict and nothing a replica or a peer
+  accepts.
 - **Work concurrent with a checkpoint.** A client whose units become late
   re-submits them (section 3.14). Accepted edits made over a unit that
   became late are out of the document at every replica until the late

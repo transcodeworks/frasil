@@ -3,8 +3,10 @@
 //! one proposed by itself at the threshold, a device that forgets what came
 //! before it and keeps working, at rest too, late work re-sent, re-signed or
 //! listed, a newcomer that starts from the checkpoint and opens again from
-//! its store, a person's device list checkpointed and forgotten, and a
-//! device that forgot under the losing one of two concurrent checkpoints.
+//! its store, a person's device list checkpointed and forgotten, a device
+//! that keeps everything under the default policy and forgets only under a
+//! policy that forgets, and a device that forgot under the losing one of
+//! two concurrent checkpoints.
 #![cfg(feature = "adapter-loro")]
 
 use frasil::CheckpointPolicy;
@@ -1182,6 +1184,131 @@ async fn a_list_checkpoint_takes_effect_and_the_device_forgets_the_list() {
             .unwrap(),
         Some(Level::Administer)
     );
+}
+
+/// What a device of a person holds of a shared space and of its person's
+/// device list: the events of each, and whether it forgot what came before
+/// the checkpoint in effect of each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    space: std::collections::BTreeSet<Vec<u8>>,
+    space_forgot: bool,
+    list: std::collections::BTreeSet<Vec<u8>>,
+    list_forgot: bool,
+}
+
+async fn held(device: &Engine, space: &EventId, person: &[u8; 32]) -> Held {
+    Held {
+        space: device.events(space).await.into_iter().collect(),
+        space_forgot: device.checkpoint_status(space).await.unwrap().forgot,
+        list: device.list_events(person).await.into_iter().collect(),
+        list_forgot: device.list_checkpoint_status().await.forgot,
+    }
+}
+
+/// A device of a person with a checkpoint in effect in a shared space and
+/// in its device list, each over roster events it could drop, whose upkeep
+/// runs under `policy` (the device's default when `None`), then again
+/// after it opens from its store under the same policy. What it holds
+/// before the upkeep, after it, and after opening again, with the policy
+/// it ran under.
+async fn upkeep_across_checkpoints(
+    policy: Option<CheckpointPolicy>,
+) -> (CheckpointPolicy, [Held; 3]) {
+    let platform = Platform::memory();
+    let registry = AdapterRegistry::with_builtins();
+    let (bob, _) = Engine::create(platform.clone(), &[8; 32], registry.clone())
+        .await
+        .unwrap();
+    if let Some(policy) = policy {
+        bob.set_checkpoint_policy(policy);
+    }
+    let ran_under = bob.checkpoint_policy();
+    let made = bob.make_person(&[8; 32]).await.unwrap();
+    let person = made.person;
+    let phone = device().await;
+    let (keys, proof) = phone.list_keys(&person, &bob.device_id());
+    bob.add_device(keys, proof).await.unwrap();
+    bob.revoke_device(phone.device_id()).await.unwrap();
+    let carol = device().await;
+    let space = bob.create_space().await.unwrap();
+    grant(&bob, &carol, space, Level::Write).await;
+    let doc = bob.new_document().unwrap();
+    write(&bob, space, &doc, "before").await;
+    // Bob administers both alone: each checkpoint is in effect at once.
+    let c = bob.propose_checkpoint(space).await.unwrap();
+    assert_eq!(in_effect(&bob, &space).await, Some(c.0));
+    let l = bob.propose_list_checkpoint().await.unwrap();
+    let list = bob.list_checkpoint_status().await;
+    assert_eq!(list.in_effect.map(|id| *id.as_bytes()), Some(l.0));
+    durable(&bob, space).await;
+    let before = held(&bob, &space, &person).await;
+    assert!(!before.space_forgot && !before.list_forgot);
+
+    bob.maintain_all().await.unwrap();
+    durable(&bob, space).await;
+    let after = held(&bob, &space, &person).await;
+    drop(bob);
+
+    let bob = Engine::open_as(platform, &made.sealed, &[8; 32], Some(person), registry)
+        .await
+        .unwrap();
+    if let Some(policy) = policy {
+        bob.set_checkpoint_policy(policy);
+    }
+    assert_eq!(bob.checkpoint_policy(), ran_under);
+    bob.maintain_all().await.unwrap();
+    let reopened = held(&bob, &space, &person).await;
+    assert_eq!(in_effect(&bob, &space).await, Some(c.0));
+    assert_eq!(
+        text(&bob.document(&space, &doc.stream()).await.unwrap()),
+        "before"
+    );
+    assert_eq!(
+        bob.read(&space, |r| r.level_of(&carol.device_id()))
+            .await
+            .unwrap(),
+        Some(Level::Write)
+    );
+    (ran_under, [before, after, reopened])
+}
+
+/// The default policy proposes and forgets nothing (roster.md, 3.15.7
+/// Clients, "Forgetting"): after a checkpoint of a space and one of the
+/// person's device list take effect, the device's upkeep keeps every event
+/// before each, and so does the device opened again from its store.
+#[tokio::test]
+async fn the_default_policy_keeps_what_came_before_a_checkpoint() {
+    assert_eq!(CheckpointPolicy::default(), CheckpointPolicy::KEEPING);
+    let (policy, [before, after, reopened]) = upkeep_across_checkpoints(None).await;
+    assert_eq!(policy, CheckpointPolicy::KEEPING);
+    assert!(policy.propose && !policy.forget);
+    for held in [&after, &reopened] {
+        assert!(!held.space_forgot, "the space's past is kept");
+        assert!(!held.list_forgot, "the list's past is kept");
+        assert!(held.space.is_superset(&before.space));
+        assert!(held.list.is_superset(&before.list));
+    }
+}
+
+/// A policy that forgets (`CheckpointPolicy::AUTOMATIC`) forgets, in the
+/// same upkeep, what came before each checkpoint in effect, and the device
+/// opened again holds what it kept.
+#[tokio::test]
+async fn a_forgetting_policy_forgets_what_came_before_a_checkpoint() {
+    let (policy, [before, after, reopened]) =
+        upkeep_across_checkpoints(Some(CheckpointPolicy::AUTOMATIC)).await;
+    assert!(policy.forget);
+    assert!(after.space_forgot, "the space's past is forgotten");
+    assert!(after.list_forgot, "the list's past is forgotten");
+    let space_dropped: Vec<_> = before.space.difference(&after.space).collect();
+    let list_dropped: Vec<_> = before.list.difference(&after.list).collect();
+    assert!(!space_dropped.is_empty());
+    assert!(!list_dropped.is_empty());
+    // Opened again, it holds nothing it dropped.
+    assert!(reopened.space_forgot && reopened.list_forgot);
+    assert!(space_dropped.iter().all(|e| !reopened.space.contains(*e)));
+    assert!(list_dropped.iter().all(|e| !reopened.list.contains(*e)));
 }
 
 #[tokio::test]

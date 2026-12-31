@@ -108,10 +108,12 @@ difference: admission by code is not available in browsers yet (see
   them.
 - **Checkpoints.** An administrator's device proposes a checkpoint of a space
   once its membership history since the last one grows past a threshold, votes
-  for one by writing after it, and forgets what came before one in effect; a
-  device of a person does the same for the person's device list.
+  for one by writing after it, and keeps the whole history; a device of a
+  person does the same for the person's device list. It forgets what came
+  before a checkpoint in effect only once the application turns forgetting
+  on with `device.setCheckpointPolicy({ forget: true })`.
   `device.setCheckpointPolicy({ propose, forget, rosterEvents, frameBytes })`
-  changes that; see `docs/checkpoints.md`. Edits made over another member's
+  changes any of that; see `docs/checkpoints.md`. Edits made over another member's
   unit that a checkpoint left late, or that a removal refused, wait until
   that unit is re-submitted: unlike a native device, the browser does not
   write them again once its author is removed.

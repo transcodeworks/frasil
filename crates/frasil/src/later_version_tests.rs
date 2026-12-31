@@ -4,13 +4,21 @@
 //! space.
 
 use crate::checkpoints::LATER_RECORD_KEY;
-use crate::{Device, Error, Event, Events, Options, Storage};
+use crate::{CheckpointPolicy, Device, Error, Event, Events, Options, Storage};
 use frasil_events::EventId;
 use frasil_space::{Descriptor, DescriptorKind, HistoryMode, Level, Policy, Status, Via};
 use std::time::Duration;
 
+/// The options of every device here: its upkeep proposes and forgets by
+/// itself.
+fn options() -> Options {
+    Options::new()
+        .never_restored()
+        .checkpoint_policy(CheckpointPolicy::AUTOMATIC)
+}
+
 async fn device(key: u8) -> Device {
-    Device::open_with(Storage::Memory, &[key; 32], Options::new().never_restored())
+    Device::open_with(Storage::Memory, &[key; 32], options())
         .await
         .expect("a device")
 }
@@ -114,13 +122,9 @@ async fn a_checkpoint_of_a_later_documents_record_is_reported_and_signs_nothing(
 
 /// A device on a directory of its own, so that it opens again.
 async fn device_at(dir: &std::path::Path, key: u8) -> Device {
-    Device::open_with(
-        Storage::directory(dir),
-        &[key; 32],
-        Options::new().never_restored(),
-    )
-    .await
-    .expect("a device")
+    Device::open_with(Storage::directory(dir), &[key; 32], options())
+        .await
+        .expect("a device")
 }
 
 /// A fresh directory for a test's device.

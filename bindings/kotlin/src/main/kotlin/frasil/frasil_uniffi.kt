@@ -11401,9 +11401,10 @@ public object FfiConverterTypeBlobLocal: FfiConverterRustBuffer<BlobLocal> {
 
 /**
  * What a device does about checkpoints by itself (roster.md, 3.15.7
- * Clients). Each field left out takes the default's value: proposing and
- * forgetting, at `frasil::PROPOSE_AT_ROSTER_EVENTS` roster events or
- * `frasil::PROPOSE_AT_FRAME_BYTES` bytes of frame events.
+ * Clients). Each field left out takes the default's value: proposing, at
+ * `frasil::PROPOSE_AT_ROSTER_EVENTS` roster events or
+ * `frasil::PROPOSE_AT_FRAME_BYTES` bytes of frame events, and forgetting
+ * nothing.
  */
 data class CheckpointPolicy (
     /**
@@ -11416,9 +11417,11 @@ data class CheckpointPolicy (
     ,
     /**
      * Whether the device forgets what came before a checkpoint once it is
-     * in effect, in a space and in its person's device list.
+     * in effect, in a space and in its person's device list. Off by
+     * default: the device keeps the whole history unless the application
+     * turns forgetting on.
      */
-    var `forget`: kotlin.Boolean = true
+    var `forget`: kotlin.Boolean = false
     ,
     /**
      * The valid roster events (or device-list events) since the last

@@ -73,8 +73,9 @@ pub const PROPOSE_AT_ROSTER_EVENTS: u64 = 1_024;
 pub const PROPOSE_AT_FRAME_BYTES: u64 = 4 << 20;
 
 /// What a device does about checkpoints by itself (roster.md, 3.15.7
-/// Clients). The default does everything the text recommends, at the
-/// thresholds it gives.
+/// Clients). The default, [`Self::KEEPING`], proposes at the thresholds the
+/// text gives and keeps the whole history: forgetting is the application's
+/// choice, made with [`Self::forgetting`] or [`Self::AUTOMATIC`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CheckpointPolicy {
@@ -87,7 +88,8 @@ pub struct CheckpointPolicy {
     pub propose: bool,
     /// Whether the device forgets what came before a checkpoint once it is
     /// in effect (roster.md, 3.15.6), in a space and in its person's device
-    /// list.
+    /// list. Off by default: the device keeps the whole history unless the
+    /// application turns forgetting on.
     pub forget: bool,
     /// The valid roster events (or list events) since the last checkpoint
     /// in effect at which the device proposes the next one:
@@ -101,19 +103,26 @@ pub struct CheckpointPolicy {
 
 impl Default for CheckpointPolicy {
     fn default() -> Self {
-        Self::AUTOMATIC
+        Self::KEEPING
     }
 }
 
 impl CheckpointPolicy {
-    /// A policy that proposes and forgets by itself, at the thresholds the
-    /// text gives, as the default does.
-    pub const AUTOMATIC: Self = Self {
+    /// The default policy: the device proposes by itself, at the thresholds
+    /// the text gives, and keeps the whole history, forgetting nothing
+    /// before a checkpoint in effect.
+    pub const KEEPING: Self = Self {
         propose: true,
-        forget: true,
+        forget: false,
         roster_events: PROPOSE_AT_ROSTER_EVENTS,
         frame_bytes: PROPOSE_AT_FRAME_BYTES,
     };
+
+    /// A policy that proposes and forgets by itself, at the thresholds the
+    /// text gives: [`Self::KEEPING`] with forgetting on. An application
+    /// that wants its devices to forget what came before a checkpoint in
+    /// effect chooses it.
+    pub const AUTOMATIC: Self = Self::KEEPING.forgetting(true);
 
     /// A policy under which the application proposes checkpoints itself;
     /// the device still forgets.

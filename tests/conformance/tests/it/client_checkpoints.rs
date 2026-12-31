@@ -504,10 +504,11 @@ async fn a_device_opened_to_keep_everything_forgets_nothing_by_itself() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Opened with no policy, the device forgets by itself under the default
-/// one: from what it kept, with no call and no peer connected.
+/// Opened with no policy, the device runs its upkeep under the default
+/// one, which forgets nothing: it still holds every event it held, and
+/// forgets nothing under the checkpoints after the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_device_opened_under_the_default_policy_forgets_by_itself() {
+async fn a_device_opened_under_the_default_policy_forgets_nothing_by_itself() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "conformance-checkpoints-opened-by-default-{}",
         std::process::id()
@@ -521,6 +522,49 @@ async fn a_device_opened_under_the_default_policy_forgets_by_itself() {
         Storage::Directory(dir.clone()),
         &[3; 32],
         Options::new().loopback().never_restored(),
+    )
+    .await
+    .expect("a device");
+    assert_eq!(
+        carol.engine().checkpoint_policy(),
+        CheckpointPolicy::default()
+    );
+    assert!(!carol.engine().checkpoint_policy().forget);
+    let carols = carol.space(space.id()).await.unwrap();
+    assert_eq!(in_effect(&carols).await, Some(last));
+    let held = carol.engine().events(&id).await;
+    // Its own upkeep, as the device runs it.
+    carol.engine().maintain_all().await.unwrap();
+    let after = carol.engine().events(&id).await;
+    assert!(held.iter().all(|event| after.contains(event)));
+    assert_eq!(envelopes(&carol, id).await, 0);
+
+    alice.close().await.unwrap();
+    carol.close().await.unwrap();
+    peer.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opened with a policy that forgets and no call, the device forgets by
+/// itself: from what it kept, with no peer connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_opened_under_a_forgetting_policy_forgets_by_itself() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "conformance-checkpoints-opened-forgetting-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (peer, alice, space, last) = three_checkpoints_then_closed(&dir).await;
+    let id = event_of(&space);
+
+    let carol = Device::open_with(
+        Storage::Directory(dir.clone()),
+        &[3; 32],
+        Options::new()
+            .loopback()
+            .never_restored()
+            .checkpoint_policy(CheckpointPolicy::AUTOMATIC),
     )
     .await
     .expect("a device");

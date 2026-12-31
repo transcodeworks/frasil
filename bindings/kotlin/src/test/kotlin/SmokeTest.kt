@@ -132,7 +132,7 @@ class SmokeTest {
         val device = Device.openInMemory(ByteArray(32) { 2 })
         device.setCheckpointPolicy(CheckpointPolicy(propose = false))
         assertEquals(
-            CheckpointPolicy(propose = false, forget = true, rosterEvents = 1024uL, frameBytes = 4_194_304uL),
+            CheckpointPolicy(propose = false, forget = false, rosterEvents = 1024uL, frameBytes = 4_194_304uL),
             device.checkpointPolicy(),
         )
         val reports = CopyOnWriteArrayList<CheckpointReport>()

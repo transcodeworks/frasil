@@ -787,9 +787,10 @@ export class Device extends Handle<raw.Device> {
   /**
    * Sets what the device does about checkpoints by itself: whether it proposes them when a space's
    * history, or its person's device list, calls for one, and whether it forgets what came before
-   * one in effect. Each field left out takes the default's value: proposing and forgetting, at
+   * one in effect. Each field left out takes the default's value: proposing, at
    * {@link PROPOSE_AT_ROSTER_EVENTS} roster events or {@link PROPOSE_AT_FRAME_BYTES} bytes of frame
-   * events. A threshold of 0 counts as 1.
+   * events, and forgetting nothing; `{ forget: true }` turns forgetting on. A threshold of 0
+   * counts as 1.
    */
   setCheckpointPolicy(policy: Partial<CheckpointPolicy>): void {
     call(() => this.raw().setCheckpointPolicy(policy));
@@ -1140,7 +1141,11 @@ export interface CheckpointPolicy {
    * device list. With it off, the application proposes, if ever, by itself. Default `true`.
    */
   readonly propose: boolean;
-  /** Whether the device forgets what came before a checkpoint once it is in effect. Default `true`. */
+  /**
+   * Whether the device forgets what came before a checkpoint once it is in effect, in a space and
+   * in its person's device list. Default `false`: the device keeps the whole history unless the
+   * application turns forgetting on.
+   */
   readonly forget: boolean;
   /**
    * The valid roster events (or device-list events) since the last checkpoint in effect at which

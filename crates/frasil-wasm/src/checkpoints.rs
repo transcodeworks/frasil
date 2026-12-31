@@ -181,3 +181,45 @@ pub(crate) fn policy_in(value: &JsValue) -> Result<CheckpointPolicy, JsValue> {
             threshold("frameBytes", defaults.frame_bytes)?,
         ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{policy_in, policy_out};
+    use frasil::CheckpointPolicy;
+    use js_sys::{Object, Reflect};
+    use wasm_bindgen::JsValue;
+
+    fn object(fields: &[(&str, JsValue)]) -> JsValue {
+        let object = Object::new();
+        for (key, value) in fields {
+            assert_eq!(
+                Reflect::set(&object, &JsValue::from_str(key), value),
+                Ok(true)
+            );
+        }
+        object.into()
+    }
+
+    /// The default policy reports `forget: false`; a policy with every
+    /// field left out is the default, and `{ forget: true }` is the one
+    /// that proposes and forgets.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn the_default_policy_forgets_nothing() {
+        let out = policy_out(&CheckpointPolicy::default());
+        let flag = |key: &str| {
+            Reflect::get(&out, &JsValue::from_str(key))
+                .ok()
+                .and_then(|value| value.as_bool())
+        };
+        assert_eq!(flag("forget"), Some(false));
+        assert_eq!(flag("propose"), Some(true));
+        assert_eq!(
+            policy_in(&object(&[])).ok(),
+            Some(CheckpointPolicy::KEEPING)
+        );
+        assert_eq!(
+            policy_in(&object(&[("forget", JsValue::TRUE)])).ok(),
+            Some(CheckpointPolicy::AUTOMATIC)
+        );
+    }
+}

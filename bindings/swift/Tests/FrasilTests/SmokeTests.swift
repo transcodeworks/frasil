@@ -140,7 +140,7 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
     device.setCheckpointPolicy(policy: CheckpointPolicy(propose: false))
     #expect(
         device.checkpointPolicy()
-            == CheckpointPolicy(propose: false, forget: true, rosterEvents: 1024, frameBytes: 4_194_304)
+            == CheckpointPolicy(propose: false, forget: false, rosterEvents: 1024, frameBytes: 4_194_304)
     )
     let reports = Checkpoints()
     let following = device.checkpointReports(listener: reports)
