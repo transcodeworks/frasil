@@ -297,7 +297,6 @@ fn kept_log(full: &Log, held: &BTreeSet<EventId>, newcomer: bool) -> Log {
 /// chain from the checkpoint.
 #[test]
 fn replicas_that_forgot_or_joined_under_a_second_form_checkpoint_agree() {
-    let family = &family("checkpoints")["record_forms"];
     let histories = [
         ("second_form", "recovery"),
         ("lowering_without_slot", "second_form_no_twin"),
@@ -305,116 +304,153 @@ fn replicas_that_forgot_or_joined_under_a_second_form_checkpoint_agree() {
         ("removal", "second_form"),
     ];
     for (group, name) in histories {
-        let case = &family[group][name];
-        let label = format!("{group}/{name}");
-        let fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
-        let others = OtherLogs::none();
-        let options = Options {
-            keys: &fixture.keys,
-            limits: Limits::PROTOCOL,
-            others: &others,
-            units: &StandIn,
-            twins: Twins::Skeleton,
-            key_checks: KeyEventChecks::Context,
-            notices: None,
-        };
-        let none = BTreeMap::<EventId, frasil_events::Event>::new();
-        let objects: BTreeMap<EventId, Vec<u8>> = case["checkpoints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| (fixture.id(text(c, "checkpoint")), bytes(c, "record")))
-            .collect();
-        let inputs = CheckpointInputs {
-            log: &fixture.log,
-            options,
-            objects: &objects,
-            envelopes: &none,
-            slots: None,
-        };
-        let full = Checkpointed::new(inputs, None);
-        let all: BTreeSet<EventId> = fixture.log.canonical().into_iter().collect();
-        let judged = full.judge(&all);
-        let kept = *judged.chain.last().expect("a checkpoint in effect");
-        let record = full.record(kept).expect("its record");
+        agree_from(group, name, None);
+    }
+}
+
+/// "An author with no slot": a replica that forgot under the predecessor
+/// of the checkpoint whose author takes its slot back, in effect, and a
+/// newcomer that starts from that predecessor, agree with one that kept
+/// everything on that checkpoint, valid, and on every event after the
+/// predecessor, also where the predecessor's cut carries the slot with no
+/// pseudonym and the skeleton after it enrols the one that signs the
+/// checkpoint's cut.
+#[test]
+fn replicas_that_forgot_or_joined_under_the_predecessor_agree_on_an_author_with_no_slot() {
+    for name in ["rightful", "enrolled_after_cut"] {
+        agree_from("author_with_no_slot", name, Some("B checkpoints (3)"));
+    }
+}
+
+/// The history `group`/`name` of `record_forms`, judged by a replica that
+/// kept everything, then by one that forgot under the last checkpoint of
+/// its chain, and by a newcomer that starts from it: they agree on the
+/// chain from it, on each event after it they hold, and on the roster.
+/// With `claimed`, a checkpoint after it whose author has no slot there,
+/// each judges that checkpoint valid; without, the last checkpoint's
+/// record uses feature 4.
+fn agree_from(group: &str, name: &str, claimed: Option<&str>) {
+    let family = &family("checkpoints")["record_forms"];
+    let case = &family[group][name];
+    let label = format!("{group}/{name}");
+    let fixture = Fixture::new(text(case, "history_prefix"), &case["events"]);
+    let others = OtherLogs::none();
+    let options = Options {
+        keys: &fixture.keys,
+        limits: Limits::PROTOCOL,
+        others: &others,
+        units: &StandIn,
+        twins: Twins::Skeleton,
+        key_checks: KeyEventChecks::Context,
+        notices: None,
+    };
+    let none = BTreeMap::<EventId, frasil_events::Event>::new();
+    let objects: BTreeMap<EventId, Vec<u8>> = case["checkpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (fixture.id(text(c, "checkpoint")), bytes(c, "record")))
+        .collect();
+    let inputs = CheckpointInputs {
+        log: &fixture.log,
+        options,
+        objects: &objects,
+        envelopes: &none,
+        slots: None,
+    };
+    let full = Checkpointed::new(inputs, None);
+    let all: BTreeSet<EventId> = fixture.log.canonical().into_iter().collect();
+    let judged = full.judge(&all);
+    let kept = *judged.chain.last().expect("a checkpoint in effect");
+    let record = full.record(kept).expect("its record");
+    let claimed = claimed.map(|claimed| fixture.id(claimed));
+    if let Some(claimed) = claimed {
+        assert!(judged.statuses[&claimed].is_valid(), "{label}");
+        assert!(fixture.log.past(claimed).contains(&kept), "{label}");
+    } else {
         assert!(
             record.uses(frasil_space::checkpoint_record::FEATURE_SLOTS),
             "{label}"
         );
-        let cut = fixture.id(&format!(
-            "{}: cut of {}",
-            case["checkpoints"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|c| fixture.id(text(c, "checkpoint")) == kept)
-                .map(|c| text(c, "cut").split(": ").next().unwrap().to_owned())
-                .unwrap(),
-            fixture.event_names[&kept]
-        ));
-        let mut holds: BTreeSet<EventId> = all
+    }
+    let cut = fixture.id(&format!(
+        "{}: cut of {}",
+        case["checkpoints"]
+            .as_array()
+            .unwrap()
             .iter()
-            .copied()
-            .filter(|&id| id == kept || fixture.log.past(id).contains(&kept))
+            .find(|c| fixture.id(text(c, "checkpoint")) == kept)
+            .map(|c| text(c, "cut").split(": ").next().unwrap().to_owned())
+            .unwrap(),
+        fixture.event_names[&kept]
+    ));
+    let mut holds: BTreeSet<EventId> = all
+        .iter()
+        .copied()
+        .filter(|&id| id == kept || fixture.log.past(id).contains(&kept))
+        .collect();
+    holds.insert(cut);
+    // The roots and enrolments its cut's slots name.
+    let body =
+        frasil_peers::body::StorageBody::read(fixture.log.event(cut).unwrap().unverified_body())
+            .expect("the cut reads");
+    let frasil_peers::body::StorageBody::Cut(body) = body else {
+        panic!("{label}: not a cut")
+    };
+    holds.extend(body.slots.iter().filter_map(|slot| slot.pseudonym));
+    let reached = full.reach(kept).unwrap_or_default();
+    for newcomer in [false, true] {
+        let log = kept_log(&fixture.log, &holds, newcomer);
+        let envelopes: BTreeMap<EventId, frasil_events::Event> = holds
+            .iter()
+            .flat_map(|&id| fixture.log.event(id).unwrap().parents().to_vec())
+            .chain(reached.iter().copied())
+            .filter(|id| !holds.contains(id) && *id != fixture.log.id())
+            .filter(|id| !newcomer || reached.contains(id))
+            .map(|id| (id, fixture.log.event(id).unwrap().clone()))
             .collect();
-        holds.insert(cut);
-        // The roots and enrolments its cut's slots name.
-        let body = frasil_peers::body::StorageBody::read(
-            fixture.log.event(cut).unwrap().unverified_body(),
-        )
-        .expect("the cut reads");
-        let frasil_peers::body::StorageBody::Cut(body) = body else {
-            panic!("{label}: not a cut")
+        let replica = Checkpointed::new(
+            CheckpointInputs {
+                log: &log,
+                envelopes: &envelopes,
+                ..inputs
+            },
+            Some(Kept {
+                checkpoint: kept,
+                record: std::sync::Arc::clone(&record),
+            }),
+        );
+        let mut held = holds.clone();
+        held.insert(log.id());
+        let theirs = replica.judge(&held);
+        let who = if newcomer {
+            "a newcomer"
+        } else {
+            "a replica that forgot"
         };
-        holds.extend(body.slots.iter().filter_map(|slot| slot.pseudonym));
-        let reached = full.reach(kept).unwrap_or_default();
-        for newcomer in [false, true] {
-            let log = kept_log(&fixture.log, &holds, newcomer);
-            let envelopes: BTreeMap<EventId, frasil_events::Event> = holds
-                .iter()
-                .flat_map(|&id| fixture.log.event(id).unwrap().parents().to_vec())
-                .chain(reached.iter().copied())
-                .filter(|id| !holds.contains(id) && *id != fixture.log.id())
-                .filter(|id| !newcomer || reached.contains(id))
-                .map(|id| (id, fixture.log.event(id).unwrap().clone()))
-                .collect();
-            let replica = Checkpointed::new(
-                CheckpointInputs {
-                    log: &log,
-                    envelopes: &envelopes,
-                    ..inputs
-                },
-                Some(Kept {
-                    checkpoint: kept,
-                    record: std::sync::Arc::clone(&record),
-                }),
-            );
-            let mut held = holds.clone();
-            held.insert(log.id());
-            let theirs = replica.judge(&held);
-            let who = if newcomer {
-                "a newcomer"
-            } else {
-                "a replica that forgot"
-            };
-            assert_eq!(theirs.chain.first(), Some(&kept), "{label}: {who}'s chain");
-            assert_eq!(
-                &theirs.chain[..],
-                &judged.chain[judged.chain.len() - theirs.chain.len()..],
-                "{label}: {who}'s chain"
-            );
-            for id in holds.iter().filter(|&&id| id != kept && id != cut) {
-                if !fixture.log.past(*id).contains(&kept) {
-                    continue;
-                }
-                assert_eq!(
-                    show(&theirs.statuses[id]),
-                    show(&judged.statuses[id]),
-                    "{label}: {who}, {}",
-                    fixture.event_names[id]
-                );
+        assert_eq!(theirs.chain.first(), Some(&kept), "{label}: {who}'s chain");
+        assert_eq!(
+            &theirs.chain[..],
+            &judged.chain[judged.chain.len() - theirs.chain.len()..],
+            "{label}: {who}'s chain"
+        );
+        for id in holds.iter().filter(|&&id| id != kept && id != cut) {
+            if !fixture.log.past(*id).contains(&kept) {
+                continue;
             }
-            assert_eq!(theirs.roster, judged.roster, "{label}: {who}'s roster");
+            assert_eq!(
+                show(&theirs.statuses[id]),
+                show(&judged.statuses[id]),
+                "{label}: {who}, {}",
+                fixture.event_names[id]
+            );
+        }
+        assert_eq!(theirs.roster, judged.roster, "{label}: {who}'s roster");
+        if let Some(claimed) = claimed {
+            assert!(
+                theirs.statuses[&claimed].is_valid(),
+                "{label}: {who} judges the claimed checkpoint valid"
+            );
         }
     }
 }
