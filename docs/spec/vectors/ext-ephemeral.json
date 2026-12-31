@@ -1805,6 +1805,913 @@
           }
         ]
       }
+    },
+    "slots_again": {
+      "name": "com.example.presence",
+      "stream": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "sender": "4e08901b46fe6ef644f8341e4f7588d728515f67e2dfb424c8d1b3a436568533",
+      "space": "92cb3adb803315f1bc5a1b15c52826b49d4051853fc03779240fa513ec04c0a5",
+      "rule": "each scenario starts from an empty replay state; every value accepted is delivered on one connection through one origin, and close or gone drops every value held; an offer names the main slot unless it gives a name, which has no stream; held is the main slot's value after the step",
+      "scenarios": [
+        {
+          "description": "after a close the same frame is held again; held, it is Replayed; after a second close it is held again",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            }
+          ]
+        },
+        {
+          "description": "after a close a lower mark is Replayed, and the same frame is still held again",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 4,
+              "data": "7630",
+              "core": "636f7265207630",
+              "outcome": "accepted",
+              "held": "7630"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 4,
+              "data": "7630",
+              "core": "636f7265207630",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            }
+          ]
+        },
+        {
+          "description": "after a close another core at the kept mark is Replayed",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7639",
+              "core": "636f7265207639",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            }
+          ]
+        },
+        {
+          "description": "after a close a newer value is accepted as before, and then the old frame is Replayed",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "7632",
+              "core": "636f7265207632",
+              "outcome": "accepted",
+              "held": "7632"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": "7632"
+            }
+          ]
+        },
+        {
+          "description": "a cleared slot is not open again: after a close neither its clear nor its value returns",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "",
+              "core": "636f726520636c656172",
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "",
+              "core": "636f726520636c656172",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a clear after a close ends the slot's being open again",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "",
+              "core": "636f726520636c656172",
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a value that went with a Gone is not open again",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "gone",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a frasil/leave after a close, newer than the value, ends it",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "leave",
+              "epoch": 1,
+              "counter": 7,
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a frasil/leave older than the value, after a close, ends it too",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "leave",
+              "epoch": 1,
+              "counter": 4,
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a new epoch after a close forgets the slot, and the floor refuses it",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "message",
+              "epoch": 2,
+              "counter": 1,
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "the bounds forget the dropped slot first, and the floor refuses it",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 10,
+              "data": "66",
+              "core": "636f726520663030",
+              "outcome": "accepted",
+              "name": "f00",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 11,
+              "data": "66",
+              "core": "636f726520663031",
+              "outcome": "accepted",
+              "name": "f01",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 12,
+              "data": "66",
+              "core": "636f726520663032",
+              "outcome": "accepted",
+              "name": "f02",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 13,
+              "data": "66",
+              "core": "636f726520663033",
+              "outcome": "accepted",
+              "name": "f03",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 14,
+              "data": "66",
+              "core": "636f726520663034",
+              "outcome": "accepted",
+              "name": "f04",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 15,
+              "data": "66",
+              "core": "636f726520663035",
+              "outcome": "accepted",
+              "name": "f05",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 16,
+              "data": "66",
+              "core": "636f726520663036",
+              "outcome": "accepted",
+              "name": "f06",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 17,
+              "data": "66",
+              "core": "636f726520663037",
+              "outcome": "accepted",
+              "name": "f07",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 18,
+              "data": "66",
+              "core": "636f726520663038",
+              "outcome": "accepted",
+              "name": "f08",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 19,
+              "data": "66",
+              "core": "636f726520663039",
+              "outcome": "accepted",
+              "name": "f09",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 20,
+              "data": "66",
+              "core": "636f726520663130",
+              "outcome": "accepted",
+              "name": "f10",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 21,
+              "data": "66",
+              "core": "636f726520663131",
+              "outcome": "accepted",
+              "name": "f11",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 22,
+              "data": "66",
+              "core": "636f726520663132",
+              "outcome": "accepted",
+              "name": "f12",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 23,
+              "data": "66",
+              "core": "636f726520663133",
+              "outcome": "accepted",
+              "name": "f13",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 24,
+              "data": "66",
+              "core": "636f726520663134",
+              "outcome": "accepted",
+              "name": "f14",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 25,
+              "data": "66",
+              "core": "636f726520663135",
+              "outcome": "accepted",
+              "name": "f15",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 26,
+              "data": "66",
+              "core": "636f726520663136",
+              "outcome": "accepted",
+              "name": "f16",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 27,
+              "data": "66",
+              "core": "636f726520663137",
+              "outcome": "accepted",
+              "name": "f17",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 28,
+              "data": "66",
+              "core": "636f726520663138",
+              "outcome": "accepted",
+              "name": "f18",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 29,
+              "data": "66",
+              "core": "636f726520663139",
+              "outcome": "accepted",
+              "name": "f19",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 30,
+              "data": "66",
+              "core": "636f726520663230",
+              "outcome": "accepted",
+              "name": "f20",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 31,
+              "data": "66",
+              "core": "636f726520663231",
+              "outcome": "accepted",
+              "name": "f21",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 32,
+              "data": "66",
+              "core": "636f726520663232",
+              "outcome": "accepted",
+              "name": "f22",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 33,
+              "data": "66",
+              "core": "636f726520663233",
+              "outcome": "accepted",
+              "name": "f23",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 34,
+              "data": "66",
+              "core": "636f726520663234",
+              "outcome": "accepted",
+              "name": "f24",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 35,
+              "data": "66",
+              "core": "636f726520663235",
+              "outcome": "accepted",
+              "name": "f25",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 36,
+              "data": "66",
+              "core": "636f726520663236",
+              "outcome": "accepted",
+              "name": "f26",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 37,
+              "data": "66",
+              "core": "636f726520663237",
+              "outcome": "accepted",
+              "name": "f27",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 38,
+              "data": "66",
+              "core": "636f726520663238",
+              "outcome": "accepted",
+              "name": "f28",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 39,
+              "data": "66",
+              "core": "636f726520663239",
+              "outcome": "accepted",
+              "name": "f29",
+              "held": "7631"
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 40,
+              "data": "66",
+              "core": "636f726520663330",
+              "outcome": "accepted",
+              "name": "f30",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 41,
+              "data": "66",
+              "core": "636f726520663331",
+              "outcome": "accepted",
+              "name": "f31",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "an ended membership after a close forgets the slot",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "ended",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            }
+          ]
+        },
+        {
+          "description": "a newer value after a close, then its own close: the newer frame is held again, and the older one is Replayed",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "7632",
+              "core": "636f7265207632",
+              "outcome": "accepted",
+              "held": "7632"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 6,
+              "data": "7632",
+              "core": "636f7265207632",
+              "outcome": "accepted",
+              "held": "7632"
+            }
+          ]
+        },
+        {
+          "description": "a frasil/leave older than the value held ends nothing: after a later close the same frame is held again",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "leave",
+              "epoch": 1,
+              "counter": 4,
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            }
+          ]
+        },
+        {
+          "description": "after a frasil/leave and a value set again, a close leaves the slot open again for that value's frame, not for the one the leave cleared",
+          "steps": [
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "accepted",
+              "held": "7631"
+            },
+            {
+              "action": "leave",
+              "epoch": 1,
+              "counter": 6,
+              "outcome": "accepted",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 7,
+              "data": "7633",
+              "core": "636f7265207633",
+              "outcome": "accepted",
+              "held": "7633"
+            },
+            {
+              "action": "close",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 5,
+              "data": "7631",
+              "core": "636f7265207631",
+              "outcome": "Replayed",
+              "held": null
+            },
+            {
+              "action": "offer",
+              "epoch": 1,
+              "counter": 7,
+              "data": "7633",
+              "core": "636f7265207633",
+              "outcome": "accepted",
+              "held": "7633"
+            }
+          ]
+        }
+      ]
     }
   },
   "receiver_restart": [
