@@ -311,11 +311,9 @@ pub(crate) struct Facts {
     /// Each pending checkpoint whose record leaves out an administrator's
     /// slot ([`slots_left_out`]), with those administrators, read from its
     /// record and its cut (roster.md, 3.15.7, "A record that leaves out an
-    /// administrator's slot").
+    /// administrator's slot"): the device judges and votes for it as for
+    /// any other, and tells the application.
     pub left_out: BTreeMap<EventId, BTreeSet<DeviceId>>,
-    /// Those of `left_out` that wait for this device: it never votes for
-    /// them, and builds on none of them.
-    pub left_out_refused: BTreeSet<EventId>,
     /// Checkpoints this device never builds on, contested for it (roster.md,
     /// 3.15.7, "Contested checkpoints"; `Checkpointed::contest`): none that
     /// its own events already follow.
@@ -568,7 +566,7 @@ pub(crate) fn slots_left_out(
 
 /// The administrators a record gives no `slot` entry (roster.md, 2.8,
 /// key 13).
-fn without_slot(record: &Record) -> BTreeSet<DeviceId> {
+pub(crate) fn without_slot(record: &Record) -> BTreeSet<DeviceId> {
     record
         .members
         .iter()
@@ -630,13 +628,11 @@ impl Facts {
     /// withholds itself from, those whose record differs from its own
     /// derivation, those whose record it cannot derive yet, and those it
     /// waits to vote for until a peer it reaches holds their cut, other
-    /// than the one it follows, and those whose record leaves out an
-    /// administrator's slot.
+    /// than the one it follows.
     pub fn avoided(&self) -> BTreeSet<EventId> {
         let mut out = self.withheld.clone();
         out.extend(self.unsure.iter().copied());
         out.extend(self.refused());
-        out.extend(self.left_out_refused.iter().copied());
         out.extend(
             self.unacknowledged
                 .iter()
@@ -689,13 +685,6 @@ impl Facts {
 pub(crate) static LATER_RECORD_KEY: std::sync::Mutex<BTreeSet<DeviceId>> =
     std::sync::Mutex::new(BTreeSet::new());
 
-/// The devices that propose a checkpoint whose record leaves out an
-/// administrator's slot, as a client without the rule of roster.md, 3.15.7,
-/// "A record that leaves out an administrator's slot", may, for tests.
-#[cfg(test)]
-pub(crate) static LEAVES_SLOTS_OUT: std::sync::Mutex<BTreeSet<DeviceId>> =
-    std::sync::Mutex::new(BTreeSet::new());
-
 /// The devices whose next checkpoint records leave out their last member:
 /// a record other than the one its past gives, so that the checkpoint is
 /// void (`BadCheckpoint`, roster.md, 3.15.2), for tests.
@@ -735,6 +724,12 @@ pub(crate) struct Held {
     /// The parents of a checkpoint this device is about to propose: the
     /// next judgement derives the record of their past.
     pub propose: Option<Vec<EventId>>,
+    /// The pseudonym that signs that checkpoint's cut, for "An author with
+    /// no slot" (roster.md, 2.8, "Slot entries"), and whether the record is
+    /// written in the first form whatever "The form of a proposal" says
+    /// (roster.md, 3.15.7), as a client without that rule writes it.
+    /// `None`: the form that rule chooses, for no claim.
+    pub propose_as: Option<(DeviceId, bool)>,
     /// The records the last judgement read, by checkpoint.
     pub records: BTreeMap<EventId, Arc<Record>>,
     /// The verdicts of the events of the kept checkpoint's past that a
@@ -1797,10 +1792,9 @@ pub(crate) fn judge(
     }
     // A pending checkpoint whose record leaves out an administrator's slot
     // (roster.md, 3.15.7, "A record that leaves out an administrator's
-    // slot"), read from its record and its cut: this device never votes
-    // for one that waits for it.
+    // slot"), read from its record and its cut, which the application is
+    // told of.
     let mut left_out = BTreeMap::new();
-    let mut left_out_refused = BTreeSet::new();
     for p in &pending {
         let Some(record) = read.get(&p.checkpoint) else {
             continue;
@@ -1809,9 +1803,6 @@ pub(crate) fn judge(
         let devices = left_out_of(log, plain, p.checkpoint, record, previous.map(|r| &**r));
         if devices.is_empty() {
             continue;
-        }
-        if p.waiting.iter().any(|w| w.device == *me) {
-            left_out_refused.insert(p.checkpoint);
         }
         left_out.insert(p.checkpoint, devices);
     }
@@ -1886,7 +1877,6 @@ pub(crate) fn judge(
         .iter()
         .filter(|(_, agrees)| !**agrees)
         .map(|(c, _)| *c)
-        .chain(left_out_refused.iter().copied())
         .collect();
     // A pending checkpoint whose cut a peer the device reaches does not hold
     // yet, for an administrator: the device votes for it by no event until
@@ -2008,16 +1998,26 @@ pub(crate) fn judge(
         .unwrap_or_default();
     // The record a proposal asked for: that of the past of the parents it
     // will cite (roster.md, 3.15.3).
+    // It is written in the form roster.md, 3.15.7, "The form of a
+    // proposal", chooses.
     let proposal = held.propose.as_ref().and_then(|parents| {
         let mut past = BTreeSet::new();
         for &parent in parents {
             past.extend(log.past(parent));
             past.insert(parent);
         }
+        let previous = checkpointed.judge(&past).chain.last().copied();
+        let form = match held.propose_as {
+            Some((_, true)) => frasil_space::RecordForm::first(),
+            Some((pseudonym, false)) => {
+                checkpointed.form_for(&past, previous, Some((*me, pseudonym)))?
+            }
+            None => checkpointed.form_for(&past, previous, None)?,
+        };
         Some(Proposal {
             parents: parents.clone(),
-            record: checkpointed.record_for(&past)?,
-            standing: checkpointed.standing_for(&past)?,
+            record: checkpointed.record_naming_in(&past, previous, &form)?,
+            standing: checkpointed.standing_naming_in(&past, previous, &form)?,
         })
     });
     // The rivals of the kept checkpoint (roster.md, 3.15.6), which hold
@@ -2166,7 +2166,6 @@ pub(crate) fn judge(
         agreement,
         unsure,
         left_out,
-        left_out_refused,
         withheld,
         concurrent,
         contests,

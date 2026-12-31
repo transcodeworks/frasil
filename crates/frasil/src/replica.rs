@@ -798,6 +798,35 @@ pub(crate) struct FreshOffer {
     pub(crate) answer: bool,
 }
 
+/// What a world whose record uses feature 4 makes of administrator slots
+/// ([`Replica::lowers_without_twin`], [`Replica::unnamed_slots`]).
+#[derive(Debug, Clone, Default)]
+struct SlotsFeature {
+    holders: BTreeSet<DeviceId>,
+    unnamed: Vec<(frasil_peers::body::SlotId, u8)>,
+}
+
+impl SlotsFeature {
+    /// Read from `space` when it resolves the world of a checkpoint whose
+    /// record uses feature 4, with a skeleton.
+    fn of(space: &Space<'_>) -> Option<Self> {
+        let world = space.world().filter(|world| world.slots_feature)?;
+        let skeleton = space.skeleton()?;
+        let holders = space
+            .slot_devices()
+            .into_iter()
+            .filter_map(|(_, device)| device)
+            .collect();
+        let unnamed = skeleton
+            .merged()
+            .iter()
+            .filter(|(slot, state)| state.is_in && !world.cut_slots.contains_key(*slot))
+            .filter_map(|(slot, _)| Some((*slot, skeleton.cut_entry(*slot)?.0.rank)))
+            .collect();
+        Some(Self { holders, unnamed })
+    }
+}
+
 /// One space's replica at this device.
 pub struct Replica {
     space: EventId,
@@ -1383,6 +1412,17 @@ pub struct Replica {
     /// Whether the administrators the skeleton resolves and those of the
     /// roster differ at the last refresh.
     skeleton_differs: bool,
+    /// The administrators in one of the two and not the other, at the last
+    /// refresh.
+    differs_by: BTreeSet<DeviceId>,
+    /// The slots that are in in the merged skeleton, at the last refresh.
+    slots_in: BTreeSet<frasil_peers::body::SlotId>,
+    /// In the world of a checkpoint whose record uses feature 4, the
+    /// devices any administrator slot of that world's skeleton is made for,
+    /// in or out, and the slots of its cut that are in and that no entry of
+    /// its record names, with their ranks (roster.md, 3.8, "A lowering
+    /// without a slot"; 3.15.7, "Repair"). `None` in any other world.
+    slots_feature: Option<SlotsFeature>,
     /// What this replica, having forgotten the past before its kept
     /// checkpoint, froze of each unit of that past (`crate::frozen`).
     pub(crate) frozen_content: BTreeMap<EventId, frasil_units::frozen::Frozen>,
@@ -1947,6 +1987,9 @@ impl Replica {
             appendable: None,
             frozen_content: BTreeMap::new(),
             skeleton_differs: false,
+            differs_by: BTreeSet::new(),
+            slots_in: BTreeSet::new(),
+            slots_feature: None,
             citable: None,
             citable_at: (0, 0),
             citable_settled: None,
@@ -8023,6 +8066,26 @@ impl Replica {
                 .collect();
             let in_skeleton: BTreeSet<DeviceId> = space.administrator_slots().into_keys().collect();
             self.skeleton_differs = space.skeleton().is_some() && in_roster != in_skeleton;
+            self.differs_by = if self.skeleton_differs {
+                in_roster
+                    .symmetric_difference(&in_skeleton)
+                    .copied()
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            self.slots_in = space
+                .skeleton()
+                .map(|skeleton| {
+                    skeleton
+                        .merged()
+                        .iter()
+                        .filter(|(_, state)| state.is_in)
+                        .map(|(slot, _)| *slot)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.slots_feature = SlotsFeature::of(&space);
             // The grants' keys, and the keys of the checkpoint record's
             // members, whose grants the view no longer holds (crypto.md,
             // 2.3, "Keys by their hash").
@@ -8552,6 +8615,61 @@ impl Replica {
     /// administrator signs no acknowledgement or vote (peers.md, 3.15).
     pub(crate) fn skeleton_differs(&self) -> bool {
         self.skeleton_differs
+    }
+
+    /// Whether the checkpoint this device follows waits for votes and its
+    /// record uses feature 4: its pseudonym's skeleton events after it vote
+    /// for it while the skeleton and the roster differ (peers.md, 3.15 The
+    /// administrator's duties).
+    pub(crate) fn votes_for_feature_slots(&self) -> bool {
+        let facts = self.checkpoint_facts();
+        facts
+            .following
+            .filter(|&following| Some(following) != facts.last())
+            .and_then(|following| self.checkpoints.records.get(&following))
+            .is_some_and(|record| record.uses(frasil_space::checkpoint_record::FEATURE_SLOTS))
+    }
+
+    /// Whether the skeleton and the roster differ only by administrators
+    /// the record of the checkpoint in effect gives no `slot` entry: this
+    /// device's pseudonym still votes for that checkpoint's cut, which the
+    /// next checkpoint, the only repair, needs in effect (peers.md, 3.15
+    /// The administrator's duties).
+    pub(crate) fn votes_for_cut_in_effect(&self) -> bool {
+        self.skeleton_differs
+            && self
+                .checkpoint_facts()
+                .last()
+                .and_then(|last| self.checkpoints.records.get(&last))
+                .is_some_and(|record| {
+                    self.differs_by
+                        .is_subset(&crate::checkpoints::without_slot(record))
+                })
+    }
+
+    /// Whether `slot` is in in the merged skeleton.
+    pub(crate) fn slot_is_in(&self, slot: &frasil_peers::body::SlotId) -> bool {
+        self.slots_in.contains(slot)
+    }
+
+    /// Whether a roster event that removes `device`, an administrator, or
+    /// demotes it below `administer`, takes no twin in the current world:
+    /// its record uses feature 4 and no slot of that world's skeleton is
+    /// made for `device`, in or out (roster.md, 3.8, "A lowering without a
+    /// slot").
+    pub(crate) fn lowers_without_twin(&self, device: &DeviceId) -> bool {
+        self.slots_feature
+            .as_ref()
+            .is_some_and(|world| !world.holders.contains(device))
+    }
+
+    /// The slots of the cut of the checkpoint in effect that are in and
+    /// that no entry of its record names, with their ranks, where that
+    /// record uses feature 4; empty otherwise.
+    pub(crate) fn unnamed_slots(&self) -> &[(frasil_peers::body::SlotId, u8)] {
+        self.slots_feature
+            .as_ref()
+            .map_or(&[], |world| world.unnamed.as_slice())
     }
 
     /// The state the device seals under, for `view` the current content

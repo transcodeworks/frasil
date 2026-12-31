@@ -214,19 +214,35 @@ impl Engine {
         // Its own removals beside a checkpoint it follows go before any
         // event after it (roster.md, 3.15.7).
         Box::pin(self.resign_beside_locked(state, space)).await?;
+        // The slot whose pseudonym signs the cut: its own, or, for an
+        // administrator the record in effect gives no slot, the unnamed slot
+        // of that checkpoint's cut its pseudonym is enrolled in (roster.md,
+        // 3.15.7, "Repair").
+        let signing = self
+            .signing_slot(state, &space)
+            .ok_or(Error::NotAllowed("this device holds no administrator slot"))?;
+        let pseudonym = *state
+            .pseudonym(&space, &signing)
+            .ok_or(Error::NotAllowed(
+                "this device has not enrolled in its slot",
+            ))?
+            .device_id();
+        let first_only = self.proposes_first_form_only();
         let (seq, prev) = Self::next(state, &space, &me);
         let parents = state
             .replicas
             .get(&space)
             .ok_or(Error::UnknownSpace)?
             .parents(prev);
-        // The next judgement derives the record of the parents' past.
-        state
+        // The next judgement derives the record of the parents' past, in
+        // the form the cut signed by `pseudonym` needs.
+        let held = &mut state
             .replicas
             .get_mut(&space)
             .ok_or(Error::UnknownSpace)?
-            .checkpoints
-            .propose = Some(parents);
+            .checkpoints;
+        held.propose = Some(parents);
+        held.propose_as = Some((pseudonym, first_only));
         let reading = self.read_timeline(state).await;
         let settled = match reading {
             Ok(reading) => self.settle(state, space, Vec::new(), reading).await,
@@ -234,6 +250,7 @@ impl Engine {
         };
         let replica = state.replicas.get_mut(&space).ok_or(Error::UnknownSpace)?;
         replica.checkpoints.propose = None;
+        replica.checkpoints.propose_as = None;
         let proposal = replica.checkpoints.facts.proposal.take();
         settled?;
         let proposal = proposal.ok_or(Error::NotAllowed(
@@ -241,6 +258,21 @@ impl Engine {
         ))?;
         let parents = proposal.parents;
         let record = proposal.record;
+        // A slot taken back is one the record names for this device.
+        let takes_back = state
+            .replicas
+            .get(&space)
+            .is_some_and(|replica| replica.slot_of(&me).is_none());
+        if takes_back
+            && !frasil_space::checkpoint::record_slots(&record)
+                .into_iter()
+                .flatten()
+                .any(|named| named.slot == signing && named.pseudonym == Some(pseudonym))
+        {
+            return Err(Error::NotAllowed(
+                "this device holds no administrator slot its next checkpoint can name",
+            ));
+        }
         #[cfg(test)]
         let record = short_record(&me, record);
         let standing = proposal.standing;
@@ -323,7 +355,7 @@ impl Engine {
         // the object reaches each peer before the cut that names it.
         let twin = self
             .sign_cut(
-                state, &space, &plan, &record, locator, &past, standing, stored,
+                state, &space, signing, &plan, &record, locator, &past, standing, stored,
             )
             .await?;
         plan.twin = Some(twin);
@@ -361,12 +393,14 @@ impl Engine {
     ///
     /// Nothing is signed for a record whose `slot` entries are not the
     /// cut's, nor for one that leaves out a slot the cut carries for one of
-    /// its administrators ([`record_names_the_slots`]).
+    /// its administrators ([`record_names_the_slots`]). The pseudonym of
+    /// `slot` signs it ([`Engine::signing_slot`]).
     #[allow(clippy::too_many_arguments)]
     async fn sign_cut(
         &self,
         state: &mut State,
         space: &EventId,
+        slot: frasil_peers::body::SlotId,
         plan: &SpaceEventPlan,
         derived: &frasil_space::Record,
         record: frasil_adapter::Locator,
@@ -376,17 +410,19 @@ impl Engine {
     ) -> Result<EventId> {
         let me = self.device_id();
         let replica = state.replicas.get(space).ok_or(Error::UnknownSpace)?;
-        let slot = replica
-            .slot_of(&me)
-            .map(|info| info.slot)
-            .ok_or(Error::NotAllowed("this device holds no administrator slot"))?;
         let log = replica.log().ok_or(Error::UnknownSpace)?;
         if Self::pseudonym_late(state, space) {
             return Err(Error::NotAllowed(
                 "this pseudonym cannot sign a cut in the current skeleton",
             ));
         }
-        if replica.skeleton_differs() {
+        // A record that uses feature 4 names each administrator's slot of
+        // the skeleton after its predecessor's cut, or repairs its author's:
+        // its cut is signed while the skeleton and the roster differ
+        // (peers.md, 3.15 The administrator's duties).
+        if replica.skeleton_differs()
+            && !derived.uses(frasil_space::checkpoint_record::FEATURE_SLOTS)
+        {
             return Err(Error::NotAllowed(
                 "the skeleton and the roster differ: repair them before a checkpoint",
             ));
@@ -457,13 +493,7 @@ impl Engine {
                 "the last checkpoint's cut is not in effect yet: an administrator's pseudonym has not voted for it",
             ));
         }
-        #[cfg(test)]
-        let unguarded = crate::checkpoints::LEAVES_SLOTS_OUT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&me);
-        #[cfg(not(test))]
-        let unguarded = false;
+        let unguarded = self.proposes_first_form_only();
         let slot_device = |slot| (!unguarded).then(|| replica.slot_device(slot)).flatten();
         if !record_names_the_slots(log, derived, &slots, slot_device) {
             return Err(Error::NotAllowed(
@@ -505,11 +535,79 @@ impl Engine {
             .await
     }
 
+    /// The administrator slot whose pseudonym signs this device's next
+    /// checkpoint cut: the one the view holds for it, else
+    /// [`Self::unnamed_slot`].
+    pub(crate) fn signing_slot(
+        &self,
+        state: &State,
+        space: &EventId,
+    ) -> Option<frasil_peers::body::SlotId> {
+        let replica = state.replicas.get(space)?;
+        match replica.slot_of(&self.device_id()) {
+            Some(info) => Some(info.slot),
+            None => self.unnamed_slot(state, space),
+        }
+    }
+
+    /// For an administrator the record of the checkpoint in effect gives
+    /// no `slot` entry, the slot of that checkpoint's cut that is in, in
+    /// the merged skeleton too, that
+    /// no entry of the record names, whose rank is this device's rank in
+    /// the record, and in which this device holds a pseudonym, the one the
+    /// cut enrols there if it enrols one (roster.md, 3.15.7, "Repair"; 2.8, "An author with
+    /// no slot"): a checkpoint whose cut that pseudonym signs gives the
+    /// device that slot back. `None` for any other device.
+    pub(crate) fn unnamed_slot(
+        &self,
+        state: &State,
+        space: &EventId,
+    ) -> Option<frasil_peers::body::SlotId> {
+        let replica = state.replicas.get(space)?;
+        let log = replica.log()?;
+        let last = replica.checkpoint_facts().last()?;
+        let record = replica.checkpoints.records.get(&last)?;
+        let entry = record.entry(&frasil_space::MemberRef::device(self.device_id()))?;
+        if !entry.is_in() || entry.level != Level::Administer || entry.slot.is_some() {
+            return None;
+        }
+        let rank = entry.rank?;
+        let cut = log
+            .event(last)
+            .and_then(frasil_peers::skeleton::named_twin)
+            .and_then(|cut| log.event(cut))
+            .and_then(frasil_peers::cut::read_cut)?;
+        let named: BTreeSet<frasil_peers::body::SlotId> =
+            frasil_space::checkpoint::record_slots(record)
+                .into_iter()
+                .flatten()
+                .map(|named| named.slot)
+                .collect();
+        state
+            .pseudonyms
+            .get(space)?
+            .iter()
+            .rev()
+            .find_map(|(slot, signer)| {
+                let pseudonym = *signer.device_id();
+                let held = cut.slots.iter().find(|held| held.slot == *slot)?;
+                (!named.contains(slot)
+                    && replica.slot_is_in(slot)
+                    && held.rank == rank
+                    && frasil_peers::cut::entry_pseudonym(log, held)
+                        .is_none_or(|at| at == pseudonym))
+                .then_some(*slot)
+            })
+    }
+
     /// Whether this device proposes a checkpoint of the space by itself
     /// now: it administers it, no checkpoint waits for votes, the history
     /// since the last one in effect calls for one, and its rank delay among
     /// the administrators, with the next epoch as trigger, has passed
     /// (roster.md, 3.15.7, "Proposing"; keys.md, "The rank and the delay").
+    /// An administrator with no slot that can take it back proposes
+    /// whatever the history, its delay counted among the administrators
+    /// with no slot (roster.md, 3.15.7, "Repair").
     async fn proposes_now(&self, state: &mut State, space: &EventId) -> Result<bool> {
         let me = self.device_id();
         let now = self.read_timeline(state).await?;
@@ -520,22 +618,34 @@ impl Engine {
             return Ok(false);
         }
         let facts = replica.checkpoint_facts();
-        if !facts.pending.is_empty()
-            || !facts.growth.calls_for_checkpoint(&self.checkpoint_policy())
-        {
+        if !facts.pending.is_empty() {
             return Ok(false);
         }
-        let epoch = facts
+        let record = facts
             .last()
-            .and_then(|last| replica.checkpoints.records.get(&last))
-            .map_or(1, |record| record.epoch + 1);
+            .and_then(|last| replica.checkpoints.records.get(&last));
+        let epoch = record.map_or(1, |record| record.epoch + 1);
         let trigger = epoch.to_be_bytes();
-        let administrators: Vec<[u8; 32]> = replica
+        let mut administrators: Vec<[u8; 32]> = replica
             .devices()
             .into_iter()
             .filter(|(_, level)| *level == Level::Administer)
             .map(|(device, _)| device.0)
             .collect();
+        // An administrator with no slot that holds the pseudonym of an
+        // unnamed slot of the cut in effect proposes whatever the history
+        // since, its rank delay counted among the administrators the record
+        // in effect gives no slot, so that they do not propose rival
+        // checkpoints (roster.md, 3.15.7, "Repair").
+        let repairs = replica.slot_of(&me).is_none() && self.unnamed_slot(state, space).is_some();
+        if repairs {
+            let without = record
+                .map(|record| crate::checkpoints::without_slot(record))
+                .unwrap_or_default();
+            administrators.retain(|device| without.contains(&DeviceId(*device)));
+        } else if !facts.growth.calls_for_checkpoint(&self.checkpoint_policy()) {
+            return Ok(false);
+        }
         let Some(position) = rank::position(&space.0, &trigger, &administrators, &me.0) else {
             return Ok(false);
         };
@@ -1775,9 +1885,18 @@ pub struct PendingCheckpoint {
     /// The administrators its record gives no slot although the skeleton
     /// holds one for them (roster.md, 3.15.7, "A record that leaves out an
     /// administrator's slot"); empty for any other checkpoint. This device
-    /// never votes for such a checkpoint, and, while it follows one, does
-    /// not remove or lower these administrators, nor mark them dormant.
+    /// votes for such a checkpoint as for any other; once it is in effect,
+    /// each of these administrators takes its slot back with the next
+    /// checkpoint, or is lowered with no twin (roster.md, 3.15.7, "Repair").
     pub slots_left_out: Vec<MemberId>,
+    /// The features its record uses (overview.md, 5.6; roster.md, 2.8, "The
+    /// two forms"): empty for a record in the first form.
+    pub uses: Vec<u16>,
+    /// Those of `waiting_for` whose latest feature statement does not state
+    /// each feature of `uses`, or that stated none (units.md, 3.11 "Feature
+    /// statements"): such an administrator may need a later version before
+    /// it can vote. Empty when `uses` is.
+    pub not_stated: Vec<MemberId>,
 }
 
 /// A space's checkpoints, as this device holds them.
@@ -1917,6 +2036,44 @@ pub(crate) fn status_of(replica: &crate::replica::Replica) -> CheckpointStatus {
     let facts = replica.checkpoint_facts();
     let id = |event: &EventId| CheckpointId::from_bytes(event.0);
     let last = facts.last();
+    let uses_of = |c: &EventId| {
+        replica
+            .checkpoints
+            .records
+            .get(c)
+            .map(|record| record.uses.clone())
+            .unwrap_or_default()
+    };
+    // What each device states it implements, read once and only when a
+    // pending checkpoint's record uses a feature.
+    let stated = if facts
+        .pending
+        .iter()
+        .any(|pending| !uses_of(&pending.checkpoint).is_empty())
+    {
+        crate::later_version::device_features_of(replica)
+    } else {
+        Vec::new()
+    };
+    let not_stated = |pending: &crate::checkpoints::PendingCheckpoint, uses: &[u16]| {
+        if uses.is_empty() {
+            return Vec::new();
+        }
+        pending
+            .waiting
+            .iter()
+            .map(|waiting| MemberId::device(waiting.device))
+            .filter(|member| {
+                !stated.iter().any(|features| {
+                    features.device == *member
+                        && features
+                            .stated
+                            .as_ref()
+                            .is_some_and(|has| uses.iter().all(|feature| has.contains(feature)))
+                })
+            })
+            .collect()
+    };
     CheckpointStatus {
         in_effect: last.as_ref().map(id),
         epoch: last
@@ -1941,6 +2098,8 @@ pub(crate) fn status_of(replica: &crate::replica::Replica) -> CheckpointStatus {
                     .flatten()
                     .map(|device| MemberId::device(*device))
                     .collect(),
+                not_stated: not_stated(pending, &uses_of(&pending.checkpoint)),
+                uses: uses_of(&pending.checkpoint),
             })
             .collect(),
         following: facts.following.as_ref().map(id),
