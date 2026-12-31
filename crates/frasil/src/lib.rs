@@ -351,6 +351,8 @@ mod device;
 mod documents;
 #[cfg(feature = "ephemeral")]
 mod ephemeral;
+#[cfg(all(test, feature = "ephemeral", feature = "iroh"))]
+mod ephemeral_targets_tests;
 mod erasing;
 mod error;
 #[cfg(all(test, feature = "adapter-loro"))]

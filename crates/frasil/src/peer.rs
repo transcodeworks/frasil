@@ -2941,8 +2941,13 @@ impl Driver {
             };
             #[cfg(feature = "ephemeral")]
             let frame = async {
+                // Every frame, targeted or not: an always-on peer relays
+                // (ext-ephemeral.md, 3.1 Sending).
                 match ephemeral.as_mut() {
-                    Some(receiver) => receiver.recv().await,
+                    Some(receiver) => receiver
+                        .recv()
+                        .await
+                        .map(|outgoing| (outgoing.space, outgoing.frame)),
                     None => std::future::pending().await,
                 }
             };

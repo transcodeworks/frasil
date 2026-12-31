@@ -92,6 +92,37 @@ async fn a_peer_relays_ephemeral_messages_and_slots() {
     peer.shutdown().await;
 }
 
+/// A targeted ephemeral message goes on connections that relay
+/// (ext-ephemeral.md, 3.1 Sending): a message Alice targets at Bob reaches
+/// him through the peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_carries_a_targeted_message_to_its_target() {
+    let peer = spawn_loopback().await.unwrap();
+    let (alice, bob, space) = pair(&peer).await;
+    let mut received = bob.engine().subscribe_ephemeral().await.unwrap();
+    let target = [bob.engine().device_id()];
+    let message = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            alice
+                .engine()
+                .send_ephemeral_to(space, "cue", &target, b"bob")
+                .await
+                .unwrap();
+            if let Ok(Ok(frame)) =
+                tokio::time::timeout(Duration::from_millis(200), received.recv()).await
+                && frame.name == "cue"
+            {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("a relayed targeted message within the deadline");
+    assert_eq!(message.sender, alice.engine().device_id());
+    assert_eq!(message.data, b"bob");
+    peer.shutdown().await;
+}
+
 /// A peer with ext-ephemeral off, as by default, relays nothing: the
 /// devices' frames reach no one through it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
