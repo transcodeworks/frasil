@@ -17,7 +17,9 @@
  *   writing there), `rotation_due` (the space must rotate first), `adapter` (the adapter refused
  *   the change), `operation_too_large` (an edit holds one operation that no unit can carry, such as
  *   a long string inserted or set at once; nothing was written: write a long text with `setText`,
- *   and put large opaque data in a blob), `connection` (a connection failed), `timeout`, `delayed`
+ *   and put large opaque data in a blob), `too_large` (a live channel's message or value is over
+ *   16,384 bytes, or the device already keeps 31 values in the space; nothing was sent),
+ *   `connection` (a connection failed), `timeout`, `delayed`
  *   (a deposit in a device mailbox, such as a welcome, was kept to be sent again by itself),
  *   `limit_passed` (a comparison's time limit passed under `stopAtLimit`; nothing was written),
  *   `unsupported` (not in this build), `released` (the stream is released), `invalid_input` (an
@@ -49,6 +51,7 @@ export type KnownErrorCode =
   | "rotation_due"
   | "adapter"
   | "operation_too_large"
+  | "too_large"
   | "connection"
   | "timeout"
   | "delayed"

@@ -249,6 +249,23 @@ impl Core {
         })
     }
 
+    /// This device's own `data` as an entry, with who this device is in
+    /// its own view and an age of zero.
+    async fn own<T>(&self, data: T) -> Option<ChannelValue<T>> {
+        let device = self.device();
+        let hub = self.hub();
+        // The hub follows the space's members, so that this device's
+        // person is found again once they change.
+        hub.start(device).await.ok()?;
+        let id = DeviceId(*device.id().as_bytes());
+        let from = hub.senders(device, self.key.space, &[id]).await.pop()?;
+        Some(ChannelValue {
+            from,
+            data,
+            age: Duration::ZERO,
+        })
+    }
+
     fn watch<T>(&self, decode: fn(&[u8]) -> Option<T>) -> Values<T> {
         Values {
             core: self.clone(),
@@ -512,21 +529,7 @@ where
     /// its own view and an age of zero.
     pub(super) async fn own(&self) -> Option<ChannelValue<T>> {
         let data = self.mine()?;
-        let device = self.core.device();
-        let hub = self.core.hub();
-        // The hub follows the space's members, so that this device's
-        // person is found again once they change.
-        hub.start(device).await.ok()?;
-        let id = DeviceId(*device.id().as_bytes());
-        let from = hub
-            .senders(device, self.core.key.space, &[id])
-            .await
-            .pop()?;
-        Some(ChannelValue {
-            from,
-            data,
-            age: Duration::ZERO,
-        })
+        self.core.own(data).await
     }
 
     /// The other devices' values as held now, in device ID order: never
@@ -614,6 +617,16 @@ impl RawChannel {
     /// [`Channel::mine`].
     pub fn mine(&self) -> Option<Vec<u8>> {
         self.core.mine()
+    }
+
+    /// This device's own value as an entry, if it has set one: the value,
+    /// with who this device is in its own view and an age of zero, in the
+    /// shape of [`RawChannel::values`]' entries, which never hold it. A
+    /// binding over bytes builds [`Presence::me`](crate::Presence::me) on
+    /// it.
+    pub async fn me(&self) -> Option<ChannelValue<Vec<u8>>> {
+        let data = self.core.mine()?;
+        self.core.own(data).await
     }
 
     /// [`Channel::values`].

@@ -19,6 +19,9 @@
 //!   `Document`, `Records` and `Blobs`; `frasil::Peer`; `frasil::Events`.
 //!   Asynchronous methods return promises; each clones its `frasil` handle
 //!   into its future, so no future borrows a JavaScript object.
+//! - [`channels`]: a space's named live channels over bytes,
+//!   `frasil::RawChannel`, on which the TypeScript layer builds typed
+//!   channels and presence.
 //! - [`retention`]: what a read does about a blob the device has to
 //!   fetch, what the device keeps of a blob, and `frasil::BlobReader`.
 //! - [`platform`]: what the device runs on in a browser: the store the
@@ -58,6 +61,8 @@
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod callback;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod channels;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod checkpoints;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

@@ -6,8 +6,8 @@
  *
  * The peer must keep libraries, with an open library for spaces made without a ticket:
  *
- *   FRASIL_TEST_PEER_FEATURES=ext-libraries FRASIL_EXTENSIONS=libraries FRASIL_OPEN_LIBRARY=testing:open \
- *     npx playwright test
+ *   FRASIL_TEST_PEER_FEATURES=ext-libraries FRASIL_EXTENSIONS="libraries ephemeral" \
+ *     FRASIL_OPEN_LIBRARY=testing:open npx playwright test
  */
 import { expect, test } from "@playwright/test";
 

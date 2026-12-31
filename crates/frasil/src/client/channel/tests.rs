@@ -409,3 +409,27 @@ async fn a_message_that_arrives_after_subscribe_waits_for_the_first_next() {
     assert_eq!(message.data, 2);
     assert_eq!(message.from.device, alice.device().id());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_raw_channels_own_entry_is_its_value_with_this_device_as_sender() {
+    let (_alice, bob) = alice_and_bob().await;
+    let raw = bob.raw_channel("presence").unwrap();
+    assert!(raw.me().await.is_none(), "nothing set");
+    raw.set(b"{\"name\":\"Bob\"}").await.unwrap();
+    let me = raw.me().await.expect("set");
+    assert_eq!(me.from.device, bob.device().id());
+    assert_eq!(me.from.level, Level::Write);
+    assert_eq!(me.from.person, None);
+    assert_eq!(me.data, b"{\"name\":\"Bob\"}");
+    assert_eq!(me.age, Duration::ZERO);
+    // The typed presence of the same name gives the same entry.
+    let typed = bob
+        .presence::<std::collections::BTreeMap<String, String>>()
+        .me()
+        .await
+        .expect("the same value");
+    assert_eq!(typed.from, me.from);
+    assert_eq!(typed.data.get("name").map(String::as_str), Some("Bob"));
+    raw.clear().await.unwrap();
+    assert!(raw.me().await.is_none(), "cleared");
+}

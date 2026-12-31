@@ -5,7 +5,16 @@
  */
 import type { Browser, Page } from "@playwright/test";
 
-import type { Blobs, Change, Device, Options, Review, Store, Version } from "../../src/index.js";
+import type {
+  Blobs,
+  Change,
+  ChannelValue,
+  Device,
+  Options,
+  Review,
+  Store,
+  Version,
+} from "../../src/index.js";
 
 /** A device's three public keys, from `Advanced.deviceKeys`, as hex. */
 export type DeviceKeysHex = string;
@@ -174,6 +183,23 @@ export interface Agent {
   status(): Status;
   durable(space: string): Promise<void>;
   waitText(space: string, doc: string, expected: string): Promise<void>;
+  openPresence(key: string, space: string, doc?: string, strict?: boolean): Promise<void>;
+  openChannel(key: string, space: string, name: string): Promise<void>;
+  watchLive(key: string): void;
+  enter(key: string, value: unknown): Promise<void>;
+  leavePresence(key: string): Promise<void>;
+  setLive(key: string, value: unknown): Promise<void>;
+  me(key: string): Promise<ChannelValue<unknown> | undefined>;
+  list(key: string): Promise<ChannelValue<unknown>[]>;
+  waitList(
+    key: string,
+    expected: unknown[],
+    deadline?: number,
+  ): Promise<{ list: ChannelValue<unknown>[]; elapsed: number }>;
+  send(key: string, data: unknown): Promise<void>;
+  sendTo(key: string, devices: string[], data: unknown): Promise<void>;
+  heardBy(key: string): unknown[];
+  invalidCount(key: string): number;
   erase(space: string): Promise<string[]>;
   refusedCode(space: string): Promise<string>;
   membershipCalls(name: string): Promise<{

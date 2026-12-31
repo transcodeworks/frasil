@@ -14,6 +14,8 @@ import { defineConfig } from "@playwright/test";
  * - `media.spec.ts`: the media service worker answers Range requests for a minted URL, a
  *   `<video>` element plays and seeks through it, a URL never becomes a document, and servers in
  *   the page, in a dedicated worker and behind an application's own service worker each answer;
+ * - `presence.spec.ts`: live channels and presence between browsers, through `frasil-relay`, whose
+ *   `ephemeral` extension `peer.mjs` turns on;
  * - `csp.spec.ts`: the Content Security Policy experiment.
  *
  * Firefox is not listed: Playwright's build does not start on the machine this was written on.

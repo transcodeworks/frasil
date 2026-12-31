@@ -3,9 +3,10 @@
 // reaches a peer over the server binding only). It runs as a separate process: the package and its
 // tests link nothing of the peer. It stops on SIGTERM and removes its data.
 //
-// The peer is a core peer that hosts any space a test creates (FRASIL_EXTENSIONS=none,
+// The peer hosts any space a test creates and relays live channels (FRASIL_EXTENSIONS=ephemeral,
 // FRASIL_HOSTING=open), unless the environment names other settings, such as
-// FRASIL_EXTENSIONS=libraries and FRASIL_OPEN_LIBRARY.
+// FRASIL_EXTENSIONS="libraries ephemeral" and FRASIL_OPEN_LIBRARY, or FRASIL_EXTENSIONS=none for
+// a core peer.
 //
 //   FRASIL_TEST_PEER_PORT=… node test/binding/peer.mjs
 import { execFileSync, spawn } from "node:child_process";
@@ -31,7 +32,7 @@ const peer = spawn(join(targetDir, "debug", "frasil-relay"), ["serve"], {
   stdio: ["ignore", "inherit", "inherit"],
   env: {
     ...process.env,
-    FRASIL_EXTENSIONS: process.env.FRASIL_EXTENSIONS ?? "none",
+    FRASIL_EXTENSIONS: process.env.FRASIL_EXTENSIONS ?? "ephemeral",
     FRASIL_HOSTING: process.env.FRASIL_HOSTING ?? "open",
     FRASIL_LISTEN: `127.0.0.1:${port}`,
     FRASIL_DATA_DIR: data,
