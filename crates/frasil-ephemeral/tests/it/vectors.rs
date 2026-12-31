@@ -1,7 +1,7 @@
 //! `ext-ephemeral.json`, every family (ext-ephemeral.md): the parameters,
 //! the fixtures, the eight frames, one receiver accepting them in order,
-//! each refusal at its step, the replay window, a receiver's restart,
-//! epochs, membership and a relay.
+//! each refusal at its step, the replay window and a slot open again
+//! after a close, a receiver's restart, epochs, membership and a relay.
 
 use frasil_base::errors::Class;
 use frasil_base::notation::push_field;
@@ -613,6 +613,89 @@ fn replay_window() {
         );
         let held = state.slot(&key).and_then(|h| h.value.as_ref()).map(hex);
         assert_eq!(held, step["held"].as_str().map(str::to_owned), "{step}");
+    }
+}
+
+/// `replay_window.slots_again`: each scenario from an empty replay state,
+/// every value accepted delivered on connection 1 through one origin, so
+/// that a close or a `Gone` drops every value held.
+#[test]
+fn replay_slots_again() {
+    use frasil_ephemeral::replay::Delivery;
+    let v = &family("replay_window")["slots_again"];
+    let space: [u8; 32] = array(v, "space");
+    let sender = DeviceId(array(v, "sender"));
+    let origin = [3; ORIGIN_BYTES];
+    let main = SlotKey {
+        space,
+        sender,
+        name: text(v, "name").to_owned(),
+        stream: Some(array(v, "stream")),
+    };
+    let scenarios = v["scenarios"].as_array().unwrap();
+    assert!(!scenarios.is_empty());
+    for scenario in scenarios {
+        let description = text(scenario, "description");
+        let mut state = ReplayState::new();
+        for step in scenario["steps"].as_array().unwrap() {
+            let outcome = |ok: bool| if ok { "accepted" } else { "Replayed" };
+            match text(step, "action") {
+                "offer" => {
+                    let key = match step.get("name") {
+                        Some(name) => SlotKey {
+                            space,
+                            sender,
+                            name: name.as_str().unwrap().to_owned(),
+                            stream: None,
+                        },
+                        None => main.clone(),
+                    };
+                    let (epoch, counter) = (u64_of(step, "epoch"), u64_of(step, "counter"));
+                    let core = bytes(step, "core");
+                    let ok = state.slot_ok(&key, epoch, counter)
+                        || state.slot_again(&key, epoch, counter, &core);
+                    if ok {
+                        let data = bytes(step, "data");
+                        state.accept_slot_core(key.clone(), epoch, counter, &data, &core);
+                        state.set_delivery(
+                            &key,
+                            Delivery {
+                                connection: 1,
+                                origin: Some(origin),
+                            },
+                        );
+                    }
+                    assert_eq!(outcome(ok), text(step, "outcome"), "{description}: {step}");
+                }
+                "close" => {
+                    state.drop_connection(1);
+                }
+                "gone" => {
+                    state.drop_gone(&space, 1, origin);
+                }
+                action @ ("leave" | "message") => {
+                    let (epoch, counter) = (u64_of(step, "epoch"), u64_of(step, "counter"));
+                    let ok = state.message_ok(&space, &sender, epoch, counter);
+                    if ok {
+                        state.accept_message(&space, &sender, epoch, counter);
+                        if action == "leave" {
+                            state.clear_sender(&space, &sender, epoch, counter);
+                        }
+                    }
+                    assert_eq!(outcome(ok), text(step, "outcome"), "{description}: {step}");
+                }
+                "ended" => {
+                    state.drop_sender(&space, &sender);
+                }
+                other => panic!("{description}: an action {other}"),
+            }
+            let held = state.slot(&main).and_then(|h| h.value.as_ref()).map(hex);
+            assert_eq!(
+                held,
+                step["held"].as_str().map(str::to_owned),
+                "{description}: {step}"
+            );
+        }
     }
 }
 

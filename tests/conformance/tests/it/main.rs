@@ -32,6 +32,7 @@ mod client_erasure_welcome;
 mod client_exchange;
 mod client_file_versions;
 mod client_guests;
+mod client_held_again;
 mod client_invite_links;
 mod client_key_sets;
 mod client_late_body_keys;

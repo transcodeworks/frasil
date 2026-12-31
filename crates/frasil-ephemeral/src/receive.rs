@@ -23,7 +23,7 @@
 //! 13. No targets, or this receiver is one.                   else NotTargeted
 //! 14. Its fresh entry holds one of its last 4 nonces; a
 //!     fresh-only name carries one.                           else Stale
-//! 15. The replay rule, and the sender's floor.               else Replayed
+//! 15. The replay rule, a slot open again, and the floor.     else Replayed
 //! 16. A named adapter: held (else UnknownAdapter), and its
 //!     capability checks accept.                              else CapabilityRefused
 //! 17. Accepted: the replay state is updated.
@@ -284,9 +284,8 @@ pub fn receive_noting(
     // 5. Open.
     let plaintext = frame.open(&ek).map_err(Refusal::at(5))?;
     // 6. The padding and the core.
-    let (inner_bytes, signature) = unpad(&plaintext)
-        .and_then(read_core)
-        .map_err(Refusal::at(6))?;
+    let core = unpad(&plaintext).map_err(Refusal::at(6))?;
+    let (inner_bytes, signature) = read_core(core).map_err(Refusal::at(6))?;
     // 7. The inner map.
     let inner = Inner::read(&inner_bytes).map_err(Refusal::at(7))?;
     if inner.kind != frame.kind {
@@ -343,7 +342,8 @@ pub fn receive_noting(
         None if view.fresh_only(&inner.name) => return refuse(14, EphemeralClass::Stale),
         _ => {}
     }
-    // 15. Replay.
+    // 15. Replay: for an ephemeral slot, a newer value, or the same frame
+    // again where the slot is open again after a close.
     let slot_key = SlotKey {
         space,
         sender,
@@ -352,7 +352,10 @@ pub fn receive_noting(
     };
     let fresh = match inner.kind {
         Kind::Message => replay.message_ok(&space, &sender, inner.epoch, inner.counter),
-        Kind::Slot => replay.slot_ok(&slot_key, inner.epoch, inner.counter),
+        Kind::Slot => {
+            replay.slot_ok(&slot_key, inner.epoch, inner.counter)
+                || replay.slot_again(&slot_key, inner.epoch, inner.counter, core)
+        }
     };
     if !fresh {
         return refuse(15, ErrorClass::Replayed.into());
@@ -385,7 +388,13 @@ pub fn receive_noting(
             }
         }
         Kind::Slot => {
-            dropped.extend(replay.accept_slot(slot_key, inner.epoch, inner.counter, &inner.data));
+            dropped.extend(replay.accept_slot_core(
+                slot_key,
+                inner.epoch,
+                inner.counter,
+                &inner.data,
+                core,
+            ));
             if inner.data.is_empty() {
                 Delivered::SlotCleared
             } else {

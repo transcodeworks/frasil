@@ -230,10 +230,26 @@ chain in the space's log has forked.
   `Replayed`. The window lets datagrams arrive out of order.
 - **Ephemeral slots.** A receiver accepts a value only if its `(epoch,
   counter)` is greater than that of the value it holds for the same
-  `(sender, name, stream)`, a cleared one included (else `Replayed`). A
+  `(sender, name, stream)`, a cleared one included, or a slot open again
+  takes it as the next bullet says (else `Replayed`). A
   cleared value is dropped and its `(epoch, counter)` kept. A receiver
   clears each held ephemeral slot of the sender of a `frasil/leave` as if
   with the leave's `(epoch, counter)`.
+- **Open again after a close.** A value a receiver drops because the
+  connection that delivered it closed (section 3.7) is dropped with its
+  `(epoch, counter)` kept, and its ephemeral slot is **open again** for
+  that frame: the receiver also accepts a value at the kept `(epoch,
+  counter)` whose core (section 2.5) is byte for byte the core of the
+  value it dropped, and holds it again. The signature binds `(sender,
+  epoch, counter)`, so this is the value the receiver held, delivered
+  again, as a peer sends what it holds to a connection that joins. A
+  lower `(epoch, counter)`, or another core at the kept one, is
+  `Replayed`. A slot stops being open again once the receiver accepts a
+  value for it, a clear and the value taken again included, and once it
+  accepts a `frasil/leave` of its sender, whatever the leave's `(epoch,
+  counter)`. No other slot is ever open again: not one cleared by empty
+  data or by a `frasil/leave`, not one whose value went because a `Gone`
+  named its origin, and not one forgotten, which the floor governs.
 - **Bounds.** A receiver holds at most 32 ephemeral slots per space and
   sender, and at most 2,048 per space, cleared ones included. To hold a
   new one past the first count, it forgets one of that sender's in the
@@ -241,7 +257,8 @@ chain in the space's log has forked.
   those, the lowest device ID). Of a sender's, it forgets the cleared one
   with the lowest `(epoch, counter)`, or, with none cleared, the one with
   the lowest; of equal ones, the lowest `name` by its bytes, then
-  `stream`, absent first.
+  `stream`, absent first. A slot whose value was dropped (section 3.7)
+  holds no value and counts as cleared here.
 - **The floor.** Per space and sender, a receiver keeps the highest
   `(epoch, counter)` of an ephemeral slot it has forgotten, `(0, 0)` at
   first. It accepts a value for an ephemeral slot it does not hold only if
@@ -259,11 +276,12 @@ chain in the space's log has forked.
   floor to the highest mark forgotten, and every ephemeral slot of a space
   it no longer follows.
 - A receiver updates its replay state only for a frame it accepts, or as
-  the bullets above and section 3.6 say. It MAY keep a sender's window in
-  the `replay` table; it keeps ephemeral slot marks, floors and receiver
-  nonces in memory only. A window and a floor take a few bytes per sender
-  a receiver has accepted a frame from; it keeps them while it follows
-  the space.
+  the bullets above, section 3.6 and section 3.7 say. It MAY keep a
+  sender's window in the `replay` table; it keeps ephemeral slot marks,
+  the cores it compares for a slot open again, floors and receiver nonces
+  in memory only. A window and a floor take a few bytes per sender a
+  receiver has accepted a frame from; it keeps them while it follows the
+  space.
 
 A device whose new epoch is not above one it used before loses its own
 frames at receivers that remember the higher one until it passes it. Two
@@ -441,7 +459,12 @@ holds no key and checks only steps 1 and 2 of section 3.4. It:
    message ([transport.md](transport.md), section 3.8).
 
 A receiver drops an ephemeral slot value when the connection that delivered
-it closes, or a `Gone` there names its origin.
+it closes, or a `Gone` there names its origin, and keeps the slot's
+`(epoch, counter)`. After a close the same frame brings the value back
+(section 3.2), as the one a peer sends when the receiver joins the channel
+again does, and the connection that brought it back is the one that
+delivered it from then on. After a `Gone`, only a newer frame brings it
+back.
 
 A peer's relaying cannot loop: it forwards a frame once to each other
 connection, never to the one it came on; a device never sends again a frame
@@ -532,6 +555,14 @@ included, is a decision about one frame and never a verdict on an event;
   across runs for what asks; a window kept at rest refuses the rest.
   Replaying an ephemeral slot to a late joiner is the design, and an
   application shows such a value as last known.
+- **A value taken again** (section 3.2) is a frame its sender signed and
+  the receiver accepted once, with nothing newer of the slot accepted
+  since. It is as old as that frame. A receiver that stops showing a value
+  it has not heard for a while counts from when it first accepted the
+  frame, never from when it took it again, and one that no longer knows
+  that time does not show the value until a newer frame comes. So a value
+  is shown for no longer than the receiver's timeout after its sender's
+  last frame, however often it is taken again.
 - **Removed members.** An informed receiver refuses a removed member's
   frames at once, and an informed sender seals under a rotation it lacks.
   An uninformed sender leaks frames to it until it hears: eventual removal
@@ -581,7 +612,15 @@ each refused frame at its step with its class.
   forked, or reached only through a list not held.
 - `replay_window`: the window over thirteen arrivals, an ephemeral slot
   over seven, and a receiver's bounds: one sender's ephemeral slots past
-  32, its floor, a new epoch, and a space's past 2,048.
+  32, its floor, a new epoch, and a space's past 2,048. `slots_again`: an
+  ephemeral slot after its connection closed, in scenarios that each start
+  afresh: the same frame taken again, and again after a second close; a
+  lower mark, another core at the mark, and the same frame once held
+  again, refused; a newer value as before; the same frame refused
+  after a clear, a `Gone`, a `frasil/leave` older or newer than it, a new
+  epoch, the bounds, and an ended membership; a newer value's own frame
+  taken again after its close, and the older one refused; and a
+  `frasil/leave` accepted while the value is held, which ends nothing.
 - `receiver_restart`: a command accepted; after a restart, its replay and a
   new command with the old run's nonce are `Stale`; a replayed cursor is
   accepted with a window in memory and `Replayed` with one kept at rest; a

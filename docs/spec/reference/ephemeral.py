@@ -331,13 +331,17 @@ class ReplayState:
     the window in the replay table. At most 32 ephemeral slots per space and
     sender and 2,048 per space are held, cleared ones included; a forgotten
     one raises its sender's floor, below which a value for an ephemeral slot
-    not held is Replayed."""
+    not held is Replayed. A value dropped because its connection closed
+    leaves its slot open again for the same core ("Open again after a
+    close")."""
 
     def __init__(self):
         self.window: dict = {}  # (space, sender) -> (epoch, max counter, frozenset seen)
         self.slots: dict = {}   # (space, sender, name, stream) -> (epoch, counter, data)
         self.floors: dict = {}  # (space, sender) -> (epoch, counter), the highest forgotten
         self.epochs: dict = {}  # (space, sender) -> the highest epoch accepted
+        self.cores: dict = {}   # slot key -> the core of the value held, if known
+        self.again: dict = {}   # slot key -> the core of the value its connection's close dropped
 
     def floor(self, space: bytes, sender: bytes) -> tuple:
         return self.floors.get((space, sender), (0, 0))
@@ -353,11 +357,14 @@ class ReplayState:
 
     def _forget(self, key: tuple) -> None:
         held = self.slots.pop(key)
+        self.cores.pop(key, None)
+        self.again.pop(key, None)
         self._raise_floor(key[0], key[1], held[:2])
 
     def _victim(self, keys: list) -> tuple:
         """Of one sender's: the cleared one with the lowest (epoch, counter),
-        or, with none cleared, the one with the lowest."""
+        or, with none cleared, the one with the lowest. A dropped value
+        leaves its slot with no data, as cleared."""
         cleared = [k for k in keys if not self.slots[k][2]]
         return min(cleared or keys, key=lambda k: (self.slots[k][:2], _slot_order(k)))
 
@@ -371,6 +378,8 @@ class ReplayState:
         for key in self.held_by(space, sender):
             if self.slots[key][0] < epoch:
                 del self.slots[key]
+                self.cores.pop(key, None)
+                self.again.pop(key, None)
         self._raise_floor(space, sender, (epoch, 0))
 
     def message_ok(self, space: bytes, sender: bytes, epoch: int, counter: int) -> bool:
@@ -401,9 +410,18 @@ class ReplayState:
             return (epoch, counter) > held[:2]
         return (epoch, counter) > self.floor(key[0], key[1])
 
-    def accept_slot(self, key: tuple, epoch: int, counter: int, data: bytes) -> None:
+    def slot_again(self, key: tuple, epoch: int, counter: int, core: bytes) -> bool:
+        """"Open again after a close": the slot is open again, at exactly
+        this (epoch, counter), for exactly this core."""
+        held = self.slots.get(key)
+        return (held is not None and key in self.again and held[:2] == (epoch, counter)
+                and self.again[key] == core)
+
+    def accept_slot(self, key: tuple, epoch: int, counter: int, data: bytes,
+                    core: bytes | None = None) -> None:
         # A cleared slot keeps its mark, so an older value cannot return; a
-        # forgotten one raises the floor, for the same reason.
+        # forgotten one raises the floor, for the same reason. Accepting any
+        # value ends a slot's being open again.
         space, sender = key[0], key[1]
         self._accepted_epoch(space, sender, epoch)
         if key not in self.slots:
@@ -419,6 +437,23 @@ class ReplayState:
                 who = min(s for s, c in counts.items() if c == most)
                 self._forget(self._victim([k for k in in_space if k[1] == who]))
         self.slots[key] = (epoch, counter, data)
+        self.again.pop(key, None)
+        if data and core is not None:
+            self.cores[key] = core
+        else:
+            self.cores.pop(key, None)
+
+    def drop_value(self, key: tuple, closed: bool) -> None:
+        """"Relaying": the value held under key goes, its mark kept, because
+        the connection that delivered it closed (closed) or a Gone there
+        named its origin. Only a close leaves the slot open again."""
+        held = self.slots.get(key)
+        if held is None or not held[2]:
+            return
+        self.slots[key] = (held[0], held[1], b"")
+        core = self.cores.pop(key, None)
+        if closed and core is not None:
+            self.again[key] = core
 
     def drop_sender(self, space: bytes, sender: bytes) -> None:
         """"Membership against the current view": every ephemeral slot of a
@@ -428,7 +463,7 @@ class ReplayState:
 
     def drop_space(self, space: bytes) -> None:
         """A space the receiver no longer follows: all of it is forgotten."""
-        for table in (self.window, self.floors, self.epochs):
+        for table in (self.window, self.floors, self.epochs, self.cores, self.again):
             for key in [k for k in table if k[0] == space]:
                 del table[key]
         for key in self.held_in(space):
@@ -436,8 +471,10 @@ class ReplayState:
 
     def clear_sender(self, space: bytes, sender: bytes, epoch: int, counter: int) -> None:
         """A frasil/leave: each held ephemeral slot of its sender is cleared
-        as if with the leave's (epoch, counter)."""
+        as if with the leave's (epoch, counter). Every slot of its sender
+        stops being open again, a newer one included."""
         for key in [k for k in self.slots if k[0] == space and k[1] == sender]:
+            self.again.pop(key, None)
             if self.slot_ok(key, epoch, counter):
                 self.accept_slot(key, epoch, counter, b"")
 
@@ -524,7 +561,7 @@ def receive(outer: bytes, ctx: dict) -> dict:
     fresh_only: names that require a fresh entry; adapters: {type: check};
     grants: {sender: effective grant}; replay: ReplayState. Returns the accepted frame's inner
     fields, or raises the class."""
-    kind, space, m, device = judge(outer, ctx)
+    kind, space, m, device, core = judge(outer, ctx)
     # 13. Targets.
     STEP[0] = 13
     if m["targets"] is not None and ctx["own"] not in m["targets"]:
@@ -543,7 +580,8 @@ def receive(outer: bytes, ctx: dict) -> dict:
     if kind == KIND_MESSAGE:
         if not replay.message_ok(space, device, m["epoch"], m["counter"]):
             raise SpecError("Replayed")
-    elif not replay.slot_ok(slot_key, m["epoch"], m["counter"]):
+    elif not (replay.slot_ok(slot_key, m["epoch"], m["counter"])
+              or replay.slot_again(slot_key, m["epoch"], m["counter"], core)):
         raise SpecError("Replayed")
     # 16. The adapter's capability checks (units.md's check interface).
     STEP[0] = 16
@@ -560,14 +598,14 @@ def receive(outer: bytes, ctx: dict) -> dict:
         if m["name"] == "frasil/leave":
             replay.clear_sender(space, device, m["epoch"], m["counter"])
     else:
-        replay.accept_slot(slot_key, m["epoch"], m["counter"], m["data"])
+        replay.accept_slot(slot_key, m["epoch"], m["counter"], m["data"], core)
     return m
 
 
 def judge(outer: bytes, ctx: dict) -> tuple:
     """"Receiving", steps 1 to 12, which a relaying member runs on each
     frame before its relay window: (kind, space, the inner fields, the
-    sender's device ID), or raises the class."""
+    sender's device ID, the core's bytes), or raises the class."""
     kind, space, reference, handle, sealed = read_outer(outer, ctx.get("scope"))
     # 3. A space this receiver follows.
     STEP[0] = 3
@@ -591,7 +629,8 @@ def judge(outer: bytes, ctx: dict) -> tuple:
                                        seal_aad(space, reference, kind, handle))
     # 6. Padding and the core.
     STEP[0] = 6
-    core = uncbor(unpad(plaintext))
+    core_bytes = unpad(plaintext)
+    core = uncbor(core_bytes)
     if (not isinstance(core, list) or len(core) != 2 or not is_bytes(core[0])
             or not is_bytes(core[1], SIGNATURE_BYTES)):
         raise SpecError("Malformed")
@@ -629,7 +668,7 @@ def judge(outer: bytes, ctx: dict) -> tuple:
         if verdict in ("MembershipEnded", "Forked", "NotAMember"):
             ctx["replay"].drop_sender(space, device)
         raise SpecError(verdict)
-    return kind, space, m, device
+    return kind, space, m, device, core_bytes
 
 
 def expect_class(function, *args) -> str:
@@ -719,7 +758,7 @@ class MemberRelay:
 
     def forward(self, outer: bytes, came_from: str) -> list:
         """The members it forwards the frame to, or raises the class."""
-        _, space, m, device = judge(outer, self.ctx)
+        _, space, m, device, _ = judge(outer, self.ctx)
         if self.window:
             if not self.forwarded.message_ok(space, device, m["epoch"], m["counter"]):
                 raise SpecError("Replayed")
@@ -1146,7 +1185,122 @@ def replay_window_vectors() -> dict:
                       "outcome": "accepted" if ok else "Replayed",
                       "held": None if held is None or not held[2] else h(held[2])})
     return {"window": REPLAY_WINDOW, "ephemeral_messages": messages, "ephemeral_slots": slots,
-            "bounds": bounds_vectors()}
+            "bounds": bounds_vectors(), "slots_again": slots_again_vectors()}
+
+
+AGAIN_NAME = "com.example.presence"
+
+
+def _again_core(label: str) -> bytes:
+    """A stand-in for a frame's core (section 2.5): what the receiver
+    compares is the core's bytes, whatever they hold."""
+    return b"core " + label.encode()
+
+
+def _again_scenario(description: str, steps: list) -> dict:
+    """One scenario of "Open again after a close", from a fresh replay
+    state. Every value is delivered on one connection, through one origin;
+    "close" and "gone" drop every value held. Each step gives the main
+    slot's value held after it."""
+    state = ReplayState()
+    sender = IDS["alice"]
+    main = (SPACE, sender, AGAIN_NAME, STREAM)
+    out = []
+    for step in steps:
+        action = step[0]
+        row: dict = {"action": action}
+        if action == "offer":
+            _, epoch, counter, data, core, *name = step
+            key = (SPACE, sender, name[0], None) if name else main
+            ok = state.slot_ok(key, epoch, counter) or state.slot_again(key, epoch, counter,
+                                                                          core)
+            if ok:
+                state.accept_slot(key, epoch, counter, data, core)
+            row.update({"epoch": epoch, "counter": counter, "data": h(data), "core": h(core),
+                        "outcome": "accepted" if ok else "Replayed"})
+            if name:
+                row["name"] = name[0]
+        elif action in ("close", "gone"):
+            for key in list(state.slots):
+                state.drop_value(key, action == "close")
+        elif action in ("leave", "message"):
+            _, epoch, counter = step
+            ok = state.message_ok(SPACE, sender, epoch, counter)
+            if ok:
+                state.accept_message(SPACE, sender, epoch, counter)
+                if action == "leave":
+                    state.clear_sender(SPACE, sender, epoch, counter)
+            row.update({"epoch": epoch, "counter": counter,
+                        "outcome": "accepted" if ok else "Replayed"})
+        elif action == "ended":
+            state.drop_sender(SPACE, sender)
+        else:
+            raise AssertionError(action)
+        held = state.slots.get(main)
+        row["held"] = None if held is None or not held[2] else h(held[2])
+        out.append(row)
+    return {"description": description, "steps": out}
+
+
+def slots_again_vectors() -> dict:
+    """"Epoch, counter and replay", "Open again after a close": an ephemeral
+    slot whose value went with its connection takes the same frame again,
+    and nothing else that its mark refused."""
+    c1, c0, c9, c2 = (_again_core(x) for x in ("v1", "v0", "v9", "v2"))
+    v1 = ("offer", 1, 5, b"v1", c1)
+    v2 = ("offer", 1, 6, b"v2", c2)
+    v3 = ("offer", 1, 7, b"v3", _again_core("v3"))
+    clear = ("offer", 1, 6, b"", _again_core("clear"))
+    fills = [("offer", 1, 10 + j, b"f", _again_core(f"f{j:02d}"), f"f{j:02d}")
+             for j in range(RECEIVER_SLOTS_PER_SENDER - 1)]
+    scenarios = [
+        _again_scenario("after a close the same frame is held again; held, it is Replayed; "
+                        "after a second close it is held again",
+                        [v1, ("close",), v1, v1, ("close",), v1]),
+        _again_scenario("after a close a lower mark is Replayed, and the same frame is still "
+                        "held again",
+                        [("offer", 1, 4, b"v0", c0), v1, ("close",), ("offer", 1, 4, b"v0", c0),
+                         v1]),
+        _again_scenario("after a close another core at the kept mark is Replayed",
+                        [v1, ("close",), ("offer", 1, 5, b"v9", c9), v1]),
+        _again_scenario("after a close a newer value is accepted as before, and then the old "
+                        "frame is Replayed",
+                        [v1, ("close",), ("offer", 1, 6, b"v2", c2), v1]),
+        _again_scenario("a cleared slot is not open again: after a close neither its clear "
+                        "nor its value returns",
+                        [v1, clear, ("close",), clear, v1]),
+        _again_scenario("a clear after a close ends the slot's being open again",
+                        [v1, ("close",), clear, v1]),
+        _again_scenario("a value that went with a Gone is not open again",
+                        [v1, ("gone",), v1]),
+        _again_scenario("a frasil/leave after a close, newer than the value, ends it",
+                        [v1, ("close",), ("leave", 1, 7), v1]),
+        _again_scenario("a frasil/leave older than the value, after a close, ends it too",
+                        [v1, ("close",), ("leave", 1, 4), v1]),
+        _again_scenario("a new epoch after a close forgets the slot, and the floor refuses it",
+                        [v1, ("close",), ("message", 2, 1), v1]),
+        _again_scenario("the bounds forget the dropped slot first, and the floor refuses it",
+                        [v1] + fills + [("close",),
+                                        ("offer", 1, 41, b"f", _again_core("f31"), "f31"), v1]),
+        _again_scenario("an ended membership after a close forgets the slot",
+                        [v1, ("close",), ("ended",), v1]),
+        _again_scenario("a newer value after a close, then its own close: the newer frame is "
+                        "held again, and the older one is Replayed",
+                        [v1, ("close",), v2, ("close",), v1, v2]),
+        _again_scenario("a frasil/leave older than the value held ends nothing: after a later "
+                        "close the same frame is held again",
+                        [v1, ("leave", 1, 4), ("close",), v1]),
+        _again_scenario("after a frasil/leave and a value set again, a close leaves the slot "
+                        "open again for that value's frame, not for the one the leave cleared",
+                        [v1, ("leave", 1, 6), v1, v3, ("close",), v1, v3]),
+    ]
+    return {"name": AGAIN_NAME, "stream": h(STREAM), "sender": h(IDS["alice"]),
+            "space": h(SPACE),
+            "rule": "each scenario starts from an empty replay state; every value accepted "
+                    "is delivered on one connection through one origin, and close or gone "
+                    "drops every value held; an offer names the main slot unless it gives a "
+                    "name, which has no stream; held is the main slot's value after the step",
+            "scenarios": scenarios}
 
 
 BOUNDS_DATA = b"v"
@@ -1434,6 +1588,38 @@ def self_test() -> None:
     slot_outcomes = [s["outcome"] for s in v["replay_window"]["ephemeral_slots"]]
     assert slot_outcomes == ["accepted", "Replayed", "accepted", "Replayed", "accepted",
                              "Replayed", "accepted"], slot_outcomes
+    # "Open again after a close": the same frame returns after a close, and
+    # nothing else does; the last offer of each of the first twelve
+    # scenarios is the old frame.
+    again = v["replay_window"]["slots_again"]["scenarios"]
+    offers = [[s["outcome"] for s in sc["steps"] if s["action"] == "offer" and "name" not in s]
+              for sc in again]
+    assert offers == [
+        ["accepted", "accepted", "Replayed", "accepted"],
+        ["accepted", "accepted", "Replayed", "accepted"],
+        ["accepted", "Replayed", "accepted"],
+        ["accepted", "accepted", "Replayed"],
+        ["accepted", "accepted", "Replayed", "Replayed"],
+        ["accepted", "accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "Replayed"],
+        ["accepted", "accepted", "Replayed", "accepted"],
+        ["accepted", "accepted"],
+        ["accepted", "Replayed", "accepted", "Replayed", "accepted"],
+    ], offers
+    assert all(s["outcome"] == "accepted" for sc in again for s in sc["steps"]
+               if "name" in s or s["action"] in ("leave", "message"))
+    # The rule as it stood before refuses every frame at a kept mark: a
+    # receiver without it waits for a newer frame.
+    r = ReplayState()
+    key = (SPACE, IDS["alice"], AGAIN_NAME, STREAM)
+    r.accept_slot(key, 1, 5, b"v1", b"core")
+    r.drop_value(key, True)
+    assert not r.slot_ok(key, 1, 5) and r.slot_again(key, 1, 5, b"core")
     # A frasil/leave clears each held ephemeral slot of its sender as if with
     # its (epoch, counter); a newer value stays, and an older one cannot return.
     r = ReplayState()

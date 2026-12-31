@@ -94,7 +94,10 @@ pub struct EphemeralReceived {
     pub stream: Option<[u8; 16]>,
     /// Its data; empty clears an ephemeral slot.
     pub data: Vec<u8>,
-    /// Whether it is an ephemeral slot value rather than a message.
+    /// Whether it is an ephemeral slot value rather than a message. A
+    /// slot value taken again after a close (ext-ephemeral.md, 3.2 "Open
+    /// again after a close") is received again, as the same frame; an
+    /// ephemeral message is never received twice.
     pub slot: bool,
     /// Whether it was a `frasil/leave`.
     pub leave: bool,
@@ -176,6 +179,13 @@ pub struct EphemeralChange {
     pub cause: ChangeCause,
     /// The slots whose value is new, in key order.
     pub set: Vec<EphemeralSlot>,
+    /// Of `set`, the slots whose value was taken again: the same frame
+    /// this device held before the connection that delivered it closed,
+    /// delivered again, as a peer sends what it holds to a connection that
+    /// joins (ext-ephemeral.md, 3.2 "Open again after a close"). Such a
+    /// value is as old as its frame: a reader that ages values ages it from
+    /// when it first heard that frame, not from now. In key order.
+    pub retaken: Vec<EphemeralSlot>,
     /// The slots whose value this device no longer holds, in key order.
     pub dropped: Vec<EphemeralSlot>,
 }
@@ -239,12 +249,28 @@ impl EphemeralState {
         set: Vec<SlotKey>,
         dropped: Vec<SlotKey>,
     ) {
+        self.note_with(space, cause, set, Vec::new(), dropped);
+    }
+
+    /// [`note`](Self::note), with the values of `set` that were taken
+    /// again after a close.
+    fn note_with(
+        &mut self,
+        space: EventId,
+        cause: ChangeCause,
+        set: Vec<SlotKey>,
+        retaken: Vec<SlotKey>,
+        dropped: Vec<SlotKey>,
+    ) {
         if set.is_empty() && dropped.is_empty() {
             return;
         }
         self.seq += 1;
         let mut set: Vec<EphemeralSlot> = set.into_iter().map(EphemeralSlot::from).collect();
         set.sort_unstable();
+        let mut retaken: Vec<EphemeralSlot> =
+            retaken.into_iter().map(EphemeralSlot::from).collect();
+        retaken.sort_unstable();
         let mut dropped: Vec<EphemeralSlot> =
             dropped.into_iter().map(EphemeralSlot::from).collect();
         dropped.sort_unstable();
@@ -254,6 +280,7 @@ impl EphemeralState {
             seq: self.seq,
             cause,
             set,
+            retaken,
             dropped,
         });
     }
@@ -506,23 +533,48 @@ impl Engine {
         name: &str,
         stream: Option<[u8; 16]>,
     ) -> EphemeralValues {
+        self.ephemeral_values_again(space, name, stream).await.0
+    }
+
+    /// [`Engine::ephemeral_values`], with the senders of those values that
+    /// were taken again after a close (ext-ephemeral.md, 3.2 "Open again
+    /// after a close"), read at the same moment.
+    pub(crate) async fn ephemeral_values_again(
+        &self,
+        space: EventId,
+        name: &str,
+        stream: Option<[u8; 16]>,
+    ) -> (EphemeralValues, std::collections::BTreeSet<DeviceId>) {
         let state = self.lock().await;
         let Some(ephemeral) = state.ephemeral.as_ref() else {
-            return EphemeralValues::default();
+            return Default::default();
         };
+        let mut again = std::collections::BTreeSet::new();
         let mut values: Vec<EphemeralValue> = ephemeral
             .replay
             .values_named(&space.0, name, stream)
-            .map(|(sender, data)| EphemeralValue {
-                sender: *sender,
-                data: data.to_vec(),
+            .map(|(sender, data)| {
+                let key = SlotKey {
+                    space: space.0,
+                    sender: *sender,
+                    name: name.to_owned(),
+                    stream,
+                };
+                if ephemeral.replay.taken_again(&key) {
+                    again.insert(*sender);
+                }
+                EphemeralValue {
+                    sender: *sender,
+                    data: data.to_vec(),
+                }
             })
             .collect();
         values.sort_unstable_by_key(|value| value.sender);
-        EphemeralValues {
+        let values = EphemeralValues {
             seq: ephemeral.seq,
             values,
-        }
+        };
+        (values, again)
     }
 
     /// Outer frames this device sends, with their spaces and targets, for
@@ -954,6 +1006,7 @@ impl Engine {
             }
         };
         let mut set = Vec::new();
+        let mut retaken = Vec::new();
         if accepted.delivered == Delivered::SlotValue {
             let key = SlotKey {
                 space: space.0,
@@ -972,6 +1025,9 @@ impl Engine {
             // A value that takes the place of one of an older run is new,
             // not let go.
             dropped.retain(|gone| *gone != key);
+            if ephemeral.replay.taken_again(&key) {
+                retaken.push(key.clone());
+            }
             set.push(key);
         }
         // A slot cleared by empty data is announced as let go even when
@@ -987,7 +1043,7 @@ impl Engine {
                 dropped.push(key);
             }
         }
-        ephemeral.note(space, ChangeCause::Frame, set, dropped);
+        ephemeral.note_with(space, ChangeCause::Frame, set, retaken, dropped);
         // A sender's receiver nonce, for the fresh entries this device
         // adds when it targets the sender: Frasil's own, not the
         // application's.

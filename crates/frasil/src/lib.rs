@@ -293,7 +293,9 @@
 //! is sent again every 15 seconds, so that a lost frame is repaired.
 //! Another device's value goes when it is cleared, when the connection
 //! that carried it closes (17 seconds later while another path may still
-//! carry its sender), and when it has not been heard for 75 seconds. Data
+//! carry its sender), and when it has not been heard for 75 seconds. A
+//! device that connects again holds it again at once from the frame an
+//! always-on peer kept, as old as that frame. Data
 //! holds at most 16,384 bytes, and a device keeps at most 31 values in a
 //! space. A message to some devices only (`send_to`) is no secret among
 //! members: every member's device can open it. An always-on peer relays

@@ -3,8 +3,9 @@
 //! no member connection joins any two of them, so every value, clear and
 //! `Gone` goes through the peer, which holds no key.
 //!
-//! Alice reaches the peer through a TCP front of her own, which can cut
-//! her socket without a WebSocket close and hold back what she sends.
+//! Alice and Bob each reach the peer through a TCP front of their own,
+//! which can cut the socket without a WebSocket close and hold back what
+//! the device sends.
 //! Every wait has a deadline, and nothing leaves the host.
 
 use frasil::advanced::ephemeral::{ChangeCause, EphemeralChange};
@@ -228,6 +229,26 @@ async fn changes(device: &Device) -> broadcast::Receiver<EphemeralChange> {
     device.engine().subscribe_held().await.unwrap()
 }
 
+/// Whether a change among `changes` took `of`'s presence again from the
+/// frame held before its connection closed (ext-ephemeral.md, 3.2 "Open
+/// again after a close").
+fn taken_again(changes: &mut broadcast::Receiver<EphemeralChange>, of: MemberId) -> bool {
+    loop {
+        match changes.try_recv() {
+            Ok(change)
+                if change
+                    .retaken
+                    .iter()
+                    .any(|slot| slot.name == "presence" && slot.sender.0 == *of.as_bytes()) =>
+            {
+                return true;
+            }
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 /// What caused the change among `changes` that dropped `of`'s presence.
 fn dropped_by(changes: &mut broadcast::Receiver<EphemeralChange>, of: MemberId) -> ChangeCause {
     loop {
@@ -251,6 +272,7 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     let peer = spawn_loopback().await.unwrap();
     assert!(peer.peer.extensions().ephemeral);
     let front = Front::start(&peer).await;
+    let bobs_front = Front::start(&peer).await;
     let scene = Scene::new().await;
     let [alice, bob] = [scene.alice.id(), scene.bob.id()];
     let (at_alice, at_bob, at_carol) = (scene.presence(0), scene.presence(1), scene.presence(2));
@@ -258,7 +280,7 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     // Alice and Bob enter; each lists the other, with the right value,
     // person and level.
     let alices = connect(&scene.alice, &front.origin, &scene.spaces[0]).await;
-    connect(&scene.bob, &peer.origin, &scene.spaces[1]).await;
+    connect(&scene.bob, &bobs_front.origin, &scene.spaces[1]).await;
     at_alice.enter(&"Alice".to_owned()).await.unwrap();
     at_bob.enter(&"Bob".to_owned()).await.unwrap();
     lists(&at_alice, &[bob]).await;
@@ -295,11 +317,18 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     assert!(at_carol.mine().is_none(), "Carol never entered");
     lists(&at_alice, &[bob]).await;
 
+    // From here until Alice lists Bob again, nothing Bob sends reaches the
+    // peer, his keep-alive included: the frame of his the peer keeps stays
+    // the one Alice holds. One of his on its way lands first.
+    bobs_front.hold(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
     // Alice's socket is cut with no close, and nothing she sends reaches
     // the peer meanwhile, so the connection she opens again does not get
     // through yet: the peer says `Gone`, and Bob and Carol drop her, with
     // no other path to wait for.
     let (mut at_bobs, mut at_carols) = (changes(&scene.bob).await, changes(&scene.carol).await);
+    let mut at_alices = changes(&scene.alice).await;
     let cut = Instant::now();
     front.hold(true);
     front.cut();
@@ -316,6 +345,9 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     until("the loss shown", || async { alices.status().losses == 1 }).await;
     assert!(alices.status().closed.is_none());
     assert_eq!(at_alice.mine().as_deref(), Some("Alice"));
+    // Bob's value went with her only connection.
+    lists(&at_alice, &[]).await;
+    assert_eq!(dropped_by(&mut at_alices, bob), ChangeCause::Closed);
     front.hold(false);
     until("the space granted again", || async {
         let status = alices.status();
@@ -326,9 +358,13 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     lists(&at_bob, &[alice]).await;
     lists(&at_carol, &[alice, bob]).await;
     assert_eq!(here(&at_bob).await, vec![(alice, "Alice".to_owned())]);
-    // Alice dropped Bob's value with her connection, and takes it again
-    // only from a frame newer than the one she held: Bob's next keep-alive.
+    // Alice holds Bob's value again at once, from the frame the peer
+    // keeps, which is the one she held: nothing Bob sent since has reached
+    // the peer.
     lists(&at_alice, &[bob]).await;
+    assert!(taken_again(&mut at_alices, bob));
+    assert_eq!(here(&at_alice).await, vec![(bob, "Bob".to_owned())]);
+    bobs_front.hold(false);
 
     // Alice leaves: Bob and Carol drop her at once.
     let (mut at_bobs, mut at_carols) = (changes(&scene.bob).await, changes(&scene.carol).await);

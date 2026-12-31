@@ -383,3 +383,66 @@ fn a_frame_names_the_values_it_lets_go() {
     );
     assert_eq!(take(inner(Kind::Message, "com.example.m", 6, b"")), vec![]);
 }
+
+#[test]
+fn after_a_close_the_same_signed_frame_is_held_again_and_another_is_not() {
+    use frasil_ephemeral::replay::Delivery;
+    let view = OneSender {
+        standing: std::cell::Cell::new(frasil_ephemeral::Membership::In),
+    };
+    let key = SlotKey {
+        space: SPACE,
+        sender: signatory().device_id(),
+        name: "com.example.cursor".to_owned(),
+        stream: None,
+    };
+    let via = |connection| Delivery {
+        connection,
+        origin: Some([5; ORIGIN_BYTES]),
+    };
+    let value = inner(Kind::Slot, "com.example.cursor", 5, b"x");
+    let (_, frame) = sealed(&value);
+    let mut replay = ReplayState::new();
+    frasil_ephemeral::receive(&frame, &SPACE, &view, &mut replay).unwrap();
+    replay.set_delivery(&key, via(1));
+    // Held, the same frame is a replay.
+    let refused = frasil_ephemeral::receive(&frame, &SPACE, &view, &mut replay).unwrap_err();
+    assert_eq!(
+        (refused.step, refused.class),
+        (15, frasil_base::ErrorClass::Replayed.into())
+    );
+    // Its connection closes: the same frame, as a peer holds it, is held
+    // again, and says so.
+    assert_eq!(replay.drop_connection(1), vec![key.clone()]);
+    let again = frasil_ephemeral::receive(&frame, &SPACE, &view, &mut replay).unwrap();
+    assert_eq!(again.inner.data, b"x");
+    assert!(replay.taken_again(&key));
+    assert_eq!(replay.slot(&key).unwrap().value.as_deref(), Some(&b"x"[..]));
+    // After another close, a frame signed at the same counter with other
+    // data has another core, and is refused; the same core under another
+    // seal is the same signed frame.
+    replay.set_delivery(&key, via(2));
+    replay.drop_connection(2);
+    let (_, other) = sealed(&inner(Kind::Slot, "com.example.cursor", 5, b"y"));
+    let refused = frasil_ephemeral::receive(&other, &SPACE, &view, &mut replay).unwrap_err();
+    assert_eq!(
+        (refused.step, refused.class),
+        (15, frasil_base::ErrorClass::Replayed.into())
+    );
+    let resealed = seal_with(&value, &SPACE, &reference(), &KEY, &SEED, &[7; 24])
+        .unwrap()
+        .outer;
+    assert_ne!(resealed, frame);
+    frasil_ephemeral::receive(&resealed, &SPACE, &view, &mut replay).unwrap();
+    // After a Gone, nothing at the kept mark returns.
+    replay.set_delivery(&key, via(3));
+    assert_eq!(
+        replay.drop_gone(&SPACE, 3, [5; ORIGIN_BYTES]),
+        vec![key.clone()]
+    );
+    let refused = frasil_ephemeral::receive(&frame, &SPACE, &view, &mut replay).unwrap_err();
+    assert_eq!(
+        (refused.step, refused.class),
+        (15, frasil_base::ErrorClass::Replayed.into())
+    );
+}
