@@ -20,7 +20,7 @@
 
 mod hub;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) use hub::Hub;
 
@@ -112,7 +112,12 @@ impl Core {
                 "a channel's name does not begin \"frasil/\"",
             ));
         }
-        Ok(Self {
+        Ok(Self::named(space, name))
+    }
+
+    /// The channel of a name already known to be one a channel takes.
+    fn named(space: &Space, name: &str) -> Self {
+        Self {
             space: space.clone(),
             key: Key {
                 space: space.id().event(),
@@ -120,7 +125,7 @@ impl Core {
                 stream: None,
             },
             invalid: Arc::default(),
-        })
+        }
     }
 
     fn scoped(&self, stream: StreamId) -> Self {
@@ -376,6 +381,15 @@ impl Space {
             core: Core::new(self, name)?,
         })
     }
+
+    /// The channel of `name`, one that [`Space::channel`] takes.
+    pub(super) fn named_channel<T>(&self, name: &'static str) -> Channel<T> {
+        debug_assert!(Core::new(self, name).is_ok(), "{name} is a channel's name");
+        Channel {
+            core: Core::named(self, name),
+            kind: PhantomData,
+        }
+    }
 }
 
 #[cfg(feature = "adapter-loro")]
@@ -492,6 +506,27 @@ where
     /// This device's own value, if it has set one.
     pub fn mine(&self) -> Option<T> {
         self.core.mine().and_then(|data| from_json(&data))
+    }
+
+    /// This device's own value as an entry, with who this device is in
+    /// its own view and an age of zero.
+    pub(super) async fn own(&self) -> Option<ChannelValue<T>> {
+        let data = self.mine()?;
+        let device = self.core.device();
+        let hub = self.core.hub();
+        // The hub follows the space's members, so that this device's
+        // person is found again once they change.
+        hub.start(device).await.ok()?;
+        let id = DeviceId(*device.id().as_bytes());
+        let from = hub
+            .senders(device, self.core.key.space, &[id])
+            .await
+            .pop()?;
+        Some(ChannelValue {
+            from,
+            data,
+            age: Duration::ZERO,
+        })
     }
 
     /// The other devices' values as held now, in device ID order: never

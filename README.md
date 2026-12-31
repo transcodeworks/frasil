@@ -272,6 +272,7 @@ adapter and extension it implements.
 - [Checkpoints](https://github.com/transcodeworks/frasil/blob/main/docs/checkpoints.md)
 - [Spaces with no peer](https://github.com/transcodeworks/frasil/blob/main/docs/unhosted-spaces.md)
 - [Welcomes the application answers](https://github.com/transcodeworks/frasil/blob/main/docs/welcome-policy.md)
+- [Live channels and presence](https://github.com/transcodeworks/frasil/blob/main/docs/live.md)
 
 ## Checks
 

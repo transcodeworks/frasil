@@ -26,7 +26,7 @@ Read `README.md` for the product. Read `docs/spec/README.md` and
 | `tests/conformance` | Clients run against a live `frasil-relay`. Any test that needs a peer goes here. |
 | `crates/frasil-testkit` | The vector loader (`vectors::VectorFile`, `hex`) and the claims check. It holds no peer. |
 | `fuzz/`, `apps/relay/fuzz/` | cargo-fuzz targets for the protocol crates and for the peer's own records. Each directory is its own workspace. |
-| `docs/*.md` | User guides: how it works, self-hosting, WebAssembly, links, lending a document, history, undo/versions/review, fuzzing. |
+| `docs/*.md` | User guides: how it works, self-hosting, WebAssembly, links, lending a document, history, undo/versions/review, live channels and presence, fuzzing. |
 
 ## The specification decides
 

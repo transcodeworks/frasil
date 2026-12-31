@@ -584,6 +584,11 @@ connection that falls behind loses ephemeral frames first, and a flood of
 them never drops another member's live delivery. A connection that closes
 costs the peer only the channels it was on.
 
+With `ephemeral` off, a device's live channel and presence calls still
+succeed, and nothing of them reaches another member through this peer; no
+call tells the application
+([Live channels and presence](live.md#through-an-always-on-peer)).
+
 The settings of `file-versions`:
 
 | Variable | Default | What |
