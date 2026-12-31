@@ -621,6 +621,10 @@ struct Driver {
     /// Set while this side closes the connection with `done`: the node
     /// sends no further space to attach on it, and dials afresh instead.
     closing: Arc<AtomicBool>,
+    /// Set once this side admitted the other for an attach: the node dials
+    /// the other side again when such a connection ends (transport.md,
+    /// "Reconnecting").
+    served: Arc<AtomicBool>,
     session: MemberSession<Attached>,
     control: FrameSender,
     attaches: BTreeMap<u32, Attach>,
@@ -999,6 +1003,16 @@ pub(crate) mod hooks {
     pub(crate) fn add<T: Ord>(set: &Mutex<BTreeSet<T>>, item: T) {
         set.lock().unwrap_or_else(|e| e.into_inner()).insert(item);
     }
+
+    /// Whether `item` was in the set, which no longer holds it.
+    pub(crate) fn take<T: Ord>(set: &Mutex<BTreeSet<T>>, item: &T) -> bool {
+        set.lock().unwrap_or_else(|e| e.into_inner()).remove(item)
+    }
+
+    /// Devices whose member connection is cut at its next tick, once for
+    /// each time the device is added: closed with `timeout`, as a path
+    /// that stopped carrying data ends it.
+    pub(crate) static CUT: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 }
 
 /// `reannounce_interval`: how often at most a connection announces again
@@ -1166,7 +1180,7 @@ pub async fn run_member_with(
     spaces: Vec<EventId>,
     further: Option<Further>,
 ) -> Result<()> {
-    run_member_led(device, connection, spaces, further, None)
+    run_member_led(device, connection, spaces, further, None, None)
         .await
         .map(|_| ())
 }
@@ -1177,13 +1191,15 @@ pub async fn run_member_with(
 /// of the states offered of that space, and a dial of the other spaces goes
 /// again without it (transport.md, "Reconnecting"). `closing` is set while
 /// the connection closes with `done`, and cleared again if the close is
-/// called off ([`Driver::close_done`]).
+/// called off ([`Driver::close_done`]). `served` is set once this side
+/// admits the other for an attach.
 pub(crate) async fn run_member_led(
     device: Engine,
     connection: Connection,
     spaces: Vec<EventId>,
     mut further: Option<Further>,
     closing: Option<Arc<AtomicBool>>,
+    served: Option<Arc<AtomicBool>>,
 ) -> Result<Option<EventId>> {
     let connection = Arc::new(connection);
     let identity_seed = device.identity_seed();
@@ -1218,6 +1234,7 @@ pub(crate) async fn run_member_led(
         closed: false,
         close_deadline: None,
         closing: closing.unwrap_or_default(),
+        served: served.unwrap_or_default(),
         session,
         control,
         attaches: BTreeMap::new(),
@@ -1362,6 +1379,11 @@ async fn drive(
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
             _ = tick.tick() => {
+                #[cfg(test)]
+                if hooks::take(&hooks::CUT, &device.device_id()) {
+                    driver.connection.close(Code::Timeout);
+                    return Err(Error::Connection("cut".into()));
+                }
                 if !driver.on_tick().await? {
                     return Ok(());
                 }
@@ -2337,6 +2359,7 @@ impl Driver {
         if self.counted.insert(attach, (space, remote)).is_some() {
             return Ok(());
         }
+        self.served.store(true, Ordering::Relaxed);
         self.device.links().attach(space, remote);
         // Where the other device is, for dialing it again after a restart
         // (transport.md, "Reconnecting"), and for member addresses.

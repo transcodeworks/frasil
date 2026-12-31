@@ -250,6 +250,17 @@ can take minutes.
 The first `connect` still fails when the peer cannot be reached; nothing
 retries a connection that never opened.
 
+Member connections, from device to device with no always-on peer, come
+back by themselves too. While the device is open, a member it keeps an
+address of and is not connected to is dialed again after a random wait,
+under a bound that starts at 10 seconds and doubles to 5 minutes while
+the member does not answer, and starts over once a connection with that
+member has held for a minute. Each member has a wait of its own, so one
+that stays away does not slow the dialing of one that comes back. A
+member on the local network, with local discovery on, is dialed as soon
+as its announcement arrives. No event says so;
+`space.connected_members()` lists who is connected now.
+
 ## Offline
 
 `send` and `send_to` while nobody is connected return `Ok`, and the
