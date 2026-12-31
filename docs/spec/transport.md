@@ -800,8 +800,8 @@ acknowledged.
   gives: `reconnect_wait` when the transport carried a `Granted` or an
   acknowledgement, and otherwise the bound before it doubled, whatever
   losses came before.
-- A device does not connect again under this rule an administration
-  connection or a member connection.
+- This rule does not apply to an administration connection or to a
+  member connection: a device does not connect either again for a loss.
 
 | Purpose | Carries | Never carries |
 |---|---|---|

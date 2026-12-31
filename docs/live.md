@@ -153,10 +153,10 @@ here.leave().await?;
   stays listed there for as long as the application runs.
 - Entering lasts across a lost connection: each connection the device
   opens, or opens again, carries the value with no call of presence. The
-  device does not open a lost connection to an always-on peer again by
-  itself: see [Staying connected](#staying-connected). Entering does not
-  last across a restart: nothing of it is stored, and the application
-  enters again.
+  device opens a lost connection to an always-on peer again by itself:
+  see [Staying connected](#staying-connected). Entering does not last
+  across a restart: nothing of it is stored, and the application enters
+  again.
 - Presence is declared by the application, not derived from being
   connected. A device that syncs a space in the background is in no list
   until it enters.
@@ -192,35 +192,40 @@ the loss does not return from the copy an always-on peer keeps.
 
 ## Staying connected
 
-`Device::connect` opens a connection to an always-on peer. When the peer
-closes it with `reconnect`, as when it restarts, the device opens it
-again by itself. When the transport is lost with no close, as when the
-network changes or the computer sleeps, the connection ends and the
-device does not open it again: it syncs nothing through that peer and is
-in nobody's list until the application calls `Device::connect` again. No
-event says so. `peer.status().closed` holds the reason from then on, and
-`connected` is `false`.
+`Device::connect` opens a connection to an always-on peer, and the device
+keeps it. When the peer closes it with `reconnect`, as when it restarts,
+or the transport is lost with no close, as when the network changes or
+the computer sleeps, the device opens it again by itself, as the same
+`Peer`. It waits a random time before each attempt, under a bound that
+starts at 5 seconds and doubles to a minute. Meanwhile
+`peer.status().connected` is `false`, `reconnecting` is `true`, and
+`lost` says why the transport was lost. The device syncs nothing through
+that peer and is in nobody's list until the connection is back. No event
+says so.
+
+An application does not call `Device::connect` again for this. Calling
+it while the first connection is away opens a second one to the same
+peer.
+
+The connection ends only when the application closes it, when the peer
+closes it with a code other than `reconnect`, or when the peer runs
+another version or revision. `peer.status().closed` then holds the
+reason:
 
 ```rust
-let mut peer = device.connect(url).await?;
-loop {
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let status = peer.status();
-    if status.other_revision {
-        break; // the peer runs another revision: connecting again meets it again
-    }
-    if status.closed.is_some() {
-        // Not reached, or refused: try again at the next turn.
-        if let Ok(again) = device.connect(url).await {
-            peer = again;
-        }
-    }
+let status = peer.status();
+if status.other_revision {
+    // The peer runs another revision: connecting again meets it again.
+} else if let Some(why) = status.closed {
+    // Ended for good: tell the user, or connect again later.
 }
 ```
 
 `device.peers()` keeps the connections that ended beside the open ones.
 A transport that stops carrying data with no error, as on some network
 changes, is found lost only when a write fails, which can take minutes.
+The first `connect` still fails when the peer cannot be reached; nothing
+retries a connection that never opened.
 
 ## Offline
 

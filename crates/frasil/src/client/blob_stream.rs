@@ -515,11 +515,13 @@ impl Blobs {
         use crate::fetch::FetchEnd;
         let device = &self.space().device;
         let engine = device.engine().clone();
+        // A connection away after a loss may stay away for long: it sends
+        // nothing a read could wait for.
         let connected = || {
             let peers: Vec<_> = device
                 .peers_of(&space)
                 .into_iter()
-                .filter(|peer| !peer.handle().is_closed())
+                .filter(|peer| peer.handle().is_reachable())
                 .collect();
             // A connection that takes the space's requests could send it.
             let any = !peers.is_empty()
@@ -636,8 +638,9 @@ impl Blobs {
     /// so members are not asked.
     ///
     /// `Missing` when no peer takes it: none is connected, each refused, or
-    /// none answered in time. `Changed` when a held file changed, so that
-    /// the object can no longer be sealed from it.
+    /// none answered in time. A peer connection connecting again after a
+    /// loss is not asked: it may stay away for long. `Changed` when a held
+    /// file changed, so that the object can no longer be sealed from it.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub(super) async fn taken(
         &self,
@@ -656,7 +659,7 @@ impl Blobs {
             let peers: Vec<_> = device
                 .peers_of(&space)
                 .into_iter()
-                .filter(|peer| !peer.handle().is_closed())
+                .filter(|peer| peer.handle().is_reachable())
                 .collect();
             if peers.is_empty() {
                 break;
@@ -732,7 +735,8 @@ impl Blobs {
     }
 
     /// Whether a peer or a member of the space is connected, so that a
-    /// read could fetch a blob now.
+    /// read could fetch a blob now. A peer connection connecting again
+    /// after a loss is not.
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     pub(super) fn can_fetch(&self) -> bool {
         let device = &self.space().device;
@@ -740,7 +744,7 @@ impl Blobs {
         device
             .peers_of(&space)
             .into_iter()
-            .any(|peer| !peer.handle().is_closed())
+            .any(|peer| peer.handle().is_reachable())
             || device.engine().member_attached(&space)
     }
 

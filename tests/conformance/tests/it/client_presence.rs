@@ -257,7 +257,7 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
 
     // Alice and Bob enter; each lists the other, with the right value,
     // person and level.
-    connect(&scene.alice, &front.origin, &scene.spaces[0]).await;
+    let alices = connect(&scene.alice, &front.origin, &scene.spaces[0]).await;
     connect(&scene.bob, &peer.origin, &scene.spaces[1]).await;
     at_alice.enter(&"Alice".to_owned()).await.unwrap();
     at_bob.enter(&"Bob".to_owned()).await.unwrap();
@@ -295,10 +295,13 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     assert!(at_carol.mine().is_none(), "Carol never entered");
     lists(&at_alice, &[bob]).await;
 
-    // Alice's socket is cut with no close: the peer says `Gone`, and Bob
-    // and Carol drop her, with no other path to wait for.
+    // Alice's socket is cut with no close, and nothing she sends reaches
+    // the peer meanwhile, so the connection she opens again does not get
+    // through yet: the peer says `Gone`, and Bob and Carol drop her, with
+    // no other path to wait for.
     let (mut at_bobs, mut at_carols) = (changes(&scene.bob).await, changes(&scene.carol).await);
     let cut = Instant::now();
+    front.hold(true);
     front.cut();
     lists(&at_bob, &[]).await;
     lists(&at_carol, &[bob]).await;
@@ -307,16 +310,19 @@ async fn presence_through_a_peer_follows_entering_reconnects_leaving_and_removal
     assert_eq!(dropped_by(&mut at_bobs, alice), ChangeCause::Gone);
     assert_eq!(dropped_by(&mut at_carols, alice), ChangeCause::Gone);
 
-    // A transport lost with no close ends Alice's connection. Her
-    // application connects again, and makes no call of presence: she is
-    // listed again, with her value.
-    let peers = scene.alice.peers();
-    until("the lost connection reported", || async {
-        peers.iter().all(|peer| peer.status().closed.is_some())
+    // Alice's device opens the lost connection again by itself, on the
+    // same `Peer`, and her application makes no call: she is listed again,
+    // with her value.
+    until("the loss shown", || async { alices.status().losses == 1 }).await;
+    assert!(alices.status().closed.is_none());
+    assert_eq!(at_alice.mine().as_deref(), Some("Alice"));
+    front.hold(false);
+    until("the space granted again", || async {
+        let status = alices.status();
+        status.connected && status.spaces.contains(&scene.spaces[0].id())
     })
     .await;
-    assert_eq!(at_alice.mine().as_deref(), Some("Alice"));
-    connect(&scene.alice, &front.origin, &scene.spaces[0]).await;
+    assert_eq!(scene.alice.peers().len(), 1);
     lists(&at_bob, &[alice]).await;
     lists(&at_carol, &[alice, bob]).await;
     assert_eq!(here(&at_bob).await, vec![(alice, "Alice".to_owned())]);

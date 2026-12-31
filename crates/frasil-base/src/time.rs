@@ -331,9 +331,10 @@ pub enum Timer {
     /// The first wait before a refused read credential is presented again.
     PresentRetry,
     /// The bound of the random wait before reconnecting after a `reconnect`
-    /// close.
+    /// close or a lost connection.
     ReconnectWait,
-    /// The cap on that bound, doubled after each failed attempt.
+    /// The cap on that bound, doubled after each failed attempt; also how
+    /// long a transport serves before a loss of it starts the waits over.
     ReconnectWaitCap,
     /// The bound of the random wait before an event a peer refused
     /// `busy` or `rate_limited` is sent again, at its first such refusal.

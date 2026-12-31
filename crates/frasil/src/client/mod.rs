@@ -1140,11 +1140,11 @@ impl Device {
     /// are presented too. An unhosted space
     /// ([`Device::create_unhosted_space`](Device::create_unhosted_space))
     /// never is, on this connection or any other. The connection runs until [`Peer::close`] or
-    /// [`Device::close`]; when the peer asks the device to connect again,
-    /// it does, and the same [`Peer`] goes on ([`PeerStatus::reconnecting`]).
-    /// A connection whose transport is lost with no close ends, and the
-    /// device does not open it again: [`PeerStatus::closed`] says why, no
-    /// event reports it, and the application calls `connect` again.
+    /// [`Device::close`], or until the peer closes it with a code other
+    /// than `reconnect` or runs another version or revision. When the peer
+    /// asks the device to connect again, or the connection is lost, it
+    /// connects again by itself, for as long as it takes, and the same
+    /// [`Peer`] goes on ([`PeerStatus::reconnecting`], [`PeerStatus::lost`]).
     /// A device with no relay yet takes the relays the
     /// peer's discovery document names ([`Device::relays`]).
     ///

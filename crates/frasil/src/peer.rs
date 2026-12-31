@@ -592,6 +592,7 @@ impl Presents {
 
 /// What a peer connection has done, for the application to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeerStatus {
     /// The rights granted, by space.
     pub granted: BTreeMap<EventId, BTreeSet<Right>>,
@@ -644,15 +645,24 @@ pub struct PeerStatus {
     /// Holds the peer accepted (ext-libraries.md, 3.7 Registering a
     /// hold): the holding space and the object's locator.
     pub held: BTreeSet<(EventId, Locator)>,
-    /// Why the connection ended, once it has.
+    /// Why the connection ended, once it has: closed by the device, a
+    /// close code of the peer's other than `reconnect`, or a `PeerHello`
+    /// the device refused. A lost transport does not end it.
     pub closed: Option<String>,
     /// Whether the connection is waiting to connect again, or connecting
-    /// again, after the peer closed it with `reconnect` (transport.md,
-    /// "Reconnecting elsewhere").
+    /// again, after the peer closed it with `reconnect` or after its
+    /// transport was lost (transport.md, "Reconnecting elsewhere",
+    /// "Connecting again after a loss").
     pub reconnecting: bool,
-    /// How many times the connection has connected again after a
-    /// `reconnect` close.
+    /// How many times the connection has connected again, after a
+    /// `reconnect` close or a loss.
     pub reconnects: u64,
+    /// Why the last transport was lost, while the connection connects
+    /// again after it; `None` once a transport opens or the connection
+    /// ends, and after a `reconnect` close.
+    pub transport_lost: Option<String>,
+    /// How many transports of the connection were lost.
+    pub losses: u64,
     /// How many attempts to connect again it has made, those that failed
     /// among them.
     pub reconnect_attempts: u64,
@@ -936,6 +946,17 @@ impl PeerHandle {
     pub fn is_closed(&self) -> bool {
         self.status().closed.is_some()
     }
+
+    /// Whether the connection can take a request now or in a moment: it
+    /// has not ended, and it is not connecting again after a loss. One
+    /// connecting again after a `reconnect` close is back in a moment,
+    /// while one connecting again after a loss may stay away for long
+    /// (transport.md, "Connecting again after a loss").
+    #[cfg_attr(not(feature = "adapter-blobs"), allow(dead_code))]
+    pub(crate) fn is_reachable(&self) -> bool {
+        let status = self.status();
+        status.closed.is_none() && status.transport_lost.is_none()
+    }
 }
 
 enum Command {
@@ -1042,10 +1063,11 @@ struct Opened {
     ended: Arc<AtomicBool>,
 }
 
-/// Opens the transport again, to the same peer, after a `reconnect` close:
-/// on the server binding through the same origin, on the iroh binding by
-/// the same endpoint key (transport.md, "Reconnecting elsewhere").
-/// [`Error::Unsupported`] when it cannot.
+/// Opens the transport again, to the same peer, after a `reconnect` close or
+/// a loss: on the server binding through the same origin, on the iroh
+/// binding by the same endpoint key (transport.md, "Reconnecting
+/// elsewhere", "Connecting again after a loss"). [`Error::Unsupported`]
+/// when it cannot.
 #[cfg(not(target_arch = "wasm32"))]
 type Redial = Arc<dyn Fn() -> BoxFuture<'static, Result<Opened>> + Send + std::marker::Sync>;
 /// [`Redial`] on `wasm32`, whose futures and sockets stay on one thread.
@@ -1063,16 +1085,43 @@ fn reconnect_wait() -> Duration {
     )
 }
 
-/// The bound after an attempt that failed: doubled, to at most
+/// The cap on the bound of the random wait before connecting again, and
+/// how long a transport serves before a loss of it starts the waits over:
 /// `reconnect_wait_cap`.
-fn reconnect_bound_after(bound: Duration) -> Duration {
-    let cap = Duration::from_secs(
+fn reconnect_wait_cap() -> Duration {
+    Duration::from_secs(
         frasil_base::time::Timer::ReconnectWaitCap
             .spec()
             .default
             .unwrap_or(60),
-    );
-    bound.saturating_mul(2).min(cap)
+    )
+}
+
+/// The bound after an attempt that failed: doubled, to at most
+/// `reconnect_wait_cap`.
+fn reconnect_bound_after(bound: Duration) -> Duration {
+    bound.saturating_mul(2).min(reconnect_wait_cap())
+}
+
+/// The bound of the first wait after a transport ended with `reconnect`, or
+/// was lost: `last` is the bound of the wait before that transport, if any,
+/// `progressed` whether the peer sent a `Granted` or an acknowledgement on
+/// it, and `held` whether it had served for `reconnect_wait_cap` too.
+///
+/// After `reconnect` the bound is `reconnect_wait` for a transport that
+/// progressed, and the last bound doubled for one that did not
+/// (transport.md, "Reconnecting elsewhere"). After a loss it is
+/// `reconnect_wait` only for a transport that progressed and held, and
+/// otherwise the last bound doubled, or `reconnect_wait` when there was
+/// none (transport.md, "Connecting again after a loss").
+fn first_bound(lost: bool, progressed: bool, held: bool, last: Option<Duration>) -> Duration {
+    match (lost, last) {
+        (false, Some(last)) if !progressed => reconnect_bound_after(last),
+        (false, _) => reconnect_wait(),
+        (true, _) if progressed && held => reconnect_wait(),
+        (true, Some(last)) => reconnect_bound_after(last),
+        (true, None) => reconnect_wait(),
+    }
 }
 
 /// A wait uniform from 0 to `bound`, to the millisecond, from 8 random
@@ -1104,6 +1153,12 @@ fn renumbered(message: &[u8], request: u64) -> Option<Vec<u8>> {
 /// How long a connection whose write failed waits for its reader to say
 /// why the transport ended.
 const READER_SETTLE: Duration = Duration::from_secs(1);
+
+/// How long an attempt to open a transport again may take, up to the
+/// peer's `PeerHello`, which has a deadline of its own: one that has not
+/// opened by then is an attempt that failed, so that a dial nothing
+/// answers does not keep the connection from trying again.
+const REDIAL_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The reason code of a space the peer handed over (peers.md, "Refusal
 /// codes").
@@ -2226,8 +2281,9 @@ pub async fn bare_iroh(
 /// 3.15): `origin` is the peer's origin, such as
 /// `https://peer.example.org`; plain `http` only to a loopback host. The
 /// connection presents `spaces` and runs until it closes. When the peer
-/// closes it with `reconnect`, it connects again through the same origin
-/// (transport.md, "Reconnecting elsewhere"). The record object of a
+/// closes it with `reconnect`, or the WebSocket is lost, it connects again
+/// through the same origin (transport.md, "Reconnecting elsewhere",
+/// "Connecting again after a loss"). The record object of a
 /// skeleton cut uploaded on it ([`PeerHandle::upload`]) lets the cut go
 /// on an administration connection by the same origin
 /// ([`administer_server`], `socket::administer_socket`). It takes
@@ -2277,9 +2333,10 @@ pub async fn connect_server(
 /// (transport.md, section 3.16), from a fresh endpoint key: the peer's
 /// stable endpoint key, its addresses and relays. `config` shapes the
 /// fresh endpoint, such as [`frasil_iroh::Config::loopback`]. When the
-/// peer closes the connection with `reconnect`, it dials the same endpoint
-/// key again, from a fresh endpoint key (transport.md, "Reconnecting
-/// elsewhere"). Acknowledgements are kept under that key: one taken from
+/// peer closes the connection with `reconnect`, or the connection is lost,
+/// it dials the same endpoint key again, from a fresh endpoint key
+/// (transport.md, "Reconnecting elsewhere", "Connecting again after a
+/// loss"). Acknowledgements are kept under that key: one taken from
 /// no discovery, such as a peer ticket's (section 3.12). The record object
 /// of a skeleton cut uploaded on it ([`PeerHandle::upload`]) lets the cut
 /// go on an administration connection to that key ([`administer_iroh`]).
@@ -2314,8 +2371,9 @@ pub async fn connect_iroh(
 /// any (transport.md, "The server binding"). Every key is the origin's
 /// peer, so acknowledgements are kept under the origin, whichever of its
 /// machines answers (section 3.12). The device dials the keys in turn: the
-/// first that connects; after a `reconnect` close, or an attempt that
-/// fails, the next one (transport.md, "Reconnecting elsewhere"). The
+/// first that connects; after a `reconnect` close, a lost transport, or an
+/// attempt that fails, the next one (transport.md, "Reconnecting
+/// elsewhere", "Connecting again after a loss"). The
 /// record object of a skeleton cut uploaded on it ([`PeerHandle::upload`])
 /// lets the cut go on an administration connection by the origin or by
 /// any of these keys ([`administer_iroh`]).
@@ -2531,12 +2589,17 @@ fn lock(status: &Mutex<PeerStatus>) -> std::sync::MutexGuard<'_, PeerStatus> {
     status.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Connects again after a `reconnect` close (transport.md, "Reconnecting
-/// elsewhere"): waits a random time from 0 to `bound`, then opens a fresh
-/// transport to the same peer and runs its handshake, doubling the bound
-/// after each attempt that fails, to at most `reconnect_wait_cap`. Returns
-/// the transport and the bound of the wait before it, or why the connection
-/// ends instead. Commands taken meanwhile are held.
+/// Connects again after a `reconnect` close, or after the transport was
+/// lost, whose reason is `lost` (transport.md, "Reconnecting elsewhere",
+/// "Connecting again after a loss"): waits a random time from 0 to `bound`,
+/// then opens a fresh transport to the same peer and runs its handshake,
+/// doubling the bound after each attempt that fails, to at most
+/// `reconnect_wait_cap`, for as long as it takes. Returns the transport and
+/// the bound of the wait before it, or why the connection ends instead: the
+/// device closed it, the peer closed it with another code or sent a
+/// `PeerHello` the device refuses, or it cannot open another transport, when
+/// the reason is the loss. Commands taken meanwhile are held.
+#[allow(clippy::too_many_arguments)]
 async fn dial_again(
     device: &Engine,
     runtime: &Runtime,
@@ -2545,6 +2608,7 @@ async fn dial_again(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
     mut bound: Duration,
+    lost: Option<&str>,
 ) -> std::result::Result<(Dialed, Duration), String> {
     loop {
         let random = device
@@ -2553,7 +2617,7 @@ async fn dial_again(
             .map_err(|error| error.to_string())?;
         let wait = random_wait_with(bound, random);
         lock(status).reconnect_wait = Some((bound, wait));
-        if or_close(runtime.sleep(wait), commands, held)
+        if or_close(runtime.sleep(wait), commands, held, lost.is_some())
             .await
             .is_none()
         {
@@ -2561,15 +2625,22 @@ async fn dial_again(
         }
         lock(status).reconnect_attempts += 1;
         let attempt = async {
-            match redial().await {
+            let opened = tokio::select! {
+                opened = redial() => opened,
+                () = runtime.sleep(REDIAL_DEADLINE) => {
+                    Err(Error::Connection("the transport did not open".into()))
+                }
+            };
+            match opened {
                 Ok(opened) => handshake(device, opened, runtime).await,
-                Err(Error::Unsupported(why)) => Err(Unopened::Refused(format!(
-                    "closed by the peer: reconnect ({why})"
+                Err(Error::Unsupported(why)) => Err(Unopened::Refused(lost.map_or_else(
+                    || format!("closed by the peer: reconnect ({why})"),
+                    str::to_owned,
                 ))),
                 Err(error) => Err(Unopened::Lost(error)),
             }
         };
-        match or_close(attempt, commands, held).await {
+        match or_close(attempt, commands, held, lost.is_some()).await {
             None => return Err("closed by the device".into()),
             Some(Ok(Some(dialed))) => return Ok((dialed, bound)),
             // Only a `reconnect` close, or a transport lost or never
@@ -2629,6 +2700,7 @@ async fn start(
                     &mut commands_rx,
                     &mut held,
                     reconnect_wait(),
+                    None,
                 )
                 .await;
                 match dialed {
@@ -2640,7 +2712,6 @@ async fn start(
                         }
                         let (mut driver, rx) =
                             Driver::new(device, dialed, runtime, by, Some(redial), status, held);
-                        driver.reconnected = true;
                         driver.last_bound = Some(bound);
                         driver.closing = closing;
                         driver.also = also;
@@ -2660,11 +2731,16 @@ async fn start(
 
 /// Runs `future` while taking the device's commands: `None` when the
 /// device closes the connection meanwhile. Every other command is held, to
-/// be carried out on the next transport.
+/// be carried out on the next transport, once: one that repeats a command
+/// already held is dropped ([`repeats`]). While the connection connects
+/// again after a loss (`lost`), which may take long, a mailbox message is
+/// answered at once that the connection ended, as one in flight is when
+/// its transport ends.
 async fn or_close<T>(
     future: impl std::future::Future<Output = T>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
+    lost: bool,
 ) -> Option<T> {
     let mut future = std::pin::pin!(future);
     loop {
@@ -2672,10 +2748,51 @@ async fn or_close<T>(
             out = &mut future => return Some(out),
             command = commands.recv() => match command {
                 Some(Command::Close) | None => return None,
-                Some(command) => held.push_back(command),
+                Some(Command::Mailbox(_, reply)) if lost => {
+                    let _ = reply.send(Err(CONNECTION_ENDED.into()));
+                }
+                Some(command) => {
+                    if !repeats(held, &command) {
+                        held.push_back(command);
+                    }
+                }
             },
         }
     }
+}
+
+/// Whether `command` asks again what a command held already asks, with no
+/// `Forget` of its space held after that one: an attach, a reoffer, a
+/// resume, a seek, a fetch, an offer of puts, a stream asked for, or a
+/// library ticket sent, of the same space. Carried out once on the next
+/// transport, it does all the second would.
+fn repeats(held: &VecDeque<Command>, command: &Command) -> bool {
+    fn asks(command: &Command) -> Option<(u8, EventId, Option<StreamId>)> {
+        Some(match command {
+            Command::Attach(space) => (0, *space, None),
+            Command::Reoffer(space) => (1, *space, None),
+            Command::Resume(space) => (2, *space, None),
+            Command::Seek(space) => (3, *space, None),
+            Command::Fetch(space) => (4, *space, None),
+            Command::OfferPuts(space) => (5, *space, None),
+            Command::WantStream(space, stream) => (6, *space, Some(*stream)),
+            #[cfg(feature = "ext-libraries")]
+            Command::Library(space) => (7, *space, None),
+            _ => return None,
+        })
+    }
+    let Some(asked) = asks(command) else {
+        return false;
+    };
+    for earlier in held.iter().rev() {
+        if matches!(earlier, Command::Forget(space) if *space == asked.1) {
+            return false;
+        }
+        if asks(earlier) == Some(asked) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Driver {
@@ -2713,14 +2830,16 @@ struct Driver {
     /// (ext-libraries.md, 3.3 Attaching).
     #[cfg(feature = "ext-libraries")]
     library_creating: BTreeSet<EventId>,
-    /// How the transport opens again after a `reconnect` close, where it
-    /// can.
+    /// How the transport opens again after a `reconnect` close or a loss,
+    /// where it can.
     redial: Option<Redial>,
-    /// Whether the transport was opened again after a `reconnect` close.
-    reconnected: bool,
     /// Whether the peer sent a `Granted` or an acknowledgement on this
     /// transport.
     progressed: bool,
+    /// Whether this transport has been open for `reconnect_wait_cap` since
+    /// its handshake: with `progressed`, a loss of it starts the waits over
+    /// (transport.md, "Connecting again after a loss").
+    lasted: bool,
     /// The bound of the wait before the latest attempt to connect again.
     last_bound: Option<Duration>,
     /// Spaces the peer refused `moved`: never presented on this connection
@@ -2800,8 +2919,8 @@ impl Driver {
             #[cfg(feature = "ext-libraries")]
             library_creating: BTreeSet::new(),
             redial,
-            reconnected: false,
             progressed: false,
+            lasted: false,
             last_bound: None,
             moved: BTreeSet::new(),
             seeking: BTreeSet::new(),
@@ -2852,12 +2971,19 @@ impl Driver {
                     library::hand_back(self.device.device_id(), space, signed);
                 }
             }
+            // A ticket kept for this connection's next transport, after
+            // one ended before the peer answered it, goes to another
+            // connection too.
+            for space in std::mem::take(&mut self.library_again) {
+                library::hand_back_kept(self.device.device_id(), space);
+            }
         }
         // The queue's wait ends with the connection.
         #[cfg(not(feature = "ext-libraries"))]
         drop(self.drop_presents());
         let mut status = self.status();
         status.reconnecting = false;
+        status.transport_lost = None;
         status.closed = Some(why);
     }
 
@@ -2880,18 +3006,23 @@ impl Driver {
                     .await;
                 self.ephemeral_connection = crate::ephemeral::ephemeral_connection();
             }
-            match ended {
+            let lost = match ended {
                 // A close code other than `reconnect` ends the connection,
                 // on any transport (transport.md, "Reconnecting
-                // elsewhere").
+                // elsewhere"), and so does the device.
                 Ended::Stopped(why) | Ended::Refused(why) => return why,
-                // A transport opened again that is lost before any
-                // `Granted` or acknowledgement is an attempt that failed.
-                Ended::Closed(why) if !self.reconnected || self.progressed => return why,
-                Ended::Closed(_) | Ended::Reconnect => {}
-            }
+                // A lost transport is followed by another (transport.md,
+                // "Connecting again after a loss").
+                Ended::Closed(why) => Some(why),
+                Ended::Reconnect => None,
+            };
             self.wire.close();
-            match self.reconnect(&mut commands).await {
+            // The device closed the connection and it stayed open only for
+            // a `LibraryAttach` under way: it is not opened again.
+            if self.closing.load(Ordering::Acquire) {
+                return "closed by the device".into();
+            }
+            match self.reconnect(&mut commands, lost).await {
                 Ok(fresh) => {
                     incoming = fresh;
                     notices = self.device.subscribe();
@@ -2929,6 +3060,10 @@ impl Driver {
         // How long chunks asked for on a stream have been awaited, every
         // few seconds.
         let mut waited = self.runtime.sleep(crate::fetch::AWAIT_TICK);
+        // Once the transport has served for `reconnect_wait_cap`, a loss of
+        // it starts the waits over (transport.md, "Connecting again after
+        // a loss").
+        let mut lasting = self.runtime.sleep(reconnect_wait_cap());
         loop {
             if closing.is_some() && !self.attaching() {
                 return Ended::Stopped("closed by the device".into());
@@ -2993,6 +3128,10 @@ impl Driver {
                 () = &mut waited => {
                     waited = self.runtime.sleep(crate::fetch::AWAIT_TICK);
                     self.on_waited().await
+                }
+                () = &mut lasting, if !self.lasted => {
+                    self.lasted = true;
+                    Ok(())
                 }
                 notice = notices.recv() => match notice {
                     Ok(notice) => self.on_placed(notice.space, &notice.placed).await,
@@ -3121,31 +3260,49 @@ impl Driver {
             .unwrap_or_else(|| Ended::Closed(error.to_string()))
     }
 
-    /// After a `reconnect` close, or a transport opened again that ended
-    /// before any `Granted` or acknowledgement (transport.md,
-    /// "Reconnecting elsewhere"): the first wait's bound is
-    /// `reconnect_wait`, or, after an attempt that failed, the last bound
-    /// doubled. On the new transport the device presents every space again,
-    /// since a proof holds only for its connection, and offers again each
-    /// event the peer has not acknowledged once the store right is granted.
-    /// Returns the new transport's messages, or why the connection ends
-    /// instead.
+    /// After a `reconnect` close, or a transport lost for the reason
+    /// `lost` (transport.md, "Reconnecting elsewhere", "Connecting again
+    /// after a loss"): the first wait's bound is [`first_bound`]'s. On the
+    /// new transport the device presents every space again, since a proof
+    /// holds only for its connection, and offers again each event the peer
+    /// has not acknowledged once the store right is granted. Returns the
+    /// new transport's messages, or why the connection ends instead.
     async fn reconnect(
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
+        lost: Option<String>,
     ) -> std::result::Result<mpsc::UnboundedReceiver<Incoming>, String> {
         let Some(redial) = self.redial.clone() else {
-            return Err("closed by the peer: reconnect".into());
+            return Err(lost.unwrap_or_else(|| "closed by the peer: reconnect".into()));
         };
-        let bound = match self.last_bound {
-            Some(last) if !self.progressed => reconnect_bound_after(last),
-            _ => reconnect_wait(),
-        };
+        let bound = first_bound(
+            lost.is_some(),
+            self.progressed,
+            self.lasted,
+            self.last_bound,
+        );
         // Every space of the transport that ended; one the peer refused
         // `moved` is no longer among them.
         let mut held: VecDeque<Command> =
             self.spaces.keys().copied().map(Command::Attach).collect();
-        held.extend(self.held.drain(..));
+        if lost.is_some() {
+            // The connection may stay away for long: a mailbox message
+            // that waited for a store right, or for the transport, is
+            // answered as one in flight is.
+            for (_, _, reply) in std::mem::take(&mut self.mailboxes.waiting) {
+                let _ = reply.send(Err(CONNECTION_ENDED.into()));
+            }
+            for command in self.held.drain(..) {
+                match command {
+                    Command::Mailbox(_, reply) => {
+                        let _ = reply.send(Err(CONNECTION_ENDED.into()));
+                    }
+                    command => held.push_back(command),
+                }
+            }
+        } else {
+            held.extend(self.held.drain(..));
+        }
         self.drop_transport();
         {
             let mut status = self.status();
@@ -3153,6 +3310,10 @@ impl Driver {
             status.granted.clear();
             status.answered.clear();
             status.fetching.clear();
+            if lost.is_some() {
+                status.losses += 1;
+            }
+            status.transport_lost.clone_from(&lost);
         }
         let (dialed, bound) = dial_again(
             &self.device,
@@ -3162,6 +3323,7 @@ impl Driver {
             commands,
             &mut held,
             bound,
+            lost.as_deref(),
         )
         .await?;
         let Dialed {
@@ -3177,10 +3339,11 @@ impl Driver {
         self.ended = ended;
         self.held = held;
         self.last_bound = Some(bound);
-        self.reconnected = true;
         self.progressed = false;
+        self.lasted = false;
         let mut status = self.status();
         status.reconnecting = false;
+        status.transport_lost = None;
         status.reconnects += 1;
         Ok(rx)
     }
@@ -3204,7 +3367,9 @@ impl Driver {
     /// Forgets what belonged to the transport that ended: its spaces'
     /// state and its requests, none of which will be answered. A mailbox
     /// message's caller learns that the connection ended; a queued hold
-    /// goes again, and so does a `LibraryAttach`, with its ticket.
+    /// goes again, and so does a `LibraryAttach`, with its ticket. A
+    /// mailbox message that waits for a store right waits on, unless the
+    /// transport was lost ([`Driver::reconnect`]).
     fn drop_transport(&mut self) {
         let mut requests: Vec<Request> = std::mem::take(&mut self.requests).into_values().collect();
         // The queue of presents refused for now goes with its transport,
@@ -6849,6 +7014,17 @@ pub(crate) mod library {
         });
     }
 
+    /// Marks handed back a space's ticket that the device keeps, as
+    /// [`hand_back`] does: kept for a connection's next transport, which
+    /// will not come.
+    pub(crate) fn hand_back_kept(device: DeviceId, space: EventId) {
+        with(device, |book| {
+            if book.spaces.contains_key(&space) {
+                book.handed_back.insert(space);
+            }
+        });
+    }
+
     /// Whether a closed connection handed the space's ticket back, and no
     /// connection has taken it since.
     pub(crate) fn handed_back(device: DeviceId, space: EventId) -> bool {
@@ -7425,14 +7601,18 @@ pub mod socket {
         /// The close code of the peer's close, once the WebSocket has
         /// ended with one. A connection the peer closed with 4017,
         /// `reconnect`, opens again (transport.md, "Reconnecting
-        /// elsewhere"); without the code, it ends.
+        /// elsewhere"), and so does one that ended with no close code of
+        /// section 2.5, as lost ("Connecting again after a loss"); any
+        /// other code of section 2.5 ends it. Without this, every end is a
+        /// loss.
         fn close_code(&self) -> Option<u16> {
             None
         }
 
         /// Opens a new socket to the same connect route, as the first was
-        /// opened, for a connection the peer closed with `reconnect`;
-        /// `None` where the application opens no other.
+        /// opened, for a connection the peer closed with `reconnect` or
+        /// whose socket was lost; `None` where the application opens no
+        /// other, and the connection then ends.
         #[allow(clippy::type_complexity)]
         fn reopen(&self) -> Option<BoxFuture<'static, Result<Arc<dyn ServerSocket>, String>>> {
             None
@@ -7442,8 +7622,9 @@ pub mod socket {
     /// Connects to a peer over a socket the application opened to the
     /// connect route of `origin`, such as `https://peer.example.org`, and
     /// presents `spaces`. The connection runs until it closes. When the
-    /// peer closes it with `reconnect`, it goes on over the socket that
-    /// [`ServerSocket::reopen`] opens, where the application opens one.
+    /// peer closes it with `reconnect`, or the socket is lost, it goes on
+    /// over the socket that [`ServerSocket::reopen`] opens, where the
+    /// application opens one.
     /// The record object of a skeleton cut uploaded on it
     /// ([`PeerHandle::upload`](super::PeerHandle::upload)) lets the cut go
     /// on an administration connection by the same origin
@@ -7868,6 +8049,69 @@ mod tests {
             Duration::ZERO
         );
         assert!(random_wait_with(five, [0xff; 8]) <= five);
+    }
+
+    /// The first bound after a transport ends: after `reconnect`, as
+    /// "Reconnecting elsewhere" has it, `reconnect_wait` once the peer
+    /// granted or acknowledged and the last bound doubled otherwise; after
+    /// a loss, `reconnect_wait` only once the transport also served for
+    /// `reconnect_wait_cap`, and otherwise the last bound doubled
+    /// (transport.md, "Connecting again after a loss").
+    #[test]
+    fn the_first_bound_after_a_transport_ends_follows_how_it_ended() {
+        use super::first_bound;
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        // `reconnect`: whether the transport served long does not matter.
+        assert_eq!(first_bound(false, true, false, Some(s(40))), s(5));
+        assert_eq!(first_bound(false, true, true, Some(s(40))), s(5));
+        assert_eq!(first_bound(false, false, true, Some(s(40))), s(60));
+        assert_eq!(first_bound(false, false, false, Some(s(5))), s(10));
+        assert_eq!(first_bound(false, false, false, None), s(5));
+        // A loss: a grant alone, or a long life alone, is not enough.
+        assert_eq!(first_bound(true, false, false, None), s(5));
+        assert_eq!(first_bound(true, true, false, None), s(5));
+        assert_eq!(first_bound(true, true, false, Some(s(5))), s(10));
+        assert_eq!(first_bound(true, false, true, Some(s(20))), s(40));
+        assert_eq!(first_bound(true, true, false, Some(s(60))), s(60));
+        assert_eq!(first_bound(true, true, true, Some(s(60))), s(5));
+    }
+
+    /// A command that asks again what a held command asks is held once,
+    /// unless a `Forget` of its space came between; commands of other
+    /// kinds or spaces are each held.
+    #[test]
+    fn a_command_asked_again_while_away_is_held_once() {
+        use super::{Command, EventId, repeats};
+        use std::collections::VecDeque;
+        let (a, b) = (EventId([1; 32]), EventId([2; 32]));
+        let mut held = VecDeque::from([
+            Command::Attach(a),
+            Command::Fetch(a),
+            Command::WantStream(a, [3; 16]),
+        ]);
+        for again in [
+            Command::Attach(a),
+            Command::Fetch(a),
+            Command::WantStream(a, [3; 16]),
+        ] {
+            assert!(repeats(&held, &again));
+        }
+        for other in [
+            Command::Attach(b),
+            Command::Reoffer(a),
+            Command::Resume(a),
+            Command::Seek(a),
+            Command::OfferPuts(a),
+            Command::WantStream(a, [4; 16]),
+            Command::Forget(a),
+        ] {
+            assert!(!repeats(&held, &other));
+        }
+        held.push_back(Command::Forget(a));
+        assert!(!repeats(&held, &Command::Attach(a)), "forgotten since");
+        held.push_back(Command::Attach(a));
+        assert!(repeats(&held, &Command::Attach(a)));
     }
 
     /// The random bytes that draw the whole of a bound of `secs` seconds.

@@ -1,9 +1,11 @@
-//! A peer's `reconnect` close and its `moved` refusal, at the device
-//! (transport.md, "Reconnecting elsewhere"; peers.md, "Refusal codes").
+//! A peer's `reconnect` close, a lost connection, and the peer's `moved`
+//! refusal, at the device (transport.md, "Reconnecting elsewhere",
+//! "Connecting again after a loss"; peers.md, "Refusal codes").
 //!
 //! The device reaches the peer on loopback through a TCP front that passes
 //! every byte both ways and, on demand, closes a WebSocket with 4017
-//! between two of the peer's frames, as a peer that moves its load would;
+//! between two of the peer's frames, as a peer that moves its load would,
+//! or drops it with no close frame, as a lost path does;
 //! a stopping peer closes every connection so, on both bindings. `moved`
 //! comes from a peer that answers every present of one space with it.
 //! Every wait has a deadline, and nothing leaves the host.
@@ -134,6 +136,9 @@ struct FrontState {
     /// How many of the next WebSockets close just after the peer's first
     /// frame, its `PeerHello`.
     early: AtomicUsize,
+    /// How many of the WebSockets closed next are dropped with no close
+    /// frame.
+    cuts: AtomicUsize,
     /// The close code they close with, or 0 for none.
     early_code: AtomicU16,
     /// The next message of the device to close a WebSocket at.
@@ -169,6 +174,16 @@ impl Front {
             }
         });
         Self { origin, state }
+    }
+
+    /// Drops every open WebSocket with no close frame, between two of the
+    /// peer's frames: the device sees its connection lost.
+    fn cut_all(&self) {
+        let open = std::mem::take(&mut *lock(&self.state.open));
+        self.state.cuts.store(open.len(), Ordering::SeqCst);
+        for closer in open {
+            let _ = closer.send(true);
+        }
     }
 
     /// Closes every open WebSocket with `reconnect`.
@@ -456,7 +471,11 @@ async fn pass(client: TcpStream, upstream: SocketAddr, state: Arc<FrontState>) {
             _ = close.changed() => break 'frames,
         }
     }
-    if code != 0 {
+    let cut = state
+        .cuts
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok();
+    if code != 0 && !cut {
         let _ = to_client.write_all(&close_frame(code)).await;
     }
     let _ = to_client.shutdown().await;
@@ -569,9 +588,84 @@ async fn a_reconnect_close_before_any_grant_counts_as_a_failed_attempt() {
     peer.shutdown().await;
 }
 
+/// A WebSocket dropped with no close frame is a lost connection: the same
+/// `Peer` connects again by itself, with no call from the application, and
+/// sync goes on both ways (transport.md, "Connecting again after a loss").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_connection_connects_again_by_itself_and_syncs() {
+    let peer = spawn_loopback().await.unwrap();
+    let front = Front::start(&peer).await;
+    let (alice, bob, space) = two_members().await;
+    let alice = Device::from_engine(alice, Options::new()).unwrap();
+    let link = alice.connect(&front.origin).await.unwrap();
+    let bob_link = connect_server(&bob, &peer.origin, vec![space])
+        .await
+        .unwrap();
+    let doc = alice.engine().new_document().unwrap();
+    alice
+        .engine()
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "before").unwrap();
+        })
+        .await
+        .unwrap();
+    until(|| async { text_of(&bob, &space, &doc.stream()).await.as_deref() == Some("before") })
+        .await;
+    assert_eq!(front.presenting(), 1);
+
+    front.cut_all();
+    until(|| async {
+        let status = link.status();
+        assert!(status.closed.is_none(), "{status:?}");
+        status.losses == 1 && status.connected && !status.spaces.is_empty()
+    })
+    .await;
+    let status = link.status();
+    assert_eq!(status.reconnects, 1);
+    assert_eq!(status.lost, None, "a transport is open again");
+    assert!(!status.reconnecting);
+    assert_eq!(
+        front.presenting(),
+        2,
+        "one more WebSocket presents the space"
+    );
+    assert_eq!(alice.peers().len(), 1, "the same connection");
+
+    // Sync goes on, both ways, on the new transport.
+    alice
+        .engine()
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "after, ").unwrap();
+        })
+        .await
+        .unwrap();
+    until(|| async {
+        text_of(&bob, &space, &doc.stream()).await.as_deref() == Some("after, before")
+    })
+    .await;
+    bob.edit_document(space, &doc, |d| {
+        d.get_text("body").insert(0, "and back: ").unwrap();
+    })
+    .await
+    .unwrap();
+    until(|| async {
+        text_of(alice.engine(), &space, &doc.stream())
+            .await
+            .as_deref()
+            == Some("and back: after, before")
+    })
+    .await;
+    durable(alice.engine(), &space).await;
+    assert!(link.status().closed.is_none());
+    link.close();
+    bob_link.close();
+    peer.shutdown().await;
+}
+
 /// A transport opened again that the peer drops right after its
-/// `PeerHello`, with no close code, is an attempt that failed too: the
-/// device tries again under a doubled bound, and the connection goes on.
+/// `PeerHello`, with no close code, is lost before any `Granted` or
+/// acknowledgement: the device tries again under a doubled bound, as
+/// after an attempt that failed, and the connection goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connection_dropped_before_any_grant_after_a_reconnect_is_tried_again() {
     let peer = spawn_loopback().await.unwrap();
