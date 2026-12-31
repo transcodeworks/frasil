@@ -2360,7 +2360,11 @@ sections 3.1 to 3.14 say, each checkpoint with the verdict of section
   to the device's own events ([events.md](events.md), "Cuts"): in its place
   it cites the latest events of its past that it may cite, and it cites a
   valid unit, space event or storage event that follows such a checkpoint
-  as any other. It seals under the current state of that checkpoint's world.
+  as any other. Nor does it cite an event that follows a space event it
+  holds and has not opened, whatever that event's verdict, unless the
+  checkpoint it follows reaches that space event: it cannot tell what such
+  an event hands down (section 3.9). It seals under the current state of
+  that checkpoint's world.
   An administrator that reaches an always-on peer that has not
   acknowledged a waiting checkpoint's cut cites neither it nor anything
   after it ([peers.md](peers.md), "The administrator's duties"): a member
