@@ -24,16 +24,27 @@
 //! - [`Device::connect`](crate::Device::connect) opens the server binding
 //!   over the browser's `WebSocket` and `fetch` ([`BrowserConnect`]); a
 //!   browser has no member connections or local discovery.
+//! - Unless the application supplies its own connector, the device follows
+//!   the global `offline` and `online` events and the page's
+//!   `visibilitychange`: a connection whose socket was open before an
+//!   `offline` is counted lost at the `online` after it and dials again at
+//!   once, and one that waits to dial again dials at once at any `online`,
+//!   and when the page is shown (transport.md, "Connecting again after a
+//!   loss"). Passing [`BrowserConnect`] to
+//!   [`Options::connect_with`](crate::Options::connect_with) supplies a
+//!   connector as any other does: the device then follows none of them.
 //!
 //! Everything here runs on the thread that opened the device: a page's
 //! main thread or one worker's.
 
 mod clock;
 mod indexed_db;
+mod network;
 mod socket;
 
 pub use clock::BrowserClock;
 pub use indexed_db::IndexedDbStore;
+pub(crate) use network::{Change, Network};
 pub use socket::{BrowserConnect, BrowserSocket, BrowserTasks, open as open_socket, sleep};
 
 use crate::platform::{OsRandom, Platform};

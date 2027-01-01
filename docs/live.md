@@ -283,9 +283,32 @@ anything, and a connection that survived the sleep stays. When the path
 dies under a message the device is sending, the transport counts as lost
 once nothing of the message was taken, and nothing arrived, for a
 minute. Over iroh, QUIC's own keep-alive and idle timeout notice a dead
-path. A browser can send no Ping: there such a transport is found lost
-only when the browser's own connection gives up or a write fails, which
-can take minutes.
+path.
+
+A browser can send no Ping. A device there follows the browser's
+`offline` and `online` events instead, in a page and in a worker: a
+transport open when the browser reported the network gone is counted
+lost at the `online` after it, with `lost` saying that the network went
+offline, and the connection dials again at once, raising `Retrying` and
+`Back` as for any loss. A page cannot tell whether such a transport
+survived, so one that did is closed and opened again all the same, which
+costs a handshake and presents its spaces again. An `offline` alone
+changes nothing, since browsers sometimes report one wrongly and a
+socket may survive it. A connection waiting to dial again, after a loss
+or before its first transport, dials at once at any `online`, with an
+`offline` before it or none, as when the page opened offline, and when
+the page is shown again, since a hidden page's timers may run up to a
+minute late. As for `Device::connect` on a connection that is away, the
+wait after the peer's `reconnect` runs out as the peer asked, and
+triggers that come together make one attempt, so one that comes while
+an attempt is under way starts no other. A path that dies with no
+`offline` event, as when a router loses its uplink while the computer's
+own link stays up, is still found lost only when the browser's own
+connection gives up or a write fails, which can take minutes. So is a
+transport whose connection, when the `online` comes, is waiting for the
+socket to take a message: it acts on the `online` once that wait ends. A
+device given its own connector (`Options::connect_with`), the browser's
+own `BrowserConnect` included, follows none of these events.
 
 `Device::connect` fails when the peer cannot be reached: its error is how
 an application tells a person that the address they typed is wrong. A

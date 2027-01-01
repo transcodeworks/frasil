@@ -593,7 +593,10 @@ impl Options {
     }
 
     /// How the device connects to a peer by URL, where this crate opens no
-    /// socket of its own, such as in a browser.
+    /// socket of its own, such as in a browser. A device in a browser given
+    /// one does not follow the browser's `offline`, `online` and
+    /// `visibilitychange` events, which it follows for the browser's own
+    /// WebSocket ([`crate::browser`]).
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     #[must_use]
     pub fn connect_with(mut self, connect: Arc<dyn crate::advanced::Connect>) -> Self {
@@ -772,6 +775,11 @@ pub(crate) struct Inner {
     /// The live channels' shared state, from their first use.
     #[cfg(feature = "ephemeral")]
     channels: std::sync::OnceLock<Arc<channel::Hub>>,
+    /// The browser's network and visibility events, which the device
+    /// follows while it is open when it connects over the browser's own
+    /// WebSocket ([`follow_network`]).
+    #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+    network: Mutex<Option<crate::browser::Network>>,
 }
 
 /// A Frasil device: its keys, its store, the spaces it holds, and its
@@ -907,6 +915,9 @@ impl Device {
             Some(tasks) => tasks,
             None => default_tasks()?,
         };
+        // Only the browser's own connections follow its network events.
+        #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+        let follows_network = options.connect.is_none();
         let inner = Arc::new(Inner {
             engine,
             tasks,
@@ -973,8 +984,14 @@ impl Device {
             keep_keys: options.keep_keys,
             #[cfg(feature = "ephemeral")]
             channels: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+            network: Mutex::new(None),
         });
         start_upkeep(&inner);
+        #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+        if follows_network {
+            follow_network(&inner);
+        }
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
         start_administration(&inner);
         #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
@@ -1549,6 +1566,15 @@ impl Device {
     /// The store's.
     pub async fn close(&self) -> Result<()> {
         self.inner.closed.store(true, Ordering::SeqCst);
+        // The browser's events concern the device no more.
+        #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+        drop(
+            self.inner
+                .network
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
         // A welcome's check settles nothing from now on, so that none acts
         // on the store once the application opens it again.
         self.inner.engine.close_checks();
@@ -1803,6 +1829,49 @@ fn default_tasks() -> Result<Arc<dyn Tasks>> {
 #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
 fn default_tasks() -> Result<Arc<dyn Tasks>> {
     Ok(Arc::new(crate::browser::BrowserTasks))
+}
+
+/// Follows the browser's network and visibility events for the device's
+/// connections to peers, its own and those opened for one space alone,
+/// from now until it closes (transport.md, "Connecting again after a
+/// loss"): at `offline`, each marks the transport it runs then; at the
+/// `online` after it, a transport that still runs from before is counted
+/// lost and dialed again at once; at any `online`, with an `offline`
+/// before it or none, as when the page opened offline, and when the page
+/// is shown, a connection that waits to dial again after a loss, or still
+/// dials for its first transport, dials at once. Dialing at
+/// once is [`PeerHandle::dial_now`](crate::peer::PeerHandle::dial_now)'s:
+/// it never shortens the wait after a `reconnect` close, and asks made
+/// together go with one attempt. The listeners hold the device weakly.
+#[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+fn follow_network(inner: &Arc<Inner>) {
+    use crate::browser::Change;
+    let device = Arc::downgrade(inner);
+    let network = crate::browser::Network::listen(move |change| {
+        let Some(inner) = device.upgrade() else {
+            return;
+        };
+        if inner.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let connections: Vec<Peer> = inner
+            .peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .chain(inner.moves.all_scoped())
+            .collect();
+        for peer in &connections {
+            let handle = peer.handle();
+            match change {
+                Change::Offline => handle.offline(),
+                Change::Online => handle.online(),
+                Change::Shown => handle.redial_soon(),
+            }
+        }
+    });
+    *inner.network.lock().unwrap_or_else(PoisonError::into_inner) = Some(network);
 }
 
 #[cfg(all(

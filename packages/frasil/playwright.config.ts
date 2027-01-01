@@ -11,6 +11,9 @@ import { defineConfig } from "@playwright/test";
  * - `reconnect.spec.ts`: a peer asks a browser to connect again, and its `PeerStatus` counts it;
  * - `connect-when-reachable.spec.ts`: a browser connects before its peer can be reached, and the
  *   same `Peer` connects once it can;
+ * - `network.spec.ts`: a browser's `offline`, `online` and `visibilitychange` events: a WebSocket
+ *   open before an `offline` is lost at the `online` after it, and a connection that waits to dial
+ *   again dials at once then and when the page is shown;
  * - `reads.spec.ts`: blobs the device does not hold, read through a read's options and through a
  *   reader, under a cache budget, and over a store that refuses writes for quota;
  * - `media.spec.ts`: the media service worker answers Range requests for a minted URL, a

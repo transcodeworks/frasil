@@ -23,6 +23,8 @@ export interface Status {
   connected: boolean;
   reconnecting: boolean;
   reconnects: number;
+  /** Why the last transport was lost, while the connection connects again after it. */
+  lost: string | null;
   losses: number;
   closed: string | null;
   spaces: string[];

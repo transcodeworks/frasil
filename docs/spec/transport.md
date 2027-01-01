@@ -792,6 +792,11 @@ acknowledged.
   connections is dialed ever more slowly, at most about once each
   `reconnect_wait_cap` once the bound has grown, and a connection that
   served for that long starts again from the first bound.
+- A device MAY skip that wait, or end it early, and make its attempt at
+  once when its application asks it to connect, or when its host reports
+  the network back. Requests that come together make one attempt, and one
+  that fails doubles the bound as any does. A device never does so for
+  the wait after a `reconnect` close, which the peer asked for.
 - The device goes on connecting again until it closes the connection
   itself. A close code of section 2.5 other than `reconnect`, and a first
   message that is not a `PeerHello` the device accepts, end the
@@ -1263,7 +1268,11 @@ the device sent starts that wait, so time that passed while the device
 was suspended never makes a transport lost by itself. A device MAY also
 count lost a transport that, for 60 seconds, takes no part of a message
 the device is sending and delivers nothing. A browser can
-neither send nor see a Ping, and sends none. The iroh binding sends no
+neither send nor see a Ping, and sends none. A device MAY also count lost
+a transport that was open when its host reported the network gone, once
+the host reports it back, as a browser can with its `offline` and
+`online` events; a report of the network gone alone proves nothing, so
+it counts nothing lost by itself. The iroh binding sends no
 such Ping: QUIC's own keep-alive and idle timeout end a connection whose
 path is gone, which the device counts lost in the same way.
 
@@ -1736,7 +1745,10 @@ newcomer, find a host and run [admission.md](admission.md)'s exchange.
 - **Connecting again after a loss** costs a peer one handshake per
   attempt. A bound that grows across transports that did not hold keeps a
   device that loses its connection again and again at about one attempt
-  each `reconnect_wait_cap`.
+  each `reconnect_wait_cap`. An attempt made at once, at the application's
+  request or when the device's host reports its network back, comes on
+  top of those, and devices whose network comes back together then dial
+  together, with no wait to spread them.
 - **Reconnecting to members** costs a device one dial at each attempt
   for a kept ticket it holds no connection with, and the member one
   handshake for each dial that reaches it. A bound of each ticket's own

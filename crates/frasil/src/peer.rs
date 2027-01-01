@@ -848,12 +848,57 @@ impl PeerHandle {
     /// connection ended. Asks made together are answered by one attempt.
     pub(crate) async fn dial_now(&self) -> std::result::Result<(), String> {
         let (reply, answer) = tokio::sync::oneshot::channel();
-        if self.commands.send(Command::Redial(reply)).is_err() {
+        if self.commands.send(Command::Redial(Some(reply))).is_err() {
             return Err(CONNECTION_ENDED.into());
         }
         answer
             .await
             .unwrap_or_else(|_| Err(CONNECTION_ENDED.into()))
+    }
+
+    /// Dials now as [`dial_now`](Self::dial_now) does, with no answer
+    /// awaited: while the connection waits after a loss, or between
+    /// attempts at its first transport, the wait ends and an attempt
+    /// starts now, under the bound it had; a transport that runs, an
+    /// attempt under way and the wait after a `reconnect` close are left
+    /// as they are. A device in a browser calls it when its page is shown
+    /// again, whose timers may have run late while it was hidden.
+    #[cfg_attr(
+        not(all(feature = "browser", target_arch = "wasm32", target_os = "unknown")),
+        allow(dead_code)
+    )]
+    pub(crate) fn redial_soon(&self) {
+        let _ = self.commands.send(Command::Redial(None));
+    }
+
+    /// The device's network went offline: the transport that runs now, if
+    /// one does, is ended as lost should the network come back while it
+    /// still runs ([`online`](Self::online)). Nothing else changes: the
+    /// transport may well survive, and a device may be told it is offline
+    /// when it is not.
+    #[cfg_attr(
+        not(all(feature = "browser", target_arch = "wasm32", target_os = "unknown")),
+        allow(dead_code)
+    )]
+    pub(crate) fn offline(&self) {
+        let _ = self.commands.send(Command::Offline);
+    }
+
+    /// The device's network is back: a transport that has run since before
+    /// [`offline`](Self::offline) told it gone is ended as lost, for
+    /// [`NETWORK_LOST`], and the connection dials again at once, under the
+    /// bound the loss gives; one that waits to connect again after a loss,
+    /// or between attempts at its first transport, dials at once, as
+    /// [`redial_soon`](Self::redial_soon) has it, whether or not it was
+    /// told of the network going. A transport opened since the network
+    /// went offline, or told of no such thing, runs on, and the wait after
+    /// a `reconnect` close runs out as the peer asked.
+    #[cfg_attr(
+        not(all(feature = "browser", target_arch = "wasm32", target_os = "unknown")),
+        allow(dead_code)
+    )]
+    pub(crate) fn online(&self) {
+        let _ = self.commands.send(Command::Online);
     }
 
     /// Attaches a space to a library with the ticket the device holds for
@@ -1054,19 +1099,28 @@ enum Command {
     Library(EventId),
     #[cfg(feature = "ext-libraries")]
     Hold(holds::HoldAsk),
-    /// [`PeerHandle::dial_now`].
-    Redial(DialReply),
+    /// [`PeerHandle::dial_now`], with where its answer goes, or
+    /// [`PeerHandle::redial_soon`], with none.
+    Redial(Option<DialReply>),
+    /// [`PeerHandle::offline`].
+    Offline,
+    /// [`PeerHandle::online`].
+    Online,
     Close,
 }
+
+/// Why a transport that ran since before the device's network went
+/// offline was lost, once the network came back ([`PeerHandle::online`]).
+pub(crate) const NETWORK_LOST: &str = "the device's network went offline";
 
 /// Where the answer to [`PeerHandle::dial_now`] goes: `Ok` once a transport
 /// runs, or why the attempt it waited for failed or the connection ended.
 type DialReply = tokio::sync::oneshot::Sender<std::result::Result<(), String>>;
 
 /// Answers every ask of [`PeerHandle::dial_now`] in `dialing` with
-/// `answer`.
-fn answer_dialing(dialing: &mut Vec<DialReply>, answer: &std::result::Result<(), String>) {
-    for reply in dialing.drain(..) {
+/// `answer`; the asks that await no answer go too.
+fn answer_dialing(dialing: &mut Vec<Option<DialReply>>, answer: &std::result::Result<(), String>) {
+    for reply in dialing.drain(..).flatten() {
         let _ = reply.send(answer.clone());
     }
 }
@@ -2972,8 +3026,12 @@ impl Away<'_> {
 /// attempts, it ends the wait, so that the attempt starts at once, under
 /// the same bound, and one that fails doubles it as any does; the wait
 /// after a `reconnect` close, which the peer asked for, runs out as it
-/// would. Asks taken before an attempt's end are noticed go with it: each
-/// ask starts at most one attempt.
+/// would. One already in `dialing` when a wait after a loss would start,
+/// as when the transport was found lost as the network came back
+/// ([`PeerHandle::online`]), skips that wait. Asks taken before an
+/// attempt's end are noticed go with it: each ask starts at most one
+/// attempt. [`PeerHandle::redial_soon`] and [`PeerHandle::online`] ask as
+/// [`PeerHandle::dial_now`] does, with no answer awaited.
 #[allow(clippy::too_many_arguments)]
 async fn dial_again(
     device: &Engine,
@@ -2982,11 +3040,11 @@ async fn dial_again(
     status: &Mutex<PeerStatus>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
-    dialing: &mut Vec<DialReply>,
+    dialing: &mut Vec<Option<DialReply>>,
     mut bound: Duration,
     after: Away<'_>,
 ) -> std::result::Result<(Dialed, Option<Duration>), String> {
-    let ended = |dialing: &mut Vec<DialReply>, why: String| {
+    let ended = |dialing: &mut Vec<Option<DialReply>>, why: String| {
         answer_dialing(dialing, &Err(why.clone()));
         Err(why)
     };
@@ -3001,11 +3059,15 @@ async fn dial_again(
             };
             let wait = random_wait_with(bound, random);
             lock(status).reconnect_wait = Some((bound, wait));
-            // Only a wait that may last long ends for an ask to dial now.
-            let now = long.then_some(());
-            let waited = away(runtime.sleep(wait), commands, held, dialing, long, now);
-            if waited.await.is_none() {
-                return ended(dialing, "closed by the device".into());
+            // Only a wait that may last long ends for an ask to dial now,
+            // and one taken before it starts, as when the network came
+            // back, skips it.
+            if !long || dialing.is_empty() {
+                let now = long.then_some(());
+                let waited = away(runtime.sleep(wait), commands, held, dialing, long, now);
+                if waited.await.is_none() {
+                    return ended(dialing, "closed by the device".into());
+                }
             }
         }
         lock(status).reconnect_attempts += 1;
@@ -3246,14 +3308,16 @@ async fn serve_from_dial(
 /// again after a loss, or dials for its first transport (`lost`, as
 /// [`Away::long`] says), which may take long, a mailbox message is
 /// answered at once that the connection ended, as one in flight is when
-/// its transport ends. An ask to dial now ([`PeerHandle::dial_now`]) goes
-/// into `dialing`; given `now`, the first ends the step with it, once every
-/// command already sent is taken too.
+/// its transport ends. An ask to dial now ([`PeerHandle::dial_now`],
+/// [`PeerHandle::redial_soon`], [`PeerHandle::online`]) goes into
+/// `dialing`; given `now`, the first ends the step with it, once every
+/// command already sent is taken too. [`PeerHandle::offline`] is dropped:
+/// no transport runs that it would concern.
 async fn away<T>(
     future: impl std::future::Future<Output = T>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
-    dialing: &mut Vec<DialReply>,
+    dialing: &mut Vec<Option<DialReply>>,
     lost: bool,
     mut now: Option<T>,
 ) -> Option<T> {
@@ -3264,7 +3328,7 @@ async fn away<T>(
             command = commands.recv() => match command {
                 Some(Command::Close) | None => return None,
                 Some(command) => {
-                    let asked = matches!(command, Command::Redial(_));
+                    let asked = matches!(command, Command::Redial(_) | Command::Online);
                     take_away(command, held, dialing, lost);
                     if asked && let Some(out) = now.take() {
                         return take_ready(commands, held, dialing, lost).then_some(out);
@@ -3280,7 +3344,7 @@ async fn away<T>(
 fn take_ready(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     held: &mut VecDeque<Command>,
-    dialing: &mut Vec<DialReply>,
+    dialing: &mut Vec<Option<DialReply>>,
     lost: bool,
 ) -> bool {
     loop {
@@ -3297,11 +3361,17 @@ fn take_ready(
 fn take_away(
     command: Command,
     held: &mut VecDeque<Command>,
-    dialing: &mut Vec<DialReply>,
+    dialing: &mut Vec<Option<DialReply>>,
     lost: bool,
 ) {
     match command {
         Command::Redial(reply) => dialing.push(reply),
+        // The network came back: an ask to dial now. No transport runs
+        // that it could have left dead.
+        Command::Online => dialing.push(None),
+        // No transport runs that the network could leave dead, and the
+        // next one opens after this.
+        Command::Offline => {}
         Command::Mailbox(_, reply) if lost => {
             let _ = reply.send(Err(CONNECTION_ENDED.into()));
         }
@@ -3396,6 +3466,12 @@ struct Driver {
     lasted: bool,
     /// The bound of the wait before the latest attempt to connect again.
     last_bound: Option<Duration>,
+    /// Whether the device's network went offline while this transport ran
+    /// ([`PeerHandle::offline`]): it is lost once the network comes back.
+    offline: bool,
+    /// Whether the transport that ended was found lost as the network came
+    /// back: the connection dials again with no wait.
+    at_once: bool,
     /// Spaces the peer refused `moved`: never presented on this connection
     /// again.
     moved: BTreeSet<EventId>,
@@ -3477,6 +3553,8 @@ impl Driver {
             progressed: false,
             lasted: false,
             last_bound: None,
+            offline: false,
+            at_once: false,
             moved: BTreeSet::new(),
             seeking: BTreeSet::new(),
             held,
@@ -3689,6 +3767,13 @@ impl Driver {
                     Some(Command::Close) | None => {
                         return Ended::Stopped("closed by the device".into());
                     }
+                    // The network came back, and this transport ran while
+                    // it was offline: a browser cannot tell whether it
+                    // survived, so it is lost, and dialed again at once.
+                    Some(Command::Online) if self.offline => {
+                        self.at_once = true;
+                        return Ended::Closed(NETWORK_LOST.into());
+                    }
                     Some(command) => self.on_command(command).await,
                 },
                 () = overdue => return Ended::Stopped("closed by the device".into()),
@@ -3822,10 +3907,18 @@ impl Driver {
             Command::Hold(ask) => self.hold(ask).await,
             // A transport runs.
             Command::Redial(reply) => {
-                let _ = reply.send(Ok(()));
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
                 Ok(())
             }
-            Command::Close => Ok(()),
+            Command::Offline => {
+                self.offline = true;
+                Ok(())
+            }
+            // This transport opened after the network went offline, or the
+            // network never did: it runs on.
+            Command::Online | Command::Close => Ok(()),
         }
     }
 
@@ -3926,6 +4019,10 @@ impl Driver {
         }
         self.phase.send_replace(Phase::Retrying(lost.clone()));
         let mut dialing = Vec::new();
+        // Found lost as the network came back: dialed again at once.
+        if std::mem::take(&mut self.at_once) {
+            dialing.push(None);
+        }
         let (dialed, bound) = dial_again(
             &self.device,
             &self.runtime,
@@ -3953,6 +4050,7 @@ impl Driver {
         self.last_bound = bound;
         self.progressed = false;
         self.lasted = false;
+        self.offline = false;
         {
             let mut status = self.status();
             status.reconnecting = false;
