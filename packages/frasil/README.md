@@ -93,6 +93,9 @@ difference: admission by code is not available in browsers yet (see
   resolves once connected or rejects with that attempt's error while it goes
   on trying. Once the connection has ended or is closed, `connect` opens
   another, and the ended one leaves `device.peers()`.
+  A page can send no WebSocket Ping, so a WebSocket that stops
+  carrying data with no error is found lost only when the browser's own
+  connection gives up or a write fails, which can take minutes.
 - **Durability.** A peer acknowledges what it keeps; until then a change is
   offered again, and kept at rest across reloads. A change a peer refuses
   `busy` or `rate_limited`, which says only that it did not keep it then, is

@@ -73,6 +73,7 @@ mod client_restricted;
 mod client_serverless;
 mod client_sessions;
 mod client_shared_note;
+mod client_silent_loss;
 mod client_space_files;
 mod client_unhosted;
 mod client_unhosted_any_build;

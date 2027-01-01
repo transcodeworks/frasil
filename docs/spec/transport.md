@@ -1245,6 +1245,26 @@ session.
   [ext-ephemeral.md](ext-ephemeral.md) says when a client opens a second
   connection for ephemeral traffic alone.
 
+**Keep-alive and silent loss.** A peer sends a WebSocket Ping (RFC 6455,
+5.5.2) on each connection at an interval its operator sets, and MAY drop,
+with no close code, a connection from which nothing has arrived for three
+intervals, a Pong included. A client is not told the interval. Each end
+answers a Ping with a Pong. A path can stop carrying data with no reset,
+which neither end notices until a write fails. So a device on this
+binding that can send a Ping SHOULD send one when nothing at all has
+arrived on the connection for 45 seconds, and SHOULD count the transport
+lost (section 3.10, "Connecting again after a loss") when nothing at all
+arrives for 15 seconds after that Ping. Whatever arrives counts: a Ping, a
+Pong, and each part of a message that has not yet arrived whole, so a
+message that a slow path takes long to carry is no silence. Only a Ping
+the device sent starts that wait, so time that passed while the device
+was suspended never makes a transport lost by itself. A device MAY also
+count lost a transport that, for 60 seconds, takes no part of a message
+the device is sending and delivers nothing. A browser can
+neither send nor see a Ping, and sends none. The iroh binding sends no
+such Ping: QUIC's own keep-alive and idle timeout end a connection whose
+path is gone, which the device counts lost in the same way.
+
 **Objects over HTTP.** `Granted`, on this binding, carries a **transfer
 token**: 32 random bytes the peer draws for that grant. A request carries
 it as `Authorization: Frasil-Transfer <64 lowercase hex>`. It is valid
