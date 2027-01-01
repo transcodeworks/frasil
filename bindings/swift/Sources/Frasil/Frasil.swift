@@ -5517,9 +5517,11 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func isUnhosted() async  -> Bool
 
     /**
-     * Whether this device may write in the space as far as a restore
-     * goes: `false` only while a device opened as restored has not synced
-     * the space; each write until then fails with `SyncBeforeWriting`.
+     * Whether no edit in the space waits for something that ends by
+     * itself: `false` exactly while `write_state` is `Waiting`, as while a
+     * device opened as restored has not synced the space, or while it
+     * cannot open the space yet; each edit until then fails. `true` also
+     * where `write_state` is `Refused`.
      */
     func isWriteReady() async  -> Bool
 
@@ -5567,11 +5569,16 @@ public protocol SpaceProtocol: AnyObject, Sendable {
     func observeDurable(listener: DurableListener)  -> Subscription
 
     /**
-     * Follows whether this device may write in the space after a restore:
-     * the current value, then its change, at most once while the device is
-     * open.
+     * Follows whether no edit in the space waits for something that ends
+     * by itself: the current value, then each change.
      */
     func observeWriteReady(listener: WriteReadyListener)  -> Subscription
+
+    /**
+     * Follows whether an edit in the space goes through now, and if not,
+     * why: the current state, then each change.
+     */
+    func observeWriteState(listener: WriteStateListener)  -> Subscription
 
     /**
      * Pauses the space's sync with always-on peers.
@@ -5645,10 +5652,18 @@ public protocol SpaceProtocol: AnyObject, Sendable {
 
     /**
      * Waits at most `within_ms` milliseconds until this device may write
-     * in the space, and returns at once when it already may; fails with
-     * `SyncBeforeWriting` when it has not synced the space by then.
+     * in the space, as `is_write_ready` says, and returns at once when it
+     * already may; fails with `SyncBeforeWriting` when an edit still waits
+     * by then.
      */
     func waitWriteReady(withinMs: UInt64) async throws
+
+    /**
+     * Whether an edit in the space goes through now, and if not, why:
+     * `Waiting` while it fails for a reason that ends by itself, `Refused`
+     * while waiting does not change it. It can change more than once.
+     */
+    func writeState() async throws  -> WriteState
 
     /**
      * Invites a device into the space at `level`: `read` or `write`. A
@@ -5953,9 +5968,11 @@ open func isUnhosted()async  -> Bool  {
 }
 
     /**
-     * Whether this device may write in the space as far as a restore
-     * goes: `false` only while a device opened as restored has not synced
-     * the space; each write until then fails with `SyncBeforeWriting`.
+     * Whether no edit in the space waits for something that ends by
+     * itself: `false` exactly while `write_state` is `Waiting`, as while a
+     * device opened as restored has not synced the space, or while it
+     * cannot open the space yet; each edit until then fails. `true` also
+     * where `write_state` is `Refused`.
      */
 open func isWriteReady()async  -> Bool  {
     return
@@ -6102,15 +6119,27 @@ open func observeDurable(listener: DurableListener) -> Subscription  {
 }
 
     /**
-     * Follows whether this device may write in the space after a restore:
-     * the current value, then its change, at most once while the device is
-     * open.
+     * Follows whether no edit in the space waits for something that ends
+     * by itself: the current value, then each change.
      */
 open func observeWriteReady(listener: WriteReadyListener) -> Subscription  {
     return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
     uniffi_frasil_uniffi_fn_method_space_observe_write_ready(
             self.uniffiCloneHandle(),
         FfiConverterTypeWriteReadyListener_lower(listener),$0
+    )
+})
+}
+
+    /**
+     * Follows whether an edit in the space goes through now, and if not,
+     * why: the current state, then each change.
+     */
+open func observeWriteState(listener: WriteStateListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_space_observe_write_state(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeWriteStateListener_lower(listener),$0
     )
 })
 }
@@ -6333,8 +6362,9 @@ open func waitDurable(withinMs: UInt64)async throws   {
 
     /**
      * Waits at most `within_ms` milliseconds until this device may write
-     * in the space, and returns at once when it already may; fails with
-     * `SyncBeforeWriting` when it has not synced the space by then.
+     * in the space, as `is_write_ready` says, and returns at once when it
+     * already may; fails with `SyncBeforeWriting` when an edit still waits
+     * by then.
      */
 open func waitWriteReady(withinMs: UInt64)async throws   {
     return
@@ -6349,6 +6379,28 @@ open func waitWriteReady(withinMs: UInt64)async throws   {
             completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
             freeFunc: ffi_frasil_uniffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Whether an edit in the space goes through now, and if not, why:
+     * `Waiting` while it fails for a reason that ends by itself, `Refused`
+     * while waiting does not change it. It can change more than once.
+     */
+open func writeState()async throws  -> WriteState  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_write_state(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWriteState_lift,
             errorHandler: FfiConverterTypeFrasilError_lift
         )
 }
@@ -6981,13 +7033,15 @@ public func FfiConverterTypeWelcomeListener_lower(_ value: WelcomeListener) -> U
 
 
 /**
- * Hears whether this device may write in a space after a restore.
+ * Hears whether no edit in a space waits for something that ends by
+ * itself.
  */
 public protocol WriteReadyListener: AnyObject, Sendable {
 
     /**
-     * `false` while a device opened as restored has not synced the space;
-     * `true` once it may write there.
+     * `false` while every edit waits for something that ends by itself,
+     * as after a restore or while the device cannot open the space yet;
+     * `true` otherwise. It can change more than once.
      */
     func writeReady(ready: Bool)
 
@@ -6998,7 +7052,8 @@ public protocol WriteReadyListener: AnyObject, Sendable {
 
 }
 /**
- * Hears whether this device may write in a space after a restore.
+ * Hears whether no edit in a space waits for something that ends by
+ * itself.
  */
 open class WriteReadyListenerImpl: WriteReadyListener, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -7054,8 +7109,9 @@ open class WriteReadyListenerImpl: WriteReadyListener, @unchecked Sendable {
 
 
     /**
-     * `false` while a device opened as restored has not synced the space;
-     * `true` once it may write there.
+     * `false` while every edit waits for something that ends by itself,
+     * as after a restore or while the device cannot open the space yet;
+     * `true` otherwise. It can change more than once.
      */
 open func writeReady(ready: Bool)  {try! rustCall() {
     uniffi_frasil_uniffi_fn_method_writereadylistener_write_ready(
@@ -7224,6 +7280,255 @@ public func FfiConverterTypeWriteReadyListener_lift(_ handle: UInt64) throws -> 
 #endif
 public func FfiConverterTypeWriteReadyListener_lower(_ value: WriteReadyListener) -> UInt64 {
     return FfiConverterTypeWriteReadyListener.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears whether an edit in a space goes through now, and if not, why.
+ */
+public protocol WriteStateListener: AnyObject, Sendable {
+
+    /**
+     * The write state, each time it changes.
+     */
+    func writeState(state: WriteState)
+
+    /**
+     * The read failed.
+     */
+    func failed(message: String)
+
+}
+/**
+ * Hears whether an edit in a space goes through now, and if not, why.
+ */
+open class WriteStateListenerImpl: WriteStateListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_writestatelistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_writestatelistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * The write state, each time it changes.
+     */
+open func writeState(state: WriteState)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_writestatelistener_write_state(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeWriteState_lower(state),$0
+    )
+}
+}
+
+    /**
+     * The read failed.
+     */
+open func failed(message: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_writestatelistener_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(message),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceWriteStateListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceWriteStateListener = UniffiVTableCallbackInterfaceWriteStateListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeWriteStateListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface WriteStateListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeWriteStateListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface WriteStateListener: handle missing in uniffiClone")
+            }
+        },
+        writeState: { (
+            uniffiHandle: UInt64,
+            state: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWriteStateListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.writeState(
+                     state: try FfiConverterTypeWriteState_lift(state)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        failed: { (
+            uniffiHandle: UInt64,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeWriteStateListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.failed(
+                     message: try FfiConverterString.lift(message)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceWriteStateListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceWriteStateListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitWriteStateListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_writestatelistener(UniffiCallbackInterfaceWriteStateListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWriteStateListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<WriteStateListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = WriteStateListener
+
+    public static func lift(_ handle: UInt64) throws -> WriteStateListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return WriteStateListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: WriteStateListener) -> UInt64 {
+         if let rustImpl = value as? WriteStateListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WriteStateListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WriteStateListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteStateListener_lift(_ handle: UInt64) throws -> WriteStateListener {
+    return try FfiConverterTypeWriteStateListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteStateListener_lower(_ value: WriteStateListener) -> UInt64 {
+    return FfiConverterTypeWriteStateListener.lower(value)
 }
 
 
@@ -10931,6 +11236,313 @@ public func FfiConverterTypeWelcomePolicy_lower(_ value: WelcomePolicy) -> RustB
 }
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why an edit is refused.
+ */
+
+public enum WriteRefusal: Equatable, Hashable {
+
+    /**
+     * The device's level is below `write`.
+     */
+    case readOnly
+    /**
+     * It is no member of the space in its own view, as after its removal.
+     */
+    case notMember
+    /**
+     * It sent a leave request for its membership.
+     */
+    case left
+    /**
+     * The space needs a later version of Frasil; edits fail with
+     * `NeedsLaterVersion`.
+     */
+    case updateRequired
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WriteRefusal: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWriteRefusal: FfiConverterRustBuffer {
+    typealias SwiftType = WriteRefusal
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WriteRefusal {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .readOnly
+
+        case 2: return .notMember
+
+        case 3: return .left
+
+        case 4: return .updateRequired
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WriteRefusal, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .readOnly:
+            writeInt(&buf, Int32(1))
+
+
+        case .notMember:
+            writeInt(&buf, Int32(2))
+
+
+        case .left:
+            writeInt(&buf, Int32(3))
+
+
+        case .updateRequired:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteRefusal_lift(_ buf: RustBuffer) throws -> WriteRefusal {
+    return try FfiConverterTypeWriteRefusal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteRefusal_lower(_ value: WriteRefusal) -> RustBuffer {
+    return FfiConverterTypeWriteRefusal.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Whether an edit in a space goes through now.
+ */
+
+public enum WriteState: Equatable, Hashable {
+
+    /**
+     * An edit goes through.
+     */
+    case ready
+    /**
+     * An edit fails now, and will go through by itself once the device
+     * has synced or the space has moved on.
+     */
+    case waiting(
+        /**
+         * What it waits for.
+         */reason: WriteWait
+    )
+    /**
+     * An edit fails, and waiting does not change that.
+     */
+    case refused(
+        /**
+         * Why.
+         */reason: WriteRefusal
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WriteState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWriteState: FfiConverterRustBuffer {
+    typealias SwiftType = WriteState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WriteState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .ready
+
+        case 2: return .waiting(reason: try FfiConverterTypeWriteWait.read(from: &buf)
+        )
+
+        case 3: return .refused(reason: try FfiConverterTypeWriteRefusal.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WriteState, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .ready:
+            writeInt(&buf, Int32(1))
+
+
+        case let .waiting(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeWriteWait.write(reason, into: &buf)
+
+
+        case let .refused(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeWriteRefusal.write(reason, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteState_lift(_ buf: RustBuffer) throws -> WriteState {
+    return try FfiConverterTypeWriteState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteState_lower(_ value: WriteState) -> RustBuffer {
+    return FfiConverterTypeWriteState.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What an edit waits for.
+ */
+
+public enum WriteWait: Equatable, Hashable {
+
+    /**
+     * The device was opened as restored and has not synced the space
+     * since; edits fail with `SyncBeforeWriting`.
+     */
+    case syncFirst
+    /**
+     * It lacks changes it made there itself, which a peer or a member
+     * hands back; edits fail with `SyncBeforeWriting`.
+     */
+    case ownChanges
+    /**
+     * It cannot open the space yet: it waits for the space's keys or a
+     * member's snapshot.
+     */
+    case opening
+    /**
+     * The space owes a rotation for a member it lost; edits fail with
+     * `RotationDue`.
+     */
+    case rotationDue
+    /**
+     * The next edit would build on a checkpoint the device does not accept
+     * yet.
+     */
+    case checkpoint
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WriteWait: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWriteWait: FfiConverterRustBuffer {
+    typealias SwiftType = WriteWait
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WriteWait {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .syncFirst
+
+        case 2: return .ownChanges
+
+        case 3: return .opening
+
+        case 4: return .rotationDue
+
+        case 5: return .checkpoint
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WriteWait, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .syncFirst:
+            writeInt(&buf, Int32(1))
+
+
+        case .ownChanges:
+            writeInt(&buf, Int32(2))
+
+
+        case .opening:
+            writeInt(&buf, Int32(3))
+
+
+        case .rotationDue:
+            writeInt(&buf, Int32(4))
+
+
+        case .checkpoint:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteWait_lift(_ buf: RustBuffer) throws -> WriteWait {
+    return try FfiConverterTypeWriteWait.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWriteWait_lower(_ value: WriteWait) -> RustBuffer {
+    return FfiConverterTypeWriteWait.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -11737,7 +12349,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_space_is_unhosted() != 32897) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 16985) {
+    if (uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 21403) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_keeps_nothing_at_rest() != 27635) {
@@ -11758,7 +12370,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_space_observe_durable() != 32970) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_space_observe_write_ready() != 15242) {
+    if (uniffi_frasil_uniffi_checksum_method_space_observe_write_ready() != 1604) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_observe_write_state() != 14108) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_pause_sync() != 7130) {
@@ -11794,7 +12409,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 61101) {
+    if (uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 35937) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_write_state() != 39199) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_invite() != 28158) {
@@ -11821,10 +12439,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere() != 56539) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
+    if (uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 51490) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_writereadylistener_failed() != 64503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_writestatelistener_write_state() != 28038) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_writestatelistener_failed() != 7877) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm() != 60536) {
@@ -11891,6 +12515,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitPeerConnectionListener()
     uniffiCallbackInitWelcomeListener()
     uniffiCallbackInitWriteReadyListener()
+    uniffiCallbackInitWriteStateListener()
     return InitializationResult.ok
 }()
 

@@ -191,6 +191,22 @@ impl Engine {
         left: bool,
     ) -> Result<()> {
         let now = self.read_timeline(state).await?;
+        Self::writer_decides(state, space, left, &now)
+    }
+
+    /// [`writer_decision`](Self::writer_decision) at the reading `now`,
+    /// with nothing kept at rest: what a write decides after it has read
+    /// the timeline, and what a read of the write state decides.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::writer_check`].
+    pub(crate) fn writer_decides(
+        state: &State,
+        space: &EventId,
+        left: bool,
+        now: &Reading,
+    ) -> Result<()> {
         let Some(replica) = state.replicas.get(space) else {
             return Ok(());
         };
@@ -198,13 +214,13 @@ impl Engine {
         let admitted = facts
             .admitted
             .and_then(|grant| replica.first_sight(&grant).copied())
-            .unwrap_or(now);
+            .unwrap_or(*now);
         let mut writer = WriterState::new(replica.policy(), admitted);
         writer.left = left;
         writer.session_expires_at = facts.my_expiry;
         writer.followed = facts.followed;
         writer.last_sync = state.guests.last_sync.get(space).copied();
-        may_seal(&writer, &now).map_err(Error::class)
+        may_seal(&writer, now).map_err(Error::class)
     }
 
     /// Grants a guest by the preset (ext-guests.md, "The guest preset"):

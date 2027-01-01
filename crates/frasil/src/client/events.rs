@@ -47,9 +47,10 @@ pub enum Event {
     /// write there failed with
     /// [`Error::SyncBeforeWriting`](crate::Error::SyncBeforeWriting).
     /// Reported once per space while the device is open, and never for a
-    /// space the device could already write in;
-    /// [`Space::is_write_ready`](super::Space::is_write_ready) gives the
-    /// current answer.
+    /// space the device could already write in. It reports the restore
+    /// alone: [`Space::write_state`](super::Space::write_state) and
+    /// [`Space::is_write_ready`](super::Space::is_write_ready) give the
+    /// current answer, which may still wait, as for the space's keys.
     WriteReady {
         /// The space.
         space: SpaceId,

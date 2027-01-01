@@ -56,7 +56,10 @@ pub enum Error {
     /// [`Space::is_write_ready`](crate::Space::is_write_ready) stays
     /// `true`, except in a space that owes a rotation for a member it lost:
     /// an edit there waits for that rotation, and fails with this error
-    /// too. The device fetches what that change rests on by itself, from a
+    /// too, while [`Space::is_write_ready`](crate::Space::is_write_ready)
+    /// is `false` and [`Space::write_state`](crate::Space::write_state) is
+    /// [`WriteWait::RotationDue`](crate::WriteWait::RotationDue). The
+    /// device fetches what that change rests on by itself, from a
     /// peer or a member that holds it, and the call goes through once it
     /// has; a change of members asked through [`Space`](crate::Space) waits
     /// a few seconds for that before it fails.
@@ -75,6 +78,9 @@ pub enum Error {
     /// rotated since: it writes nothing there until it has. So too while a
     /// space it grants has yet to answer such a change and this device
     /// could make that answer (keys.md, "Cascades", "Before the cascade").
+    /// [`Space::is_write_ready`](crate::Space::is_write_ready) is `false`
+    /// meanwhile, and [`Space::write_state`](crate::Space::write_state) is
+    /// [`WriteWait::RotationDue`](crate::WriteWait::RotationDue).
     RotationDue,
     /// An adapter refused the change before it was written.
     Adapter(String),

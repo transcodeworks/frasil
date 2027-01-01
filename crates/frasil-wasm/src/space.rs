@@ -365,18 +365,40 @@ impl Space {
         })
     }
 
-    /// Whether this device may write in the space as far as a restore
-    /// goes: `false` only while a device opened as restored has not synced
-    /// the space (at-rest.md, 3.6 "After a restore").
+    /// Whether an edit in the space goes through now, and if not, why:
+    /// `{ kind: "ready" }`, `{ kind: "waiting", reason }` while it fails
+    /// for a reason that ends by itself, `reason` `"syncFirst"`,
+    /// `"ownChanges"`, `"opening"`, `"rotationDue"` or `"checkpoint"`, or
+    /// `{ kind: "refused", reason }` while waiting does not change it,
+    /// `reason` `"readOnly"`, `"notMember"`, `"left"` or
+    /// `"updateRequired"`. Rejects with `unknown_space`.
+    #[wasm_bindgen(js_name = writeState)]
+    pub fn write_state(&self) -> Promise {
+        let space = self.inner.clone();
+        promise(async move {
+            let state = space.write_state().await.js()?;
+            let out = Obj::new().set("kind", state.name());
+            Ok(match state {
+                frasil::WriteState::Waiting(reason) => out.set("reason", reason.name()),
+                frasil::WriteState::Refused(reason) => out.set("reason", reason.name()),
+                _ => out,
+            }
+            .build())
+        })
+    }
+
+    /// Whether no edit in the space waits for something that ends by
+    /// itself: `false` exactly while `writeState` is `waiting`.
     #[wasm_bindgen(js_name = isWriteReady)]
     pub fn is_write_ready(&self) -> Promise {
         let space = self.inner.clone();
         promise(async move { Ok(JsValue::from_bool(space.is_write_ready().await)) })
     }
 
-    /// Resolves once this device may write in the space, at once when it
-    /// already may; rejects with `sync_before_writing` when it has not
-    /// synced the space within `within_ms` milliseconds.
+    /// Resolves once this device may write in the space, as `isWriteReady`
+    /// says, at once when it already may; rejects with
+    /// `sync_before_writing` when the edit still waits after `within_ms`
+    /// milliseconds.
     #[wasm_bindgen(js_name = waitWriteReady)]
     pub fn wait_write_ready(&self, within_ms: f64) -> Promise {
         let space = self.inner.clone();

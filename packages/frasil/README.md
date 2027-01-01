@@ -190,7 +190,8 @@ difference: admission by code is not available in browsers yet (see
 | `Device.open(storage, unlockKey, { welcomePolicy: "holdUnrequested" })`, `device.heldWelcomes()`, `device.acceptWelcome(id)`, `device.ignoreWelcome(id)`, `device.expectSpace(id)` | hold the space of a welcome nobody asked for until the application answers: the held spaces, oldest first, with what the device verified of each (granter, level, history, kind, unhosted mark); accepting one, which needs no connection; ignoring one, which forgets it onto the forgotten list and sends nothing; and naming a space the application expects, whose welcome is kept, not held. At most 64 are held. Events `"welcomeHeld"` and `"spaceWelcomed"` tell the application |
 | `device.declineWelcome(id)`, `device.declines()` | decline a held space: in one commit, with no connection, the device signs an ordinary leave request for each member by which the space reaches it (an administering device's tells its reader that it declines), keeps them to deposit at the peers the welcome named for up to 30 days, collecting its device mailbox there, which shows those peers its address, and forgets the space as ignoring does; a request for its person removes the person's other devices too; and the declines it keeps, oldest first, each `"pending"`, `"confirmed"` (every request acknowledged by a device it was sealed to) or `"unconfirmed"` (30 days passed without), settled ones for 30 days, at most 64. A browser opens no member connection, so a welcome that named no peer, as an unhosted space's, rejects with `connection`; with 64 pending, `not_allowed` |
 | `space.streams()`, `space.isDurable()`, `space.flush()`, `space.waitDurable(withinMs)` | its streams, whether its changes are durable, and waiting until they are |
-| `space.isWriteReady()`, `space.waitWriteReady(withinMs)`, `space.observeWriteReady()` | whether a device opened as restored may write there yet, and waiting until it may |
+| `space.isWriteReady()`, `space.waitWriteReady(withinMs)`, `space.observeWriteReady()` | whether no edit there waits for something that ends by itself (a restore, keys or a snapshot not arrived yet, a rotation owed), and waiting until none does |
+| `space.writeState()`, `space.observeWriteState()` | why: `{ kind: "ready" }`, `{ kind: "waiting", reason }` (`syncFirst`, `ownChanges`, `opening`, `rotationDue`, `checkpoint`) or `{ kind: "refused", reason }` (`readOnly`, `notMember`, `left`, `updateRequired`) |
 | `space.pauseSync()`, `space.resumeSync()`, `space.isSyncPaused()`, `device.pauseSync(spaces)`, `device.resumeSync(spaces)` | pause a space's sync with always-on peers, such as every space of a suspended library: no store and no fetch while paused, the space stays readable and writable, and resuming catches up |
 | `space.createDocument()`, `space.document(id)` | Loro documents: `edit`, `text`, `read` |
 | `space.createRecords()`, `space.records(id)` | Records tables: `write`, `rows`, `row`, and `lastChange(table, key)`, who changed a row last and when they say they did |
@@ -658,6 +659,33 @@ with `sync_before_writing`. `space.isWriteReady()` says whether it may write
 now, `space.waitWriteReady(withinMs)` resolves once it may (at once when it
 already may), `space.observeWriteReady()` observes it, and the device's
 events carry `{ kind: "writeReady", space }` as each space becomes writable.
+
+A restore is one of several waits. `space.isWriteReady()` is `false`, and
+every edit rejects, while `space.writeState()` is `{ kind: "waiting",
+reason }`: `syncFirst` after a restore, `ownChanges` while the device lacks
+changes it made itself, `opening` while it cannot open a space it just
+joined because the space's keys or a member's snapshot have not arrived,
+`rotationDue` while the space owes a rotation for a member it lost, and
+`checkpoint` while the next edit would build on a checkpoint the device
+does not accept yet. Each ends by itself. Where waiting does not help,
+`isWriteReady()` stays `true` and `writeState()` is `{ kind: "refused",
+reason }`: `readOnly`, `notMember`, `left` or `updateRequired`. Show
+"opening…" while an edit waits and "read-only" only for a refusal, and
+observe the answer rather than read it once: it can turn `false` again, as
+after a member is removed. The observed values are read again at each
+change of the space and at the end of each wait, so a leave request this
+device sends, and a rotation the space owes because of a change elsewhere,
+show in them at the space's next change; `space.writeState()` answers at
+once.
+
+```ts
+const state = space.observeWriteState();
+state.subscribe(() => {
+  const now = state.get().value;
+  editor.readOnly = now?.kind !== "ready";
+  banner.text = now?.kind === "waiting" ? "Opening…" : "";
+});
+```
 
 ## Errors
 

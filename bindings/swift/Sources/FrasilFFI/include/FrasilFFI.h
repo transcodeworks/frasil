@@ -370,6 +370,20 @@ typedef void (*UniffiCallbackInterfaceWriteReadyListenerMethod1)(uint64_t, RustB
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_STATE_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_STATE_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceWriteStateListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_STATE_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WRITE_STATE_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfaceWriteStateListenerMethod1)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_ADMISSION_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_ADMISSION_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceAdmissionListenerMethod0)(uint64_t, RustBuffer, RustBuffer, int8_t* _Nonnull,
@@ -481,6 +495,16 @@ typedef struct UniffiVTableCallbackInterfaceWriteReadyListener {
     UniffiCallbackInterfaceWriteReadyListenerMethod0 _Nonnull writeReady;
     UniffiCallbackInterfaceWriteReadyListenerMethod1 _Nonnull failed;
 } UniffiVTableCallbackInterfaceWriteReadyListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_WRITE_STATE_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_WRITE_STATE_LISTENER
+typedef struct UniffiVTableCallbackInterfaceWriteStateListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceWriteStateListenerMethod0 _Nonnull writeState;
+    UniffiCallbackInterfaceWriteStateListenerMethod1 _Nonnull failed;
+} UniffiVTableCallbackInterfaceWriteStateListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ADMISSION_LISTENER
@@ -1087,6 +1111,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_space_observe_durable(uint64_t ptr, uint
 uint64_t uniffi_frasil_uniffi_fn_method_space_observe_write_ready(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_OBSERVE_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_OBSERVE_WRITE_STATE
+uint64_t uniffi_frasil_uniffi_fn_method_space_observe_write_state(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_PAUSE_SYNC
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_PAUSE_SYNC
 void uniffi_frasil_uniffi_fn_method_space_pause_sync(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -1145,6 +1174,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_space_wait_durable(uint64_t ptr, uint64_
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_WRITE_READY
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_WRITE_READY
 uint64_t uniffi_frasil_uniffi_fn_method_space_wait_write_ready(uint64_t ptr, uint64_t within_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WRITE_STATE
+uint64_t uniffi_frasil_uniffi_fn_method_space_write_state(uint64_t ptr
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_INVITE
@@ -1235,6 +1269,31 @@ void uniffi_frasil_uniffi_fn_method_writereadylistener_write_ready(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITEREADYLISTENER_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITEREADYLISTENER_FAILED
 void uniffi_frasil_uniffi_fn_method_writereadylistener_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_WRITESTATELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_WRITESTATELISTENER
+uint64_t uniffi_frasil_uniffi_fn_clone_writestatelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_WRITESTATELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_WRITESTATELISTENER
+void uniffi_frasil_uniffi_fn_free_writestatelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_WRITESTATELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_WRITESTATELISTENER
+void uniffi_frasil_uniffi_fn_init_callback_vtable_writestatelistener(const UniffiVTableCallbackInterfaceWriteStateListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITESTATELISTENER_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITESTATELISTENER_WRITE_STATE
+void uniffi_frasil_uniffi_fn_method_writestatelistener_write_state(uint64_t ptr, RustBuffer state, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITESTATELISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_WRITESTATELISTENER_FAILED
+void uniffi_frasil_uniffi_fn_method_writestatelistener_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_ADMISSIONLISTENER
@@ -2122,6 +2181,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_space_observe_write_ready(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_OBSERVE_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_OBSERVE_WRITE_STATE
+uint16_t uniffi_frasil_uniffi_checksum_method_space_observe_write_state(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_PAUSE_SYNC
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_PAUSE_SYNC
 uint16_t uniffi_frasil_uniffi_checksum_method_space_pause_sync(void
@@ -2194,6 +2259,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WRITE_STATE
+uint16_t uniffi_frasil_uniffi_checksum_method_space_write_state(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_INVITE
 uint16_t uniffi_frasil_uniffi_checksum_method_space_invite(void
@@ -2251,6 +2322,18 @@ uint16_t uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(voi
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITEREADYLISTENER_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITEREADYLISTENER_FAILED
 uint16_t uniffi_frasil_uniffi_checksum_method_writereadylistener_failed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITESTATELISTENER_WRITE_STATE
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITESTATELISTENER_WRITE_STATE
+uint16_t uniffi_frasil_uniffi_checksum_method_writestatelistener_write_state(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITESTATELISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_WRITESTATELISTENER_FAILED
+uint16_t uniffi_frasil_uniffi_checksum_method_writestatelistener_failed(void
 
 );
 #endif

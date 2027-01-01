@@ -773,20 +773,60 @@ let note = space.document(note_id).await?;
 note.edit(|doc| doc.get_text("body").insert(0, "Hello")).await?;
 ```
 
-- `Space::is_write_ready` says whether the device may write there now.
-- `Space::wait_write_ready(within)` returns at once when it may, and
-  otherwise once the device has synced the space on its connections. It
-  fails with `SyncBeforeWriting` when that takes longer than `within`, as
-  when no peer or member that holds the space is reachable.
+- `Space::is_write_ready` says whether no edit there waits for something
+  that ends by itself.
+- `Space::wait_write_ready(within)` returns at once when none does, and
+  otherwise once what the edit waits for has arrived on the device's
+  connections. It fails with `SyncBeforeWriting` when that takes longer
+  than `within`, as when no peer or member that holds the space is
+  reachable.
 - `Space::observe_write_ready` is the same answer as an observed value,
-  for a screen that disables editing until it is `true`, and
-  `Event::WriteReady` reports each space as it becomes writable.
+  for a screen that disables editing while it is `false`, and
+  `Event::WriteReady` reports each space as it becomes writable after a
+  restore.
+- `Space::write_state` says why: `Ready`, `Waiting(reason)` or
+  `Refused(reason)`, and `Space::observe_write_state` follows it.
 
 In the browser package these are `space.isWriteReady()`,
-`space.waitWriteReady(withinMs)`, `space.observeWriteReady()` and the
-`writeReady` event; in the Swift and Kotlin bindings, `isWriteReady`,
-`waitWriteReady(withinMs)` and `observeWriteReady(listener)`. The device
-may read, and receive changes, the whole time; only its own writes wait.
+`space.waitWriteReady(withinMs)`, `space.observeWriteReady()`,
+`space.writeState()`, `space.observeWriteState()` and the `writeReady`
+event; in the Swift and Kotlin bindings, `isWriteReady`,
+`waitWriteReady(withinMs)`, `observeWriteReady(listener)`, `writeState`
+and `observeWriteState(listener)`. The device may read, and receive
+changes, the whole time; only its own writes wait.
+
+A restore is one of several waits. Every edit in the space fails, and
+`is_write_ready` is `false`, while `write_state` is `Waiting` with one of
+these reasons; each ends by itself once the device has synced or the space
+has moved on:
+
+| Reason | While | An edit fails with |
+|---|---|---|
+| `SyncFirst` | the device was opened as restored and has not synced the space since | `SyncBeforeWriting` |
+| `OwnChanges` | the device lacks events it signed there itself (below) | `SyncBeforeWriting`, or `NotAllowed` |
+| `Opening` | the device cannot open the space yet: it waits for the space's keys, or for a member's snapshot of a space it reaches "from now on" | `NotAllowed` |
+| `RotationDue` | the space owes a rotation for a member it lost | `RotationDue`, or `SyncBeforeWriting` |
+| `Checkpoint` | the next edit would build on a checkpoint the device does not accept yet, or the device waits for a checkpoint's envelope or body to tell which checkpoints the edit follows | `NotAllowed` |
+
+`is_write_ready` stays `true` where waiting does not help, and
+`write_state` is then `Refused` with the reason: `ReadOnly` (the device's
+level is below `write`), `NotMember` (as after its removal), `Left` (it
+sent a leave request) or `UpdateRequired` (the space needs a later version
+of Frasil). So a `false` is never a refusal: show "opening…" or
+"syncing…" while an edit waits, and "read-only" only for `Refused`.
+`is_write_ready` can turn `false` again while the device is open, as after
+a member is removed, so observe it rather than read it once. Neither
+answer covers one document alone: an edit of a released document, or of
+one that lacks its past, fails with that document's own error.
+
+The observed values are read again at each change of the space, and when
+the device sends a leave request there. A rotation the space owes because
+of a change elsewhere, as a person revoking a device or a space it grants
+losing a member, shows in them at the space's next change; `write_state`
+and `is_write_ready` answer at once, and an edit made meanwhile fails with
+`RotationDue`. For a space the device no longer holds, `write_state` fails
+with `UnknownSpace`, as an edit does, and `is_write_ready` is `true`:
+nothing there ends by waiting.
 
 All of these also say `false`, or wait, in a space where the device's store
 lost events the device signed itself, so that it would not keep the next one:

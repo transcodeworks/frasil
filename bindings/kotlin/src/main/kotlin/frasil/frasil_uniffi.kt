@@ -675,6 +675,12 @@ internal interface UniffiCallbackInterfaceWriteReadyListenerMethod0 : com.sun.jn
 internal interface UniffiCallbackInterfaceWriteReadyListenerMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceWriteStateListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`state`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceWriteStateListenerMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceAdmissionListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`code`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -908,6 +914,28 @@ internal open class UniffiVTableCallbackInterfaceWriteReadyListener(
     }
 
 }
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "writeState", "failed")
+internal open class UniffiVTableCallbackInterfaceWriteStateListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `writeState`: UniffiCallbackInterfaceWriteStateListenerMethod0? = null,
+    @JvmField internal var `failed`: UniffiCallbackInterfaceWriteStateListenerMethod1? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `writeState`: UniffiCallbackInterfaceWriteStateListenerMethod0? = null,
+        `failed`: UniffiCallbackInterfaceWriteStateListenerMethod1? = null,
+    ): UniffiVTableCallbackInterfaceWriteStateListener(`uniffiFree`,`uniffiClone`,`writeState`,`failed`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWriteStateListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `writeState` = other.`writeState`
+        `failed` = other.`failed`
+    }
+
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "confirm")
 internal open class UniffiVTableCallbackInterfaceAdmissionListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -951,253 +979,261 @@ internal object IntegrityCheckingUniffiLib {
         uniffiCheckApiChecksums(this)
     }
     external fun uniffi_frasil_uniffi_checksum_method_arrivallistener_arrived(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobprogresslistener_progress(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobstatuslistener_status(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobstatuslistener_failed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_content_hash(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_get(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_get_range(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_get_to_file(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_id(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_observe_status(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_put(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_put_file(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_status(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_drop_local(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_is_durable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_keep(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_local(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_open_reader(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobs_pending(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_checkpointlistener_reported(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_depositlistener_reported(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_accept_welcome(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_arrivals(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_checkpoint_policy(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_checkpoint_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_connect(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_connect_when_reachable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_create_space(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_decline_welcome(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_declines(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_deposit_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_expect_space(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_give_up_space(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_held_welcomes(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_id(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_ignore_welcome(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_key_set_conflicts(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_key_set_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_list_checkpoints(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_loss_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_pause_sync(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_resume_sync(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_retry_erasure(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_set_checkpoint_policy(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_shutdown(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_space(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_spaces(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_trust_deposit_keys(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_waiting_deposits(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_welcome_reports(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_join(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_durablelistener_durable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_durablelistener_failed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_keysetlistener_reported(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_losslistener_reported(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_admit_member(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_admit_member_administrator(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_blobs(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_checkpoints(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_create_blobs(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_device_features(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_forget(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_id(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_is_durable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_is_sync_paused(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_is_unhosted(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_is_write_ready(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_keeps_nothing_at_rest(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_late_changes(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_make_recovery_member(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_members(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_my_rank(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_observe_durable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_observe_write_ready(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_pause_sync(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_propose_checkpoint(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_raise(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_rank(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_recovery_members(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_resume_sync(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_set_dormant(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_set_rank(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_snapshot_missing(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_update_state(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_wait_durable(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_invite(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_space_invite_with(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_subscription_cancel(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_failed(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_invitation_admitted(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_invitation_cancel(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_invitation_text(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_cancellation_cancel(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_cancellation_is_cancelled(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_end(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_fetch_size(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_read_ahead(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_read_at(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_set_read_ahead(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_size(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_verified(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_constructor_device_open(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_constructor_device_open_in_memory(
-    ): Int
-    external fun uniffi_frasil_uniffi_checksum_constructor_cancellation_new(
-    ): Int
-    external fun ffi_frasil_uniffi_uniffi_contract_version(
-    ): Int
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobprogresslistener_progress(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobstatuslistener_status(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobstatuslistener_failed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_content_hash(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_get(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_get_range(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_get_to_file(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_id(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_observe_status(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_put(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_put_file(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_status(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_drop_local(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_is_durable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_keep(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_local(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_open_reader(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobs_pending(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_checkpointlistener_reported(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_depositlistener_reported(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_accept_welcome(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_arrivals(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_checkpoint_policy(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_checkpoint_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_connect(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_connect_when_reachable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_create_space(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space_of_kind(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_decline_welcome(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_declines(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_deposit_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_deposit_tokens(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_expect_space(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_forgotten_spaces(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_give_deposit_grant(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_give_up_space(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_held_welcomes(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_id(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_ignore_welcome(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_key_set_conflicts(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_key_set_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_list_checkpoints(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_loss_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_pause_sync(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_resume_sync(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_retry_erasure(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_set_checkpoint_policy(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_shutdown(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_space(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_spaces(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_trust_deposit_keys(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_unblock_forgotten(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_waiting_deposits(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_welcome_reports(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_join(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_durablelistener_durable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_durablelistener_failed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_keysetlistener_reported(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_losslistener_reported(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_admit_member(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_admit_member_administrator(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_blobs(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_checkpoints(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_create_blobs(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_device_features(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_forget(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_id(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_is_durable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_is_sync_paused(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_is_unhosted(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_is_write_ready(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_keeps_nothing_at_rest(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_late_changes(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_make_recovery_member(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_members(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_my_rank(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_observe_durable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_observe_write_ready(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_observe_write_state(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_pause_sync(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_propose_checkpoint(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_raise(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_rank(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_recovery_members(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_resume_sync(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_set_dormant(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_set_rank(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_snapshot_missing(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_update_state(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_wait_durable(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_wait_write_ready(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_write_state(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_invite(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_invite_with(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_subscription_cancel(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_welcomed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_confirmed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_decline_unconfirmed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_writereadylistener_failed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_writestatelistener_write_state(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_writestatelistener_failed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_invitation_admitted(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_invitation_cancel(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_invitation_text(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_cancellation_cancel(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_cancellation_is_cancelled(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_end(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_fetch_size(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_read_ahead(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_read_at(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_set_read_ahead(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_size(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_verified(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes(
+): Int
+external fun uniffi_frasil_uniffi_checksum_constructor_device_open(
+): Int
+external fun uniffi_frasil_uniffi_checksum_constructor_device_open_in_memory(
+): Int
+external fun uniffi_frasil_uniffi_checksum_constructor_cancellation_new(
+): Int
+external fun ffi_frasil_uniffi_uniffi_contract_version(
+): Int
 
 
 }
@@ -1224,6 +1260,7 @@ internal object UniffiLib {
         uniffiCallbackInterfacePeerConnectionListener.register(this)
         uniffiCallbackInterfaceWelcomeListener.register(this)
         uniffiCallbackInterfaceWriteReadyListener.register(this)
+        uniffiCallbackInterfaceWriteStateListener.register(this)
 
     }
     external fun uniffi_frasil_uniffi_fn_clone_arrivallistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1464,6 +1501,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_observe_durable(`ptr`: Long,`l
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_observe_write_ready(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_space_observe_write_state(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_space_pause_sync(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_space_propose_checkpoint(`ptr`: Long,
@@ -1487,6 +1526,8 @@ external fun uniffi_frasil_uniffi_fn_method_space_update_state(`ptr`: Long,
 external fun uniffi_frasil_uniffi_fn_method_space_wait_durable(`ptr`: Long,`withinMs`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_wait_write_ready(`ptr`: Long,`withinMs`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_write_state(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_invite(`ptr`: Long,`level`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`listener`: Long,
 ): Long
@@ -1523,6 +1564,16 @@ external fun uniffi_frasil_uniffi_fn_init_callback_vtable_writereadylistener(`vt
 external fun uniffi_frasil_uniffi_fn_method_writereadylistener_write_ready(`ptr`: Long,`ready`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_writereadylistener_failed(`ptr`: Long,`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_clone_writestatelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_free_writestatelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_init_callback_vtable_writestatelistener(`vtable`: UniffiVTableCallbackInterfaceWriteStateListener,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_writestatelistener_write_state(`ptr`: Long,`state`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_writestatelistener_failed(`ptr`: Long,`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_clone_admissionlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1919,7 +1970,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_is_unhosted() != 32897) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 16985) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_is_write_ready() != 21403) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_keeps_nothing_at_rest() != 27635) {
@@ -1940,7 +1991,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_observe_durable() != 32970) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_space_observe_write_ready() != 15242) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_observe_write_ready() != 1604) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_observe_write_state() != 14108) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_pause_sync() != 7130) {
@@ -1976,7 +2030,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_durable() != 14219) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 61101) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_write_ready() != 35937) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_write_state() != 39199) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_invite() != 28158) {
@@ -2003,10 +2060,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_welcomelistener_declined_elsewhere() != 56539) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 1217) {
+    if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_write_ready() != 51490) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_writereadylistener_failed() != 64503) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_writestatelistener_write_state() != 28038) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_writestatelistener_failed() != 7877) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_admissionlistener_confirm() != 60536) {
@@ -9503,9 +9566,11 @@ public interface SpaceInterface {
     suspend fun `isUnhosted`(): kotlin.Boolean
 
     /**
-     * Whether this device may write in the space as far as a restore
-     * goes: `false` only while a device opened as restored has not synced
-     * the space; each write until then fails with `SyncBeforeWriting`.
+     * Whether no edit in the space waits for something that ends by
+     * itself: `false` exactly while `write_state` is `Waiting`, as while a
+     * device opened as restored has not synced the space, or while it
+     * cannot open the space yet; each edit until then fails. `true` also
+     * where `write_state` is `Refused`.
      */
     suspend fun `isWriteReady`(): kotlin.Boolean
 
@@ -9553,11 +9618,16 @@ public interface SpaceInterface {
     fun `observeDurable`(`listener`: DurableListener): Subscription
 
     /**
-     * Follows whether this device may write in the space after a restore:
-     * the current value, then its change, at most once while the device is
-     * open.
+     * Follows whether no edit in the space waits for something that ends
+     * by itself: the current value, then each change.
      */
     fun `observeWriteReady`(`listener`: WriteReadyListener): Subscription
+
+    /**
+     * Follows whether an edit in the space goes through now, and if not,
+     * why: the current state, then each change.
+     */
+    fun `observeWriteState`(`listener`: WriteStateListener): Subscription
 
     /**
      * Pauses the space's sync with always-on peers.
@@ -9631,10 +9701,18 @@ public interface SpaceInterface {
 
     /**
      * Waits at most `within_ms` milliseconds until this device may write
-     * in the space, and returns at once when it already may; fails with
-     * `SyncBeforeWriting` when it has not synced the space by then.
+     * in the space, as `is_write_ready` says, and returns at once when it
+     * already may; fails with `SyncBeforeWriting` when an edit still waits
+     * by then.
      */
     suspend fun `waitWriteReady`(`withinMs`: kotlin.ULong)
+
+    /**
+     * Whether an edit in the space goes through now, and if not, why:
+     * `Waiting` while it fails for a reason that ends by itself, `Refused`
+     * while waiting does not change it. It can change more than once.
+     */
+    suspend fun `writeState`(): WriteState
 
     /**
      * Invites a device into the space at `level`: `read` or `write`. A
@@ -10032,9 +10110,11 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
 
 
     /**
-     * Whether this device may write in the space as far as a restore
-     * goes: `false` only while a device opened as restored has not synced
-     * the space; each write until then fails with `SyncBeforeWriting`.
+     * Whether no edit in the space waits for something that ends by
+     * itself: `false` exactly while `write_state` is `Waiting`, as while a
+     * device opened as restored has not synced the space, or while it
+     * cannot open the space yet; each edit until then fails. `true` also
+     * where `write_state` is `Refused`.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `isWriteReady`() : kotlin.Boolean {
@@ -10206,9 +10286,8 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
 
 
     /**
-     * Follows whether this device may write in the space after a restore:
-     * the current value, then its change, at most once while the device is
-     * open.
+     * Follows whether no edit in the space waits for something that ends
+     * by itself: the current value, then each change.
      */override fun `observeWriteReady`(`listener`: WriteReadyListener): Subscription {
             return FfiConverterTypeSubscription.lift(
     callWithHandle {
@@ -10216,6 +10295,23 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
     UniffiLib.uniffi_frasil_uniffi_fn_method_space_observe_write_ready(
         it,
         FfiConverterTypeWriteReadyListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Follows whether an edit in the space goes through now, and if not,
+     * why: the current state, then each change.
+     */override fun `observeWriteState`(`listener`: WriteStateListener): Subscription {
+            return FfiConverterTypeSubscription.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_space_observe_write_state(
+        it,
+        FfiConverterTypeWriteStateListener.lower(`listener`),_status)
 }
     }
     )
@@ -10489,8 +10585,9 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
 
     /**
      * Waits at most `within_ms` milliseconds until this device may write
-     * in the space, and returns at once when it already may; fails with
-     * `SyncBeforeWriting` when it has not synced the space by then.
+     * in the space, as `is_write_ready` says, and returns at once when it
+     * already may; fails with `SyncBeforeWriting` when an edit still waits
+     * by then.
      */
     @Throws(FrasilException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -10508,6 +10605,32 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
         // lift function
         { Unit },
 
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Whether an edit in the space goes through now, and if not, why:
+     * `Waiting` while it fails for a reason that ends by itself, `Refused`
+     * while waiting does not change it. It can change more than once.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `writeState`() : WriteState {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_write_state(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWriteState.lift(it) },
         // Error FFI converter
         FrasilException.ErrorHandler,
     )
@@ -11447,13 +11570,15 @@ public object FfiConverterTypeWelcomeListener: FfiConverter<WelcomeListener, Lon
 
 
 /**
- * Hears whether this device may write in a space after a restore.
+ * Hears whether no edit in a space waits for something that ends by
+ * itself.
  */
 public interface WriteReadyListener {
 
     /**
-     * `false` while a device opened as restored has not synced the space;
-     * `true` once it may write there.
+     * `false` while every edit waits for something that ends by itself,
+     * as after a restore or while the device cannot open the space yet;
+     * `true` otherwise. It can change more than once.
      */
     fun `writeReady`(`ready`: kotlin.Boolean)
 
@@ -11466,7 +11591,8 @@ public interface WriteReadyListener {
 }
 
 /**
- * Hears whether this device may write in a space after a restore.
+ * Hears whether no edit in a space waits for something that ends by
+ * itself.
  */
 open class WriteReadyListenerImpl: Disposable, AutoCloseable, WriteReadyListener
 {
@@ -11566,8 +11692,9 @@ open class WriteReadyListenerImpl: Disposable, AutoCloseable, WriteReadyListener
 
 
     /**
-     * `false` while a device opened as restored has not synced the space;
-     * `true` once it may write there.
+     * `false` while every edit waits for something that ends by itself,
+     * as after a restore or while the device cannot open the space yet;
+     * `true` otherwise. It can change more than once.
      */override fun `writeReady`(`ready`: kotlin.Boolean)
         =
     callWithHandle {
@@ -11698,6 +11825,356 @@ public object FfiConverterTypeWriteReadyListener: FfiConverter<WriteReadyListene
     override fun allocationSize(value: WriteReadyListener) = 8UL
 
     override fun write(value: WriteReadyListener, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears whether an edit in a space goes through now, and if not, why.
+ */
+public interface WriteStateListener {
+
+    /**
+     * The write state, each time it changes.
+     */
+    fun `writeState`(`state`: WriteState)
+
+    /**
+     * The read failed.
+     */
+    fun `failed`(`message`: kotlin.String)
+
+    companion object
+}
+
+/**
+ * Hears whether an edit in a space goes through now, and if not, why.
+ */
+open class WriteStateListenerImpl: Disposable, AutoCloseable, WriteStateListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_frasil_uniffi_fn_free_writestatelistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_frasil_uniffi_fn_clone_writestatelistener(handle, status)
+        }
+    }
+
+
+    /**
+     * The write state, each time it changes.
+     */override fun `writeState`(`state`: WriteState)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_writestatelistener_write_state(
+        it,
+        FfiConverterTypeWriteState.lower(`state`),_status)
+}
+    }
+
+
+
+
+    /**
+     * The read failed.
+     */override fun `failed`(`message`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_writestatelistener_failed(
+        it,
+        FfiConverterString.lower(`message`),_status)
+}
+    }
+
+
+
+
+
+
+
+
+
+
+    /**
+     * @suppress
+     */
+    companion object
+
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceWriteStateListener {
+    internal object `writeState`: UniffiCallbackInterfaceWriteStateListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`state`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWriteStateListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`writeState`(
+                    FfiConverterTypeWriteState.lift(`state`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `failed`: UniffiCallbackInterfaceWriteStateListenerMethod1 {
+        override fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWriteStateListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`failed`(
+                    FfiConverterString.lift(`message`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeWriteStateListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeWriteStateListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceWriteStateListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `writeState`,
+        `failed`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_frasil_uniffi_fn_init_callback_vtable_writestatelistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWriteStateListener: FfiConverter<WriteStateListener, Long> {
+    internal val handleMap = UniffiHandleMap<WriteStateListener>()
+
+    override fun lower(value: WriteStateListener): Long {
+        if (value is WriteStateListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): WriteStateListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return WriteStateListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): WriteStateListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: WriteStateListener) = 8UL
+
+    override fun write(value: WriteStateListener, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -15245,6 +15722,234 @@ public object FfiConverterTypeWelcomePolicy: FfiConverterRustBuffer<WelcomePolic
     override fun allocationSize(value: WelcomePolicy) = 4UL
 
     override fun write(value: WelcomePolicy, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Why an edit is refused.
+ */
+
+enum class WriteRefusal {
+
+    /**
+     * The device's level is below `write`.
+     */
+    READ_ONLY,
+    /**
+     * It is no member of the space in its own view, as after its removal.
+     */
+    NOT_MEMBER,
+    /**
+     * It sent a leave request for its membership.
+     */
+    LEFT,
+    /**
+     * The space needs a later version of Frasil; edits fail with
+     * `NeedsLaterVersion`.
+     */
+    UPDATE_REQUIRED;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWriteRefusal: FfiConverterRustBuffer<WriteRefusal> {
+    override fun read(buf: ByteBuffer) = try {
+        WriteRefusal.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WriteRefusal) = 4UL
+
+    override fun write(value: WriteRefusal, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Whether an edit in a space goes through now.
+ */
+sealed class WriteState {
+
+    /**
+     * An edit goes through.
+     */
+    object Ready : WriteState()
+
+
+    /**
+     * An edit fails now, and will go through by itself once the device
+     * has synced or the space has moved on.
+     */
+    data class Waiting(
+        /**
+         * What it waits for.
+         */
+        val `reason`: frasil.WriteWait) : WriteState()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * An edit fails, and waiting does not change that.
+     */
+    data class Refused(
+        /**
+         * Why.
+         */
+        val `reason`: frasil.WriteRefusal) : WriteState()
+
+    {
+
+
+        companion object
+    }
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWriteState : FfiConverterRustBuffer<WriteState>{
+    override fun read(buf: ByteBuffer): WriteState {
+        return when(buf.getInt()) {
+            1 -> WriteState.Ready
+            2 -> WriteState.Waiting(
+                FfiConverterTypeWriteWait.read(buf),
+                )
+            3 -> WriteState.Refused(
+                FfiConverterTypeWriteRefusal.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: WriteState) = when(value) {
+        is WriteState.Ready -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is WriteState.Waiting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeWriteWait.allocationSize(value.`reason`)
+            )
+        }
+        is WriteState.Refused -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeWriteRefusal.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: WriteState, buf: ByteBuffer) {
+        when(value) {
+            is WriteState.Ready -> {
+                buf.putInt(1)
+                Unit
+            }
+            is WriteState.Waiting -> {
+                buf.putInt(2)
+                FfiConverterTypeWriteWait.write(value.`reason`, buf)
+                Unit
+            }
+            is WriteState.Refused -> {
+                buf.putInt(3)
+                FfiConverterTypeWriteRefusal.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What an edit waits for.
+ */
+
+enum class WriteWait {
+
+    /**
+     * The device was opened as restored and has not synced the space
+     * since; edits fail with `SyncBeforeWriting`.
+     */
+    SYNC_FIRST,
+    /**
+     * It lacks changes it made there itself, which a peer or a member
+     * hands back; edits fail with `SyncBeforeWriting`.
+     */
+    OWN_CHANGES,
+    /**
+     * It cannot open the space yet: it waits for the space's keys or a
+     * member's snapshot.
+     */
+    OPENING,
+    /**
+     * The space owes a rotation for a member it lost; edits fail with
+     * `RotationDue`.
+     */
+    ROTATION_DUE,
+    /**
+     * The next edit would build on a checkpoint the device does not accept
+     * yet.
+     */
+    CHECKPOINT;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWriteWait: FfiConverterRustBuffer<WriteWait> {
+    override fun read(buf: ByteBuffer) = try {
+        WriteWait.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WriteWait) = 4UL
+
+    override fun write(value: WriteWait, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }

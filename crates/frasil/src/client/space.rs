@@ -2,6 +2,7 @@
 
 use super::{Device, MemberId, SpaceId, StreamId};
 use crate::error::{Error, Result};
+use crate::write_state::WriteState;
 use frasil_space::{Level, MemberRef, MemberType};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 use frasil_store::store::MaybeSend;
@@ -445,26 +446,63 @@ impl Space {
         )
     }
 
-    /// Whether this device may write in the space as far as a restore
-    /// goes: `true` unless the device was opened as restored and has not
-    /// synced the space since. A device reopened from a store that may have
-    /// been restored from a backup, or one opened in restore mode `none`,
-    /// signs in a space only once it has fetched its own newest events
-    /// there from a peer or a member (at-rest.md, 3.6 "After a restore";
-    /// events.md, 3.8 "Restored devices sync before writing"); until then
-    /// every write fails with [`Error::SyncBeforeWriting`].
+    /// Whether an edit in the space goes through now, and if not, why:
+    /// [`WriteState::Ready`]; [`WriteState::Waiting`] while it fails for a
+    /// reason that ends by itself once the device has synced or the space
+    /// has moved on, as after a restore, while the device cannot open the
+    /// space yet, or while the space owes a rotation; or
+    /// [`WriteState::Refused`] while it fails for one that waiting does not
+    /// change, as a read-only level, a sent leave request or a space that
+    /// needs a later version. [`WriteWait`](crate::WriteWait) and
+    /// [`WriteRefusal`](crate::WriteRefusal) name the reason, and the error
+    /// an edit fails with meanwhile.
     ///
-    /// Also `false` while the device lacks events it signed there itself, so
-    /// that it would not keep the next one: the last one, which nobody
-    /// acknowledged, or one before with nearly as many waiting after it as
-    /// the device keeps. It turns `true` once a peer or a member handed them
-    /// over, and stays `false` where none holds them. The device's
-    /// level is a separate question: see [`Space::level`].
+    /// It says nothing of one document alone: an edit of a released
+    /// document, or of one that lacks its past, fails with that document's
+    /// own error. It can change more than once while the device is open;
+    /// [`Space::observe_write_state`] follows it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownSpace`] once the device no longer holds the space,
+    /// or while it follows it only to check a welcome.
+    pub async fn write_state(&self) -> Result<WriteState> {
+        self.device.engine().write_state(&self.id.event()).await
+    }
+
+    /// Whether no edit in the space waits for something that ends by
+    /// itself: `false` exactly while [`Space::write_state`] is
+    /// [`WriteState::Waiting`], and while the device follows the space
+    /// only to check a welcome. While it is `false`, every edit there
+    /// fails; once the device has synced the space, or the space has moved
+    /// on, it turns `true`. For example, it is `false` while a device
+    /// opened as
+    /// restored has not synced the space since (at-rest.md, 3.6 "After a
+    /// restore"; events.md, 3.8 "Restored devices sync before writing"),
+    /// while the device lacks events it signed there itself, while it
+    /// cannot open the space yet because it waits for keys or a member's
+    /// snapshot, while the space owes a rotation for a member it lost, and
+    /// while the next edit would build on a checkpoint the device does not
+    /// accept yet.
+    ///
+    /// It is `true` where an edit is refused for a reason that waiting does
+    /// not change: a level below `write`, a sent leave request, a space
+    /// that needs a later version, and a space the device no longer holds.
+    /// [`Space::write_state`] tells these from [`WriteState::Ready`];
+    /// [`Space::level`] and [`Space::needs_later_version`] tell them too.
+    /// So a `true` does not promise that an edit goes through, and a
+    /// `false` is not a refusal:
+    /// show "opening…" or "syncing…", not "read-only", and observe it
+    /// rather than read it once, since it can turn `false` again, as after
+    /// a member is removed.
     ///
     /// A device may also have to sync before it changes members or keys
     /// there while this is `true`, after a restart or while it holds a
     /// change of members it cannot judge yet, and its edits go through
-    /// meanwhile: see [`Error::SyncBeforeWriting`].
+    /// meanwhile: see [`Error::SyncBeforeWriting`]. An administering
+    /// device that has yet to sign again its own removals beside a waiting
+    /// checkpoint signs them before anything else, so its edits fail with
+    /// that error too until it may, while this is `true`.
     pub async fn is_write_ready(&self) -> bool {
         self.device.engine().may_write(&self.id.event()).await
     }
@@ -472,8 +510,11 @@ impl Space {
     /// Waits until this device may write in the space, as
     /// [`Space::is_write_ready`] says, for at most `within`, and returns at
     /// once when it already may. The device syncs the space on its own
-    /// connections, to a peer or a member, while this waits; once a sync
-    /// has caught up, it returns.
+    /// connections, to a peer or a member, while this waits; once what the
+    /// edit waits for has arrived, it returns. It does not wait for what
+    /// waiting does not change: where [`Space::write_state`] is
+    /// [`WriteState::Refused`], it returns at once, and the edit still
+    /// fails.
     ///
     /// ```ignore
     /// let device = Device::open(storage, unlock_key).await?;
@@ -484,9 +525,9 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// [`Error::SyncBeforeWriting`] when the device has not synced the
-    /// space within `within`, as when no peer or member that holds it is
-    /// reachable: writes there keep failing until it has.
+    /// [`Error::SyncBeforeWriting`] when the edit still waits after
+    /// `within`, as when no peer or member that holds what it waits for is
+    /// reachable: writes there keep failing until it has arrived.
     pub async fn wait_write_ready(&self, within: std::time::Duration) -> Result<()> {
         const STEP: std::time::Duration = std::time::Duration::from_millis(25);
         let mut waited = std::time::Duration::ZERO;

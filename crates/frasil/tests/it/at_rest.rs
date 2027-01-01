@@ -206,6 +206,10 @@ async fn a_restored_device_finishes_a_space_it_originates() {
         .unwrap();
     let pre_existing = device.space(first_id).await.unwrap();
     assert!(!pre_existing.is_write_ready().await);
+    assert_eq!(
+        pre_existing.write_state().await.unwrap(),
+        frasil::WriteState::Waiting(frasil::WriteWait::SyncFirst)
+    );
     let refused = pre_existing
         .create_records()
         .unwrap()
@@ -223,6 +227,10 @@ async fn a_restored_device_finishes_a_space_it_originates() {
         .await
         .unwrap();
     assert!(second.is_write_ready().await);
+    assert_eq!(
+        second.write_state().await.unwrap(),
+        frasil::WriteState::Ready
+    );
     second
         .create_records()
         .unwrap()

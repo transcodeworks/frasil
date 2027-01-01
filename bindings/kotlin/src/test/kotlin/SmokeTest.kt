@@ -21,6 +21,7 @@ import frasil.WelcomeListener
 import frasil.WelcomePolicy
 import frasil.ReadOptions
 import frasil.UpdateState
+import frasil.WriteState
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -160,6 +161,9 @@ class SmokeTest {
         assertTrue(before.pending.isEmpty())
         // No administrator announced a feature this build lacks.
         assertEquals(UpdateState("none", emptyList(), emptyList()), space.updateState())
+        // Its creator writes at once.
+        assertEquals(WriteState.Ready, space.writeState())
+        assertTrue(space.isWriteReady())
 
         // Alone in the space, its administrator votes by the checkpoint itself.
         val checkpoint = space.proposeCheckpoint()

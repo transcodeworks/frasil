@@ -17,6 +17,8 @@ use crate::checkpoints::CheckpointPolicy;
 use crate::device::GRANT_NAMES_HEADS;
 use crate::error::Error;
 use crate::maintenance::Maintained;
+use crate::write_state_tests::agrees;
+use crate::{WriteState, WriteWait};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
 use frasil_units::stream::Opening;
@@ -377,17 +379,21 @@ async fn a_second_grant_naming_a_removal_from_the_team_holds_writing_until_the_r
             "the removal cost the project Bob: {owed:?}"
         );
     }
-    assert!(
-        s.a().may_write(&s.project).await,
-        "the device need not sync first"
-    );
+    // Every edit waits for the rotation, and the device is told so.
+    assert!(!s.a().may_write(&s.project).await);
     assert!(s.a().may_sign(&s.project).await);
+    let held = agrees(s.a(), s.project, write(s.a(), s.project, &s.note, " held")).await;
+    assert_eq!(held, WriteState::Waiting(WriteWait::RotationDue));
     assert!(matches!(
         write(s.a(), s.project, &s.note, " held").await,
         Err(Error::RotationDue)
     ));
     assert_eq!(s.rounds(4).await, [(1, 0), (0, 0), (0, 0), (0, 0)]);
     s.settled().await;
+    // Once the project has rotated, the wait has ended by itself.
+    assert!(s.a().may_write(&s.project).await);
+    let ready = agrees(s.a(), s.project, write(s.a(), s.project, &s.note, " after")).await;
+    assert_eq!(ready, WriteState::Ready);
     carry(s.a(), &s.bob, s.project).await;
     let current = s
         .a()
@@ -409,7 +415,8 @@ async fn a_second_grant_naming_a_removal_from_the_team_holds_writing_until_the_r
 /// not judged, a write in the project during the hold reports that the
 /// device must sync first (roster.md, 3.18 Handing out keys while an event
 /// waits); once that hold's bound has passed, that the space must rotate.
-/// The device stays write-ready throughout.
+/// The device is not write-ready throughout: every edit waits for the
+/// rotation.
 #[tokio::test]
 async fn a_write_held_for_the_rotation_reports_an_unjudged_event_first() {
     let s = Scene::new(Change::Removal).await;
@@ -449,13 +456,17 @@ async fn a_write_held_for_the_rotation_reports_an_unjudged_event_first() {
         .collect();
     let _ = s.a().ingest(s.team, only).await;
     assert!(!s.a().may_sign(&s.team).await, "an event of the team waits");
-    assert!(s.a().may_write(&s.project).await);
+    assert!(!s.a().may_write(&s.project).await);
+    let held = agrees(s.a(), s.project, write(s.a(), s.project, &s.note, " held")).await;
+    assert_eq!(held, WriteState::Waiting(WriteWait::RotationDue));
     assert!(matches!(
         write(s.a(), s.project, &s.note, " held").await,
         Err(Error::SyncBeforeWriting)
     ));
     s.clock.advance(200);
-    assert!(s.a().may_write(&s.project).await);
+    assert!(!s.a().may_write(&s.project).await);
+    let held = agrees(s.a(), s.project, write(s.a(), s.project, &s.note, " held")).await;
+    assert_eq!(held, WriteState::Waiting(WriteWait::RotationDue));
     assert!(matches!(
         write(s.a(), s.project, &s.note, " held").await,
         Err(Error::RotationDue)

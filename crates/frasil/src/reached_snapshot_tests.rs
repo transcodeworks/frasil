@@ -10,6 +10,8 @@ use crate::advanced::{
 };
 use crate::checkpoints::CheckpointPolicy;
 use crate::sync::SyncSession;
+use crate::write_state_tests::agrees;
+use crate::{WriteState, WriteWait};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
 use frasil_store::{DeviceBoundSlot, Store};
@@ -514,13 +516,25 @@ async fn a_member_that_lacks_the_response_answers_nothing() {
     assert_eq!(count(&erin_said, "SnapshotWant"), 1);
     assert_eq!(count(&frank_said, "SnapshotOffer"), 0, "{frank_said:?}");
     assert_eq!(text(&erin, scene.project, &scene.note).await, "");
+    // Until a member's snapshot arrives, her edits wait for it.
+    let waiting = agrees(
+        &erin,
+        scene.project,
+        write(&erin, scene.project, &scene.note, " erin"),
+    )
+    .await;
+    assert_eq!(waiting, WriteState::Waiting(WriteWait::Opening));
     let (erin_said, alice_said) = sync(&erin, &scene.alice, scene.project, true).await;
     assert_eq!(count(&erin_said, "SnapshotWant"), 1);
     assert_eq!(count(&alice_said, "SnapshotOffer"), 1);
     assert_eq!(text(&erin, scene.project, &scene.note).await, "start later");
-    write(&erin, scene.project, &scene.note, " erin")
-        .await
-        .expect("Erin writes in the project");
+    let ready = agrees(
+        &erin,
+        scene.project,
+        write(&erin, scene.project, &scene.note, " erin"),
+    )
+    .await;
+    assert_eq!(ready, WriteState::Ready, "Erin writes in the project");
 }
 
 /// No member answers: Erin syncs on, placing what arrives, asks once per
@@ -549,12 +563,16 @@ async fn when_no_member_answers_the_newcomer_syncs_on_and_the_ask_can_end_withou
         "she places what arrives"
     );
     assert_eq!(text(&erin, scene.project, &scene.note).await, "");
-    assert!(
-        write(&erin, scene.project, &scene.note, " erin")
-            .await
-            .is_err()
-    );
-    assert!(erin.may_write(&scene.project).await);
+    // She cannot open the project yet: every edit fails, and she is told
+    // that it waits, not that it is refused.
+    let opening = agrees(
+        &erin,
+        scene.project,
+        write(&erin, scene.project, &scene.note, " erin"),
+    )
+    .await;
+    assert_eq!(opening, WriteState::Waiting(WriteWait::Opening));
+    assert!(!erin.may_write(&scene.project).await);
     assert!(!erin.view_waits(&scene.project).await);
     assert!(!erin.view_waits(&scene.team).await);
     // A grant of the project itself, with history: she opens the genesis,
@@ -565,6 +583,14 @@ async fn when_no_member_answers_the_newcomer_syncs_on_and_the_ask_can_end_withou
     assert!(holds_genesis_key(&erin, scene.project).await);
     let (erin_said, _) = sync(&erin, &scene.alice, scene.project, false).await;
     assert_eq!(count(&erin_said, "SnapshotWant"), 0);
+    assert!(erin.may_write(&scene.project).await);
+    let ready = agrees(
+        &erin,
+        scene.project,
+        write(&erin, scene.project, &scene.note, " erin"),
+    )
+    .await;
+    assert_eq!(ready, WriteState::Ready);
 }
 
 /// Erin restarts before any member answered: no record keeps the ask, and

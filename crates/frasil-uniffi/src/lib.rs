@@ -244,14 +244,114 @@ pub trait DurableListener: Send + Sync {
     fn failed(&self, message: String);
 }
 
-/// Hears whether this device may write in a space after a restore.
+/// Hears whether no edit in a space waits for something that ends by
+/// itself.
 #[uniffi::export(with_foreign)]
 pub trait WriteReadyListener: Send + Sync {
-    /// `false` while a device opened as restored has not synced the space;
-    /// `true` once it may write there.
+    /// `false` while every edit waits for something that ends by itself,
+    /// as after a restore or while the device cannot open the space yet;
+    /// `true` otherwise. It can change more than once.
     fn write_ready(&self, ready: bool);
     /// The read failed.
     fn failed(&self, message: String);
+}
+
+/// Hears whether an edit in a space goes through now, and if not, why.
+#[uniffi::export(with_foreign)]
+pub trait WriteStateListener: Send + Sync {
+    /// The write state, each time it changes.
+    fn write_state(&self, state: WriteState);
+    /// The read failed.
+    fn failed(&self, message: String);
+}
+
+/// Whether an edit in a space goes through now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteState {
+    /// An edit goes through.
+    Ready,
+    /// An edit fails now, and will go through by itself once the device
+    /// has synced or the space has moved on.
+    Waiting {
+        /// What it waits for.
+        reason: WriteWait,
+    },
+    /// An edit fails, and waiting does not change that.
+    Refused {
+        /// Why.
+        reason: WriteRefusal,
+    },
+}
+
+/// What an edit waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteWait {
+    /// The device was opened as restored and has not synced the space
+    /// since; edits fail with `SyncBeforeWriting`.
+    SyncFirst,
+    /// It lacks changes it made there itself, which a peer or a member
+    /// hands back; edits fail with `SyncBeforeWriting`.
+    OwnChanges,
+    /// It cannot open the space yet: it waits for the space's keys or a
+    /// member's snapshot.
+    Opening,
+    /// The space owes a rotation for a member it lost; edits fail with
+    /// `RotationDue`.
+    RotationDue,
+    /// The next edit would build on a checkpoint the device does not accept
+    /// yet.
+    Checkpoint,
+}
+
+/// Why an edit is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteRefusal {
+    /// The device's level is below `write`.
+    ReadOnly,
+    /// It is no member of the space in its own view, as after its removal.
+    NotMember,
+    /// It sent a leave request for its membership.
+    Left,
+    /// The space needs a later version of Frasil; edits fail with
+    /// `NeedsLaterVersion`.
+    UpdateRequired,
+}
+
+impl From<frasil::WriteState> for WriteState {
+    fn from(state: frasil::WriteState) -> Self {
+        match state {
+            frasil::WriteState::Waiting(reason) => Self::Waiting {
+                reason: reason.into(),
+            },
+            frasil::WriteState::Refused(reason) => Self::Refused {
+                reason: reason.into(),
+            },
+            _ => Self::Ready,
+        }
+    }
+}
+
+impl From<frasil::WriteWait> for WriteWait {
+    fn from(reason: frasil::WriteWait) -> Self {
+        match reason {
+            frasil::WriteWait::SyncFirst => Self::SyncFirst,
+            frasil::WriteWait::OwnChanges => Self::OwnChanges,
+            frasil::WriteWait::RotationDue => Self::RotationDue,
+            frasil::WriteWait::Checkpoint => Self::Checkpoint,
+            _ => Self::Opening,
+        }
+    }
+}
+
+impl From<frasil::WriteRefusal> for WriteRefusal {
+    fn from(reason: frasil::WriteRefusal) -> Self {
+        match reason {
+            frasil::WriteRefusal::ReadOnly => Self::ReadOnly,
+            frasil::WriteRefusal::Left => Self::Left,
+            frasil::WriteRefusal::UpdateRequired => Self::UpdateRequired,
+            _ => Self::NotMember,
+        }
+    }
 }
 
 /// Hears where a blob's bytes stand.
@@ -2043,17 +2143,28 @@ impl Space {
         )
     }
 
-    /// Whether this device may write in the space as far as a restore
-    /// goes: `false` only while a device opened as restored has not synced
-    /// the space; each write until then fails with `SyncBeforeWriting`.
+    /// Whether an edit in the space goes through now, and if not, why:
+    /// `Waiting` while it fails for a reason that ends by itself, `Refused`
+    /// while waiting does not change it. It can change more than once.
+    pub async fn write_state(&self) -> Result<WriteState> {
+        let space = self.inner.clone();
+        Ok(run(async move { space.write_state().await }).await?.into())
+    }
+
+    /// Whether no edit in the space waits for something that ends by
+    /// itself: `false` exactly while `write_state` is `Waiting`, as while a
+    /// device opened as restored has not synced the space, or while it
+    /// cannot open the space yet; each edit until then fails. `true` also
+    /// where `write_state` is `Refused`.
     pub async fn is_write_ready(&self) -> bool {
         let space = self.inner.clone();
         run(async move { space.is_write_ready().await }).await
     }
 
     /// Waits at most `within_ms` milliseconds until this device may write
-    /// in the space, and returns at once when it already may; fails with
-    /// `SyncBeforeWriting` when it has not synced the space by then.
+    /// in the space, as `is_write_ready` says, and returns at once when it
+    /// already may; fails with `SyncBeforeWriting` when an edit still waits
+    /// by then.
     pub async fn wait_write_ready(&self, within_ms: u64) -> Result<()> {
         let space = self.inner.clone();
         let within = std::time::Duration::from_millis(within_ms);
@@ -2061,9 +2172,8 @@ impl Space {
         Ok(())
     }
 
-    /// Follows whether this device may write in the space after a restore:
-    /// the current value, then its change, at most once while the device is
-    /// open.
+    /// Follows whether no edit in the space waits for something that ends
+    /// by itself: the current value, then each change.
     pub fn observe_write_ready(&self, listener: Arc<dyn WriteReadyListener>) -> Arc<Subscription> {
         let observed = self.inner.observe_write_ready();
         let failing = listener.clone();
@@ -2072,6 +2182,21 @@ impl Space {
             follow(
                 observed,
                 move |ready| listener.write_ready(ready),
+                move |message| failing.failed(message),
+            ),
+        )
+    }
+
+    /// Follows whether an edit in the space goes through now, and if not,
+    /// why: the current state, then each change.
+    pub fn observe_write_state(&self, listener: Arc<dyn WriteStateListener>) -> Arc<Subscription> {
+        let observed = self.inner.observe_write_state();
+        let failing = listener.clone();
+        Subscription::spawn(
+            &self.runtime,
+            follow(
+                observed,
+                move |state: frasil::WriteState| listener.write_state(state.into()),
                 move |message| failing.failed(message),
             ),
         )

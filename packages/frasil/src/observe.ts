@@ -340,6 +340,55 @@ export function asyncSource(start: (wake: () => void) => Promise<() => void>): C
   };
 }
 
+/**
+ * @internal A change source for a state that changes with the space and also ends a wait by
+ * itself, such as whether the device may write: it wakes after each of `changes`, and whenever
+ * `wait` resolves. It waits at once and again after each change, one wait at a time, so that a
+ * state that turned back while nothing changed is still heard of once it ends. A wait that rejects
+ * with an error `again` accepts is made again; any other rejection fails the source.
+ */
+export function waitingSource(
+  wait: () => Promise<void>,
+  changes: ChangeSource,
+  again: (error: unknown) => boolean,
+): ChangeSource {
+  return (wake, fail) => {
+    let stopped = false;
+    let waiting = false;
+    const start = (): void => {
+      if (stopped || waiting) return;
+      waiting = true;
+      wait().then(
+        () => {
+          waiting = false;
+          if (!stopped) wake();
+        },
+        (error: unknown) => {
+          waiting = false;
+          if (stopped) return;
+          if (again(error)) start();
+          else fail(error);
+        },
+      );
+    };
+    const stop = changes(
+      () => {
+        if (stopped) return;
+        wake();
+        start();
+      },
+      (error) => {
+        if (!stopped) fail(error);
+      },
+    );
+    start();
+    return () => {
+      stopped = true;
+      stop();
+    };
+  };
+}
+
 /** @internal Rejects a wait that takes longer than a number of milliseconds JavaScript can hold. */
 export function milliseconds(within: number): number {
   if (!Number.isFinite(within) || within < 0) {

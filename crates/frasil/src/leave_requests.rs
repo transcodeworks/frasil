@@ -569,6 +569,29 @@ impl Engine {
         }
     }
 
+    /// [`seal_check`](Self::seal_check) for a read: the same decision, at
+    /// a reading of the timeline that it does not keep at rest, so that
+    /// asking whether an edit would go through writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::seal_check`].
+    pub(crate) fn seal_check_unkept(&self, state: &mut State, space: &EventId) -> Result<()> {
+        let left = Self::has_left(state, space, &self.device_id());
+        #[cfg(feature = "ext-guests")]
+        {
+            let now = self.reading_now(state);
+            Self::writer_decides(state, space, left, &now)
+        }
+        #[cfg(not(feature = "ext-guests"))]
+        {
+            if left {
+                return Err(Error::class(LeaveClass::Left));
+            }
+            Ok(())
+        }
+    }
+
     /// Before this device signs a leave request in a space: the check
     /// [`Engine::seal_check`] makes, with `Left` ignored, so that a device
     /// that left may ask again and one the rest of the writer's decision
@@ -749,6 +772,14 @@ impl Engine {
         }
         #[cfg(not(feature = "ext-guests"))]
         let _ = forget;
+        // `Left` places no event: what observes the space reads it again,
+        // and hears that the device writes nothing more there.
+        let _ = self.notices().send(crate::device::Notice {
+            space,
+            placed: Vec::new(),
+            withdrawn: Vec::new(),
+            wanted: Vec::new(),
+        });
         Ok((
             Leaving {
                 signed,

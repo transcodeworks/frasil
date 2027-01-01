@@ -104,9 +104,30 @@ async fn a_member_with_no_peer_and_no_administrator_connected_keeps_its_request_
     until(|| async { bobs.connected_members().is_empty() }).await;
     assert!(bobs.known_peers().await.unwrap().is_empty());
 
+    let mut observed = bobs.observe_write_state();
+    assert_eq!(
+        within(observed.ready()).await.as_deref(),
+        Some(&frasil::WriteState::Ready)
+    );
     within(bobs.leave()).await.unwrap();
-    // Nothing is deposited, and Bob writes nothing more there.
+    // The request places no event: who observes the write state hears of
+    // it all the same.
+    within(async {
+        while observed.get().value.as_deref()
+            != Some(&frasil::WriteState::Refused(frasil::WriteRefusal::Left))
+        {
+            observed.changed().await.expect("the observer is told");
+        }
+    })
+    .await;
+    // Nothing is deposited, and Bob writes nothing more there: he is told
+    // so, and no wait ends it.
     assert_eq!(bob.waiting_deposits().await, 0);
+    assert_eq!(
+        bobs.write_state().await.unwrap(),
+        frasil::WriteState::Refused(frasil::WriteRefusal::Left)
+    );
+    assert!(bobs.is_write_ready().await);
     let after = bobs
         .create_document()
         .unwrap()
@@ -143,4 +164,29 @@ async fn a_member_with_no_peer_and_no_administrator_connected_keeps_its_request_
     assert!(bobs.leave_acted_on().await);
     alice.close().await.unwrap();
     bob.close().await.unwrap();
+}
+
+/// A space the device forgot waits for nothing: its write state is
+/// `UnknownSpace`, as an edit's error, and a wait for write readiness
+/// returns at once and does not run out its time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forgotten_space_waits_for_nothing() {
+    let alice = device(23).await;
+    let space = alice.create_space().await.unwrap();
+    let note = space.create_document().unwrap();
+    note.edit(|doc| doc.get_text("body").insert(0, "kept"))
+        .await
+        .unwrap();
+    assert_eq!(space.write_state().await, Ok(frasil::WriteState::Ready));
+    space.forget().await.unwrap();
+    assert_eq!(space.write_state().await, Err(Error::UnknownSpace));
+    assert!(space.is_write_ready().await);
+    let asked = std::time::Instant::now();
+    space.wait_write_ready(DEADLINE).await.unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    let after = note
+        .edit(|doc| doc.get_text("body").insert(0, "after"))
+        .await;
+    assert_eq!(after.unwrap_err(), Error::UnknownSpace);
+    alice.close().await.unwrap();
 }

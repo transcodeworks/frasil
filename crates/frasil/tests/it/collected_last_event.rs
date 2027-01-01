@@ -11,8 +11,11 @@
 
 use crate::compacted_reopen::{Stored, append, carry, clock, durable, grant, objects, read};
 use frasil::advanced::{Engine, ManualClock};
-use frasil::{CheckpointPolicy, Error, Result};
+use frasil::{
+    CheckpointPolicy, Device, Error, Options, Result, SpaceId, WriteRefusal, WriteState, WriteWait,
+};
 use frasil_events::EventId;
+use frasil_space::MemberRef;
 use frasil_units::stream::Opening;
 use std::sync::Arc;
 
@@ -366,12 +369,28 @@ async fn stuck(kind: Kind, checkpointed: bool) -> Scene {
     scene
 }
 
+/// The device's write state in the space, and whether it is write-ready.
+async fn write_state(device: &Engine, space: EventId) -> (WriteState, bool) {
+    let device = Device::from_engine(device.clone(), Options::new()).unwrap();
+    let space = device.space(SpaceId::from_bytes(space.0)).await.unwrap();
+    (
+        space.write_state().await.unwrap(),
+        space.is_write_ready().await,
+    )
+}
+
 /// A device whose store lost its own last unit asks a member for it in a
 /// sync session, and writes on once it holds it again. It asks no more
 /// once it holds it, and holds it once opened again.
 async fn heals_from_a_member(kind: Kind, checkpointed: bool) {
     let mut scene = stuck(kind, checkpointed).await;
     if checkpointed {
+        // Bob cannot tell which checkpoints his next unit follows without
+        // his own last one: he is told that his edits wait for it.
+        assert_eq!(
+            write_state(&scene.bob, scene.space).await,
+            (WriteState::Waiting(WriteWait::OwnChanges), false)
+        );
         let written = write(&scene, "#").await;
         assert!(
             matches!(
@@ -386,6 +405,10 @@ async fn heals_from_a_member(kind: Kind, checkpointed: bool) {
     let (_, asked) = converge(&scene.alice, &scene.bob, scene.space).await;
     assert!(asked.contains(&scene.last), "Bob asks for his last unit");
     assert!(holds(&scene.bob, scene.space, scene.last).await, "healed");
+    assert_eq!(
+        write_state(&scene.bob, scene.space).await,
+        (WriteState::Ready, true)
+    );
     let (_, asked) = converge(&scene.alice, &scene.bob, scene.space).await;
     assert!(!asked.contains(&scene.last), "asked no more: {asked:?}");
     durable(&scene.bob, scene.space).await;
@@ -737,4 +760,24 @@ async fn units_an_author_keeps_for_its_last_unit() {
         let held = under_defaults(Kind::Restricted, checkpoint).await;
         println!("defaults, restricted, checkpoint {checkpoint:?}: Bob holds {held} units");
     }
+}
+
+/// Bob, removed from the space, holds no key of the state after his
+/// removal: he is told that he is no member, which no wait ends, and not
+/// that he waits to open the space.
+#[tokio::test]
+async fn a_removed_device_is_told_it_is_no_member() {
+    let scene = scene(Kind::Ordinary, true).await;
+    scene
+        .alice
+        .remove(scene.space, MemberRef::device(scene.bob.device_id()))
+        .await
+        .unwrap();
+    carry(&scene.alice, &scene.bob, scene.space).await;
+    assert_eq!(
+        write_state(&scene.bob, scene.space).await,
+        (WriteState::Refused(WriteRefusal::NotMember), true)
+    );
+    let written = write(&scene, "#").await;
+    assert!(matches!(written, Err(Error::NotAllowed(_))), "{written:?}");
 }

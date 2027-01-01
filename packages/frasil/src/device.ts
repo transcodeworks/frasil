@@ -1831,8 +1831,9 @@ export interface WelcomeDeclinedElsewhereEvent {
 /**
  * This device, opened as restored, has synced the space and may write there again: until now each
  * write there rejected with `sync_before_writing`. Reported once per space while the device is
- * open, and never for a space the device could already write in; {@link Space.isWriteReady} gives
- * the current answer.
+ * open, and never for a space the device could already write in. It reports the restore alone:
+ * {@link Space.writeState} and {@link Space.isWriteReady} give the current answer, which may still
+ * wait, as for the space's keys.
  */
 export interface WriteReadyEvent {
   readonly kind: "writeReady";

@@ -515,7 +515,23 @@ async fn an_administrator_cites_no_checkpoint_whose_cut_its_peer_does_not_hold()
     }));
     let before = chain_len(&bob, space).await;
 
-    edit(&bob, space, &doc, "b").await;
+    // A checkpoint he avoids holds no edit of his back, since his units
+    // cite around it: he is told he writes, and he does.
+    assert!(
+        bob.read(&space, |r| r.checkpoint_facts().avoided().contains(&c))
+            .await
+            .unwrap()
+    );
+    let state = crate::write_state_tests::agrees(
+        &bob,
+        space,
+        bob.edit_document(space, &doc, |d| {
+            let body = d.get_text("body");
+            let _ = body.insert(body.len_unicode(), "b");
+        }),
+    )
+    .await;
+    assert_eq!(state, crate::WriteState::Ready);
     let units = units_after(&bob, space, before).await;
     assert!(!units.is_empty());
     let required = maximal_space_events(&bob, space).await;

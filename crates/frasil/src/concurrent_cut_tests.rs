@@ -757,6 +757,19 @@ async fn a_device_signs_no_event_whose_cuts_wait_for_a_space_event_it_has_not_op
     let bob = newcomer(&alice, space).await;
     CITES_WHAT_IT_PASSES_OVER.with(|cites| cites.set(true));
     assert!(cites(&bob, space, void).await);
+    // He is told that his edits wait for a checkpoint, as they do.
+    let waits = crate::write_state_tests::agrees(
+        &bob,
+        space,
+        bob.edit_document(space, &doc, |doc| {
+            doc.get_text("body").insert(0, "c").unwrap();
+        }),
+    )
+    .await;
+    assert_eq!(
+        waits,
+        crate::WriteState::Waiting(crate::WriteWait::Checkpoint)
+    );
     let refused = bob
         .edit_document(space, &doc, |doc| {
             doc.get_text("body").insert(0, "c").unwrap();
