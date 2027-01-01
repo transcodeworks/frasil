@@ -32,7 +32,7 @@ use crate::promise;
 use crate::space::Space;
 use frasil::advanced::public_keys::{self, DeviceId, DeviceKeys};
 use frasil::advanced::{AdapterRegistry, Engine};
-use frasil::browser::{BrowserConnect, BrowserTasks};
+use frasil::browser::BrowserTasks;
 use frasil::{Level, Options, SpaceId};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Via};
@@ -67,7 +67,9 @@ fn person_of(sealed: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// The options every browser device runs with: its tasks and its
-/// connections are the browser's, and `store` keeps its sealed keys when
+/// connections are the browser's, the latter by `frasil::Device`'s default,
+/// which also follows the browser's `offline`, `online` and
+/// `visibilitychange` events for them; and `store` keeps its sealed keys when
 /// they are sealed again. From the application's `options`: `blobCache`,
 /// the budget of the blob cache in stored bytes (256 MiB unless given; 0
 /// stores nothing), `keepAllBlobs`, which keeps every blob, and
@@ -78,7 +80,6 @@ fn browser_options(store: JsValue, options: &JsValue) -> Result<Options, JsValue
     #[allow(clippy::arc_with_non_send_sync)]
     let mut browser = Options::new()
         .tasks(Arc::new(BrowserTasks))
-        .connect_with(Arc::new(BrowserConnect))
         .keep_keys(Arc::new(JsKeys::new(store)));
     if options.is_object() {
         let budget = field(options, "blobCache")?;

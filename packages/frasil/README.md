@@ -106,9 +106,24 @@ difference: admission by code is not available in browsers yet (see
   presented once it carries. For a peer it has a connection to it resolves to
   that same connection, and `connect` on a connection that has not carried yet
   tries at once.
-  A page can send no WebSocket Ping, so a WebSocket that stops
-  carrying data with no error is found lost only when the browser's own
-  connection gives up or a write fails, which can take minutes.
+- **Network and visibility.** A page can send no WebSocket Ping, so the
+  device follows the browser's `offline` and `online` events instead, in a
+  page and in a worker. A WebSocket open when the browser reported the network
+  gone is counted lost at the `online` after it (`losses`, `lost`, and
+  `"retrying"` then `"back"`, as for any loss) and the connection dials again
+  at once. A page cannot tell whether that WebSocket survived, so one that did
+  is closed and opened again all the same. An `offline` alone changes nothing:
+  browsers sometimes report one wrongly, and a WebSocket may survive it. A
+  connection waiting to dial again, after a loss or before its first
+  WebSocket, dials at once at any `online`, with an `offline` before it or
+  none, as when the page opened offline, and when the page is shown again
+  (`visibilitychange`), since a hidden page's timers may run up to a minute
+  late. The wait after the peer's `reconnect` runs out as the peer asked, and
+  triggers that come together make one attempt. A WebSocket whose path dies
+  with no `offline`, as when a router loses its uplink, or one that is
+  waiting to take a message when the `online` comes, is still found lost only
+  when the browser's own connection gives up or a write fails, which can take
+  minutes.
 - **Durability.** A peer acknowledges what it keeps; until then a change is
   offered again, and kept at rest across reloads. A change a peer refuses
   `busy` or `rate_limited`, which says only that it did not keep it then, is

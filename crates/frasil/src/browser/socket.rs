@@ -466,7 +466,11 @@ impl Tasks for BrowserTasks {
 }
 
 /// A device's connections to peers, over the browser's `WebSocket` and
-/// `fetch`.
+/// `fetch`. A device in a browser uses it when the application supplies no
+/// connector, and then follows the browser's `offline`, `online` and
+/// `visibilitychange` events for its connections ([`crate::browser`]); one
+/// given it through [`Options::connect_with`](crate::Options::connect_with)
+/// follows none of them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BrowserConnect;
 

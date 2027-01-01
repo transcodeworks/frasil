@@ -8,7 +8,7 @@
 
 use crate::advanced::{AdapterRegistry, Engine, Platform};
 use crate::peer::socket::{Cancel, ServerSocket, connect_socket};
-use crate::peer::{CONNECTION_ENDED, MailboxAsk, PeerHandle};
+use crate::peer::{CONNECTION_ENDED, MailboxAsk, NETWORK_LOST, PeerHandle};
 use frasil_store::BoxFuture;
 use frasil_transport::codes::{Right, Service};
 use frasil_transport::messages::Granted;
@@ -1895,4 +1895,325 @@ async fn a_connector_without_the_method_is_unsupported_and_opens_nothing() {
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert!(seen(&changes).is_empty());
     device.close().await.unwrap();
+}
+
+/// Loses `count` transports the peer never granted on, each dialed again
+/// as soon as its wait allows: the bound then stands at its cap, so that a
+/// wait drawn after the next loss is almost surely long.
+async fn at_the_cap(peer: &Arc<Peer>, handle: &PeerHandle) {
+    for _ in 0..5 {
+        let opened = peer.opened();
+        peer.cut();
+        until(|| peer.opened() == opened + 1 && !handle.status().reconnecting).await;
+    }
+    assert_eq!(bound(handle), 60);
+}
+
+/// The device's network goes offline: nothing changes for a transport
+/// that runs, however long it stays so. At the `online` after it, that
+/// transport is lost, for the network, and the connection dials again at
+/// once, with no wait, under the bound a loss gives; the next transport
+/// runs, one loss counted.
+#[tokio::test(start_paused = true)]
+async fn a_transport_open_before_offline_is_lost_at_online_and_dialed_at_once() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    at_the_cap(&peer, &handle).await;
+    handle.offline();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let status = handle.status();
+    assert_eq!(peer.opened(), 6);
+    assert!(!status.reconnecting);
+    assert_eq!(status.losses, 5);
+
+    peer.dials.send_replace(false);
+    let attempts = status.reconnect_attempts;
+    let asked = tokio::time::Instant::now();
+    handle.online();
+    until(|| handle.status().reconnect_attempts == attempts + 1).await;
+    assert!(
+        asked.elapsed() < Duration::from_millis(100),
+        "{:?} of a {:?} wait",
+        asked.elapsed(),
+        drawn(&handle)
+    );
+    let status = handle.status();
+    assert!(status.reconnecting);
+    assert_eq!(status.transport_lost.as_deref(), Some(NETWORK_LOST));
+    assert_eq!(status.losses, 6);
+    assert_eq!(bound(&handle), 60, "the bound a loss gives");
+    assert_eq!(status.closed, None);
+    peer.dials.send_replace(true);
+    until(|| peer.opened() == 7 && !handle.status().reconnecting).await;
+    let status = handle.status();
+    assert_eq!((status.reconnects, status.losses), (6, 6));
+    assert_eq!(status.transport_lost, None);
+    handle.close();
+}
+
+/// An `online` with no `offline` before it leaves a transport that runs
+/// as it is.
+#[tokio::test(start_paused = true)]
+async fn online_with_no_offline_before_it_leaves_a_transport_running() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    handle.online();
+    handle.redial_soon();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let status = handle.status();
+    assert_eq!(peer.opened(), 1);
+    assert_eq!((status.losses, status.reconnect_attempts), (0, 0));
+    assert!(!status.reconnecting);
+    handle.close();
+}
+
+/// A transport opened after the network went offline runs on at the
+/// `online`: whether the one before it was lost while it ran, or while
+/// the connection was away.
+#[tokio::test(start_paused = true)]
+async fn a_transport_opened_since_offline_runs_on_at_online() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    // Offline while the first transport runs, which is then lost.
+    handle.offline();
+    peer.cut();
+    until(|| peer.opened() == 2 && !handle.status().reconnecting).await;
+    handle.online();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(peer.opened(), 2);
+    assert_eq!(handle.status().losses, 1);
+
+    // Offline while the connection is away.
+    peer.dials.send_replace(false);
+    peer.cut();
+    until(|| handle.status().reconnecting).await;
+    handle.offline();
+    peer.dials.send_replace(true);
+    until(|| peer.opened() == 3 && !handle.status().reconnecting).await;
+    handle.online();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(peer.opened(), 3);
+    assert_eq!(handle.status().losses, 2);
+    handle.close();
+}
+
+/// While the connection waits to connect again after a loss, the network
+/// coming back, or the page shown, ends the wait: the attempt starts at
+/// once.
+#[tokio::test(start_paused = true)]
+async fn online_or_shown_ends_the_wait_after_a_loss() {
+    for shown in [false, true] {
+        let peer = Peer::new(true);
+        let (_device, handle) = connected(&peer).await;
+        away_for_a_while(&peer, &handle, false).await;
+        let (opened, wait) = (peer.opened(), drawn(&handle));
+        let asked = tokio::time::Instant::now();
+        if shown {
+            handle.redial_soon();
+        } else {
+            handle.offline();
+            handle.online();
+        }
+        until(|| peer.opened() == opened + 1 && !handle.status().reconnecting).await;
+        assert!(
+            asked.elapsed() < Duration::from_millis(100),
+            "{:?} of a {wait:?} wait",
+            asked.elapsed()
+        );
+        handle.close();
+    }
+}
+
+/// While the connection waits after the peer's `reconnect`, neither the
+/// network coming back nor the page shown shortens the wait the peer
+/// asked for.
+#[tokio::test(start_paused = true)]
+async fn online_or_shown_leaves_the_wait_after_reconnect() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    away_for_a_while(&peer, &handle, true).await;
+    let (opened, wait) = (peer.opened(), drawn(&handle));
+    let asked = tokio::time::Instant::now();
+    handle.offline();
+    handle.online();
+    handle.redial_soon();
+    until(|| peer.opened() == opened + 1 && !handle.status().reconnecting).await;
+    assert!(
+        asked.elapsed() + Duration::from_millis(20) >= wait,
+        "{:?} of a {wait:?} wait",
+        asked.elapsed()
+    );
+    assert_eq!(handle.status().losses, 0);
+    handle.close();
+}
+
+/// The network coming back, the page shown and asks to dial now, made
+/// together, go with one attempt, after a transport found lost at the
+/// `online` as while the connection waits; one that fails doubles the
+/// bound as any does.
+#[tokio::test(start_paused = true)]
+async fn the_network_and_asks_to_dial_now_together_take_one_attempt() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    peer.failing.store(usize::MAX, Ordering::SeqCst);
+    handle.offline();
+    handle.online();
+    handle.redial_soon();
+    let answers = together((0..3).map(|_| handle.dial_now()).collect()).await;
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+    let status = handle.status();
+    assert_eq!(status.reconnect_attempts, 1, "one attempt");
+    assert_eq!(status.losses, 1);
+    // The attempt went under the bound the loss gave, 5 seconds; the wait
+    // after it is drawn under twice that.
+    assert_eq!(bound(&handle), 10);
+
+    handle.offline();
+    handle.online();
+    handle.redial_soon();
+    handle.online();
+    let answers = together((0..3).map(|_| handle.dial_now()).collect()).await;
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+    let status = handle.status();
+    assert_eq!(status.reconnect_attempts, 2, "one attempt");
+    assert_eq!(bound(&handle), 20);
+    peer.failing.store(0, Ordering::SeqCst);
+    assert_eq!(handle.dial_now().await, Ok(()));
+    assert_eq!(handle.status().losses, 1);
+    handle.close();
+}
+
+/// A transport lost at the `online` raises `Retrying` with the network as
+/// why, then `Back` once the next runs, on the same `Peer`.
+#[tokio::test(start_paused = true)]
+async fn a_transport_lost_at_online_raises_retrying_then_back() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect(URL).await.unwrap();
+    link.handle().offline();
+    link.handle().online();
+    until(|| seen(&changes).len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(
+        seen(&changes),
+        [
+            PeerChange::Retrying {
+                lost: Some(NETWORK_LOST.into())
+            },
+            PeerChange::Back,
+        ]
+    );
+    let status = link.status();
+    assert!(status.connected);
+    assert_eq!((status.reconnects, status.losses), (1, 1));
+    assert!(device.peers()[0].is(&link));
+    device.close().await.unwrap();
+}
+
+/// `offline` and `online` told again and again, before the connection
+/// takes any of them, lose the transport that ran at the first `offline`
+/// once, with one attempt: the transport opened for it ran at none of
+/// them, and stays. A loss that comes later by itself waits as any does.
+#[tokio::test(start_paused = true)]
+async fn offline_and_online_told_again_and_again_lose_one_transport_once() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    for _ in 0..3 {
+        handle.offline();
+        handle.online();
+    }
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let status = handle.status();
+    assert!(!status.reconnecting);
+    assert_eq!(
+        (peer.opened(), status.losses, status.reconnect_attempts),
+        (2, 1, 1)
+    );
+
+    peer.dials.send_replace(false);
+    let asked = tokio::time::Instant::now();
+    peer.cut();
+    until(|| handle.status().reconnect_attempts == 2).await;
+    assert!(
+        asked.elapsed() + Duration::from_millis(20) >= drawn(&handle),
+        "{:?} of a {:?} wait",
+        asked.elapsed(),
+        drawn(&handle)
+    );
+    peer.dials.send_replace(true);
+    until(|| peer.opened() == 3 && !handle.status().reconnecting).await;
+    assert_eq!(handle.status().losses, 2);
+    handle.close();
+}
+
+/// A transport the peer closes with `reconnect` after an `offline` takes
+/// the mark with it: the one opened in its place runs on at the `online`.
+#[tokio::test(start_paused = true)]
+async fn a_transport_opened_after_a_reconnect_close_runs_on_at_online() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    handle.offline();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    peer.grant();
+    peer.close_with(frasil_transport::Code::Reconnect.websocket());
+    until(|| peer.opened() == 2 && !handle.status().reconnecting).await;
+    handle.online();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let status = handle.status();
+    assert_eq!(peer.opened(), 2);
+    assert_eq!((status.reconnects, status.losses), (1, 0));
+    assert!(!status.reconnecting);
+    handle.close();
+}
+
+/// A connection that still dials for its first transport, as one made
+/// while the device's network was gone, ends its wait at an `online`,
+/// with no `offline` told before it, and when the page is shown: the
+/// attempt starts at once, and counts as no loss.
+#[tokio::test(start_paused = true)]
+async fn online_or_shown_ends_the_wait_before_a_first_transport() {
+    for shown in [false, true] {
+        let peer = Peer::new(true);
+        peer.failing.store(usize::MAX, Ordering::SeqCst);
+        let device = device(&peer).await;
+        let link = device.connect_when_reachable(URL).await.unwrap();
+        // Until the connection waits a second at least before its next
+        // attempt.
+        loop {
+            let attempts = link.handle().status().reconnect_attempts;
+            until(|| {
+                let status = link.handle().status();
+                status.reconnect_attempts > attempts || status.reconnect_wait.is_some()
+            })
+            .await;
+            let status = link.handle().status();
+            if status.reconnect_attempts == attempts
+                && drawn(link.handle()) >= Duration::from_secs(1)
+            {
+                break;
+            }
+            until(|| link.handle().status().reconnect_attempts > attempts).await;
+        }
+        let attempts = link.handle().status().reconnect_attempts;
+        peer.failing.store(0, Ordering::SeqCst);
+        let asked = tokio::time::Instant::now();
+        if shown {
+            link.handle().redial_soon();
+        } else {
+            link.handle().online();
+        }
+        until(|| link.status().connected).await;
+        assert!(
+            asked.elapsed() < Duration::from_millis(100),
+            "{:?} of a {:?} wait",
+            asked.elapsed(),
+            drawn(link.handle())
+        );
+        let status = link.handle().status();
+        assert_eq!(status.reconnect_attempts, attempts + 1);
+        assert_eq!((status.reconnects, status.losses), (0, 0));
+        device.close().await.unwrap();
+    }
 }
