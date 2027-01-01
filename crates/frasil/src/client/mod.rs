@@ -1161,14 +1161,19 @@ impl Device {
     /// trailing `/` naming the same one. While a connection to it has not
     /// ended, nor been closed, `connect` returns that same [`Peer`], once
     /// it is connected: at once while it runs; while it waits to connect
-    /// again after a loss, it dials now, and returns once that attempt
-    /// connected, or fails with that attempt's error while the connection
-    /// goes on trying, under a wait that keeps growing; while it waits
-    /// after the peer's `reconnect`, the wait runs out as the peer asked.
+    /// again after a loss, or still dials for its first transport
+    /// ([`Device::connect_when_reachable`]), it dials now, and returns once
+    /// that attempt connected, or fails with that attempt's error while
+    /// the connection goes on trying, under a wait that keeps growing;
+    /// while it waits after the peer's `reconnect`, the wait runs out as
+    /// the peer asked.
     /// Calls made together, while one of them opens the connection, wait
     /// for it and return it. Only once every connection to the peer has
     /// ended, or is closing, does `connect` open another, and those leave
-    /// [`Device::peers`]. To start afresh, close the connection first.
+    /// [`Device::peers`]. To start afresh, close the connection first. To
+    /// connect while the peer cannot be reached yet, as when the device
+    /// starts offline, use [`Device::connect_when_reachable`], which
+    /// returns at once and dials until it can.
     ///
     /// # Errors
     ///
@@ -1217,6 +1222,129 @@ impl Device {
             });
         }
         Ok(peer)
+    }
+
+    /// Connects to an always-on peer at its URL as [`Device::connect`]
+    /// does, but returns at once, also while the peer cannot be reached,
+    /// as when the device starts offline: the [`Peer`] has no transport
+    /// yet, and dials for its first by itself, at once and then under the
+    /// waits of a connection that was lost, a random wait whose bound
+    /// starts at 5 seconds and doubles to a minute, for as long as it
+    /// takes. Meanwhile [`PeerStatus::connected`] is `false` and
+    /// [`PeerStatus::reconnecting`] is `true`. Spaces presented meanwhile,
+    /// and changes made, go once the first transport runs; a mailbox
+    /// message is answered at once that the connection ended, as while a
+    /// connection is away after a loss.
+    ///
+    /// [`Event::PeerConnection`] tells the application of it:
+    /// [`PeerChange::Retrying`] with no `lost` as the call returns, which
+    /// only [`Events`] taken before the call see,
+    /// [`PeerChange::Back`] once the first transport runs, and
+    /// [`PeerChange::Ended`] when the peer refuses the device, as a peer of
+    /// another version or revision does, or closes it with a code other
+    /// than `reconnect`: such a close ends it as it ends a connection that
+    /// had been open, and [`PeerStatus::closed`] holds why. Attempts that
+    /// fail raise nothing, and a peer that never answers, as at a URL
+    /// that names no peer, is dialed for as long as the connection is
+    /// open: [`Device::connect`] on it dials now and returns that
+    /// attempt's error, which is how an application learns why.
+    ///
+    /// The device keeps one connection per peer: while a connection to it
+    /// has not ended, nor been closed, this returns that same [`Peer`],
+    /// whether it carries or not, and dials nothing now. [`Device::connect`]
+    /// called on a connection that still dials for its first transport
+    /// dials now, and returns once that attempt connected, or fails with
+    /// that attempt's error while the connection goes on trying. A call
+    /// made while [`Device::connect`] opens a connection to the peer waits
+    /// until that call connected or failed, and so does not return at once.
+    /// [`Peer::close`] and [`Device::close`] stop the attempts.
+    ///
+    /// # Errors
+    ///
+    /// Only for a URL the device may not use, as [`Device::connect`]
+    /// refuses it before it dials, and on a device that was closed:
+    /// [`Error::NotAllowed`] for a URL that is not HTTPS, and once
+    /// [`Device::close`] was called, after which the device starts no
+    /// connection; [`Error::Unsupported`] in a build without the `server`
+    /// feature and no [`Options::connect_with`], or with a connector that
+    /// does not implement
+    /// [`Connect::connect_when_reachable`](crate::advanced::Connect::connect_when_reachable).
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub async fn connect_when_reachable(&self, url: &str) -> Result<Peer> {
+        if self.is_closed() {
+            return Err(Error::NotAllowed("the device is closed"));
+        }
+        let _turn = self.inner.connecting.turn(url).await;
+        let spaces = self.inner.engine.spaces_for_peers().await;
+        if let Some(peer) = self.connection_to(url) {
+            // Every space a fresh connection would present, as it would.
+            for space in spaces {
+                peer.present(space);
+            }
+            return Ok(peer);
+        }
+        let handle = match &self.inner.connect {
+            Some(connect) => connect.connect_when_reachable(
+                self.inner.engine.clone(),
+                url.to_owned(),
+                spaces.clone(),
+                self.inner.tasks.clone(),
+            )?,
+            None => peers::connect_default_when_reachable(&self.inner.engine, url, spaces.clone())?,
+        };
+        let peer = Peer::new(url, handle, spaces);
+        {
+            let mut peers = self
+                .inner
+                .peers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Those that ended give way to the new one.
+            peers.retain(|other| {
+                !crate::hints::same_peer(other.url(), url) || !other.handle().is_ending()
+            });
+            peers.push(peer.clone());
+        }
+        // `Device::close` closes the connections it finds: one it was
+        // called too early to find is closed here, so that none dials on.
+        if self.is_closed() {
+            peer.close();
+            self.inner
+                .peers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|other| !other.is(&peer));
+            return Err(Error::NotAllowed("the device is closed"));
+        }
+        self.report_opening(&peer);
+        #[cfg(all(feature = "iroh", feature = "server"))]
+        self.take_relays_once_carrying(&peer);
+        Ok(peer)
+    }
+
+    /// Takes the relays the peer names ([`Device::take_relays_of`]) once
+    /// `peer`, which has no transport yet, first carries; nothing if it
+    /// ends before. It holds neither the device nor the connection.
+    #[cfg(all(feature = "iroh", feature = "server"))]
+    fn take_relays_once_carrying(&self, peer: &Peer) {
+        let mut phases = peer.handle().phase().phases;
+        let url = peer.url().to_owned();
+        let device = Arc::downgrade(&self.inner);
+        self.spawn(Box::pin(async move {
+            loop {
+                match &*phases.borrow_and_update() {
+                    crate::peer::Phase::Carrying => break,
+                    crate::peer::Phase::Ended(_) => return,
+                    crate::peer::Phase::Retrying(_) => {}
+                }
+                if phases.changed().await.is_err() {
+                    return;
+                }
+            }
+            if let Some(inner) = device.upgrade() {
+                Device { inner }.take_relays_of(&url);
+            }
+        }));
     }
 
     /// The device's connection to the peer at `url` that has not ended and

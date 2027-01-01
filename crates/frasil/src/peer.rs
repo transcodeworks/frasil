@@ -652,8 +652,16 @@ pub struct PeerStatus {
     /// Whether the connection is waiting to connect again, or connecting
     /// again, after the peer closed it with `reconnect` or after its
     /// transport was lost (transport.md, "Reconnecting elsewhere",
-    /// "Connecting again after a loss").
+    /// "Connecting again after a loss"), or waiting or dialing for its
+    /// first transport ([`opening`](Self::opening)).
     pub reconnecting: bool,
+    /// Whether the connection has had no transport yet and dials for its
+    /// first, under the waits of a connection that was lost, for as long
+    /// as the peer cannot be reached: one opened with
+    /// [`connect_server_when_reachable`] or
+    /// [`socket::connect_socket_when_reachable`]. `false` once a transport
+    /// runs, and once the connection ends.
+    pub opening: bool,
     /// How many times the connection has connected again, after a
     /// `reconnect` close or a loss.
     pub reconnects: u64,
@@ -830,7 +838,8 @@ impl PeerHandle {
 
     /// Waits until the connection is connected, and dials now if it waits
     /// to connect again after a loss: `Ok` at once while a transport runs;
-    /// while the connection waits after a loss, the wait ends and an
+    /// while the connection waits after a loss, or between attempts at its
+    /// first transport ([`PeerStatus::opening`]), the wait ends and an
     /// attempt starts now, under the bound it had; while it waits after a
     /// `reconnect` close, which the peer asked for, the wait runs out as
     /// it would; while an attempt is under way, that attempt. `Err` with
@@ -1016,14 +1025,15 @@ impl PeerHandle {
     }
 
     /// Whether the connection can take a request now or in a moment: it
-    /// has not ended, and it is not connecting again after a loss. One
-    /// connecting again after a `reconnect` close is back in a moment,
-    /// while one connecting again after a loss may stay away for long
-    /// (transport.md, "Connecting again after a loss").
+    /// has not ended, it is not connecting again after a loss, and it is
+    /// not still dialing for its first transport. One connecting again
+    /// after a `reconnect` close is back in a moment, while one connecting
+    /// again after a loss, or one whose peer has never been reached, may
+    /// stay away for long (transport.md, "Connecting again after a loss").
     #[cfg_attr(not(feature = "adapter-blobs"), allow(dead_code))]
     pub(crate) fn is_reachable(&self) -> bool {
         let status = self.status();
-        status.closed.is_none() && status.transport_lost.is_none()
+        status.closed.is_none() && status.transport_lost.is_none() && !status.opening
     }
 }
 
@@ -1663,13 +1673,16 @@ impl Wire {
 
 /// Where a connection's tasks and timers run: tokio's runtime for the
 /// bindings this crate opens itself; the application's for a socket it
-/// supplies.
+/// supplies, or the device's own tasks for a connection that has no socket
+/// yet ([`socket::connect_socket_when_reachable`]).
 #[derive(Clone)]
 enum Runtime {
     #[cfg(any(feature = "server", feature = "iroh"))]
     Tokio,
     #[cfg(feature = "server-socket")]
     Supplied(Arc<dyn socket::ServerSocket>),
+    #[cfg(feature = "server-socket")]
+    Tasks(Arc<dyn crate::tasks::Tasks>),
 }
 
 impl Runtime {
@@ -1681,6 +1694,8 @@ impl Runtime {
             }
             #[cfg(feature = "server-socket")]
             Self::Supplied(socket) => socket.spawn(Box::pin(task)),
+            #[cfg(feature = "server-socket")]
+            Self::Tasks(tasks) => tasks.spawn(Box::pin(task)),
         }
     }
 
@@ -1690,6 +1705,8 @@ impl Runtime {
             Self::Tokio => Box::pin(tokio::time::sleep(duration)),
             #[cfg(feature = "server-socket")]
             Self::Supplied(socket) => socket.sleep(duration),
+            #[cfg(feature = "server-socket")]
+            Self::Tasks(tasks) => tasks.sleep(duration),
         }
     }
 }
@@ -2581,20 +2598,7 @@ pub async fn connect_server(
     spaces: Vec<EventId>,
 ) -> Result<PeerHandle> {
     let by = origin_acknowledger(origin);
-    let origin = origin.to_owned();
-    let redial: Redial = Arc::new(move || {
-        let origin = origin.clone();
-        Box::pin(async move {
-            let (sink, http, tx, rx, ended) = server::open(&origin).await?;
-            Ok(Opened {
-                wire: Wire::Server(sink, http),
-                channel: frasil_transport::peer::server_channel(&origin),
-                tx,
-                rx,
-                ended,
-            })
-        })
-    });
+    let redial = server_redial(origin);
     let opened = redial().await?;
     start(
         device.clone(),
@@ -2606,6 +2610,61 @@ pub async fn connect_server(
         spaces,
     )
     .await
+}
+
+/// Connects to a peer over the server binding, as [`connect_server`] does,
+/// but returns at once, before any WebSocket opens: the connection has no
+/// transport yet ([`PeerStatus::opening`], `reconnecting`). It dials at
+/// once, and after each attempt that fails, whose WebSocket does not open
+/// or whose handshake does not complete, it dials again under the waits of
+/// a connection that was lost: a random wait whose bound starts at
+/// `reconnect_wait` and doubles to `reconnect_wait_cap`, for as long as it
+/// takes (transport.md, "Connecting again after a loss"). Once a transport
+/// runs, the connection goes on as [`connect_server`]'s. A close code
+/// other than `reconnect`, or a `PeerHello` the device refuses, as of
+/// another version or revision, ends it, with the reason in
+/// [`PeerStatus::closed`], as it ends a connection that had been open.
+/// Commands given meanwhile wait for the first transport, as they wait
+/// while a connection connects again after a loss. It spawns on tokio's
+/// runtime, so it is called from within one.
+///
+/// # Errors
+///
+/// [`Error::NotAllowed`] for an origin [`connect_url`] refuses.
+#[cfg(feature = "server")]
+pub fn connect_server_when_reachable(
+    device: &Engine,
+    origin: &str,
+    spaces: Vec<EventId>,
+) -> Result<PeerHandle> {
+    connect_url(origin)?;
+    Ok(start_unopened(
+        device.clone(),
+        Runtime::Tokio,
+        origin_acknowledger(origin),
+        server_redial(origin),
+        spaces,
+    ))
+}
+
+/// Opens a WebSocket of the server binding to `origin`, each time it is
+/// called.
+#[cfg(feature = "server")]
+fn server_redial(origin: &str) -> Redial {
+    let origin = origin.to_owned();
+    Arc::new(move || {
+        let origin = origin.clone();
+        Box::pin(async move {
+            let (sink, http, tx, rx, ended) = server::open(&origin).await?;
+            Ok(Opened {
+                wire: Wire::Server(sink, http),
+                channel: frasil_transport::peer::server_channel(&origin),
+                tx,
+                rx,
+                ended,
+            })
+        })
+    })
 }
 
 /// Connects to a peer over the iroh binding's `frasil/p1/peer`
@@ -2868,24 +2927,53 @@ fn lock(status: &Mutex<PeerStatus>) -> std::sync::MutexGuard<'_, PeerStatus> {
     status.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why a connection has no transport while it dials ([`dial_again`]).
+#[derive(Clone, Copy)]
+enum Away<'a> {
+    /// The peer closed the last transport with `reconnect`.
+    Reconnect,
+    /// The last transport was lost, for this reason.
+    Lost(&'a str),
+    /// No transport of the connection has run yet (`start_unopened`).
+    #[cfg_attr(
+        not(any(feature = "server", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    Unopened,
+}
+
+impl Away<'_> {
+    /// Whether the connection may stay away for long: after a loss, or
+    /// before its first transport, whose peer may be unreachable for
+    /// hours. A wait then ends for an ask to dial now, and a mailbox
+    /// message is answered at once.
+    fn long(self) -> bool {
+        !matches!(self, Self::Reconnect)
+    }
+}
+
 /// Connects again after a `reconnect` close, or after the transport was
-/// lost, whose reason is `lost` (transport.md, "Reconnecting elsewhere",
-/// "Connecting again after a loss"): waits a random time from 0 to `bound`,
-/// then opens a fresh transport to the same peer and runs its handshake,
-/// doubling the bound after each attempt that fails, to at most
-/// `reconnect_wait_cap`, for as long as it takes. Returns the transport and
-/// the bound of the wait before it, or why the connection ends instead: the
-/// device closed it, the peer closed it with another code or sent a
-/// `PeerHello` the device refuses, or it cannot open another transport, when
-/// the reason is the loss. Commands taken meanwhile are held.
+/// lost (transport.md, "Reconnecting elsewhere", "Connecting again after a
+/// loss"), or connects for the first time (`Away::Unopened`): waits a
+/// random time from 0 to `bound`, then opens a fresh transport to the same
+/// peer and runs its handshake, doubling the bound after each attempt that
+/// fails, to at most `reconnect_wait_cap`, for as long as it takes. A first
+/// connection's first attempt starts at once, with no wait, and the bound
+/// of the wait after it is `bound`. Returns the transport and the bound of
+/// the wait before it, `None` when it opened with none, or why the
+/// connection ends instead: the device closed it, the peer closed it with
+/// another code or sent a `PeerHello` the device refuses, or it cannot open
+/// another transport, when the reason is the loss. Commands taken
+/// meanwhile are held.
 ///
 /// An ask of [`PeerHandle::dial_now`] goes into `dialing`, and is answered
 /// by the next attempt: at its failure here, and once its transport runs by
-/// the caller. During a wait after a loss it ends the wait, so that the
-/// attempt starts at once, under the same bound, and one that fails doubles
-/// it as any does; the wait after a `reconnect` close, which the peer asked
-/// for, runs out as it would. Asks taken before an attempt's end are
-/// noticed go with it: each ask starts at most one attempt.
+/// the caller. During a wait after a loss, or between a first connection's
+/// attempts, it ends the wait, so that the attempt starts at once, under
+/// the same bound, and one that fails doubles it as any does; the wait
+/// after a `reconnect` close, which the peer asked for, runs out as it
+/// would. Asks taken before an attempt's end are noticed go with it: each
+/// ask starts at most one attempt.
 #[allow(clippy::too_many_arguments)]
 async fn dial_again(
     device: &Engine,
@@ -2896,31 +2984,29 @@ async fn dial_again(
     held: &mut VecDeque<Command>,
     dialing: &mut Vec<DialReply>,
     mut bound: Duration,
-    lost: Option<&str>,
-) -> std::result::Result<(Dialed, Duration), String> {
+    after: Away<'_>,
+) -> std::result::Result<(Dialed, Option<Duration>), String> {
     let ended = |dialing: &mut Vec<DialReply>, why: String| {
         answer_dialing(dialing, &Err(why.clone()));
         Err(why)
     };
+    let long = after.long();
+    // A first connection dials at once; every other attempt waits.
+    let mut waits = !matches!(after, Away::Unopened);
     loop {
-        let random = match device.platform().nonce::<8>() {
-            Ok(random) => random,
-            Err(error) => return ended(dialing, error.to_string()),
-        };
-        let wait = random_wait_with(bound, random);
-        lock(status).reconnect_wait = Some((bound, wait));
-        // Only a wait after a loss ends for an ask to dial now.
-        let now = lost.is_some().then_some(());
-        let waited = away(
-            runtime.sleep(wait),
-            commands,
-            held,
-            dialing,
-            lost.is_some(),
-            now,
-        );
-        if waited.await.is_none() {
-            return ended(dialing, "closed by the device".into());
+        if waits {
+            let random = match device.platform().nonce::<8>() {
+                Ok(random) => random,
+                Err(error) => return ended(dialing, error.to_string()),
+            };
+            let wait = random_wait_with(bound, random);
+            lock(status).reconnect_wait = Some((bound, wait));
+            // Only a wait that may last long ends for an ask to dial now.
+            let now = long.then_some(());
+            let waited = away(runtime.sleep(wait), commands, held, dialing, long, now);
+            if waited.await.is_none() {
+                return ended(dialing, "closed by the device".into());
+            }
         }
         lock(status).reconnect_attempts += 1;
         let attempt = async {
@@ -2932,16 +3018,17 @@ async fn dial_again(
             };
             match opened {
                 Ok(opened) => handshake(device, opened, runtime).await,
-                Err(Error::Unsupported(why)) => Err(Unopened::Refused(lost.map_or_else(
-                    || format!("closed by the peer: reconnect ({why})"),
-                    str::to_owned,
-                ))),
+                Err(Error::Unsupported(why)) => Err(Unopened::Refused(match after {
+                    Away::Reconnect => format!("closed by the peer: reconnect ({why})"),
+                    Away::Lost(lost) => lost.to_owned(),
+                    Away::Unopened => why.to_owned(),
+                })),
                 Err(error) => Err(Unopened::Lost(error)),
             }
         };
-        let failed = match away(attempt, commands, held, dialing, lost.is_some(), None).await {
+        let failed = match away(attempt, commands, held, dialing, long, None).await {
             None => return ended(dialing, "closed by the device".into()),
-            Some(Ok(Some(dialed))) => return Ok((dialed, bound)),
+            Some(Ok(Some(dialed))) => return Ok((dialed, waits.then_some(bound))),
             // Only a `reconnect` close, or a transport lost or never
             // opened, is an attempt that failed; any other close code, or
             // a refused `PeerHello`, ends the connection.
@@ -2951,11 +3038,14 @@ async fn dial_again(
         };
         // The asks taken before the failure was noticed went with this
         // attempt: none of them starts another.
-        if !take_ready(commands, held, dialing, lost.is_some()) {
+        if !take_ready(commands, held, dialing, long) {
             return ended(dialing, "closed by the device".into());
         }
         answer_dialing(dialing, &Err(failed));
-        bound = reconnect_bound_after(bound);
+        if waits {
+            bound = reconnect_bound_after(bound);
+        }
+        waits = true;
     }
 }
 
@@ -2973,10 +3063,10 @@ async fn start(
     spaces: Vec<EventId>,
 ) -> Result<PeerHandle> {
     let status = Arc::new(Mutex::new(PeerStatus::default()));
-    let (commands, mut commands_rx) = mpsc::unbounded_channel();
+    let (commands, commands_rx) = mpsc::unbounded_channel();
     // Each space is presented first, on whichever transport the connection
     // opens.
-    let mut held: VecDeque<Command> = spaces.into_iter().map(Command::Attach).collect();
+    let held: VecDeque<Command> = spaces.into_iter().map(Command::Attach).collect();
     let first = handshake(&device, opened, &runtime).await?;
     let closing = Arc::new(AtomicBool::new(false));
     let phase = watch::Sender::new(Phase::Carrying);
@@ -3002,57 +3092,159 @@ async fn start(
             };
             lock(&status).reconnecting = true;
             phase.send_replace(Phase::Retrying(None));
-            spawner.spawn(async move {
-                let mut dialing = Vec::new();
-                let dialed = dial_again(
-                    &device,
-                    &runtime,
-                    &redial,
-                    &status,
-                    &mut commands_rx,
-                    &mut held,
-                    &mut dialing,
-                    reconnect_wait(),
-                    None,
-                )
-                .await;
-                match dialed {
-                    Ok((dialed, bound)) => {
-                        {
-                            let mut status = lock(&status);
-                            status.reconnecting = false;
-                            status.reconnects += 1;
-                        }
-                        phase.send_replace(Phase::Carrying);
-                        answer_dialing(&mut dialing, &Ok(()));
-                        let (mut driver, rx) =
-                            Driver::new(device, dialed, runtime, by, Some(redial), status, held);
-                        driver.last_bound = Some(bound);
-                        driver.closing = closing;
-                        driver.phase = phase;
-                        driver.also = also;
-                        driver.serve_to_end(rx, commands_rx).await;
-                    }
-                    Err(why) => {
-                        {
-                            let mut status = lock(&status);
-                            status.reconnecting = false;
-                            status.closed = Some(why.clone());
-                        }
-                        phase.send_replace(Phase::Ended(why));
-                    }
-                }
-            });
+            spawner.spawn(serve_from_dial(
+                First {
+                    device,
+                    runtime,
+                    by,
+                    also,
+                    redial,
+                    status,
+                    closing,
+                    phase,
+                },
+                commands_rx,
+                held,
+                Away::Reconnect,
+            ));
         }
     }
     Ok(handle)
+}
+
+/// A connection with no transport yet: it presents `spaces` on its first,
+/// which its driver dials at once and, after each attempt that fails,
+/// again under the waits of a connection that was lost, for as long as it
+/// takes ([`dial_again`]). Until one runs, its status is `reconnecting`
+/// and `opening`, its phase `Retrying` with no loss, and the commands it
+/// takes wait as they do while a connection connects again after a loss.
+#[cfg(any(feature = "server", feature = "server-socket"))]
+fn start_unopened(
+    device: Engine,
+    runtime: Runtime,
+    by: Acknowledger,
+    redial: Redial,
+    spaces: Vec<EventId>,
+) -> PeerHandle {
+    let status = Arc::new(Mutex::new(PeerStatus {
+        reconnecting: true,
+        opening: true,
+        ..PeerStatus::default()
+    }));
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let held: VecDeque<Command> = spaces.into_iter().map(Command::Attach).collect();
+    let closing = Arc::new(AtomicBool::new(false));
+    let phase = watch::Sender::new(Phase::Retrying(None));
+    let handle = PeerHandle {
+        status: status.clone(),
+        commands,
+        by,
+        closing: closing.clone(),
+        phase: phase.clone(),
+    };
+    let spawner = runtime.clone();
+    spawner.spawn(serve_from_dial(
+        First {
+            device,
+            runtime,
+            by,
+            also: Vec::new(),
+            redial,
+            status,
+            closing,
+            phase,
+        },
+        commands_rx,
+        held,
+        Away::Unopened,
+    ));
+    handle
+}
+
+/// What a connection that has no transport running starts from.
+struct First {
+    device: Engine,
+    runtime: Runtime,
+    by: Acknowledger,
+    also: Vec<Acknowledger>,
+    redial: Redial,
+    status: Arc<Mutex<PeerStatus>>,
+    closing: Arc<AtomicBool>,
+    phase: watch::Sender<Phase>,
+}
+
+/// Dials a connection's transport, when its first was closed with
+/// `reconnect` (`Away::Reconnect`) or it has had none (`Away::Unopened`),
+/// then runs the connection over it to its end; or records why the
+/// connection ended before one ran.
+async fn serve_from_dial(
+    first: First,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut held: VecDeque<Command>,
+    after: Away<'static>,
+) {
+    let First {
+        device,
+        runtime,
+        by,
+        also,
+        redial,
+        status,
+        closing,
+        phase,
+    } = first;
+    let mut dialing = Vec::new();
+    let dialed = dial_again(
+        &device,
+        &runtime,
+        &redial,
+        &status,
+        &mut commands,
+        &mut held,
+        &mut dialing,
+        reconnect_wait(),
+        after,
+    )
+    .await;
+    match dialed {
+        Ok((dialed, bound)) => {
+            {
+                let mut status = lock(&status);
+                status.reconnecting = false;
+                status.opening = false;
+                // A first transport is no connecting again.
+                if !matches!(after, Away::Unopened) {
+                    status.reconnects += 1;
+                }
+            }
+            phase.send_replace(Phase::Carrying);
+            answer_dialing(&mut dialing, &Ok(()));
+            let (mut driver, rx) =
+                Driver::new(device, dialed, runtime, by, Some(redial), status, held);
+            driver.last_bound = bound;
+            driver.closing = closing;
+            driver.phase = phase;
+            driver.also = also;
+            driver.serve_to_end(rx, commands).await;
+        }
+        Err(why) => {
+            {
+                let mut status = lock(&status);
+                status.reconnecting = false;
+                status.opening = false;
+                status.closed = Some(why.clone());
+            }
+            phase.send_replace(Phase::Ended(why));
+        }
+    }
 }
 
 /// Runs `future` while taking the device's commands: `None` when the
 /// device closes the connection meanwhile. Every other command is held, to
 /// be carried out on the next transport, once: one that repeats a command
 /// already held is dropped ([`repeats`]). While the connection connects
-/// again after a loss (`lost`), which may take long, a mailbox message is
+/// again after a loss, or dials for its first transport (`lost`, as
+/// [`Away::long`] says), which may take long, a mailbox message is
 /// answered at once that the connection ended, as one in flight is when
 /// its transport ends. An ask to dial now ([`PeerHandle::dial_now`]) goes
 /// into `dialing`; given `now`, the first ends the step with it, once every
@@ -3743,7 +3935,7 @@ impl Driver {
             &mut held,
             &mut dialing,
             bound,
-            lost.as_deref(),
+            lost.as_deref().map_or(Away::Reconnect, Away::Lost),
         )
         .await?;
         let Dialed {
@@ -3758,7 +3950,7 @@ impl Driver {
         self.incoming = tx;
         self.ended = ended;
         self.held = held;
-        self.last_bound = Some(bound);
+        self.last_bound = bound;
         self.progressed = false;
         self.lasted = false;
         {
@@ -8142,7 +8334,7 @@ pub mod socket {
 
     use super::{
         AtomicBool, Incoming, Opened, Ordering, PeerHandle, Redial, Runtime, Stopped, Wire,
-        administer, coded_close, origin_acknowledger, read, sort, start,
+        administer, coded_close, origin_acknowledger, read, sort, start, start_unopened,
     };
     use crate::device::Engine;
     use crate::error::{Error, Result};
@@ -8269,6 +8461,60 @@ pub mod socket {
             spaces,
         )
         .await
+    }
+
+    /// Opens a new socket to a peer's connect route, each time it is
+    /// called ([`connect_socket_when_reachable`]): `Err` with why when it
+    /// did not open, as when the peer cannot be reached.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub type OpenSocket = Arc<
+        dyn Fn() -> BoxFuture<'static, Result<Arc<dyn ServerSocket>, String>>
+            + Send
+            + std::marker::Sync,
+    >;
+    /// [`OpenSocket`] on `wasm32`, whose futures and sockets stay on one
+    /// thread.
+    #[cfg(target_arch = "wasm32")]
+    pub type OpenSocket =
+        Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<dyn ServerSocket>, String>>>;
+
+    /// Connects to a peer over sockets the application opens to the
+    /// connect route of `origin`, as [`connect_socket`] does, but returns
+    /// at once, before any socket opens: the connection has no transport
+    /// yet ([`PeerStatus::opening`](super::PeerStatus::opening),
+    /// `reconnecting`). It calls `open` at once, and after each attempt that
+    /// fails, whose socket does not open or whose handshake does not
+    /// complete, again under the waits of a connection that was lost: a
+    /// random wait whose bound starts at `reconnect_wait` and doubles to
+    /// `reconnect_wait_cap`, for as long as it takes (transport.md,
+    /// "Connecting again after a loss"). Once a transport runs, the
+    /// connection goes on as [`connect_socket`]'s, and opens every later
+    /// socket with `open` too. A close code other than `reconnect`, or a
+    /// `PeerHello` the device refuses, as of another version or revision,
+    /// ends it, with the reason in
+    /// [`PeerStatus::closed`](super::PeerStatus::closed), as it ends a
+    /// connection that had been open. Its tasks and timers run on `tasks`,
+    /// the device's own, since no socket exists yet to supply them. It
+    /// trims a trailing `/` from `origin`, as the other `socket` functions
+    /// do; checking the origin is the caller's, as with
+    /// [`connect_url`](super::connect_url) before it opens a socket.
+    pub fn connect_socket_when_reachable(
+        device: &Engine,
+        origin: &str,
+        open: OpenSocket,
+        tasks: Arc<dyn crate::tasks::Tasks>,
+        spaces: Vec<EventId>,
+    ) -> PeerHandle {
+        let origin = origin.trim_end_matches('/').to_owned();
+        let by = origin_acknowledger(&origin);
+        let redial: Redial = Arc::new(move || {
+            let (open, origin) = (open.clone(), origin.clone());
+            Box::pin(async move {
+                let socket = open().await.map_err(Error::Connection)?;
+                Ok(opened(socket, &origin))
+            })
+        });
+        start_unopened(device.clone(), Runtime::Tasks(tasks), by, redial, spaces)
     }
 
     /// A connection's transport over `socket`, read on its own tasks.

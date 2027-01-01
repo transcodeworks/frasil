@@ -286,8 +286,35 @@ minute. Over iroh, QUIC's own keep-alive and idle timeout notice a dead
 path. A browser can send no Ping: there such a transport is found lost
 only when the browser's own connection gives up or a write fails, which
 can take minutes.
-The first `connect` still fails when the peer cannot be reached; nothing
-retries a connection that never opened.
+
+`Device::connect` fails when the peer cannot be reached: its error is how
+an application tells a person that the address they typed is wrong. A
+device that starts offline, or whose peer is down, calls
+`Device::connect_when_reachable` instead. It returns at once, with a `Peer`
+that has no transport yet and dials for its first by itself: at once, then
+under the same waits as after a loss, for as long as it takes.
+
+```rust
+let peer = device.connect_when_reachable("https://peer.example.org").await?;
+// `Retrying { lost: None }` is raised as the call returns, and `Back` once
+// the first transport runs, as for a connection that was away.
+assert!(!peer.status().connected);
+```
+
+It fails only for a URL the device may not use, such as plain `http` to a
+host that is not loopback, and on a device that was closed. Take
+`Device::events` before the call to see its `Retrying`. Meanwhile `connected` is `false` and
+`reconnecting` is `true`; spaces the device creates or joins are presented
+once the first transport runs, and values kept with `set` and `enter` go
+as soon as it can carry them ([Offline](#offline)). A peer that refuses the device, as one of another version or revision
+does, or that closes it with a code other than `reconnect`, ends the
+connection as it ends one that had been open: `PeerChange::Ended`, with
+`peer.status().closed` holding why. Called again for the same peer, it
+returns the same `Peer`, and `Device::connect` on a connection that has
+not carried yet makes it try at once, as after a loss, and fails with that
+attempt's error: no attempt that fails raises an event, so this is how an
+application reads why a peer is not reached, as at an address that names
+no peer, which the connection goes on dialing until it is closed.
 
 Member connections, from device to device with no always-on peer, come
 back by themselves too. While the device is open, a member it keeps an

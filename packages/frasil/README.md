@@ -95,6 +95,17 @@ difference: admission by code is not available in browsers yet (see
   another, and the ended one leaves `device.peers()`. A `"peerConnection"`
   event says when a connection stops carrying (`"retrying"`), carries again
   (`"back"`) or ends for good (`"ended"`).
+- **Starting offline.** `device.connect(url)` rejects when the peer cannot be
+  reached. `device.connectWhenReachable(url)` resolves at once instead, with a
+  `Peer` that dials for its first WebSocket by itself, at once and then under
+  the same waits, until one opens: a `"peerConnection"` event with
+  `"retrying"` and no `lost` comes as it resolves, and `"back"` once the
+  connection carries. It rejects only for a URL the device may not use, and a
+  peer that refuses the device, as one of another version or revision does,
+  ends the connection (`"ended"`). Spaces the device creates meanwhile are
+  presented once it carries. For a peer it has a connection to it resolves to
+  that same connection, and `connect` on a connection that has not carried yet
+  tries at once.
   A page can send no WebSocket Ping, so a WebSocket that stops
   carrying data with no error is found lost only when the browser's own
   connection gives up or a write fails, which can take minutes.
@@ -145,7 +156,7 @@ difference: admission by code is not available in browsers yet (see
 | `Device.open(storage, unlockKey, options?)` | opens the device kept in `storage`, or creates one there |
 | `device.id` | its member ID |
 | `device.createSpace()`, `device.createSpaceOfKind(kind)`, `device.space(id)`, `device.spaces()` | its spaces; `space.kind()` reads the kind an application gave a space |
-| `device.connect(url)`, `device.peers()` | always-on peers; `peer.status()`, which says whether the connection is connecting again (`reconnecting`, `lost`, `losses`) and lists among the rest the spaces still waiting to connect after the peer refused their presents for now (`waiting`), and those in which the peer served less than the device knows of (`withheld`) or lost events it acknowledged (`rolledBack`), and `peer.close()` |
+| `device.connect(url)`, `device.connectWhenReachable(url)`, `device.peers()` | always-on peers, the second resolving at once and connecting once the peer can be reached; `peer.status()`, which says whether the connection is connecting again (`reconnecting`, `lost`, `losses`) and lists among the rest the spaces still waiting to connect after the peer refused their presents for now (`waiting`), and those in which the peer served less than the device knows of (`withheld`) or lost events it acknowledged (`rolledBack`), and `peer.close()` |
 | `device.events()` | `await events.next()` or `for await (const event of events)`: `"changed"`, `"removed"` (this device left the space's roster), `"leaveActedOn"` (the space's administering devices answered this device's leave requests), `"welcomeHeld"` and `"spaceWelcomed"` (a welcome's space held for the application, or now the device's), `"welcomeDeclineConfirmed"` and `"welcomeDeclineUnconfirmed"` (a declined welcome's leave requests all acknowledged, or 30 days passed without), `"welcomeDeclinedElsewhere"` (another device of the person declined a space this device held, which it forgot: `device.heldWelcomes()` is what is held), `"moved"`, `"delayed"`, `"delivered"`, `"undelivered"`, `"depositPeerDistrusted"`, `"peerConnection"` (a connection of `device.peers()` stopped carrying and dials again, `change: "retrying"` with `lost`, carries again, `"back"`, or ended for good, `"ended"` with `why`; none when `connect` resolves connected, for each attempt, or once `close()` was called), and what the device detects of its peers and members: `"withheld"` (a peer served less than the device knows of), `"rolledBack"` (a peer, or with `member` a member, lost events it acknowledged), `"badStatement"` (a member's head statement named events it could not supply), and checkpoints: `"checkpointPending"` (with `waitingFor`), `"checkpointInEffect"`, `"badCheckpoint"`, `"late"` (with the `changes` to make again), `"mixedCut"`, `"checkpointRival"`, `"checkpointWithheld"`, `"backdatedCheckpoint"`, `"listCheckpointPending"` and `"listCheckpointRival"`; `"needsLaterVersion"` (the space uses a document of a later version than this build: the device signs nothing more there) and `"updateStateChanged"` (what `space.updateState()` gives changed, back to `"none"` included; a space the device forgets is reported no more); and key sets: `"keySetConflict"` (a member device's key-set statement contradicts the one this device pinned for it, with `member` and `seq`; `device.keySetConflicts(member)` gives the first 8 again, kept in storage with the pin) and `"badDerivation"` (this device's check of its own continuity key failed: it writes no key-set statement) |
 | `device.deriveKey(purpose)`, `space.deriveKey(purpose)` | 32-byte keys for the application's own data at rest, one per purpose, for the device or for one space |
 | `device.close()` | stops its upkeep and connections |

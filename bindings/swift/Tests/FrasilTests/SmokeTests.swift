@@ -207,6 +207,23 @@ private final class Connections: PeerConnectionListener, @unchecked Sendable {
     try await device.shutdown()
 }
 
+@Test func connectingWhenReachableReturnsAtOnceAndReportsRetrying() async throws {
+    let device = try await Device.openInMemory(unlockKey: Data(repeating: 10, count: 32))
+    let connections = Connections()
+    let reports = device.peerConnectionReports(listener: connections)
+    // Nothing listens on port 1 of the loopback host: the call returns
+    // anyway, and the connection dials by itself, not carrying yet.
+    try await device.connectWhenReachable(url: "https://127.0.0.1:1")
+    let retrying = try await connections.heard.until { _ in true }
+    #expect(retrying == .retrying(peer: "https://127.0.0.1:1", lost: nil))
+    // Only a URL the device may not use fails.
+    await #expect(throws: FrasilError.self) {
+        try await device.connectWhenReachable(url: "http://peer.example")
+    }
+    reports.cancel()
+    try await device.shutdown()
+}
+
 @Test func aForgottenSpaceIsListedUntilTheBlockIsLifted() async throws {
     let device = try await Device.openInMemory(
         unlockKey: Data(repeating: 4, count: 32), options: DeviceOptions(blobCache: 1 << 20))

@@ -27,13 +27,18 @@
 //! [`BrowserTasks`] and [`BrowserConnect`] hand the same tasks, timers and
 //! sockets to a [`Device`](crate::Device), which a device in a browser
 //! takes by default: its upkeep runs on the browser's event loop, and
-//! [`Device::connect`](crate::Device::connect) opens a socket here.
+//! [`Device::connect`](crate::Device::connect) opens a socket here, as
+//! [`Device::connect_when_reachable`](crate::Device::connect_when_reachable)
+//! does, at once and again until one opens.
 
 use super::message_of;
 use crate::client::peers::Connect;
 use crate::device::Engine;
 use crate::peer::PeerHandle;
-use crate::peer::socket::{Cancel, ServerSocket, administer_socket, connect_socket};
+use crate::peer::socket::{
+    Cancel, OpenSocket, ServerSocket, administer_socket, connect_socket,
+    connect_socket_when_reachable,
+};
 use crate::tasks::Tasks;
 use frasil_events::EventId;
 use frasil_store::BoxFuture;
@@ -481,6 +486,28 @@ impl Connect for BrowserConnect {
             let socket: Arc<dyn ServerSocket> = Arc::new(socket);
             connect_socket(&engine, &url, socket, spaces).await
         })
+    }
+
+    fn connect_when_reachable(
+        &self,
+        engine: Engine,
+        url: String,
+        spaces: Vec<EventId>,
+        tasks: Arc<dyn Tasks>,
+    ) -> crate::Result<PeerHandle> {
+        let route = crate::peer::connect_url(&url)?;
+        let opener: OpenSocket = Arc::new(move || {
+            let route = route.clone();
+            Box::pin(async move {
+                let socket = open(&route).await?;
+                #[allow(clippy::arc_with_non_send_sync)]
+                let socket: Arc<dyn ServerSocket> = Arc::new(socket);
+                Ok(socket)
+            })
+        });
+        Ok(connect_socket_when_reachable(
+            &engine, &url, opener, tasks, spaces,
+        ))
     }
 
     fn administer(

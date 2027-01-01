@@ -3088,6 +3088,17 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func connect(url: String) async throws
 
     /**
+     * Connects to the always-on peer at `url` as `connect` does, but
+     * returns at once, also while the peer cannot be reached, as when the
+     * device starts offline: the connection dials by itself, at once and
+     * then under the waits of a connection that was lost, until it
+     * connects. `peer_connection_reports` tells of it: retrying with no
+     * loss as this returns, back once it carries, ended when the peer
+     * refuses the device. Fails only for a URL the device may not use.
+     */
+    func connectWhenReachable(url: String) async throws
+
+    /**
      * Creates a space this device administers.
      */
     func createSpace() async throws  -> Space
@@ -3529,6 +3540,32 @@ open func connect(url: String)async throws   {
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_frasil_uniffi_fn_method_device_connect(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(url)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_void,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_void,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * Connects to the always-on peer at `url` as `connect` does, but
+     * returns at once, also while the peer cannot be reached, as when the
+     * device starts offline: the connection dials by itself, at once and
+     * then under the waits of a connection that was lost, until it
+     * connects. `peer_connection_reports` tells of it: retrying with no
+     * loss as this returns, back once it carries, ended when the peer
+     * refuses the device. Fails only for a URL the device may not use.
+     */
+open func connectWhenReachable(url: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_device_connect_when_reachable(
                     self.uniffiCloneHandle(),
                     FfiConverterString.lower(url)
                 )
@@ -10637,7 +10674,8 @@ public enum PeerConnectionReport: Equatable, Hashable {
          */peer: String,
         /**
          * Why the transport was lost, or none when the peer asked the
-         * device to connect again (`reconnect`).
+         * device to connect again (`reconnect`), and for a connection from
+         * `connect_when_reachable` that has not carried yet.
          */lost: String?
     )
     /**
@@ -11547,6 +11585,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_connect() != 46518) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_device_connect_when_reachable() != 51905) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_device_create_space() != 44564) {

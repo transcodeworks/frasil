@@ -24,6 +24,7 @@ import frasil.UpdateState
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -198,6 +199,24 @@ class SmokeTest {
         assertFailsWith<FrasilException> { device.connect("https://127.0.0.1:1") }
         delay(100)
         assertTrue(reports.isEmpty())
+        following.cancel()
+        device.shutdown()
+        device.close()
+    }
+
+    @Test fun connectingWhenReachableReturnsAtOnceAndReportsRetrying() = runBlocking {
+        val device = Device.openInMemory(ByteArray(32) { 10 })
+        val reports = CopyOnWriteArrayList<PeerConnectionReport>()
+        val following = device.peerConnectionReports(object : PeerConnectionListener {
+            override fun reported(report: PeerConnectionReport) { reports.add(report) }
+        })
+        // Nothing listens on port 1 of the loopback host: the call returns
+        // anyway, and the connection dials by itself, not carrying yet.
+        device.connectWhenReachable("https://127.0.0.1:1")
+        withTimeout(10_000) { while (reports.isEmpty()) delay(50) }
+        assertEquals(PeerConnectionReport.Retrying("https://127.0.0.1:1", null), reports[0])
+        // Only a URL the device may not use fails.
+        assertFailsWith<FrasilException> { device.connectWhenReachable("http://peer.example") }
         following.cancel()
         device.shutdown()
         device.close()

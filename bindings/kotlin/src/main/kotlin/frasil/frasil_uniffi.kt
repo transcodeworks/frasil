@@ -1002,6 +1002,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_connect(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_connect_when_reachable(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_create_space(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_create_unhosted_space(
@@ -1317,6 +1319,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_checkpoint_policy(`ptr`: Long
 external fun uniffi_frasil_uniffi_fn_method_device_checkpoint_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_connect(`ptr`: Long,`url`: RustBuffer.ByValue,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_device_connect_when_reachable(`ptr`: Long,`url`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_create_space(`ptr`: Long,
 ): Long
@@ -1763,6 +1767,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_connect() != 46518) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_connect_when_reachable() != 51905) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_create_space() != 44564) {
@@ -6220,6 +6227,17 @@ public interface DeviceInterface {
     suspend fun `connect`(`url`: kotlin.String)
 
     /**
+     * Connects to the always-on peer at `url` as `connect` does, but
+     * returns at once, also while the peer cannot be reached, as when the
+     * device starts offline: the connection dials by itself, at once and
+     * then under the waits of a connection that was lost, until it
+     * connects. `peer_connection_reports` tells of it: retrying with no
+     * loss as this returns, back once it carries, ended when the peer
+     * refuses the device. Fails only for a URL the device may not use.
+     */
+    suspend fun `connectWhenReachable`(`url`: kotlin.String)
+
+    /**
      * Creates a space this device administers.
      */
     suspend fun `createSpace`(): Space
@@ -6684,6 +6702,37 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_frasil_uniffi_fn_method_device_connect(
+                uniffiHandle,
+                FfiConverterString.lower(`url`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Connects to the always-on peer at `url` as `connect` does, but
+     * returns at once, also while the peer cannot be reached, as when the
+     * device starts offline: the connection dials by itself, at once and
+     * then under the waits of a connection that was lost, until it
+     * connects. `peer_connection_reports` tells of it: retrying with no
+     * loss as this returns, back once it carries, ended when the peer
+     * refuses the device. Fails only for a URL the device may not use.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `connectWhenReachable`(`url`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_device_connect_when_reachable(
                 uniffiHandle,
                 FfiConverterString.lower(`url`),
             )
@@ -14981,7 +15030,8 @@ sealed class PeerConnectionReport {
         val `peer`: kotlin.String,
         /**
          * Why the transport was lost, or none when the peer asked the
-         * device to connect again (`reconnect`).
+         * device to connect again (`reconnect`), and for a connection from
+         * `connect_when_reachable` that has not carried yet.
          */
         val `lost`: kotlin.String?) : PeerConnectionReport()
 

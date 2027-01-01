@@ -514,11 +514,15 @@ pub enum Event {
     /// [`Device::connect`](super::Device::connect) returns raises nothing:
     /// that it returned says so. One whose first transport the peer closed
     /// with `reconnect` raises [`PeerChange::Retrying`] with no `lost` at
-    /// once, then [`PeerChange::Back`]. No attempt to connect again raises
-    /// anything; [`PeerStatus`](super::PeerStatus) counts the transports
-    /// lost and the times it connected again. Only where the connection
-    /// stands is kept, not each change, so a connection away and back
-    /// again before the device looks may raise nothing:
+    /// once, then [`PeerChange::Back`], and so does one from
+    /// [`Device::connect_when_reachable`](super::Device::connect_when_reachable),
+    /// as the call returns and once its first transport runs, or
+    /// [`PeerChange::Ended`] when the peer refuses it. No attempt to
+    /// connect again raises anything; [`PeerStatus`](super::PeerStatus)
+    /// counts the transports lost and the times it connected again. Only
+    /// where the connection stands is kept, not each change, so a
+    /// connection away and back again before the device looks may raise
+    /// nothing:
     /// [`PeerChange::Back`] comes only after a [`PeerChange::Retrying`],
     /// and nothing of that connection comes after [`PeerChange::Ended`].
     /// Nothing is raised once [`Peer::close`](super::Peer::close) or
@@ -634,13 +638,16 @@ pub enum Event {
 #[non_exhaustive]
 pub enum PeerChange {
     /// Not carrying anything; dialing again. `lost` is why, or `None`
-    /// when the peer asked for it (`reconnect`).
+    /// when the peer asked for it (`reconnect`), and for a connection from
+    /// [`Device::connect_when_reachable`](super::Device::connect_when_reachable)
+    /// that has not carried yet.
     Retrying {
         /// Why the transport was lost, as
         /// [`PeerStatus::lost`](super::PeerStatus::lost) says it.
         lost: Option<String>,
     },
-    /// Carrying again.
+    /// Carrying again, or for the first time after a
+    /// [`Retrying`](Self::Retrying) that had no transport before it.
     Back,
     /// Ended for good.
     Ended {

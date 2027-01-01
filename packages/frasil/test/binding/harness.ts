@@ -23,6 +23,7 @@ export interface Status {
   connected: boolean;
   reconnecting: boolean;
   reconnects: number;
+  losses: number;
   closed: string | null;
   spaces: string[];
   refused: { space: string; code: string }[];
@@ -180,6 +181,7 @@ export interface Agent {
   blobRead(space: string, stream: string, blob: string): Promise<string | null>;
   outbox(space: string): Promise<number>;
   connect(): Promise<void>;
+  connectWhenReachable(): Promise<void>;
   disconnect(): void;
   close(): Promise<void>;
   status(): Status;

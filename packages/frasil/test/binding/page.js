@@ -592,6 +592,11 @@ const agent = {
     this.peer = await this.device.connect(location.origin);
   },
 
+  /** Connects as `connectWhenReachable` does: at once, whether or not the peer can be reached. */
+  async connectWhenReachable() {
+    this.peer = await this.device.connectWhenReachable(location.origin);
+  },
+
   /** Goes offline: closes the peer connection. */
   disconnect() {
     this.peer?.close();
