@@ -98,7 +98,8 @@ Opening brings the cache up to date. After that:
   space, such as one of who may read it, a snapshot, or a document a rich
   text column shows, refreshes the whole space. So does a welcome that makes
   a space the device's, once its checks pass or the application accepts it,
-  with no later change in the space needed. Changes that arrive while a
+  with no later change in the space needed. The rows of a space the device
+  forgets leave. Changes that arrive while a
   refresh runs are taken together. A refresh that fails is retried with
   backoff, from a tenth of a second up to thirty, and the others go on;
   `Index::follow_with(on_error)` hears of each failure. It returns once the
@@ -210,9 +211,6 @@ which does not build with it.
 - A space counts as readable while this device is a member of it at some
   level. A device that a space removed keeps its rows until its replica
   learns of the removal.
-- A space the device forgets keeps its rows in the cache until the next
-  `Index::sync`, or `Index::refresh` of it: `Index::follow` does not drop
-  them by itself.
 - `Index::sync` and `Index::refresh` read the whole space again, its rows
   and its history; `Index::follow` does so only after a change other than
   a Records write.
