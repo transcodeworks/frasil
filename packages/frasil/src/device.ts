@@ -724,6 +724,26 @@ export class Device extends Handle<raw.Device> {
   }
 
   /**
+   * Connects to an always-on peer at its URL as {@link Device.connect} does, but resolves at once,
+   * also while the peer cannot be reached, as when the page opens offline: the connection dials
+   * for its first WebSocket by itself, at once and then under the waits of a connection that was
+   * lost (a random wait whose bound starts at 5 seconds and doubles to a minute), until one opens.
+   * Meanwhile `peer.status()` says `connected: false` and `reconnecting: true`. A
+   * `"peerConnection"` event with `change: "retrying"` and no `lost` comes as it resolves,
+   * `"back"` once the first WebSocket carries, and `"ended"` when the peer refuses the device, as
+   * one of another version or revision does, or closes it with a code other than `reconnect`.
+   * Rejects only for a URL the device may not use, such as plain `http` to a host that is not
+   * loopback. For a peer it has a connection to that has not ended and is not closed, it
+   * resolves to that same connection at once, and dials nothing now; {@link Device.connect}
+   * called on a connection that has not carried yet tries at once.
+   */
+  async connectWhenReachable(url: string): Promise<Peer> {
+    return Peer.wrap(
+      await callAsync(() => this.raw().connectWhenReachable(url) as Promise<raw.Peer>),
+    );
+  }
+
+  /**
    * Pauses the sync of these spaces with always-on peers at once, such as every space of one
    * library its operator suspended: {@link Space.pauseSync} for each. The client never learns
    * which library a space is billed to, so the application names the spaces.
@@ -1938,9 +1958,10 @@ export interface SlotHeldEvent {
 
 /**
  * A connection of `device.peers()` stopped carrying (`"retrying"`, with `lost`, why its WebSocket was
- * lost, or `null` when the peer asked the device to connect again), carries again (`"back"`), or
- * ended for good (`"ended"`, with `why`). `peer` is the URL as given to `connect`. A connection that
- * carries when `connect` resolves reports nothing, nor does each attempt to connect again
+ * lost, or `null` when the peer asked the device to connect again, and for a connection from
+ * `connectWhenReachable` that has not carried yet), carries again (`"back"`), or ended for good
+ * (`"ended"`, with `why`). `peer` is the URL as given to `connect`. A connection that carries when
+ * `connect` resolves reports nothing, nor does each attempt to connect again
  * (`PeerStatus` counts the `losses` and the `reconnects`), nor anything once `peer.close()` or
  * `device.close()` was called. A connection away and back before the device looks may report
  * nothing: `"back"` comes only after `"retrying"`, and nothing after `"ended"`.

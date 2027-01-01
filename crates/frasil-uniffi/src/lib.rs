@@ -392,7 +392,8 @@ pub enum PeerConnectionReport {
         /// The peer's URL, as given to `connect`.
         peer: String,
         /// Why the transport was lost, or none when the peer asked the
-        /// device to connect again (`reconnect`).
+        /// device to connect again (`reconnect`), and for a connection from
+        /// `connect_when_reachable` that has not carried yet.
         lost: Option<String>,
     },
     /// Carrying again.
@@ -1481,6 +1482,19 @@ impl Device {
     pub async fn connect(&self, url: String) -> Result<()> {
         let device = self.inner.clone();
         run(async move { device.connect(&url).await.map(drop) }).await?;
+        Ok(())
+    }
+
+    /// Connects to the always-on peer at `url` as `connect` does, but
+    /// returns at once, also while the peer cannot be reached, as when the
+    /// device starts offline: the connection dials by itself, at once and
+    /// then under the waits of a connection that was lost, until it
+    /// connects. `peer_connection_reports` tells of it: retrying with no
+    /// loss as this returns, back once it carries, ended when the peer
+    /// refuses the device. Fails only for a URL the device may not use.
+    pub async fn connect_when_reachable(&self, url: String) -> Result<()> {
+        let device = self.inner.clone();
+        run(async move { device.connect_when_reachable(&url).await.map(drop) }).await?;
         Ok(())
     }
 

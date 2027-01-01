@@ -1301,3 +1301,83 @@ async fn a_space_refused_moved_shows_in_the_status_and_is_not_presented_again() 
     assert!(link.status().closed.is_none());
     link.close();
 }
+
+/// `Device::connect_when_reachable` to an origin where no peer listens yet
+/// returns at once, with a `Peer` that does not carry and dials by itself:
+/// once a peer starts there, the same `Peer` connects, with no further
+/// call, presents the space, and syncs it both ways. The application is
+/// told that it does not carry as the call returns, then that it carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connecting_before_the_peer_listens_connects_once_it_does() {
+    // A free port on loopback, with nothing listening on it.
+    let listen = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let origin = format!("http://{listen}");
+    let (alice, bob, space) = two_members().await;
+    let alice = Device::from_engine(alice, Options::new()).unwrap();
+    let told = connection_events(&alice);
+    let asked = Instant::now();
+    let link = alice.connect_when_reachable(&origin).await.unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(1), "returns at once");
+    // The first attempt meets nothing listening, and the connection goes
+    // on waiting to dial again.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let status = link.status();
+    assert!(!status.connected);
+    assert!(status.reconnecting);
+    assert_eq!(status.closed, None);
+    assert_eq!(alice.peers().len(), 1);
+
+    let peer = frasil_relay::testing::spawn_with(frasil_relay::testing::Options {
+        listen,
+        ..frasil_conformance::options()
+    })
+    .await
+    .unwrap();
+    assert_eq!(peer.origin, origin);
+    until(|| async { link.status().connected && !link.status().spaces.is_empty() }).await;
+    let status = link.status();
+    assert_eq!((status.reconnects, status.losses), (0, 0));
+    assert_eq!(alice.peers().len(), 1, "the same connection");
+    until(|| async { lock(&told).len() >= 2 }).await;
+    let told: Vec<_> = lock(&told).clone();
+    assert_eq!(
+        told,
+        [
+            (origin.clone(), PeerChange::Retrying { lost: None }),
+            (origin.clone(), PeerChange::Back),
+        ]
+    );
+
+    let bob_link = connect_server(&bob, &peer.origin, vec![space])
+        .await
+        .unwrap();
+    let doc = alice.engine().new_document().unwrap();
+    alice
+        .engine()
+        .edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "from alice").unwrap();
+        })
+        .await
+        .unwrap();
+    until(|| async { text_of(&bob, &space, &doc.stream()).await.as_deref() == Some("from alice") })
+        .await;
+    bob.edit_document(space, &doc, |d| {
+        d.get_text("body").insert(0, "bob, ").unwrap();
+    })
+    .await
+    .unwrap();
+    until(|| async {
+        text_of(alice.engine(), &space, &doc.stream())
+            .await
+            .as_deref()
+            == Some("bob, from alice")
+    })
+    .await;
+    durable(alice.engine(), &space).await;
+    link.close();
+    bob_link.close();
+    peer.shutdown().await;
+}

@@ -467,6 +467,21 @@ impl Device {
         promise(async move { Ok(Peer::from(device.connect(&url).await.js()?).into()) })
     }
 
+    /// Connects to an always-on peer at its URL as `connect` does, but
+    /// resolves at once, also while the peer cannot be reached: the
+    /// connection dials for its first WebSocket by itself, at once and then
+    /// under the waits of a connection that was lost, until one opens.
+    /// Rejects only for a URL the device may not use. For a peer the device
+    /// has a connection to, it resolves to that same connection, as
+    /// `Device::connect_when_reachable` does.
+    #[wasm_bindgen(js_name = connectWhenReachable)]
+    pub fn connect_when_reachable(&self, url: String) -> Promise {
+        let device = self.inner.clone();
+        promise(
+            async move { Ok(Peer::from(device.connect_when_reachable(&url).await.js()?).into()) },
+        )
+    }
+
     /// The peers the device has connected to, one connection per peer:
     /// open, connecting again, or ended until the device connects to that
     /// peer again.

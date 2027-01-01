@@ -8,8 +8,10 @@
 // connections, as a peer moving them to another of its machines does; the device's other
 // WebSockets, such as the one it collects its device mailbox on, stay open. `?hold` has the proxy
 // then answer none of that page's WebSockets, so the next one the device opens stays connecting.
+// `POST /test/refuse` has the proxy drop every later WebSocket of that page as it asks to upgrade,
+// as a peer that cannot be reached does, until `POST /test/admit`.
 // `GET /test/sockets` says how many of the page's WebSockets are open, those that presented a
-// space and the others, and how many were held.
+// space and the others, how many were held, and how many were refused.
 //
 // `/media-sw.js` is the package's service worker (`dist/media-sw.js`), at the root so that its scope
 // covers the runner page.
@@ -117,6 +119,14 @@ const tagged = new Map();
  * @type {Map<string, number>}
  */
 const holding = new Map();
+
+/**
+ * The pages whose WebSockets the proxy drops as they ask to upgrade, by tag, and how many it
+ * dropped.
+ *
+ * @type {Map<string, number>}
+ */
+const refusing = new Map();
 
 /** The `frasil-test-tag` cookie of a request, if it has one. */
 function tagOf(/** @type {import("node:http").IncomingMessage} */ incoming) {
@@ -263,6 +273,17 @@ const server = createServer(async (incoming, outgoing) => {
     outgoing.end(JSON.stringify({ closed: sockets.length }));
     return;
   }
+  if (
+    (url.pathname === "/test/refuse" || url.pathname === "/test/admit") &&
+    incoming.method === "POST"
+  ) {
+    const tag = tagOf(incoming);
+    if (tag && url.pathname === "/test/refuse") refusing.set(tag, refusing.get(tag) ?? 0);
+    if (tag && url.pathname === "/test/admit") refusing.delete(tag);
+    outgoing.writeHead(200, { "content-type": types[".json"] });
+    outgoing.end(JSON.stringify({ refusing: tag !== null && refusing.has(tag) }));
+    return;
+  }
   if (url.pathname === "/test/sockets" && incoming.method === "GET") {
     const tag = tagOf(incoming);
     const sockets = tag ? [...(tagged.get(tag) ?? [])] : [];
@@ -273,6 +294,7 @@ const server = createServer(async (incoming, outgoing) => {
         presenting,
         others: sockets.length - presenting,
         held: tag ? (holding.get(tag) ?? 0) : 0,
+        refused: tag ? (refusing.get(tag) ?? 0) : 0,
       }),
     );
     return;
@@ -331,8 +353,14 @@ server.on("upgrade", (incoming, socket, head) => {
     socket.destroy();
     return;
   }
-  // A held page's WebSocket gets no answer: the browser waits for one, connecting.
   const tag = tagOf(incoming);
+  // A refused page's WebSocket is dropped: the browser sees it fail to open.
+  if (tag && refusing.has(tag)) {
+    refusing.set(tag, (refusing.get(tag) ?? 0) + 1);
+    socket.destroy();
+    return;
+  }
+  // A held page's WebSocket gets no answer: the browser waits for one, connecting.
   if (tag && holding.has(tag)) {
     holding.set(tag, (holding.get(tag) ?? 0) + 1);
     socket.on("error", () => {});

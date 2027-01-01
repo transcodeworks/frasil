@@ -27,6 +27,33 @@ pub trait Connect: MaybeSend + MaybeSync {
         spaces: Vec<EventId>,
     ) -> BoxFuture<'static, Result<PeerHandle>>;
 
+    /// Connects `engine` to the peer at `url`, presenting `spaces`, as
+    /// [`connect`](Self::connect) does, but returns at once with a
+    /// connection that has no transport yet and dials for its first until
+    /// the peer can be reached, under the waits of a connection that was
+    /// lost, such as
+    /// [`connect_socket_when_reachable`](crate::advanced::peer::socket::connect_socket_when_reachable)
+    /// over sockets of its own, whose tasks and timers run on `tasks`, the
+    /// device's. It fails only for a `url` the connector would refuse
+    /// before it dials, as [`connect`](Self::connect) refuses it;
+    /// [`Device::connect_when_reachable`](super::Device::connect_when_reachable)
+    /// calls it. A connector that does not implement it answers
+    /// [`Error::Unsupported`](crate::error::Error::Unsupported) at once, and
+    /// the application connects with
+    /// [`Device::connect`](super::Device::connect) instead.
+    fn connect_when_reachable(
+        &self,
+        engine: Engine,
+        url: String,
+        spaces: Vec<EventId>,
+        tasks: Arc<dyn crate::tasks::Tasks>,
+    ) -> Result<PeerHandle> {
+        let _ = (engine, url, spaces, tasks);
+        Err(crate::error::Error::Unsupported(
+            "this connector connects only while the peer can be reached",
+        ))
+    }
+
     /// Stores `engine`'s own skeleton events of `space` at the peer at
     /// `url` over a fresh administration connection (peers.md,
     /// "Administration connections"), such as
@@ -331,6 +358,26 @@ impl super::Device {
         }));
     }
 
+    /// Tells the application at once that `peer`, a connection with no
+    /// transport yet
+    /// ([`Device::connect_when_reachable`](super::Device::connect_when_reachable)),
+    /// does not carry: [`PeerChange::Retrying`](super::PeerChange::Retrying)
+    /// with no `lost`, whatever its first attempt does meanwhile, unless
+    /// [`Device::close`](super::Device::close) was called. It then reports
+    /// the connection as [`report_connection`](Self::report_connection)
+    /// does, from a connection told away, so that its first transport
+    /// raises `Back`.
+    pub(super) fn report_opening(&self, peer: &Peer) {
+        if !self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            peer.told_away_already();
+            self.report(super::Event::PeerConnection {
+                peer: peer.url().to_owned(),
+                change: super::events::PeerChange::Retrying { lost: None },
+            });
+        }
+        self.report_connection(peer);
+    }
+
     /// Uploads to `peer` the record objects of this device's own skeleton
     /// cuts of `space` that no peer has acknowledged, and waits, for at
     /// most [`RECORD_UPLOAD_WAIT`], until the peer holds each. Returns
@@ -581,6 +628,26 @@ pub(super) async fn connect_default(
     }
 }
 
+/// A connection over the server binding's WebSocket that dials until the
+/// peer can be reached, where this build has it.
+#[cfg_attr(not(feature = "server"), allow(unused_variables))]
+pub(super) fn connect_default_when_reachable(
+    engine: &Engine,
+    url: &str,
+    spaces: Vec<EventId>,
+) -> Result<PeerHandle> {
+    #[cfg(feature = "server")]
+    {
+        crate::peer::connect_server_when_reachable(engine, url, spaces)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        Err(crate::error::Error::Unsupported(
+            "connecting by URL needs the `server` feature, or Options::connect_with",
+        ))
+    }
+}
+
 /// The iroh relays the peer at `url`, an origin, names in its discovery
 /// document (transport.md, "The server binding"): 1 to 4 `https` URLs, or
 /// plain `http` on loopback for tests. None when the document does not
@@ -739,8 +806,11 @@ pub struct PeerStatus {
     /// Whether it is connecting again: because the peer asked it to, such
     /// as to move it to another of its machines (transport.md,
     /// "Reconnecting elsewhere"), or because its transport was lost, with
-    /// no close code ([`lost`](Self::lost)). That is no error: the
-    /// connection goes on once connected, the same [`Peer`].
+    /// no close code ([`lost`](Self::lost)); or connecting for the first
+    /// time, from
+    /// [`Device::connect_when_reachable`](super::Device::connect_when_reachable),
+    /// until its peer can be reached. That is no error: the connection
+    /// goes on once connected, the same [`Peer`].
     /// [`PeerChange::Retrying`](super::PeerChange::Retrying) tells when it
     /// starts, and [`PeerChange::Back`](super::PeerChange::Back) when it
     /// is over.
