@@ -193,10 +193,18 @@ impl Device {
     /// being restored among them, and takes the place of every connection
     /// to that peer, which closes, so that the device keeps one
     /// ([`Device::connect`](super::Device::connect)).
-    async fn reconnect_for_welcome(&self, url: &str) -> Result<()> {
+    pub(crate) async fn reconnect_for_welcome(&self, url: &str) -> Result<()> {
         let _turn = self.inner.connecting.turn(url).await;
         let spaces = self.engine().spaces_for_peers().await;
-        let fresh = self.open_connection(url, spaces).await?;
+        // Under the URL the connection it replaces was given, so that the
+        // application's events and `Peer::url` go on naming the peer as
+        // `connect` was told.
+        let named = self
+            .peers()
+            .iter()
+            .find(|peer| crate::hints::same_peer(peer.url(), url))
+            .map_or_else(|| url.to_owned(), |peer| peer.url().to_owned());
+        let fresh = self.open_connection(&named, spaces).await?;
         let mut peers = self
             .inner
             .peers
@@ -210,15 +218,26 @@ impl Device {
         {
             fresh.set_collected(cursor);
         }
+        // Those it replaces are closed, which reports nothing more; the
+        // fresh one reports in their place, from where they left the
+        // application: one told away is told back once the fresh one
+        // carries.
+        let mut away = false;
         peers.retain(|peer| {
             if crate::hints::same_peer(peer.url(), url) {
                 peer.close();
+                away |= peer.told_away();
                 false
             } else {
                 true
             }
         });
-        peers.push(fresh);
+        if away {
+            fresh.told_away_already();
+        }
+        peers.push(fresh.clone());
+        drop(peers);
+        self.report_connection(&fresh);
         Ok(())
     }
 

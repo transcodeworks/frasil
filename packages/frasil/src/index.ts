@@ -74,6 +74,7 @@ export {
   type NeedsLaterVersionEvent,
   type Options,
   Peer,
+  type PeerConnectionEvent,
   type PeerErrorEvent,
   type PeerNeedsVersionEvent,
   type PeerStatus,

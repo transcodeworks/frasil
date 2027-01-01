@@ -3,7 +3,7 @@
 use crate::convert::{Obj, array};
 use crate::error::invalid;
 use crate::promise;
-use frasil::Event;
+use frasil::{Event, PeerChange};
 use js_sys::Promise;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -180,6 +180,26 @@ fn event_out(event: &Event) -> JsValue {
             .set("space", space.to_string())
             .set("peer", peer.as_str())
             .build(),
+        Event::PeerConnection { peer, change } => match change {
+            PeerChange::Retrying { lost } => Obj::new()
+                .set("kind", "peerConnection")
+                .set("peer", peer.as_str())
+                .set("change", "retrying")
+                .set("lost", lost.as_deref().map_or(JsValue::NULL, JsValue::from))
+                .build(),
+            PeerChange::Back => Obj::new()
+                .set("kind", "peerConnection")
+                .set("peer", peer.as_str())
+                .set("change", "back")
+                .build(),
+            PeerChange::Ended { why } => Obj::new()
+                .set("kind", "peerConnection")
+                .set("peer", peer.as_str())
+                .set("change", "ended")
+                .set("why", why.as_str())
+                .build(),
+            _ => Obj::new().set("kind", "other").build(),
+        },
         Event::PeerNeedsVersion { space, peer } => Obj::new()
             .set("kind", "peerNeedsVersion")
             .set("space", space.to_string())

@@ -132,7 +132,7 @@ pub use drive::{
 };
 #[cfg(feature = "ephemeral")]
 pub use ephemeral_api::{Ephemeral, EphemeralStream};
-pub use events::{Event, Events};
+pub use events::{Event, Events, PeerChange};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub use exchange::Joining;
 #[cfg(feature = "adapter-blobs")]
@@ -1151,6 +1151,9 @@ impl Device {
     /// asks the device to connect again, or the connection is lost, it
     /// connects again by itself, for as long as it takes, and the same
     /// [`Peer`] goes on ([`PeerStatus::reconnecting`], [`PeerStatus::lost`]).
+    /// [`Event::PeerConnection`] tells the application when the connection
+    /// stops carrying, carries again, or ends for good; nothing is
+    /// reported when `connect` returns a connection that carries.
     /// A device with no relay yet takes the relays the
     /// peer's discovery document names ([`Device::relays`]).
     ///
@@ -1194,6 +1197,7 @@ impl Device {
                     });
                     peers.push(peer.clone());
                     drop(peers);
+                    self.report_connection(&peer);
                     #[cfg(all(feature = "iroh", feature = "server"))]
                     self.take_relays_of(url);
                     return Ok(peer);

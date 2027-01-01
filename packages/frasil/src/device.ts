@@ -1198,7 +1198,7 @@ export interface PeerStatus {
   /**
    * Whether it is connecting again: because the peer asked it to, such as to move it to another of
    * its machines, or because its WebSocket was lost (`lost`). That is no error: the connection goes
-   * on once connected, the same peer.
+   * on once connected, the same peer. A `"peerConnection"` event tells when it starts and ends.
    */
   readonly reconnecting: boolean;
   /** How many times it has connected again so. */
@@ -1319,6 +1319,7 @@ export type Event =
   | RequestSignedAgainEvent
   | ErasedWhileLateEvent
   | ErasureUnansweredEvent
+  | PeerConnectionEvent
   | PeerNeedsVersionEvent
   | PeerErrorEvent
   | SlotHeldEvent
@@ -1934,6 +1935,30 @@ export interface SlotHeldEvent {
   erasureWaiting: boolean;
   peer: string | null;
 }
+
+/**
+ * A connection of `device.peers()` stopped carrying (`"retrying"`, with `lost`, why its WebSocket was
+ * lost, or `null` when the peer asked the device to connect again), carries again (`"back"`), or
+ * ended for good (`"ended"`, with `why`). `peer` is the URL as given to `connect`. A connection that
+ * carries when `connect` resolves reports nothing, nor does each attempt to connect again
+ * (`PeerStatus` counts the `losses` and the `reconnects`), nor anything once `peer.close()` or
+ * `device.close()` was called. A connection away and back before the device looks may report
+ * nothing: `"back"` comes only after `"retrying"`, and nothing after `"ended"`.
+ */
+export type PeerConnectionEvent =
+  | {
+      readonly kind: "peerConnection";
+      readonly peer: string;
+      readonly change: "retrying";
+      readonly lost: string | null;
+    }
+  | { readonly kind: "peerConnection"; readonly peer: string; readonly change: "back" }
+  | {
+      readonly kind: "peerConnection";
+      readonly peer: string;
+      readonly change: "ended";
+      readonly why: string;
+    };
 
 /** This peer needs a later version to follow the space checkpoints. */
 export interface PeerNeedsVersionEvent {

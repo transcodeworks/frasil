@@ -276,6 +276,61 @@ const RECORD_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(6
 const RECORD_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(16 * 60);
 
 impl super::Device {
+    /// Tells the application how `peer`, a connection of
+    /// [`Device::peers`](super::Device::peers), stands, from now on: one
+    /// task per connection turns the changes of its phase into
+    /// [`Event::PeerConnection`](super::Event::PeerConnection). It starts
+    /// from what the connection last told ([`Peer::told_away`]), so a
+    /// connection that carries when `connect` returns raises nothing, and
+    /// it raises nothing once [`Peer::close`] or
+    /// [`Device::close`](super::Device::close) was called, or the device
+    /// is gone. It holds neither the device nor the connection.
+    pub(super) fn report_connection(&self, peer: &Peer) {
+        use super::events::PeerChange;
+        use crate::peer::Phase;
+        let mut watch = peer.handle().phase();
+        let told = peer.link.told_away.clone();
+        let url = peer.url().to_owned();
+        let device = Arc::downgrade(&self.inner);
+        self.spawn(Box::pin(async move {
+            loop {
+                let phase = watch.phases.borrow_and_update().clone();
+                {
+                    // Held while the event goes out, so that a connection
+                    // taking this one's place reads what was told.
+                    let mut away = told.lock().unwrap_or_else(PoisonError::into_inner);
+                    let change = match phase {
+                        Phase::Retrying(lost) if !*away => Some(PeerChange::Retrying { lost }),
+                        Phase::Carrying if *away => Some(PeerChange::Back),
+                        Phase::Ended(why) => Some(PeerChange::Ended { why }),
+                        Phase::Carrying | Phase::Retrying(_) => None,
+                    };
+                    if let Some(change) = change {
+                        let Some(inner) = device.upgrade() else {
+                            return;
+                        };
+                        if watch.closing() || inner.closed.load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        let ended = matches!(change, PeerChange::Ended { .. });
+                        *away = matches!(change, PeerChange::Retrying { .. });
+                        let _ = inner.reports.send(super::Event::PeerConnection {
+                            peer: url.clone(),
+                            change,
+                        });
+                        if ended {
+                            return;
+                        }
+                    }
+                }
+                if watch.phases.changed().await.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Uploads to `peer` the record objects of this device's own skeleton
     /// cuts of `space` that no peer has acknowledged, and waits, for at
     /// most [`RECORD_UPLOAD_WAIT`], until the peer holds each. Returns
@@ -589,6 +644,9 @@ struct Link {
     /// The uploads of waiting checkpoints' record objects on this
     /// connection ([`super::Device::upload_waiting_records`]).
     record_uploads: Mutex<RecordRetries>,
+    /// Whether the last [`Event::PeerConnection`](super::Event::PeerConnection)
+    /// of this connection said it is away ([`Peer::told_away`]).
+    told_away: Arc<Mutex<bool>>,
 }
 
 /// When a waiting checkpoint's record object goes to a peer again on one
@@ -657,6 +715,8 @@ impl RecordRetries {
 }
 
 /// A connection to an always-on peer. Clones share it.
+/// [`Event::PeerConnection`](super::Event::PeerConnection) tells the
+/// application when it stops carrying, carries again, or ends for good.
 #[derive(Clone)]
 pub struct Peer {
     link: Arc<Link>,
@@ -681,6 +741,9 @@ pub struct PeerStatus {
     /// "Reconnecting elsewhere"), or because its transport was lost, with
     /// no close code ([`lost`](Self::lost)). That is no error: the
     /// connection goes on once connected, the same [`Peer`].
+    /// [`PeerChange::Retrying`](super::PeerChange::Retrying) tells when it
+    /// starts, and [`PeerChange::Back`](super::PeerChange::Back) when it
+    /// is over.
     pub reconnecting: bool,
     /// How many times it has connected again so.
     pub reconnects: u64,
@@ -697,6 +760,8 @@ pub struct PeerStatus {
     /// Why it ended, once it has: [`Peer::close`] or [`Device::close`],
     /// a close of the peer's that is not `reconnect`, or a peer of another
     /// version or revision. A lost transport does not end it.
+    /// [`PeerChange::Ended`](super::PeerChange::Ended) tells of an end
+    /// that no close made.
     ///
     /// [`Device::close`]: super::Device::close
     pub closed: Option<String>,
@@ -748,8 +813,31 @@ impl Peer {
                 collected: Mutex::new(None),
                 versions_reported: Mutex::new(BTreeSet::new()),
                 record_uploads: Mutex::new(RecordRetries::default()),
+                told_away: Arc::new(Mutex::new(false)),
             }),
         }
+    }
+
+    /// Whether the last [`Event::PeerConnection`](super::Event::PeerConnection)
+    /// of this connection said it is away: a `Retrying` with no `Back`
+    /// after it.
+    pub(super) fn told_away(&self) -> bool {
+        *self
+            .link
+            .told_away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reports of this connection start from a connection told away, as
+    /// one it takes the place of was: its first `Back` is raised as soon
+    /// as it carries.
+    pub(super) fn told_away_already(&self) {
+        *self
+            .link
+            .told_away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     pub(super) fn report_versions(&self, device: &super::Device) {
@@ -856,8 +944,16 @@ impl Peer {
 
     /// Closes the connection. One that is attaching a space to a library
     /// ends once that is done, 5 seconds later at most (ext-libraries.md,
-    /// 3.3 Attaching).
+    /// 3.3 Attaching). No [`Event::PeerConnection`](super::Event::PeerConnection)
+    /// reports the end, nor anything once the call returned.
     pub fn close(&self) {
+        // Not while an event of this connection goes out: one is raised
+        // before the close or not at all.
+        let _told = self
+            .link
+            .told_away
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.link.handle.close();
     }
 

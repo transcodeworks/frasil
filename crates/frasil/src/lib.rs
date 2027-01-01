@@ -667,9 +667,9 @@ pub use client::Undo;
 pub use client::{AgentKeys, AgentPolicy, NamedAgent};
 pub use client::{
     Arrival, Arrivals, BlobId, DeclineState, Device, Event, Events, HeldWelcome, KeySetConflict,
-    Member, MemberId, MemberKind, Observation, Observed, Options, Origin, Receipt, Space,
-    SpaceChange, SpaceChanges, SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind, UnitId,
-    VersionId, WelcomeDecline,
+    Member, MemberId, MemberKind, Observation, Observed, Options, Origin, PeerChange, Receipt,
+    Space, SpaceChange, SpaceChanges, SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind,
+    UnitId, VersionId, WelcomeDecline,
 };
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,

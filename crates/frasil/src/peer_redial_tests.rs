@@ -30,8 +30,16 @@ struct Peer {
     opened: Mutex<usize>,
     /// The way to the newest socket's reader, and its close code.
     current: Mutex<Option<Line>>,
+    /// The ways to the sockets opened before the newest, kept so that a
+    /// socket is not lost because another was opened beside it.
+    earlier: Mutex<Vec<Line>>,
     /// Whether the next socket's `PeerHello` names another revision.
     other_revision: AtomicBool,
+    /// Whether the next socket is closed with `reconnect` before its
+    /// `PeerHello`.
+    reconnect_first: AtomicBool,
+    /// Whether the next socket is lost just after its `PeerHello`.
+    lost_at_once: AtomicBool,
     /// Whether a socket can be opened again at all.
     reopens: bool,
     /// While false, an attempt to open a socket again waits.
@@ -54,7 +62,10 @@ impl Peer {
         Arc::new(Self {
             opened: Mutex::new(0),
             current: Mutex::new(None),
+            earlier: Mutex::new(Vec::new()),
             other_revision: AtomicBool::new(false),
+            reconnect_first: AtomicBool::new(false),
+            lost_at_once: AtomicBool::new(false),
             reopens,
             dials: watch::channel(true).0,
             failing: AtomicUsize::new(0),
@@ -82,9 +93,23 @@ impl Peer {
             }
             hello = value.encode();
         }
-        let _ = to_device.send(Ok(hello));
         let code = Arc::new(Mutex::new(None));
-        *self.current.lock().unwrap() = Some((to_device, code.clone()));
+        if self.reconnect_first.swap(false, Ordering::SeqCst) {
+            let reconnect = frasil_transport::Code::Reconnect.websocket();
+            *code.lock().unwrap() = Some(reconnect);
+            let _ = to_device.send(Err(format!("closed with {reconnect}")));
+        } else {
+            let _ = to_device.send(Ok(hello));
+            if self.lost_at_once.swap(false, Ordering::SeqCst) {
+                let _ = to_device.send(Err("reset at once by the test".into()));
+            }
+        }
+        let before = self
+            .current
+            .lock()
+            .unwrap()
+            .replace((to_device, code.clone()));
+        self.earlier.lock().unwrap().extend(before);
         *self.opened.lock().unwrap() += 1;
         Arc::new(Socket {
             peer: self.clone(),
@@ -914,4 +939,327 @@ async fn a_supplied_socket_is_never_probed_nor_lost_to_silence() {
     assert_eq!(peer.opened(), 1);
     assert!(handle.is_reachable());
     handle.close();
+}
+
+/// The peer-connection events `device` raises from now on, by peer, as
+/// they come.
+fn changes(device: &crate::Device) -> Arc<Mutex<Vec<(String, crate::PeerChange)>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut events = device.events();
+    let into = seen.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            if let crate::Event::PeerConnection { peer, change } = event {
+                into.lock().unwrap().push((peer, change));
+            }
+        }
+    });
+    seen
+}
+
+/// What `seen` holds, the changes alone.
+fn seen(seen: &Mutex<Vec<(String, crate::PeerChange)>>) -> Vec<crate::PeerChange> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|(_, change)| change.clone())
+        .collect()
+}
+
+/// A loss of a connection the application opened raises `Retrying` with
+/// why, once, however many attempts fail after it, then `Back` once the
+/// transport runs again. Connecting raises nothing, and the event names
+/// the peer by the URL given to `connect`.
+#[tokio::test(start_paused = true)]
+async fn a_loss_raises_retrying_once_then_back_once() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect("https://peer.example/").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(seen(&changes), [], "connecting raises nothing");
+    peer.failing.store(6, Ordering::SeqCst);
+    peer.cut();
+    until(|| !seen(&changes).is_empty()).await;
+    assert_eq!(
+        seen(&changes),
+        [PeerChange::Retrying {
+            lost: Some("reset by the test".into())
+        }]
+    );
+    assert_eq!(changes.lock().unwrap()[0].0, "https://peer.example/");
+    until(|| peer.opened() == 2 && link.status().connected).await;
+    assert!(link.status().reconnects >= 1);
+    assert_eq!(link.handle().status().reconnect_attempts, 7, "six failed");
+    until(|| seen(&changes).len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(
+        seen(&changes),
+        [
+            PeerChange::Retrying {
+                lost: Some("reset by the test".into())
+            },
+            PeerChange::Back,
+        ]
+    );
+    device.close().await.unwrap();
+}
+
+/// The peer's `reconnect` raises `Retrying` with no loss, then `Back`.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_close_raises_retrying_with_no_loss() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect("https://peer.example").await.unwrap();
+    peer.dials.send_replace(false);
+    peer.close_with(frasil_transport::Code::Reconnect.websocket());
+    until(|| !seen(&changes).is_empty()).await;
+    assert_eq!(seen(&changes), [PeerChange::Retrying { lost: None }]);
+    peer.dials.send_replace(true);
+    until(|| seen(&changes).len() == 2).await;
+    assert_eq!(seen(&changes)[1], PeerChange::Back);
+    assert!(link.status().connected);
+    device.close().await.unwrap();
+}
+
+/// A first transport the peer closes with `reconnect` before its
+/// `PeerHello`: `connect` returns a connection that does not carry yet, and
+/// `Retrying` with no loss says so, then `Back` once it carries.
+#[tokio::test(start_paused = true)]
+async fn a_first_transport_closed_with_reconnect_raises_retrying_then_back() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    peer.reconnect_first.store(true, Ordering::SeqCst);
+    peer.dials.send_replace(false);
+    let link = device.connect("https://peer.example").await.unwrap();
+    assert!(link.status().reconnecting);
+    until(|| !seen(&changes).is_empty()).await;
+    assert_eq!(seen(&changes), [PeerChange::Retrying { lost: None }]);
+    peer.dials.send_replace(true);
+    until(|| seen(&changes).len() == 2).await;
+    assert_eq!(seen(&changes)[1], PeerChange::Back);
+    assert!(link.status().connected);
+    device.close().await.unwrap();
+}
+
+/// A close code other than `reconnect` raises `Ended` with why the
+/// connection ended, and nothing comes after it.
+#[tokio::test(start_paused = true)]
+async fn a_close_code_that_ends_the_connection_raises_ended_and_nothing_after() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect("https://peer.example").await.unwrap();
+    peer.cut();
+    until(|| seen(&changes).len() == 2).await;
+    peer.close_with(frasil_transport::Code::UnsupportedVersion.websocket());
+    until(|| seen(&changes).len() == 3).await;
+    let why = link.status().closed.expect("ended");
+    assert!(why.contains("unsupported_version"), "{why}");
+    assert_eq!(seen(&changes)[2], PeerChange::Ended { why });
+    link.close();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(seen(&changes).len(), 3);
+    device.close().await.unwrap();
+}
+
+/// Closing a connection raises nothing: `Peer::close`, or `Device::close`
+/// while the connection is away.
+#[tokio::test(start_paused = true)]
+async fn a_closed_connection_raises_no_end() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect("https://peer.example").await.unwrap();
+    link.close();
+    until(|| link.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(seen(&changes), []);
+
+    let link = device.connect("https://peer.example").await.unwrap();
+    peer.dials.send_replace(false);
+    peer.cut();
+    until(|| !seen(&changes).is_empty()).await;
+    device.close().await.unwrap();
+    until(|| link.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        seen(&changes),
+        [PeerChange::Retrying {
+            lost: Some("reset by the test".into())
+        }]
+    );
+}
+
+/// A connection the device opens on its own, as to follow a space to
+/// another peer, raises nothing, lost or ended.
+#[tokio::test(start_paused = true)]
+async fn a_connection_the_device_opens_for_itself_raises_nothing() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let own = device
+        .open_connection("https://peer.example", Vec::new())
+        .await
+        .unwrap();
+    peer.cut();
+    until(|| peer.opened() == 2 && own.status().connected).await;
+    peer.close_with(frasil_transport::Code::UnsupportedVersion.websocket());
+    until(|| own.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(seen(&changes), []);
+    device.close().await.unwrap();
+}
+
+/// `Device::connect` called again for a peer it has a connection to, at
+/// once and later, starts no second report: one loss raises one
+/// `Retrying` and one `Back`, and the end one `Ended`.
+#[tokio::test(start_paused = true)]
+async fn connecting_again_doubles_no_event() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let (first, second) = tokio::join!(
+        device.connect("https://peer.example"),
+        device.connect("https://peer.example/"),
+    );
+    assert!(first.unwrap().is(&second.unwrap()));
+    let link = device.connect("https://peer.example").await.unwrap();
+    peer.cut();
+    until(|| seen(&changes).len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(link.status().connected);
+    assert_eq!(seen(&changes).len(), 2, "{:?}", seen(&changes));
+    assert_eq!(seen(&changes)[1], PeerChange::Back);
+    peer.close_with(frasil_transport::Code::UnsupportedVersion.websocket());
+    until(|| link.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let why = link.status().closed.expect("ended");
+    assert_eq!(
+        seen(&changes),
+        [
+            PeerChange::Retrying {
+                lost: Some("reset by the test".into())
+            },
+            PeerChange::Back,
+            PeerChange::Ended { why },
+        ]
+    );
+    device.close().await.unwrap();
+}
+
+/// A connection back and lost again before the device looks is still
+/// away to the application: no second `Retrying` is raised, and whatever
+/// the device saw of it, no `Retrying` follows a `Retrying` and no `Back`
+/// a `Back`.
+#[tokio::test(start_paused = true)]
+async fn a_connection_back_and_lost_again_at_once_raises_no_second_retrying() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let link = device.connect("https://peer.example").await.unwrap();
+    peer.lost_at_once.store(true, Ordering::SeqCst);
+    peer.cut();
+    until(|| peer.opened() == 3 && link.status().connected).await;
+    assert_eq!(link.status().losses, 2);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let seen = seen(&changes);
+    assert_eq!(
+        seen.first(),
+        Some(&PeerChange::Retrying {
+            lost: Some("reset by the test".into())
+        })
+    );
+    assert_eq!(seen.last(), Some(&PeerChange::Back));
+    for pair in seen.windows(2) {
+        assert_ne!(
+            std::mem::discriminant(&pair[0]),
+            std::mem::discriminant(&pair[1]),
+            "{seen:?}"
+        );
+    }
+    device.close().await.unwrap();
+}
+
+/// A connection that takes another's place to collect a welcome reports
+/// from where that one left the application, under the URL that one was
+/// given: nothing when it carried, `Back` when the application was told
+/// it was away, and no end of the one replaced. It then reports its own
+/// losses and its end.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_takes_anothers_place_reports_from_where_that_one_left() {
+    use crate::PeerChange;
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    let changes = changes(&device);
+    let first = device.connect("https://peer.example").await.unwrap();
+
+    // The one replaced carried: nothing is raised.
+    device
+        .reconnect_for_welcome("https://peer.example/")
+        .await
+        .unwrap();
+    until(|| first.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(device.peers().len(), 1);
+    let second = device.peers().remove(0);
+    assert!(!second.is(&first));
+    assert!(second.status().connected);
+    assert_eq!(second.url(), "https://peer.example");
+    assert_eq!(seen(&changes), []);
+
+    // The one replaced was away, and the application told so: `Back`
+    // once the fresh one carries, and nothing of the one replaced.
+    peer.dials.send_replace(false);
+    peer.cut();
+    until(|| !seen(&changes).is_empty()).await;
+    device
+        .reconnect_for_welcome("https://peer.example/")
+        .await
+        .unwrap();
+    until(|| second.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let lost = PeerChange::Retrying {
+        lost: Some("reset by the test".into()),
+    };
+    assert_eq!(seen(&changes), [lost.clone(), PeerChange::Back]);
+    assert_eq!(device.peers().len(), 1);
+    let third = device.peers().remove(0);
+    assert!(third.status().connected);
+
+    // The fresh one reports its own loss and its end.
+    peer.dials.send_replace(true);
+    peer.cut();
+    until(|| seen(&changes).len() == 4).await;
+    peer.close_with(frasil_transport::Code::UnsupportedVersion.websocket());
+    until(|| third.status().closed.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let why = third.status().closed.expect("ended");
+    assert_eq!(
+        seen(&changes),
+        [
+            lost.clone(),
+            PeerChange::Back,
+            lost,
+            PeerChange::Back,
+            PeerChange::Ended { why },
+        ]
+    );
+    assert!(
+        changes
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(url, _)| url == "https://peer.example")
+    );
+    device.close().await.unwrap();
 }

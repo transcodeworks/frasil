@@ -206,8 +206,47 @@ the computer sleeps, the device opens it again by itself, as the same
 starts at 5 seconds and doubles to a minute. Meanwhile
 `peer.status().connected` is `false`, `reconnecting` is `true`, and
 `lost` says why the transport was lost. The device syncs nothing through
-that peer and is in nobody's list until the connection is back. No event
-says so.
+that peer and is in nobody's list until the connection is back.
+
+An event says when a connection stops carrying, carries again, or ends
+for good:
+
+```rust
+use frasil::{Event, PeerChange};
+
+let mut events = device.events();
+while let Some(event) = events.next().await {
+    if let Event::PeerConnection { peer, change } = event {
+        match change {
+            // `lost` is why, or `None` when the peer asked (`reconnect`).
+            PeerChange::Retrying { lost } => show_away(&peer, lost),
+            PeerChange::Back => show_connected(&peer),
+            PeerChange::Ended { why } => show_ended(&peer, &why),
+            _ => {}
+        }
+    }
+}
+```
+
+`peer` is the URL as given to `Device::connect`. A connection that
+carries when `connect` returns raises nothing, since that it returned
+says so; one whose first transport the peer closed with `reconnect`
+raises `Retrying` with no `lost` at once. No attempt to connect again
+raises anything; `peer.status()` counts the transports lost (`losses`)
+and the times it connected again (`reconnects`).
+The device keeps only where a connection stands, not each change, so a
+connection that is away and back before the device looks may raise
+nothing; `Back` comes only after `Retrying`, and nothing comes after
+`Ended` for that connection. Nothing is raised once `peer.close()` or
+`device.close()` returned. The connections the device opens on its own
+beside `device.peers()`, such as one that follows a space to another
+peer, raise nothing either; one it opens as `connect` does, such as to
+reach the peer of a link, is in `device.peers()` and raises its own.
+
+The events tell changes, not where a connection stands. A reader that
+starts while a connection is away gets no `Retrying` for it, and one
+that falls far behind skips the oldest events. Read `peer.status()` for
+where a connection stands now.
 
 An application does not need to call `Device::connect` again for this.
 The device keeps one connection per peer, so calling it again returns
@@ -218,8 +257,8 @@ peer's `reconnect`, the wait runs out as the peer asked.
 
 The connection ends only when the application closes it, when the peer
 closes it with a code other than `reconnect`, or when the peer runs
-another version or revision. `peer.status().closed` then holds the
-reason:
+another version or revision. `PeerChange::Ended` says so, except after a
+close, and `peer.status().closed` then holds the reason:
 
 ```rust
 let status = peer.status();

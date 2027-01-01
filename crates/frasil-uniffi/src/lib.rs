@@ -379,6 +379,58 @@ pub trait LossListener: Send + Sync {
     fn reported(&self, report: LossReport);
 }
 
+/// What changed of a connection `Device::connect` opened: it stopped
+/// carrying, carries again, or ended for good. A connection that carries
+/// when `connect` returns reports nothing, nor does each attempt to
+/// connect again, nor anything once `Device::shutdown` was called. A connection away and back before the
+/// device looks may report nothing: `Back` comes only after `Retrying`, and
+/// nothing after `Ended`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PeerConnectionReport {
+    /// Not carrying anything; dialing again.
+    Retrying {
+        /// The peer's URL, as given to `connect`.
+        peer: String,
+        /// Why the transport was lost, or none when the peer asked the
+        /// device to connect again (`reconnect`).
+        lost: Option<String>,
+    },
+    /// Carrying again.
+    Back {
+        /// The peer's URL, as given to `connect`.
+        peer: String,
+    },
+    /// Ended for good.
+    Ended {
+        /// The peer's URL, as given to `connect`.
+        peer: String,
+        /// Why it ended.
+        why: String,
+    },
+}
+
+impl PeerConnectionReport {
+    /// The report of a device event, if it is one of a peer connection.
+    fn of(event: frasil::Event) -> Option<Self> {
+        let frasil::Event::PeerConnection { peer, change } = event else {
+            return None;
+        };
+        Some(match change {
+            frasil::PeerChange::Retrying { lost } => Self::Retrying { peer, lost },
+            frasil::PeerChange::Back => Self::Back { peer },
+            frasil::PeerChange::Ended { why } => Self::Ended { peer, why },
+            _ => return None,
+        })
+    }
+}
+
+/// Hears what a device reports of its peer connections.
+#[uniffi::export(with_foreign)]
+pub trait PeerConnectionListener: Send + Sync {
+    /// A peer connection stopped carrying, carries again, or ended.
+    fn reported(&self, report: PeerConnectionReport);
+}
+
 /// What a device does about checkpoints by itself (roster.md, 3.15.7
 /// Clients). Each field left out takes the default's value: proposing, at
 /// `frasil::PROPOSE_AT_ROSTER_EVENTS` roster events or
@@ -1758,6 +1810,22 @@ impl Device {
         })
     }
 
+    /// Follows what the device reports of its peer connections, from now
+    /// on.
+    pub fn peer_connection_reports(
+        &self,
+        listener: Arc<dyn PeerConnectionListener>,
+    ) -> Arc<Subscription> {
+        let mut events = self.inner.events();
+        Subscription::spawn(&self.runtime, async move {
+            while let Some(event) = events.next().await {
+                if let Some(report) = PeerConnectionReport::of(event) {
+                    listener.reported(report);
+                }
+            }
+        })
+    }
+
     /// Follows what the device reports of the checkpoints of its spaces and
     /// of its person's device list, from now on.
     pub fn checkpoint_reports(&self, listener: Arc<dyn CheckpointListener>) -> Arc<Subscription> {
@@ -2394,8 +2462,51 @@ impl Blobs {
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckpointPolicy, CheckpointStatus, DeviceFeatures, FrasilError};
+    use super::{
+        CheckpointPolicy, CheckpointStatus, DeviceFeatures, FrasilError, PeerConnectionReport,
+    };
     use frasil::advanced::{AdapterRegistry, Engine, Platform};
+
+    /// Each change of a peer connection crosses as its own case, with the
+    /// peer's URL; no other event does.
+    #[test]
+    fn a_peer_connection_change_crosses_as_its_report() {
+        let of = |change| {
+            PeerConnectionReport::of(frasil::Event::PeerConnection {
+                peer: "https://peer.example".into(),
+                change,
+            })
+        };
+        let peer = || "https://peer.example".to_owned();
+        assert_eq!(
+            of(frasil::PeerChange::Retrying {
+                lost: Some("reset".into())
+            }),
+            Some(PeerConnectionReport::Retrying {
+                peer: peer(),
+                lost: Some("reset".into())
+            })
+        );
+        assert_eq!(
+            of(frasil::PeerChange::Retrying { lost: None }),
+            Some(PeerConnectionReport::Retrying {
+                peer: peer(),
+                lost: None
+            })
+        );
+        assert_eq!(
+            of(frasil::PeerChange::Back),
+            Some(PeerConnectionReport::Back { peer: peer() })
+        );
+        assert_eq!(
+            of(frasil::PeerChange::Ended { why: "gone".into() }),
+            Some(PeerConnectionReport::Ended {
+                peer: peer(),
+                why: "gone".into()
+            })
+        );
+        assert_eq!(PeerConnectionReport::of(frasil::Event::BadDerivation), None);
+    }
 
     /// A refusal in an unhosted space crosses as its own case, with the
     /// crate's description; every other failure as `Failed`.
