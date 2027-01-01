@@ -992,3 +992,152 @@ fn a_schema_reads_back_from_its_manifest() {
     let unknown = manifest.replacen("\"kind\":\"text\"", "\"kind\":\"colour\"", 1);
     assert!(Schema::from_manifest(&unknown).is_err());
 }
+
+/// How long a following index may take to hold what the device holds.
+const SHORT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Waits until `check`, at most [`SHORT`]; a timeout names `what`.
+async fn soon<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    let waited = tokio::time::timeout(SHORT, async {
+        while !check().await {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "not within {SHORT:?}: {what}");
+}
+
+/// `newcomer` joins a space of `granter`'s by a compared code, and the two
+/// keep a member connection for it, which later welcomes take.
+async fn known_space(granter: &Device, newcomer: &Device) -> Writer {
+    let known = create_space(granter, "shared").await.unwrap();
+    let invitation = known
+        .space()
+        .invite(Level::Write, "Granter", |_, _| async { true })
+        .await
+        .unwrap();
+    within(newcomer.join(invitation.text(), "Newcomer", |_, _| async { true }))
+        .await
+        .unwrap();
+    within(invitation.admitted()).await.unwrap();
+    until(|| async { known.space().connected_members().contains(&newcomer.id()) }).await;
+    known
+}
+
+/// A space of `granter`'s with one list, `title`, that `granter` admits
+/// `member` to by a welcome over the member connection of `known`.
+async fn welcomed(granter: &Device, known: &Writer, member: &Device, title: &str) -> Writer {
+    let space = create_space(granter, "shared").await.unwrap();
+    space
+        .insert(&List {
+            title: title.into(),
+            position: None,
+        })
+        .await
+        .unwrap();
+    space
+        .space()
+        .admit_member(known.space().id(), member.id(), Level::Write)
+        .await
+        .unwrap();
+    space
+}
+
+fn titles(index: &Index) -> Vec<String> {
+    let mut titles: Vec<String> = index
+        .all::<List>()
+        .unwrap()
+        .into_iter()
+        .map(|list| list.row.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// A following index holds a space joined while it follows, and a space
+/// the device is welcomed to, with its rows, though nothing changes in it
+/// after the welcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn follow_holds_a_welcomed_space_with_no_later_change() {
+    let dir = temp_dir("follow-welcomed");
+    let alice = device(61).await;
+    let bob = device(62).await;
+    let index = Index::open(&bob, dir.join("index.db"), schema())
+        .await
+        .unwrap();
+    let follow = tokio::spawn({
+        let index = index.clone();
+        async move { index.follow().await }
+    });
+    let mut events = bob.events();
+    let known = known_space(&alice, &bob).await;
+    soon("the joined space", || async {
+        integer(&index, "SELECT count(*) FROM _spaces") == 1
+    })
+    .await;
+
+    let second = welcomed(&alice, &known, &bob, "Welcomed").await;
+    within(async {
+        loop {
+            if let Some(frasil::Event::SpaceWelcomed { space }) = events.next().await {
+                assert_eq!(space, second.space().id());
+                return;
+            }
+        }
+    })
+    .await;
+    soon("the welcomed space's rows", || async {
+        titles(&index) == ["Welcomed"]
+    })
+    .await;
+    assert_eq!(integer(&index, "SELECT count(*) FROM _spaces"), 2);
+    assert_eq!(
+        index.all::<List>().unwrap()[0].space,
+        second.space().id(),
+        "the row is the welcomed space's"
+    );
+    follow.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A welcome held for the application: a following index holds nothing
+/// of its space while it is held, and its rows once it is accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn follow_holds_a_held_space_once_accepted() {
+    let dir = temp_dir("follow-held");
+    let alice = device(63).await;
+    let bob = Device::open_with(
+        Storage::Memory,
+        &[64; 32],
+        Options::new()
+            .never_restored()
+            .loopback()
+            .welcome_policy(frasil::WelcomePolicy::HoldUnrequested),
+    )
+    .await
+    .unwrap();
+    let known = known_space(&alice, &bob).await;
+    let index = Index::open(&bob, dir.join("index.db"), schema())
+        .await
+        .unwrap();
+    let follow = tokio::spawn({
+        let index = index.clone();
+        async move { index.follow().await }
+    });
+    soon("the joined space", || async {
+        integer(&index, "SELECT count(*) FROM _spaces") == 1
+    })
+    .await;
+
+    let held = welcomed(&alice, &known, &bob, "Held").await;
+    until(|| async { !bob.held_welcomes().await.is_empty() }).await;
+    index.sync().await.unwrap();
+    assert!(titles(&index).is_empty(), "nothing of a held space");
+    bob.accept_welcome(held.space().id()).await.unwrap();
+    soon("the accepted space's rows", || async {
+        titles(&index) == ["Held"]
+    })
+    .await;
+    follow.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

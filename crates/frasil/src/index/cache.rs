@@ -33,6 +33,16 @@ impl Pending {
     }
 }
 
+/// Adds to the refreshes pending the whole of a space that a welcome made
+/// the device's. Its events were placed while it was followed only for
+/// the welcome's check, hidden, and no notice follows when the check
+/// passes (admission.md, 3.10 Welcomes).
+fn welcomed(pending: &mut Pending, news: crate::device::WelcomeNews) {
+    if let crate::device::WelcomeNews::Kept(space) = news {
+        pending.whole.insert(SpaceId::of(space));
+    }
+}
+
 /// A typed, local cache of the tables that spaces' Records hold.
 ///
 /// Every space this device can read whose kind is a table's source feeds
@@ -581,10 +591,13 @@ impl Index {
     /// [`Index::sync`], then keeps it so until the device sends no more.
     /// A write to rows of a Records table refreshes those rows alone; any
     /// other change, such as one of who may read a space, refreshes its
-    /// whole space. Changes that arrive while a refresh runs are taken
-    /// together. A refresh that fails is retried with backoff, and the
-    /// others go on; [`Index::follow_with`] hears of each failure. Run it in
-    /// a task of its own.
+    /// whole space, and so does a welcome that makes a space the device's,
+    /// whether its checks pass or the application accepts it. Changes that
+    /// arrive while a refresh runs are taken together. A refresh that fails
+    /// is retried with backoff, and the others go on; [`Index::follow_with`]
+    /// hears of each failure. Run it in a task of its own. The rows of a
+    /// space the device forgets stay until [`Index::sync`], or
+    /// [`Index::refresh`] of that space.
     ///
     /// # Errors
     ///
@@ -604,23 +617,44 @@ impl Index {
         const FIRST: std::time::Duration = std::time::Duration::from_millis(100);
         const LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
         let device = &self.inner.device;
+        // Both before the first sync, so that nothing falls between it and
+        // them.
         let mut notices = device.engine().subscribe();
+        let mut welcomes = device.engine().subscribe_welcomes();
         let mut pending = Pending::default();
         let mut synced = false;
         let mut backoff = FIRST;
         let mut gone = false;
         while !gone {
             if pending.is_empty() && synced {
-                match notices.recv().await {
-                    Ok(notice) => self.gather(&mut pending, &notice).await,
-                    Err(RecvError::Lagged(_)) => synced = false,
-                    Err(RecvError::Closed) => return Ok(()),
+                tokio::select! {
+                    notice = notices.recv() => match notice {
+                        Ok(notice) => self.gather(&mut pending, &notice).await,
+                        Err(RecvError::Lagged(_)) => synced = false,
+                        Err(RecvError::Closed) => return Ok(()),
+                    },
+                    news = welcomes.recv() => match news {
+                        Ok(news) => welcomed(&mut pending, news),
+                        Err(RecvError::Lagged(_)) => synced = false,
+                        Err(RecvError::Closed) => return Ok(()),
+                    },
                 }
             }
             // What else came meanwhile goes in the same refresh.
             loop {
                 match notices.try_recv() {
                     Ok(notice) => self.gather(&mut pending, &notice).await,
+                    Err(TryRecvError::Lagged(_)) => synced = false,
+                    Err(TryRecvError::Closed) => {
+                        gone = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            loop {
+                match welcomes.try_recv() {
+                    Ok(news) => welcomed(&mut pending, news),
                     Err(TryRecvError::Lagged(_)) => synced = false,
                     Err(TryRecvError::Closed) => {
                         gone = true;
@@ -1205,6 +1239,94 @@ mod tests {
         assert!(index.try_refresh(space).await.unwrap());
         drop(index);
         device.close().await.unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A welcome's check that a route of the device's own, a join by a
+    /// compared code, takes over: the space is hidden while it is checked,
+    /// though its events are placed, and a following index holds it once
+    /// the join ends, with no later change in the space.
+    #[cfg(feature = "iroh")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn follow_holds_a_space_a_join_took_up_from_a_welcome_check() {
+        use crate::received::{Route, forged};
+        const SHORT: std::time::Duration = std::time::Duration::from_secs(5);
+        let open = async |key: u8| {
+            Device::open_with(
+                crate::Storage::Memory,
+                &[key; 32],
+                crate::Options::new().loopback().never_restored(),
+            )
+            .await
+            .unwrap()
+        };
+        let alice = open(112).await;
+        let bob = open(113).await;
+        let shared = crate::index::create_space(&alice, "shared").await.unwrap();
+        let id = shared.space().id();
+        let space = id.event();
+        let path = std::env::temp_dir().join(format!("index-taken-over-{}.db", std::process::id()));
+        let index = Index::open(&bob, &path, Schema::new()).await.unwrap();
+        let follow = tokio::spawn({
+            let index = index.clone();
+            async move { index.follow().await }
+        });
+        let spaces = |index: &Index| {
+            let rows = index.query("SELECT count(*) FROM _spaces", &[]).unwrap();
+            match rows[0].values()[0] {
+                SqlValue::Integer(n) => n,
+                ref other => panic!("{other:?}"),
+            }
+        };
+
+        // Under check: hidden, its events placed all the same.
+        let engine = bob.engine();
+        let welcome = forged(engine, space.0, alice.engine());
+        let _taken = engine
+            .take_received(&welcome, Route::Member)
+            .await
+            .unwrap()
+            .expect("the welcome is taken");
+        let ingested = engine
+            .ingest(space, alice.engine().events(&space).await)
+            .await
+            .unwrap();
+        assert!(!ingested.placed.is_empty());
+        assert!(engine.is_checking(&space).await);
+        index.sync().await.unwrap();
+        assert_eq!(spaces(&index), 0, "nothing of a space under check");
+
+        // The join takes it over.
+        let invitation = shared
+            .space()
+            .invite(crate::Level::Write, "Alice", |_, _| async { true })
+            .await
+            .unwrap();
+        let deadline = std::time::Duration::from_secs(60);
+        tokio::time::timeout(
+            deadline,
+            bob.join(invitation.text(), "Bob", |_, _| async { true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(deadline, invitation.admitted())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!engine.is_checking(&space).await, "taken over");
+        tokio::time::timeout(SHORT, async {
+            while spaces(&index) != 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the joined space in the index");
+        follow.abort();
+        drop(index);
+        for device in [alice, bob] {
+            device.close().await.unwrap();
+        }
         let _ = std::fs::remove_file(path);
     }
 }
