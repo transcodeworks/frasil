@@ -113,6 +113,8 @@ const agent = {
   waitingUntil: undefined,
   /** The spaces of the events the device told, in order. */
   told: [],
+  /** The `"peerConnection"` events the device told, in order. */
+  connections: [],
 
   async create(name, options) {
     const unlockKey = crypto.getRandomValues(new Uint8Array(32));
@@ -178,9 +180,12 @@ const agent = {
     }
   },
 
-  /** Records the space of every event the device tells. */
+  /** Records the space of every event the device tells, and its peer connections' events. */
   async watch() {
-    for await (const event of this.device.events()) this.told.push(event.space);
+    for await (const event of this.device.events()) {
+      if (event.kind === "peerConnection") this.connections.push(event);
+      else this.told.push(event.space);
+    }
   },
 
   async createSpace() {

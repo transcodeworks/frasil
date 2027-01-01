@@ -15,6 +15,8 @@ import frasil.FrasilException
 import frasil.HeldWelcome
 import frasil.KeySetListener
 import frasil.KeySetReport
+import frasil.PeerConnectionListener
+import frasil.PeerConnectionReport
 import frasil.WelcomeListener
 import frasil.WelcomePolicy
 import frasil.ReadOptions
@@ -180,6 +182,23 @@ class SmokeTest {
 
         following.cancel()
         keySetReports.cancel()
+        device.shutdown()
+        device.close()
+    }
+
+    @Test fun aConnectionThatNeverOpenedReportsNothing() = runBlocking {
+        val device = Device.openInMemory(ByteArray(32) { 9 })
+        val reports = CopyOnWriteArrayList<PeerConnectionReport>()
+        val following = device.peerConnectionReports(object : PeerConnectionListener {
+            override fun reported(report: PeerConnectionReport) { reports.add(report) }
+        })
+        // Nothing listens on port 1 of the loopback host: the first
+        // connect fails, and a connection that never opened has nothing to
+        // report.
+        assertFailsWith<FrasilException> { device.connect("https://127.0.0.1:1") }
+        delay(100)
+        assertTrue(reports.isEmpty())
+        following.cancel()
         device.shutdown()
         device.close()
     }

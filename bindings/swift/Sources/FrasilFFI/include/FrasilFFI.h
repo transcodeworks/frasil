@@ -314,6 +314,13 @@ typedef void (*UniffiCallbackInterfaceLossListenerMethod0)(uint64_t, RustBuffer,
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PEER_CONNECTION_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PEER_CONNECTION_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfacePeerConnectionListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_WELCOME_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceWelcomeListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
@@ -442,6 +449,15 @@ typedef struct UniffiVTableCallbackInterfaceLossListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceLossListenerMethod0 _Nonnull reported;
 } UniffiVTableCallbackInterfaceLossListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PEER_CONNECTION_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PEER_CONNECTION_LISTENER
+typedef struct UniffiVTableCallbackInterfacePeerConnectionListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfacePeerConnectionListenerMethod0 _Nonnull reported;
+} UniffiVTableCallbackInterfacePeerConnectionListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_WELCOME_LISTENER
@@ -806,6 +822,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_device_loss_reports(uint64_t ptr, uint64
 void uniffi_frasil_uniffi_fn_method_device_pause_sync(uint64_t ptr, RustBuffer spaces, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_PEER_CONNECTION_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_PEER_CONNECTION_REPORTS
+uint64_t uniffi_frasil_uniffi_fn_method_device_peer_connection_reports(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_PROPOSE_LIST_CHECKPOINT
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_PROPOSE_LIST_CHECKPOINT
 uint64_t uniffi_frasil_uniffi_fn_method_device_propose_list_checkpoint(uint64_t ptr
@@ -934,6 +955,26 @@ void uniffi_frasil_uniffi_fn_init_callback_vtable_losslistener(const UniffiVTabl
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_LOSSLISTENER_REPORTED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_LOSSLISTENER_REPORTED
 void uniffi_frasil_uniffi_fn_method_losslistener_reported(uint64_t ptr, RustBuffer report, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_PEERCONNECTIONLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_PEERCONNECTIONLISTENER
+uint64_t uniffi_frasil_uniffi_fn_clone_peerconnectionlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_PEERCONNECTIONLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_PEERCONNECTIONLISTENER
+void uniffi_frasil_uniffi_fn_free_peerconnectionlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_PEERCONNECTIONLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_PEERCONNECTIONLISTENER
+void uniffi_frasil_uniffi_fn_init_callback_vtable_peerconnectionlistener(const UniffiVTableCallbackInterfacePeerConnectionListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_PEERCONNECTIONLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_PEERCONNECTIONLISTENER_REPORTED
+void uniffi_frasil_uniffi_fn_method_peerconnectionlistener_reported(uint64_t ptr, RustBuffer report, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SPACE
@@ -1842,6 +1883,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_device_pause_sync(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_PEER_CONNECTION_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_PEER_CONNECTION_REPORTS
+uint16_t uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_PROPOSE_LIST_CHECKPOINT
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_PROPOSE_LIST_CHECKPOINT
 uint16_t uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint(void
@@ -1941,6 +1988,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_keysetlistener_reported(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_LOSSLISTENER_REPORTED
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_LOSSLISTENER_REPORTED
 uint16_t uniffi_frasil_uniffi_checksum_method_losslistener_reported(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_PEERCONNECTIONLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_PEERCONNECTIONLISTENER_REPORTED
+uint16_t uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported(void
 
 );
 #endif

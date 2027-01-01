@@ -57,6 +57,11 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
     func reported(report: KeySetReport) { heard.add(report) }
 }
 
+private final class Connections: PeerConnectionListener, @unchecked Sendable {
+    let heard = Heard<PeerConnectionReport>()
+    func reported(report: PeerConnectionReport) { heard.add(report) }
+}
+
 @Test func aDeviceHoldsASpaceAndItsBlobs() async throws {
     let device = try await Device.openInMemory(
         unlockKey: Data(repeating: 1, count: 32), options: DeviceOptions(blobCache: 1 << 20))
@@ -184,6 +189,21 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
 
     following.cancel()
     keySetReports.cancel()
+    try await device.shutdown()
+}
+
+@Test func aConnectionThatNeverOpenedReportsNothing() async throws {
+    let device = try await Device.openInMemory(unlockKey: Data(repeating: 9, count: 32))
+    let connections = Connections()
+    let reports = device.peerConnectionReports(listener: connections)
+    // Nothing listens on port 1 of the loopback host: the first connect
+    // fails, and a connection that never opened has nothing to report.
+    await #expect(throws: FrasilError.self) {
+        try await device.connect(url: "https://127.0.0.1:1")
+    }
+    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(connections.heard.all().isEmpty)
+    reports.cancel()
     try await device.shutdown()
 }
 

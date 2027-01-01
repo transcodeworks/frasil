@@ -3257,6 +3257,12 @@ public protocol DeviceProtocol: AnyObject, Sendable {
     func pauseSync(spaces: [String]) throws
 
     /**
+     * Follows what the device reports of its peer connections, from now
+     * on.
+     */
+    func peerConnectionReports(listener: PeerConnectionListener)  -> Subscription
+
+    /**
      * Proposes a checkpoint of this device's person's device list now
      * (identity.md, 3.16 List checkpoints); returns its ID.
      */
@@ -3942,6 +3948,19 @@ open func pauseSync(spaces: [String])throws   {try rustCallWithError(FfiConverte
         FfiConverterSequenceString.lower(spaces),$0
     )
 }
+}
+
+    /**
+     * Follows what the device reports of its peer connections, from now
+     * on.
+     */
+open func peerConnectionReports(listener: PeerConnectionListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_device_peer_connection_reports(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePeerConnectionListener_lower(listener),$0
+    )
+})
 }
 
     /**
@@ -5159,6 +5178,215 @@ public func FfiConverterTypeLossListener_lift(_ handle: UInt64) throws -> LossLi
 #endif
 public func FfiConverterTypeLossListener_lower(_ value: LossListener) -> UInt64 {
     return FfiConverterTypeLossListener.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears what a device reports of its peer connections.
+ */
+public protocol PeerConnectionListener: AnyObject, Sendable {
+
+    /**
+     * A peer connection stopped carrying, carries again, or ended.
+     */
+    func reported(report: PeerConnectionReport)
+
+}
+/**
+ * Hears what a device reports of its peer connections.
+ */
+open class PeerConnectionListenerImpl: PeerConnectionListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_peerconnectionlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_peerconnectionlistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * A peer connection stopped carrying, carries again, or ended.
+     */
+open func reported(report: PeerConnectionReport)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_peerconnectionlistener_reported(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePeerConnectionReport_lower(report),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfacePeerConnectionListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfacePeerConnectionListener = UniffiVTableCallbackInterfacePeerConnectionListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypePeerConnectionListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface PeerConnectionListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypePeerConnectionListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface PeerConnectionListener: handle missing in uniffiClone")
+            }
+        },
+        reported: { (
+            uniffiHandle: UInt64,
+            report: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypePeerConnectionListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.reported(
+                     report: try FfiConverterTypePeerConnectionReport_lift(report)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfacePeerConnectionListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfacePeerConnectionListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitPeerConnectionListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_peerconnectionlistener(UniffiCallbackInterfacePeerConnectionListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePeerConnectionListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<PeerConnectionListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = PeerConnectionListener
+
+    public static func lift(_ handle: UInt64) throws -> PeerConnectionListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return PeerConnectionListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: PeerConnectionListener) -> UInt64 {
+         if let rustImpl = value as? PeerConnectionListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PeerConnectionListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PeerConnectionListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeerConnectionListener_lift(_ handle: UInt64) throws -> PeerConnectionListener {
+    return try FfiConverterTypePeerConnectionListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeerConnectionListener_lower(_ value: PeerConnectionListener) -> UInt64 {
+    return FfiConverterTypePeerConnectionListener.lower(value)
 }
 
 
@@ -10390,6 +10618,124 @@ public func FfiConverterTypeLossReport_lower(_ value: LossReport) -> RustBuffer 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * What changed of a connection `Device::connect` opened: it stopped
+ * carrying, carries again, or ended for good. A connection that carries
+ * when `connect` returns reports nothing, nor does each attempt to
+ * connect again, nor anything once `Device::shutdown` was called. A connection away and back before the
+ * device looks may report nothing: `Back` comes only after `Retrying`, and
+ * nothing after `Ended`.
+ */
+
+public enum PeerConnectionReport: Equatable, Hashable {
+
+    /**
+     * Not carrying anything; dialing again.
+     */
+    case retrying(
+        /**
+         * The peer's URL, as given to `connect`.
+         */peer: String,
+        /**
+         * Why the transport was lost, or none when the peer asked the
+         * device to connect again (`reconnect`).
+         */lost: String?
+    )
+    /**
+     * Carrying again.
+     */
+    case back(
+        /**
+         * The peer's URL, as given to `connect`.
+         */peer: String
+    )
+    /**
+     * Ended for good.
+     */
+    case ended(
+        /**
+         * The peer's URL, as given to `connect`.
+         */peer: String,
+        /**
+         * Why it ended.
+         */why: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PeerConnectionReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePeerConnectionReport: FfiConverterRustBuffer {
+    typealias SwiftType = PeerConnectionReport
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PeerConnectionReport {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .retrying(peer: try FfiConverterString.read(from: &buf), lost: try FfiConverterOptionString.read(from: &buf)
+        )
+
+        case 2: return .back(peer: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .ended(peer: try FfiConverterString.read(from: &buf), why: try FfiConverterString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PeerConnectionReport, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .retrying(peer,lost):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(peer, into: &buf)
+            FfiConverterOptionString.write(lost, into: &buf)
+
+
+        case let .back(peer):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(peer, into: &buf)
+
+
+        case let .ended(peer,why):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(peer, into: &buf)
+            FfiConverterString.write(why, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeerConnectionReport_lift(_ buf: RustBuffer) throws -> PeerConnectionReport {
+    return try FfiConverterTypePeerConnectionReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeerConnectionReport_lower(_ value: PeerConnectionReport) -> RustBuffer {
+    return FfiConverterTypePeerConnectionReport.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Which checks of the object format have passed on what a [`BlobReader`]
  * gave (units.md, 3.3 Reading an object).
  */
@@ -11260,6 +11606,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_pause_sync() != 60548) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports() != 50225) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint() != 50671) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11309,6 +11658,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_losslistener_reported() != 62652) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported() != 34622) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_frasil_uniffi_checksum_method_space_admit_member() != 780) {
@@ -11495,6 +11847,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitDurableListener()
     uniffiCallbackInitKeySetListener()
     uniffiCallbackInitLossListener()
+    uniffiCallbackInitPeerConnectionListener()
     uniffiCallbackInitWelcomeListener()
     uniffiCallbackInitWriteReadyListener()
     return InitializationResult.ok

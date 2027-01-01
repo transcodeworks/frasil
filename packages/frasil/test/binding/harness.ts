@@ -32,6 +32,8 @@ export interface Status {
 
 export interface Agent {
   told: string[];
+  /** The `"peerConnection"` events the device told, in order. */
+  connections: import("../../src/index.js").PeerConnectionEvent[];
   create(
     name: string,
     options?: import("../../src/index.js").Options,

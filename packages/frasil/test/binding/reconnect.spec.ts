@@ -4,8 +4,9 @@
  * its space, with `reconnect` at a frame boundary, as a peer that moves the connection to another
  * of its machines does. The device's `PeerStatus` shows it reconnecting, which is no error, then
  * connected again with one reconnect counted, and the same `Peer` carries the space's next change
- * to the peer on the new WebSocket. The device's other WebSocket to the peer, where it collects its
- * device mailbox, opens at its upkeep and is no part of this.
+ * to the peer on the new WebSocket. Its events say so too: `"retrying"` with no `lost`, since the
+ * peer asked, then `"back"`. The device's other WebSocket to the peer, where it collects its device
+ * mailbox, opens at its upkeep and is no part of this.
  */
 import { expect, test } from "@playwright/test";
 
@@ -61,6 +62,14 @@ test("a browser connects again when the peer asks it to, and its status counts i
     spaces: [space],
     refused: [],
   });
+  // Connecting raised nothing; the `reconnect` raised one away and one back, for the URL given.
+  const origin = new URL(page.url()).origin;
+  await expect
+    .poll(() => page.evaluate(() => window.agent.connections))
+    .toEqual([
+      { kind: "peerConnection", peer: origin, change: "retrying", lost: null },
+      { kind: "peerConnection", peer: origin, change: "back" },
+    ]);
 
   // The new WebSocket carries the next change to the peer.
   await page.evaluate(([s, d]) => window.agent.edit(s, d, 5, 0, " second"), [space, doc] as const);
@@ -70,6 +79,9 @@ test("a browser connects again when the peer asks it to, and its status counts i
     reconnects: 1,
   });
   await page.evaluate(() => window.agent.close());
+  // Closing the device ends the connection and reports nothing.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  expect(await page.evaluate(() => window.agent.connections)).toHaveLength(2);
   // Only the WebSocket the proxy closed.
   expect(errors.filter((error) => !/WebSocket/.test(error))).toEqual([]);
 });

@@ -651,6 +651,9 @@ internal interface UniffiCallbackInterfaceKeySetListenerMethod0 : com.sun.jna.Ca
 internal interface UniffiCallbackInterfaceLossListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfacePeerConnectionListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceWelcomeListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`welcome`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -827,6 +830,25 @@ internal open class UniffiVTableCallbackInterfaceLossListener(
     ): UniffiVTableCallbackInterfaceLossListener(`uniffiFree`,`uniffiClone`,`reported`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceLossListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `reported` = other.`reported`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "reported")
+internal open class UniffiVTableCallbackInterfacePeerConnectionListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `reported`: UniffiCallbackInterfacePeerConnectionListenerMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `reported`: UniffiCallbackInterfacePeerConnectionListenerMethod0? = null,
+    ): UniffiVTableCallbackInterfacePeerConnectionListener(`uniffiFree`,`uniffiClone`,`reported`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfacePeerConnectionListener) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `reported` = other.`reported`
@@ -1018,6 +1040,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_pause_sync(
     ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports(
+    ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_device_resume_sync(
@@ -1051,6 +1075,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_frasil_uniffi_checksum_method_keysetlistener_reported(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_losslistener_reported(
+    ): Int
+    external fun uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported(
     ): Int
     external fun uniffi_frasil_uniffi_checksum_method_space_admit_member(
     ): Int
@@ -1193,6 +1219,7 @@ internal object UniffiLib {
         uniffiCallbackInterfaceDurableListener.register(this)
         uniffiCallbackInterfaceKeySetListener.register(this)
         uniffiCallbackInterfaceLossListener.register(this)
+        uniffiCallbackInterfacePeerConnectionListener.register(this)
         uniffiCallbackInterfaceWelcomeListener.register(this)
         uniffiCallbackInterfaceWriteReadyListener.register(this)
 
@@ -1329,6 +1356,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_loss_reports(`ptr`: Long,`lis
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_pause_sync(`ptr`: Long,`spaces`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
+external fun uniffi_frasil_uniffi_fn_method_device_peer_connection_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
 external fun uniffi_frasil_uniffi_fn_method_device_propose_list_checkpoint(`ptr`: Long,
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_resume_sync(`ptr`: Long,`spaces`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1380,6 +1409,14 @@ external fun uniffi_frasil_uniffi_fn_free_losslistener(`handle`: Long,uniffi_out
 external fun uniffi_frasil_uniffi_fn_init_callback_vtable_losslistener(`vtable`: UniffiVTableCallbackInterfaceLossListener,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_method_losslistener_reported(`ptr`: Long,`report`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_clone_peerconnectionlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_free_peerconnectionlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_init_callback_vtable_peerconnectionlistener(`vtable`: UniffiVTableCallbackInterfacePeerConnectionListener,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_peerconnectionlistener_reported(`ptr`: Long,`report`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_frasil_uniffi_fn_clone_space(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
@@ -1785,6 +1822,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_pause_sync() != 60548) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_peer_connection_reports() != 50225) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_device_propose_list_checkpoint() != 50671) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1834,6 +1874,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_losslistener_reported() != 62652) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_peerconnectionlistener_reported() != 34622) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_space_admit_member() != 780) {
@@ -6346,6 +6389,12 @@ public interface DeviceInterface {
     fun `pauseSync`(`spaces`: List<kotlin.String>)
 
     /**
+     * Follows what the device reports of its peer connections, from now
+     * on.
+     */
+    fun `peerConnectionReports`(`listener`: PeerConnectionListener): Subscription
+
+    /**
      * Proposes a checkpoint of this device's person's device list now
      * (identity.md, 3.16 List checkpoints); returns its ID.
      */
@@ -7127,6 +7176,23 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
 }
     }
 
+
+
+
+    /**
+     * Follows what the device reports of its peer connections, from now
+     * on.
+     */override fun `peerConnectionReports`(`listener`: PeerConnectionListener): Subscription {
+            return FfiConverterTypeSubscription.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_device_peer_connection_reports(
+        it,
+        FfiConverterTypePeerConnectionListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
 
 
 
@@ -8885,6 +8951,323 @@ public object FfiConverterTypeLossListener: FfiConverter<LossListener, Long> {
     override fun allocationSize(value: LossListener) = 8UL
 
     override fun write(value: LossListener, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears what a device reports of its peer connections.
+ */
+public interface PeerConnectionListener {
+
+    /**
+     * A peer connection stopped carrying, carries again, or ended.
+     */
+    fun `reported`(`report`: PeerConnectionReport)
+
+    companion object
+}
+
+/**
+ * Hears what a device reports of its peer connections.
+ */
+open class PeerConnectionListenerImpl: Disposable, AutoCloseable, PeerConnectionListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_frasil_uniffi_fn_free_peerconnectionlistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_frasil_uniffi_fn_clone_peerconnectionlistener(handle, status)
+        }
+    }
+
+
+    /**
+     * A peer connection stopped carrying, carries again, or ended.
+     */override fun `reported`(`report`: PeerConnectionReport)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_peerconnectionlistener_reported(
+        it,
+        FfiConverterTypePeerConnectionReport.lower(`report`),_status)
+}
+    }
+
+
+
+
+
+
+
+
+
+
+    /**
+     * @suppress
+     */
+    companion object
+
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfacePeerConnectionListener {
+    internal object `reported`: UniffiCallbackInterfacePeerConnectionListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypePeerConnectionListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`reported`(
+                    FfiConverterTypePeerConnectionReport.lift(`report`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypePeerConnectionListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypePeerConnectionListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfacePeerConnectionListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `reported`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_frasil_uniffi_fn_init_callback_vtable_peerconnectionlistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePeerConnectionListener: FfiConverter<PeerConnectionListener, Long> {
+    internal val handleMap = UniffiHandleMap<PeerConnectionListener>()
+
+    override fun lower(value: PeerConnectionListener): Long {
+        if (value is PeerConnectionListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): PeerConnectionListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return PeerConnectionListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): PeerConnectionListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: PeerConnectionListener) = 8UL
+
+    override fun write(value: PeerConnectionListener, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -14568,6 +14951,154 @@ public object FfiConverterTypeLossReport : FfiConverterRustBuffer<LossReport>{
                 buf.putInt(3)
                 FfiConverterString.write(value.`space`, buf)
                 FfiConverterString.write(value.`member`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What changed of a connection `Device::connect` opened: it stopped
+ * carrying, carries again, or ended for good. A connection that carries
+ * when `connect` returns reports nothing, nor does each attempt to
+ * connect again, nor anything once `Device::shutdown` was called. A connection away and back before the
+ * device looks may report nothing: `Back` comes only after `Retrying`, and
+ * nothing after `Ended`.
+ */
+sealed class PeerConnectionReport {
+
+    /**
+     * Not carrying anything; dialing again.
+     */
+    data class Retrying(
+        /**
+         * The peer's URL, as given to `connect`.
+         */
+        val `peer`: kotlin.String,
+        /**
+         * Why the transport was lost, or none when the peer asked the
+         * device to connect again (`reconnect`).
+         */
+        val `lost`: kotlin.String?) : PeerConnectionReport()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * Carrying again.
+     */
+    data class Back(
+        /**
+         * The peer's URL, as given to `connect`.
+         */
+        val `peer`: kotlin.String) : PeerConnectionReport()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * Ended for good.
+     */
+    data class Ended(
+        /**
+         * The peer's URL, as given to `connect`.
+         */
+        val `peer`: kotlin.String,
+        /**
+         * Why it ended.
+         */
+        val `why`: kotlin.String) : PeerConnectionReport()
+
+    {
+
+
+        companion object
+    }
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePeerConnectionReport : FfiConverterRustBuffer<PeerConnectionReport>{
+    override fun read(buf: ByteBuffer): PeerConnectionReport {
+        return when(buf.getInt()) {
+            1 -> PeerConnectionReport.Retrying(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
+            2 -> PeerConnectionReport.Back(
+                FfiConverterString.read(buf),
+                )
+            3 -> PeerConnectionReport.Ended(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: PeerConnectionReport) = when(value) {
+        is PeerConnectionReport.Retrying -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`peer`)
+                + FfiConverterOptionalString.allocationSize(value.`lost`)
+            )
+        }
+        is PeerConnectionReport.Back -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`peer`)
+            )
+        }
+        is PeerConnectionReport.Ended -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`peer`)
+                + FfiConverterString.allocationSize(value.`why`)
+            )
+        }
+    }
+
+    override fun write(value: PeerConnectionReport, buf: ByteBuffer) {
+        when(value) {
+            is PeerConnectionReport.Retrying -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`peer`, buf)
+                FfiConverterOptionalString.write(value.`lost`, buf)
+                Unit
+            }
+            is PeerConnectionReport.Back -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`peer`, buf)
+                Unit
+            }
+            is PeerConnectionReport.Ended -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`peer`, buf)
+                FfiConverterString.write(value.`why`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

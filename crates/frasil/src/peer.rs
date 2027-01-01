@@ -67,7 +67,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 /// How long a device waits for the peer's `PeerHello`.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
@@ -682,6 +682,35 @@ impl PeerStatus {
     }
 }
 
+/// Where a connection stands, as [`PeerHandle::phase`] tells it: set
+/// where its status's `reconnecting` and `closed` are, just after them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// A transport runs.
+    Carrying,
+    /// No transport runs, and the connection connects again: after a
+    /// transport lost for the reason it holds, or with none after the
+    /// peer's `reconnect` (transport.md, "Reconnecting elsewhere",
+    /// "Connecting again after a loss").
+    Retrying(Option<String>),
+    /// The connection ended, for the reason it holds.
+    Ended(String),
+}
+
+/// Where a connection stands, from now on ([`PeerHandle::phase`]).
+pub(crate) struct PhaseWatch {
+    /// The connection's phase.
+    pub(crate) phases: watch::Receiver<Phase>,
+    closing: Arc<AtomicBool>,
+}
+
+impl PhaseWatch {
+    /// Whether [`PeerHandle::close`] was called.
+    pub(crate) fn closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+}
+
 /// A running device-to-peer connection.
 #[derive(Debug)]
 pub struct PeerHandle {
@@ -691,6 +720,8 @@ pub struct PeerHandle {
     /// Set once the connection is to close, so that an upload in progress
     /// stops before its next slice rather than when it ends.
     closing: Arc<AtomicBool>,
+    /// Where the connection stands.
+    phase: watch::Sender<Phase>,
 }
 
 impl PeerHandle {
@@ -705,6 +736,17 @@ impl PeerHandle {
     /// The acknowledger this peer's acknowledgements are kept under.
     pub fn acknowledger(&self) -> Acknowledger {
         self.by
+    }
+
+    /// Where the connection stands, from now on: it keeps the latest
+    /// phase only, so phases that follow one another faster than its
+    /// holder looks are seen as the last of them. It holds nothing that
+    /// keeps the connection running.
+    pub(crate) fn phase(&self) -> PhaseWatch {
+        PhaseWatch {
+            phases: self.phase.subscribe(),
+            closing: self.closing.clone(),
+        }
     }
 
     /// Presents a further space on this connection; the peer then links
@@ -2937,17 +2979,20 @@ async fn start(
     let mut held: VecDeque<Command> = spaces.into_iter().map(Command::Attach).collect();
     let first = handshake(&device, opened, &runtime).await?;
     let closing = Arc::new(AtomicBool::new(false));
+    let phase = watch::Sender::new(Phase::Carrying);
     let handle = PeerHandle {
         status: status.clone(),
         commands,
         by,
         closing: closing.clone(),
+        phase: phase.clone(),
     };
     let spawner = runtime.clone();
     match first {
         Some(dialed) => {
             let (mut driver, rx) = Driver::new(device, dialed, runtime, by, redial, status, held);
             driver.closing = closing;
+            driver.phase = phase;
             driver.also = also;
             spawner.spawn(driver.serve_to_end(rx, commands_rx));
         }
@@ -2956,6 +3001,7 @@ async fn start(
                 return Err(Error::Connection("closed by the peer: reconnect".into()));
             };
             lock(&status).reconnecting = true;
+            phase.send_replace(Phase::Retrying(None));
             spawner.spawn(async move {
                 let mut dialing = Vec::new();
                 let dialed = dial_again(
@@ -2977,18 +3023,23 @@ async fn start(
                             status.reconnecting = false;
                             status.reconnects += 1;
                         }
+                        phase.send_replace(Phase::Carrying);
                         answer_dialing(&mut dialing, &Ok(()));
                         let (mut driver, rx) =
                             Driver::new(device, dialed, runtime, by, Some(redial), status, held);
                         driver.last_bound = Some(bound);
                         driver.closing = closing;
+                        driver.phase = phase;
                         driver.also = also;
                         driver.serve_to_end(rx, commands_rx).await;
                     }
                     Err(why) => {
-                        let mut status = lock(&status);
-                        status.reconnecting = false;
-                        status.closed = Some(why);
+                        {
+                            let mut status = lock(&status);
+                            status.reconnecting = false;
+                            status.closed = Some(why.clone());
+                        }
+                        phase.send_replace(Phase::Ended(why));
                     }
                 }
             });
@@ -3118,6 +3169,8 @@ struct Driver {
     ended: Arc<AtomicBool>,
     /// Whether the connection is to close: [`PeerHandle::close`].
     closing: Arc<AtomicBool>,
+    /// Where the connection stands ([`PeerHandle::phase`]).
+    phase: watch::Sender<Phase>,
     next_request: u64,
     requests: BTreeMap<u64, Request>,
     spaces: BTreeMap<EventId, Attached>,
@@ -3215,6 +3268,7 @@ impl Driver {
             incoming: tx,
             ended,
             closing: Arc::new(AtomicBool::new(false)),
+            phase: watch::Sender::new(Phase::Carrying),
             next_request: 1,
             requests: BTreeMap::new(),
             spaces: BTreeMap::new(),
@@ -3290,10 +3344,13 @@ impl Driver {
         // The queue's wait ends with the connection.
         #[cfg(not(feature = "ext-libraries"))]
         drop(self.drop_presents());
-        let mut status = self.status();
-        status.reconnecting = false;
-        status.transport_lost = None;
-        status.closed = Some(why);
+        {
+            let mut status = self.status();
+            status.reconnecting = false;
+            status.transport_lost = None;
+            status.closed = Some(why.clone());
+        }
+        self.phase.send_replace(Phase::Ended(why));
     }
 
     /// Runs the connection over each transport it opens, until it ends for
@@ -3675,6 +3732,7 @@ impl Driver {
             }
             status.transport_lost.clone_from(&lost);
         }
+        self.phase.send_replace(Phase::Retrying(lost.clone()));
         let mut dialing = Vec::new();
         let (dialed, bound) = dial_again(
             &self.device,
@@ -3709,6 +3767,7 @@ impl Driver {
             status.transport_lost = None;
             status.reconnects += 1;
         }
+        self.phase.send_replace(Phase::Carrying);
         answer_dialing(&mut dialing, &Ok(()));
         Ok(rx)
     }

@@ -14,7 +14,7 @@ use frasil::advanced::peer::{
     PeerHandle, connect_iroh, connect_iroh_origin, connect_server, discovery_endpoints,
 };
 use frasil::advanced::{AdapterRegistry, Engine, Platform};
-use frasil::{Device, Options};
+use frasil::{Device, Event, Options, PeerChange};
 use frasil_conformance::spawn_loopback;
 use frasil_events::EventId;
 use frasil_relay::testing::TestPeer;
@@ -588,15 +588,32 @@ async fn a_reconnect_close_before_any_grant_counts_as_a_failed_attempt() {
     peer.shutdown().await;
 }
 
+/// The peer-connection events `device` raises from now on, as they come.
+fn connection_events(device: &Device) -> Arc<Mutex<Vec<(String, PeerChange)>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut events = device.events();
+    let into = seen.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            if let Event::PeerConnection { peer, change } = event {
+                lock(&into).push((peer, change));
+            }
+        }
+    });
+    seen
+}
+
 /// A WebSocket dropped with no close frame is a lost connection: the same
 /// `Peer` connects again by itself, with no call from the application, and
 /// sync goes on both ways (transport.md, "Connecting again after a loss").
+/// The application is told that it is away, with why, then back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_connection_connects_again_by_itself_and_syncs() {
     let peer = spawn_loopback().await.unwrap();
     let front = Front::start(&peer).await;
     let (alice, bob, space) = two_members().await;
     let alice = Device::from_engine(alice, Options::new()).unwrap();
+    let told = connection_events(&alice);
     let link = alice.connect(&front.origin).await.unwrap();
     let bob_link = connect_server(&bob, &peer.origin, vec![space])
         .await
@@ -630,6 +647,18 @@ async fn a_lost_connection_connects_again_by_itself_and_syncs() {
         "one more WebSocket presents the space"
     );
     assert_eq!(alice.peers().len(), 1, "the same connection");
+    until(|| async { lock(&told).len() >= 2 }).await;
+    let told: Vec<_> = lock(&told).clone();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [
+                (away, PeerChange::Retrying { lost: Some(_) }),
+                (back, PeerChange::Back),
+            ] if *away == front.origin && *back == front.origin
+        ),
+        "{told:?}"
+    );
 
     // Sync goes on, both ways, on the new transport.
     alice

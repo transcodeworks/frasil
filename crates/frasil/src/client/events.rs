@@ -508,6 +508,40 @@ pub enum Event {
         /// The peer, by address.
         peer: String,
     },
+    /// A connection to a peer, one of
+    /// [`Device::peers`](super::Device::peers), stopped carrying, carries
+    /// again, or ended for good. A connection that carries when
+    /// [`Device::connect`](super::Device::connect) returns raises nothing:
+    /// that it returned says so. One whose first transport the peer closed
+    /// with `reconnect` raises [`PeerChange::Retrying`] with no `lost` at
+    /// once, then [`PeerChange::Back`]. No attempt to connect again raises
+    /// anything; [`PeerStatus`](super::PeerStatus) counts the transports
+    /// lost and the times it connected again. Only where the connection
+    /// stands is kept, not each change, so a connection away and back
+    /// again before the device looks may raise nothing:
+    /// [`PeerChange::Back`] comes only after a [`PeerChange::Retrying`],
+    /// and nothing of that connection comes after [`PeerChange::Ended`].
+    /// Nothing is raised once [`Peer::close`](super::Peer::close) or
+    /// [`Device::close`](super::Device::close) returned. The connections
+    /// the device opens on its own beside [`Device::peers`](super::Device::peers),
+    /// to follow a space to another peer, to collect its own device
+    /// mailbox, or to receive the spaces a known device admitted it to,
+    /// raise nothing. Those it opens as `connect` does, to finish an
+    /// erasure or to reach the peer of a link or of a recovery, are of
+    /// [`Device::peers`](super::Device::peers) and raise theirs.
+    ///
+    /// These events tell changes, not where a connection stands: an
+    /// [`Events`] asked for while a connection is away starts after its
+    /// [`PeerChange::Retrying`], and one that fell far behind skips the
+    /// oldest, these among them. [`Peer::status`](super::Peer::status)
+    /// says where it stands.
+    PeerConnection {
+        /// The peer's URL, as [`Peer::url`](super::Peer::url) gives it: as
+        /// given to the `connect` that opened the connection.
+        peer: String,
+        /// What changed.
+        change: PeerChange,
+    },
     /// This peer needs a later version to follow the space's checkpoints.
     PeerNeedsVersion {
         /// The space.
@@ -593,6 +627,27 @@ pub enum Event {
     /// (`BadDerivation`, crypto.md, 2.7 Key sets): it writes no key-set
     /// statement while it is open. Reported once.
     BadDerivation,
+}
+
+/// What changed of a peer connection ([`Event::PeerConnection`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PeerChange {
+    /// Not carrying anything; dialing again. `lost` is why, or `None`
+    /// when the peer asked for it (`reconnect`).
+    Retrying {
+        /// Why the transport was lost, as
+        /// [`PeerStatus::lost`](super::PeerStatus::lost) says it.
+        lost: Option<String>,
+    },
+    /// Carrying again.
+    Back,
+    /// Ended for good.
+    Ended {
+        /// Why, as [`PeerStatus::closed`](super::PeerStatus::closed) says
+        /// it.
+        why: String,
+    },
 }
 
 /// The spaces a device reported moved and no peer has granted since.
