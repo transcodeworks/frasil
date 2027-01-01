@@ -114,8 +114,11 @@
 //!   waits gives [`Error::Delayed`] with its grant made.
 //! - **Reconnecting.** A device keeps where it reached each member of a
 //!   space, and dials those members again when it opens again, with no
-//!   peer and no internet. With [`Options::local_discovery`], members on
-//!   one local network also find each other, such as two members that a
+//!   peer and no internet. While it stays open, a member connection that
+//!   drops is dialed again by itself, after a random wait under a bound
+//!   that starts at 10 seconds and doubles to 5 minutes while the member
+//!   does not answer. With [`Options::local_discovery`], members on one
+//!   local network also find each other, such as two members that a
 //!   third admitted.
 //! - **Member addresses.** Members tell each other where the space's other
 //!   members are, so a device without local discovery, such as an iPad

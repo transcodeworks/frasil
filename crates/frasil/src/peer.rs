@@ -1128,7 +1128,7 @@ fn reconnect_wait() -> Duration {
 /// The cap on the bound of the random wait before connecting again, and
 /// how long a transport serves before a loss of it starts the waits over:
 /// `reconnect_wait_cap`.
-fn reconnect_wait_cap() -> Duration {
+pub(crate) fn reconnect_wait_cap() -> Duration {
     Duration::from_secs(
         frasil_base::time::Timer::ReconnectWaitCap
             .spec()
@@ -1167,7 +1167,7 @@ fn first_bound(lost: bool, progressed: bool, held: bool, last: Option<Duration>)
 /// A wait uniform from 0 to `bound`, to the millisecond, from 8 random
 /// bytes (transport.md, "Reconnecting elsewhere"; peers.md, "An event
 /// refused for now").
-fn random_wait_with(bound: Duration, random: [u8; 8]) -> Duration {
+pub(crate) fn random_wait_with(bound: Duration, random: [u8; 8]) -> Duration {
     let most = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX);
     Duration::from_millis(u64::from_be_bytes(random) % most.saturating_add(1))
 }

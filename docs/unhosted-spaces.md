@@ -51,7 +51,12 @@ Members' devices meet the way any members do without a peer:
 - on the local network, with `Options::local_discovery` or
   `Device::discover_locally`;
 - at the addresses they kept from earlier connections, which a device
-  dials again when it opens;
+  dials again when it opens, and, while it stays open, whenever a member
+  connection drops and until the member answers: after a random wait
+  under a bound that starts at 10 seconds and doubles to 5 minutes, back
+  to 10 seconds once a connection with that member has held for a
+  minute. The application calls nothing for this;
+  `Space::connected_members` says who is connected now;
 - through iroh relays: those the application names with `Options::relay`,
   or, when it names none, those the first peer the device connects to for
   its other spaces names. A relay forwards packets between two devices and

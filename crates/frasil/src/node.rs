@@ -10,9 +10,12 @@
 //! an announcement it opens gives; the member handshake decides
 //! everything. A node also keeps
 //! where it reached each member, and dials those members again when the
-//! device opens again (transport.md, "Reconnecting"), and dials each
-//! member another member's `Addresses` lists, with or without local
-//! discovery (transport.md, "The iroh binding", member addresses).
+//! device opens again and, while it stays open, whenever a member
+//! connection that served ends, each member on a wait of its own that
+//! grows while it does not answer (transport.md, "Reconnecting"); and it
+//! dials each member another
+//! member's `Addresses` lists, with or without local discovery
+//! (transport.md, "The iroh binding", member addresses).
 
 use crate::at_rest::Batch;
 use crate::device::Engine;
@@ -37,11 +40,229 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-/// How often a node dials again the members it keeps tickets of that it is
-/// not connected to, after the device opens, and for how many rounds:
-/// 5 minutes in all.
-const RECONNECT_EVERY: Duration = Duration::from_secs(10);
-const RECONNECT_ROUNDS: usize = 30;
+/// The first bound of the random wait before a node dials again a member
+/// it keeps a ticket of and holds no connection with (transport.md,
+/// "Reconnecting").
+const REDIAL_FIRST: Duration = Duration::from_secs(10);
+/// The cap of that bound, which doubles after each wait: a member that
+/// stays away is dialed about once every 150 seconds, on average, at most
+/// once every 300.
+const REDIAL_CAP: Duration = Duration::from_secs(300);
+
+/// Why a node's redial is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redial {
+    /// The device opened: each kept ticket is dialed at once.
+    Opened,
+    /// A member connection with this endpoint key ended, on which this
+    /// side admitted an attach; `held` when it had been open for
+    /// `reconnect_wait_cap`.
+    Ended { key: [u8; 32], held: bool },
+}
+
+/// When a node dials again the members it keeps tickets of and holds no
+/// connection with (transport.md, "Reconnecting"). One task does it for
+/// the whole node, whatever the number of tickets or losses, and each
+/// endpoint key has a wait of its own: the task runs while a kept ticket
+/// is unanswered, and ends when every one is connected or the node closes.
+struct Redialing {
+    state: Mutex<RedialState>,
+    /// Wakes the task's wait when a connection ended, or the node closes.
+    woken: tokio::sync::Notify,
+}
+
+struct RedialState {
+    /// The wait of each endpoint key the node dialed again or lost a
+    /// connection with, while the device keeps a ticket of it.
+    waits: BTreeMap<[u8; 32], Wait>,
+    /// Whether the task runs.
+    running: bool,
+    /// Whether a member connection ended since the task last began to
+    /// read the kept tickets, which that reading may not have seen.
+    ended: bool,
+    /// Whether the node closed: no task runs again.
+    closed: bool,
+}
+
+/// The wait of one endpoint key.
+struct Wait {
+    /// The bound of its next wait.
+    bound: Duration,
+    /// When it is dialed next. `None` while a connection with it serves
+    /// and from when one ends: a wait is drawn before it is dialed.
+    due: Option<tokio::time::Instant>,
+    /// Whether `due` ends a wait drawn under [`REDIAL_CAP`].
+    capped: bool,
+}
+
+impl Redialing {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(RedialState {
+                waits: BTreeMap::new(),
+                running: false,
+                ended: false,
+                closed: false,
+            }),
+            woken: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, RedialState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records why a redial is asked for. A connection that ended has its
+    /// endpoint key wait before it is dialed, under that key's bound, which
+    /// starts over when the connection held; no other key's wait changes.
+    /// Whether the caller must start the task: not when it runs already or
+    /// the node closed.
+    fn ask(&self, why: Redial) -> bool {
+        let mut state = self.state();
+        if state.closed {
+            return false;
+        }
+        if let Redial::Ended { key, held } = why {
+            let wait = state.waits.entry(key).or_insert(Wait {
+                bound: REDIAL_FIRST,
+                due: None,
+                capped: false,
+            });
+            if held {
+                wait.bound = REDIAL_FIRST;
+            }
+            wait.due = None;
+            self.woken.notify_waiters();
+        }
+        state.ended = true;
+        if state.running {
+            return false;
+        }
+        state.running = true;
+        true
+    }
+
+    /// No task runs from now on, and one that runs ends at its next step.
+    fn close(&self) {
+        self.state().closed = true;
+        self.woken.notify_waiters();
+    }
+
+    /// The task. `kept` reads the endpoint keys the device keeps tickets
+    /// of, each with whether the node holds a connection with it, or
+    /// `None` when the store fails; `dial` dials those given it; `wait`
+    /// draws a wait under a bound. A key with no connection and no wait
+    /// yet is dialed at once. Each dial, and each connection that ended,
+    /// is followed by a wait under the key's bound, which then doubles, to
+    /// at most [`REDIAL_CAP`]; the key is dialed when its wait is over.
+    /// Keys whose waits are drawn at once under one bound wait alike, and a
+    /// key whose bound reaches the cap waits for the next dial of those
+    /// already there, so the members that stay away are dialed together.
+    /// The task ends once every kept key is connected.
+    async fn run<K, F>(
+        &self,
+        mut kept: K,
+        mut dial: impl FnMut(&[[u8; 32]]),
+        mut wait: impl FnMut(Duration) -> Duration,
+    ) where
+        K: FnMut() -> F,
+        F: std::future::Future<Output = Option<Vec<([u8; 32], bool)>>>,
+    {
+        loop {
+            {
+                let mut state = self.state();
+                if state.closed {
+                    state.running = false;
+                    return;
+                }
+                state.ended = false;
+            }
+            let kept = kept().await;
+            let now = tokio::time::Instant::now();
+            let (due, next, woken) = {
+                let mut state = self.state();
+                if state.closed {
+                    state.running = false;
+                    return;
+                }
+                let mut due = Vec::new();
+                let mut next: Option<tokio::time::Instant> = None;
+                if let Some(kept) = &kept {
+                    let keys: BTreeSet<[u8; 32]> = kept.iter().map(|(key, _)| *key).collect();
+                    state.waits.retain(|key, _| keys.contains(key));
+                    // The waits drawn now, by bound: keys with one bound
+                    // wait alike, and are dialed together next.
+                    let mut drawn: BTreeMap<Duration, tokio::time::Instant> = BTreeMap::new();
+                    // When the keys that wait under the cap are dialed
+                    // next: one whose bound reaches it joins them.
+                    if let Some(capped) = state
+                        .waits
+                        .values()
+                        .filter(|known| known.capped)
+                        .filter_map(|known| known.due.filter(|at| *at > now))
+                        .min()
+                    {
+                        drawn.insert(REDIAL_CAP, capped);
+                    }
+                    for (key, connected) in kept {
+                        if *connected {
+                            if let Some(known) = state.waits.get_mut(key) {
+                                known.due = None;
+                            }
+                            continue;
+                        }
+                        let entry = state.waits.entry(*key).or_insert(Wait {
+                            bound: REDIAL_FIRST,
+                            due: Some(now),
+                            capped: false,
+                        });
+                        if entry.due.is_some_and(|at| at <= now) {
+                            due.push(*key);
+                            entry.due = None;
+                        }
+                        let at = match entry.due {
+                            Some(at) => at,
+                            None => {
+                                let at = *drawn
+                                    .entry(entry.bound)
+                                    .or_insert_with(|| now + wait(entry.bound));
+                                entry.capped = entry.bound == REDIAL_CAP;
+                                entry.bound = entry.bound.saturating_mul(2).min(REDIAL_CAP);
+                                entry.due = Some(at);
+                                at
+                            }
+                        };
+                        next = Some(next.map_or(at, |next| next.min(at)));
+                    }
+                    if next.is_none() && !state.ended {
+                        state.running = false;
+                        return;
+                    }
+                } else {
+                    next = Some(now + wait(REDIAL_CAP));
+                }
+                // A connection that ended while the kept tickets were read
+                // may have been read as connected: no wait is sat out, and
+                // they are read again at once.
+                if state.ended {
+                    next = None;
+                }
+                // Made under the lock, so that a connection that ends
+                // after the waits are read wakes it.
+                (due, next, self.woken.notified())
+            };
+            dial(&due);
+            // With no wait to sit out, the kept tickets are read again at
+            // once.
+            if let Some(next) = next {
+                tokio::select! {
+                    () = tokio::time::sleep_until(next) => {}
+                    () = woken => {}
+                }
+            }
+        }
+    }
+}
 
 /// A pairing the node hosts: the space, the offer, and the person's
 /// confirmation of the code.
@@ -180,9 +401,14 @@ struct AwaitingSetup {
 }
 
 /// A running member connection: the other side's endpoint key, where
-/// further spaces to attach on it go, and whether it is closing with
-/// `done`, when it takes none.
-type Running = ([u8; 32], mpsc::UnboundedSender<EventId>, Arc<AtomicBool>);
+/// further spaces to attach on it go, whether it is closing with `done`,
+/// when it takes none, and whether this side admitted an attach on it.
+type Running = (
+    [u8; 32],
+    mpsc::UnboundedSender<EventId>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+);
 
 /// A dial: an endpoint key, and the addresses and relays it is dialed at.
 type Dial = ([u8; 32], Vec<SocketAddr>, Vec<String>);
@@ -204,6 +430,7 @@ struct Shared {
     /// relays it is dialed at.
     dialing: Mutex<BTreeSet<Dial>>,
     discovering: AtomicBool,
+    redialing: Redialing,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -272,6 +499,7 @@ impl Node {
                 next_connection: AtomicU64::new(0),
                 dialing: Mutex::new(BTreeSet::new()),
                 discovering: AtomicBool::new(false),
+                redialing: Redialing::new(),
                 tasks: Mutex::new(Vec::new()),
             }),
         };
@@ -415,23 +643,29 @@ impl Node {
 
     /// Runs a member connection until it closes. Gives the space a dial
     /// led with when the other side held none of the states offered of it,
-    /// as [`run_member_led`] does.
+    /// as [`run_member_led`] does. A connection on which this side admitted
+    /// an attach asks, as it ends, for its endpoint key to be dialed again
+    /// ([`Redial::Ended`]); one that admitted none, such as a dial refused,
+    /// asks for nothing.
     async fn serve(&self, connection: Connection, spaces: Vec<EventId>) -> Option<EventId> {
         let peer = connection.peer();
         let number = self.shared.next_connection.fetch_add(1, Ordering::Relaxed);
         let (further, receiver) = mpsc::unbounded_channel();
         let closing = Arc::new(AtomicBool::new(false));
+        let served = Arc::new(AtomicBool::new(false));
         self.shared
             .connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(number, (peer, further, closing.clone()));
+            .insert(number, (peer, further, closing.clone(), served.clone()));
+        let opened = tokio::time::Instant::now();
         let ended = run_member_led(
             self.shared.device.clone(),
             connection,
             spaces,
             Some(receiver),
             Some(closing),
+            Some(served.clone()),
         )
         .await;
         self.shared
@@ -439,6 +673,10 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&number);
+        if served.load(Ordering::Relaxed) {
+            let held = opened.elapsed() >= crate::peer::reconnect_wait_cap();
+            self.redial(Redial::Ended { key: peer, held });
+        }
         ended.ok().flatten()
     }
 
@@ -451,7 +689,7 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut any = false;
-        for (peer, further, closing) in connections.values() {
+        for (peer, further, closing, _) in connections.values() {
             if peer == key && !closing.load(Ordering::Relaxed) {
                 any = true;
                 let _ = further.send(space);
@@ -470,7 +708,48 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|(peer, _, closing)| peer == key && !closing.load(Ordering::Relaxed))
+            .any(|(peer, _, closing, _)| peer == key && !closing.load(Ordering::Relaxed))
+    }
+
+    /// Whether the node holds a member connection with an endpoint key
+    /// that is not closing with `done` and on which this side admitted an
+    /// attach: the other side serves that connection, so a dial of the key
+    /// that completes now adds nothing to it (transport.md,
+    /// "Reconnecting").
+    fn attached_with(&self, key: &[u8; 32]) -> bool {
+        self.shared
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|(peer, _, closing, served)| {
+                peer == key && !closing.load(Ordering::Relaxed) && served.load(Ordering::Relaxed)
+            })
+    }
+
+    /// Serves a member connection this node dialed, as [`Node::serve`]
+    /// does, unless the other side connected while the dial was under way:
+    /// when the node holds a connection with the key on which it admitted
+    /// an attach, it closes the dialed one with `done` before anything is
+    /// written on it, and attaches the dial's spaces on the one it holds
+    /// (transport.md, "Reconnecting"). A connection on which it admitted
+    /// no attach yet closes nothing: the other side may have dialed it at
+    /// the same moment and be about to close it for this one, and each end
+    /// closing its own dial would leave the two with none.
+    async fn serve_dialed(
+        &self,
+        key: [u8; 32],
+        connection: Connection,
+        spaces: Vec<EventId>,
+    ) -> Option<EventId> {
+        if self.attached_with(&key) {
+            connection.close(frasil_transport::Code::Done);
+            for space in spaces {
+                self.attach_on(&key, space);
+            }
+            return None;
+        }
+        self.serve(connection, spaces).await
     }
 
     /// Dials an endpoint key in the background, once at a time at the same
@@ -479,7 +758,9 @@ impl Node {
     /// paths goes ahead beside one under way, so that a key dialed where
     /// it no longer listens, such as a member's announced key at its
     /// earlier addresses (ext-next-endpoints.md, "Reconnecting"), does not
-    /// hold back a dial where it does. A dial whose attach 0 is refused
+    /// hold back a dial where it does. A dial that completes once the
+    /// other side connected is closed, not served
+    /// ([`Node::serve_dialed`]). A dial whose attach 0 is refused
     /// with `no_common_state` dials again at once, attaching the other
     /// spaces, so that each dial goes with one space fewer (transport.md,
     /// "Reconnecting").
@@ -525,7 +806,7 @@ impl Node {
             let Ok(connection) = dialed else {
                 return;
             };
-            let Some(refused) = node.serve(connection, spaces.clone()).await else {
+            let Some(refused) = node.serve_dialed(key, connection, spaces.clone()).await else {
                 return;
             };
             let mut rest = spaces;
@@ -864,6 +1145,24 @@ impl Node {
         self.shared.next_connection.load(Ordering::Relaxed)
     }
 
+    /// How many member connections the node holds with an endpoint key.
+    #[cfg(test)]
+    pub(crate) fn held_with(&self, key: &[u8; 32]) -> usize {
+        self.shared
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|(peer, _, _, _)| peer == key)
+            .count()
+    }
+
+    /// Whether the task of [`Node::keep_reconnecting`] runs.
+    #[cfg(test)]
+    pub(crate) fn redialing(&self) -> bool {
+        self.shared.redialing.state().running
+    }
+
     /// Whether the node holds a member connection with an endpoint key.
     pub fn connected_to(&self, key: &[u8; 32]) -> bool {
         self.shared
@@ -871,16 +1170,26 @@ impl Node {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|(peer, _, _)| peer == key)
+            .any(|(peer, _, _, _)| peer == key)
     }
 
     /// Dials each member the device keeps a ticket of and is not connected
     /// to, attaching the spaces that keep it (transport.md,
     /// "Reconnecting"); attaches them on a connection it holds already.
     pub async fn reconnect(&self) {
-        let Ok(kept) = self.shared.device.remembered_endpoints().await else {
+        let Some(kept) = self.kept_by_key().await else {
             return;
         };
+        for (key, (ticket, spaces)) in kept {
+            self.dial_ticket(key, &ticket, spaces);
+        }
+    }
+
+    /// The member tickets the device keeps of other devices, by endpoint
+    /// key, each with the spaces that keep it. `None` when the store
+    /// fails.
+    async fn kept_by_key(&self) -> Option<BTreeMap<[u8; 32], (Ticket, Vec<EventId>)>> {
+        let kept = self.shared.device.remembered_endpoints().await.ok()?;
         let mut by_key: BTreeMap<[u8; 32], (Ticket, Vec<EventId>)> = BTreeMap::new();
         for (space, ticket) in kept {
             by_key
@@ -889,22 +1198,81 @@ impl Node {
                 .1
                 .push(space);
         }
-        for (key, (ticket, spaces)) in by_key {
-            let (addresses, relays) = dial_paths(&ticket);
-            self.dial_once(key, addresses, relays, spaces);
-        }
+        by_key.remove(&self.key());
+        Some(by_key)
     }
 
-    /// Dials the members the device keeps tickets of now, and again every
-    /// 10 seconds for 5 minutes while one does not answer
-    /// ([`Node::reconnect`]).
+    /// [`Node::dial_once`] at a ticket's addresses and relays.
+    fn dial_ticket(&self, key: [u8; 32], ticket: &Ticket, spaces: Vec<EventId>) {
+        let (addresses, relays) = dial_paths(ticket);
+        self.dial_once(key, addresses, relays, spaces);
+    }
+
+    /// Dials the members the device keeps tickets of now
+    /// ([`Node::reconnect`]), and each again while it does not answer, for
+    /// as long as the node is open (transport.md, "Reconnecting"). Each
+    /// member has a wait of its own: after each dial it waits a random
+    /// time under a bound that starts at 10 seconds and doubles after each
+    /// wait, to at most 300. A member connection that served has its
+    /// member dialed again once it ends, after such a wait, and one that
+    /// had been open for `reconnect_wait_cap` (60 seconds) starts that
+    /// member's bound over; no other member's wait changes. The dialing
+    /// ends once every member the device keeps a ticket of is connected. A
+    /// member's ticket goes, and is dialed no more, once its membership
+    /// ends in the device's view. Local-network announcements and learned
+    /// tickets are dialed as they come, whatever the wait.
     pub fn keep_reconnecting(&self) {
+        self.redial(Redial::Opened);
+    }
+
+    /// Asks for the dialing of [`Node::keep_reconnecting`], starting its
+    /// one task unless it runs already or the node closed.
+    fn redial(&self, why: Redial) {
+        if !self.shared.redialing.ask(why) {
+            return;
+        }
         let node = self.clone();
         self.spawn(async move {
-            for _ in 0..RECONNECT_ROUNDS {
-                node.reconnect().await;
-                tokio::time::sleep(RECONNECT_EVERY).await;
-            }
+            // What the last reading kept, for the dials that follow it.
+            let read = Arc::new(Mutex::new(BTreeMap::new()));
+            let (reading, kept) = (node.clone(), read.clone());
+            let dialing = node.clone();
+            let platform = node.shared.device.platform().clone();
+            node.shared
+                .redialing
+                .run(
+                    move || {
+                        let (node, kept) = (reading.clone(), kept.clone());
+                        async move {
+                            let by_key = node.kept_by_key().await?;
+                            let mut keys = Vec::with_capacity(by_key.len());
+                            for (key, (ticket, spaces)) in &by_key {
+                                let connected = node.serving(key);
+                                if connected {
+                                    // Attaches the spaces that keep the
+                                    // ticket on the connection it holds.
+                                    node.dial_ticket(*key, ticket, spaces.clone());
+                                }
+                                keys.push((*key, connected));
+                            }
+                            *kept.lock().unwrap_or_else(PoisonError::into_inner) = by_key;
+                            Some(keys)
+                        }
+                    },
+                    move |keys| {
+                        let kept = read.lock().unwrap_or_else(PoisonError::into_inner);
+                        for key in keys {
+                            if let Some((ticket, spaces)) = kept.get(key) {
+                                dialing.dial_ticket(*key, ticket, spaces.clone());
+                            }
+                        }
+                    },
+                    move |bound| match platform.nonce::<8>() {
+                        Ok(random) => crate::peer::random_wait_with(bound, random),
+                        Err(_) => bound,
+                    },
+                )
+                .await;
         });
     }
 
@@ -1011,8 +1379,9 @@ impl Node {
     }
 
     /// Closes the endpoint and every connection on it, and stops the
-    /// node's announcements, dials and upkeep.
+    /// node's announcements, dials and upkeep: nothing is dialed again.
     pub async fn close(&self) {
+        self.shared.redialing.close();
         let tasks: Vec<JoinHandle<()>> = self
             .shared
             .tasks
@@ -1284,7 +1653,7 @@ mod tests {
             .connections
             .lock()
             .unwrap()
-            .insert(u64::MAX, (key, further, closing.clone()));
+            .insert(u64::MAX, (key, further, closing.clone(), Arc::default()));
         assert!(node.connected_to(&key));
         assert!(!node.serving(&key));
         assert!(!node.attach_on(&key, space));
@@ -1361,6 +1730,649 @@ mod tests {
         alice_node.dial_once(key, addresses, relays, vec![second]);
         until("the second space attached", || attached(second)).await;
         assert_eq!(alice_node.served(), 2);
+        alice_node.close().await;
+        bob_node.close().await;
+    }
+
+    /// When an endpoint key was dialed.
+    type Dialed = (tokio::time::Instant, [u8; 32]);
+
+    /// A fake dialer for [`Redialing::run`]: it keeps tickets of endpoint
+    /// keys, each connected or not, and notes when it dialed which. Each
+    /// wait is its whole bound, which `bounds` notes.
+    #[derive(Clone, Default)]
+    struct Dialer {
+        kept: Arc<Mutex<BTreeMap<[u8; 32], bool>>>,
+        dials: Arc<Mutex<Vec<Dialed>>>,
+        bounds: Arc<Mutex<Vec<Duration>>>,
+    }
+
+    impl Dialer {
+        /// Keeps a ticket of `[key; 32]`, connected or not.
+        fn keeps(&self, key: u8, connected: bool) {
+            self.kept.lock().unwrap().insert([key; 32], connected);
+        }
+
+        /// Asks `redialing` for a redial, and runs the task when the ask
+        /// starts one.
+        fn ask(&self, redialing: &Arc<Redialing>, why: Redial) -> Option<JoinHandle<()>> {
+            self.ask_with(redialing, why, |_| {})
+        }
+
+        /// [`Dialer::ask`], calling `during` with the number of each
+        /// reading of the kept tickets, after it read them.
+        fn ask_with(
+            &self,
+            redialing: &Arc<Redialing>,
+            why: Redial,
+            during: impl Fn(usize) + Send + Sync + 'static,
+        ) -> Option<JoinHandle<()>> {
+            if !redialing.ask(why) {
+                return None;
+            }
+            let (redialing, dialer) = (redialing.clone(), self.clone());
+            let during = Arc::new(during);
+            Some(tokio::spawn(async move {
+                let (reading, dials, bounds) =
+                    (dialer.kept.clone(), dialer.dials.clone(), dialer.bounds);
+                let mut readings = 0;
+                let kept = move || {
+                    readings += 1;
+                    let read: Vec<([u8; 32], bool)> = reading
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(key, connected)| (*key, *connected))
+                        .collect();
+                    during(readings);
+                    async move { Some(read) }
+                };
+                let dial = move |keys: &[[u8; 32]]| {
+                    let now = tokio::time::Instant::now();
+                    dials
+                        .lock()
+                        .unwrap()
+                        .extend(keys.iter().map(|key| (now, *key)));
+                };
+                let wait = move |bound| {
+                    bounds.lock().unwrap().push(bound);
+                    bound
+                };
+                redialing.run(kept, dial, wait).await;
+            }))
+        }
+
+        /// When `[key; 32]` was dialed, from `start`.
+        fn dials_since(&self, key: u8, start: tokio::time::Instant) -> Vec<Duration> {
+            self.dials
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, dialed)| *dialed == [key; 32])
+                .map(|(at, _)| at.duration_since(start))
+                .collect()
+        }
+    }
+
+    fn s(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    fn ended(key: u8, held: bool) -> Redial {
+        Redial::Ended {
+            key: [key; 32],
+            held,
+        }
+    }
+
+    /// Once every kept ticket is connected the task ends; a member
+    /// connection that ends long after the device opened, past the five
+    /// minutes in which tickets were once dialed again, starts it again,
+    /// and its member is dialed after one wait (transport.md,
+    /// "Reconnecting").
+    #[tokio::test(start_paused = true)]
+    async fn a_member_connection_that_ends_long_after_open_is_dialed_again() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, true);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        task.await.unwrap();
+        assert!(dialer.dials_since(1, start).is_empty());
+        tokio::time::sleep(s(600)).await;
+        dialer.keeps(1, false);
+        let task = dialer
+            .ask(&redialing, ended(1, false))
+            .expect("started again");
+        tokio::time::sleep(s(35)).await;
+        dialer.keeps(1, true);
+        task.await.unwrap();
+        assert_eq!(dialer.dials_since(1, start), [s(610), s(630)]);
+    }
+
+    /// While a kept ticket stays unanswered, its bound doubles after each
+    /// wait, from 10 seconds to at most 300.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_grows_to_its_cap() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        tokio::time::sleep(s(1500)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(
+            *dialer.bounds.lock().unwrap(),
+            [
+                s(10),
+                s(20),
+                s(40),
+                s(80),
+                s(160),
+                s(300),
+                s(300),
+                s(300),
+                s(300)
+            ]
+        );
+        assert_eq!(
+            dialer.dials_since(1, start),
+            [
+                s(0),
+                s(10),
+                s(30),
+                s(70),
+                s(150),
+                s(310),
+                s(610),
+                s(910),
+                s(1210)
+            ]
+        );
+    }
+
+    /// Each member has a wait of its own. A member connection that ends
+    /// having been open for `reconnect_wait_cap` starts its member's bound
+    /// over; one that ends sooner leaves that bound growing; and neither
+    /// changes when a member that stays away is dialed, nor waits out that
+    /// member's bound.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_starts_over_for_the_member_whose_connection_held() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        dialer.keeps(2, true);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        // The first loss of member 2, while member 1's bound is 300.
+        tokio::time::sleep(s(700)).await;
+        dialer.keeps(2, false);
+        assert!(dialer.ask(&redialing, ended(2, false)).is_none());
+        tokio::time::sleep(s(20)).await;
+        dialer.keeps(2, true);
+        // A connection that did not hold: the bound goes on from 40.
+        tokio::time::sleep(s(30)).await;
+        dialer.keeps(2, false);
+        assert!(dialer.ask(&redialing, ended(2, false)).is_none());
+        tokio::time::sleep(s(45)).await;
+        dialer.keeps(2, true);
+        // One that held: the bound starts over.
+        tokio::time::sleep(s(155)).await;
+        dialer.keeps(2, false);
+        assert!(dialer.ask(&redialing, ended(2, true)).is_none());
+        // Long enough for member 1 to draw two more waits: its bound is
+        // still 300.
+        tokio::time::sleep(s(600)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(
+            dialer.dials_since(2, start),
+            [
+                s(710),
+                s(790),
+                s(960),
+                s(980),
+                s(1020),
+                s(1100),
+                s(1260),
+                s(1510)
+            ]
+        );
+        assert_eq!(
+            dialer.dials_since(1, start),
+            [
+                s(0),
+                s(10),
+                s(30),
+                s(70),
+                s(150),
+                s(310),
+                s(610),
+                s(910),
+                s(1210),
+                s(1510)
+            ]
+        );
+    }
+
+    /// Members that stay away are dialed together: one whose bound reaches
+    /// the cap waits for the next dial of those already there, and from
+    /// then on they share each wait.
+    #[tokio::test(start_paused = true)]
+    async fn members_that_stay_away_are_dialed_together() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        dialer.keeps(2, true);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        tokio::time::sleep(s(700)).await;
+        dialer.keeps(2, false);
+        assert!(dialer.ask(&redialing, ended(2, false)).is_none());
+        tokio::time::sleep(s(1150)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(
+            dialer.dials_since(2, start),
+            [
+                s(710),
+                s(730),
+                s(770),
+                s(850),
+                s(1010),
+                s(1210),
+                s(1510),
+                s(1810)
+            ]
+        );
+        assert_eq!(
+            dialer.dials_since(1, start)[6..],
+            [s(610), s(910), s(1210), s(1510), s(1810)]
+        );
+    }
+
+    /// Members dialed at one time under one bound share the wait drawn
+    /// for it, so they are dialed together the next time too.
+    #[tokio::test(start_paused = true)]
+    async fn members_dialed_together_share_each_wait() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        dialer.keeps(2, false);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        tokio::time::sleep(s(35)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(*dialer.bounds.lock().unwrap(), [s(10), s(20), s(40)]);
+        assert_eq!(dialer.dials_since(1, start), [s(0), s(10), s(30)]);
+        assert_eq!(dialer.dials_since(2, start), [s(0), s(10), s(30)]);
+    }
+
+    /// However many member connections end, one task dials: each loss
+    /// after the first while it runs starts none, and the member keeps one
+    /// schedule.
+    #[tokio::test(start_paused = true)]
+    async fn one_task_dials_whatever_the_number_of_losses() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, ended(1, true)).expect("started");
+        for held in (0..100).map(|n| n % 2 == 0) {
+            assert!(dialer.ask(&redialing, ended(1, held)).is_none());
+        }
+        assert!(dialer.ask(&redialing, Redial::Opened).is_none());
+        tokio::time::sleep(s(75)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(dialer.dials_since(1, start), [s(10), s(30), s(70)]);
+    }
+
+    /// A member connection that ends while the task finds every ticket
+    /// connected keeps the task going, since it may have looked before the
+    /// connection ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_loss_during_a_last_reading_keeps_the_task() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, true);
+        let start = tokio::time::Instant::now();
+        let (asking, keeping) = (redialing.clone(), dialer.clone());
+        let task = dialer
+            .ask_with(&redialing, Redial::Opened, move |reading| match reading {
+                1 => {
+                    keeping.keeps(1, false);
+                    assert!(!asking.ask(ended(1, false)));
+                }
+                3 => keeping.keeps(1, true),
+                _ => {}
+            })
+            .expect("started");
+        task.await.unwrap();
+        assert_eq!(dialer.dials_since(1, start), [s(10)]);
+    }
+
+    /// A member connection that ends while the kept tickets are read, and
+    /// was read as connected, is dialed after its own wait, not when the
+    /// member that stays away is dialed next.
+    #[tokio::test(start_paused = true)]
+    async fn a_loss_during_a_reading_does_not_wait_for_another_member() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        dialer.keeps(2, true);
+        let start = tokio::time::Instant::now();
+        let (asking, keeping) = (redialing.clone(), dialer.clone());
+        // The sixth reading is 310 seconds in, when member 1 is dialed
+        // and waits 300 more.
+        let task = dialer
+            .ask_with(&redialing, Redial::Opened, move |reading| {
+                if reading == 6 {
+                    keeping.keeps(2, false);
+                    assert!(!asking.ask(ended(2, true)));
+                }
+            })
+            .expect("started");
+        tokio::time::sleep(s(400)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert_eq!(dialer.dials_since(2, start), [s(320), s(340), s(380)]);
+        assert_eq!(
+            dialer.dials_since(1, start),
+            [s(0), s(10), s(30), s(70), s(150), s(310)]
+        );
+    }
+
+    /// Once the node closes nothing is dialed: the task under way ends,
+    /// and no loss starts another.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_dialed_after_close() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        let start = tokio::time::Instant::now();
+        let task = dialer.ask(&redialing, Redial::Opened).expect("started");
+        tokio::time::sleep(s(15)).await;
+        redialing.close();
+        task.await.unwrap();
+        assert!(dialer.ask(&redialing, ended(1, true)).is_none());
+        assert!(dialer.ask(&redialing, Redial::Opened).is_none());
+        tokio::time::sleep(s(3600)).await;
+        assert_eq!(dialer.dials_since(1, start), [s(0), s(10)]);
+        assert!(!redialing.state().running);
+    }
+
+    /// A node that closes while the task reads the kept tickets dials
+    /// none of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_reading_dials_nothing() {
+        let redialing = Arc::new(Redialing::new());
+        let dialer = Dialer::default();
+        dialer.keeps(1, false);
+        let start = tokio::time::Instant::now();
+        let closing = redialing.clone();
+        let task = dialer
+            .ask_with(&redialing, Redial::Opened, move |reading| {
+                if reading == 2 {
+                    closing.close();
+                }
+            })
+            .expect("started");
+        task.await.unwrap();
+        assert_eq!(dialer.dials_since(1, start), [s(0)]);
+        assert!(!redialing.state().running);
+    }
+
+    /// A node that closed starts no task: neither a member connection
+    /// that ends after it nor a call to keep reconnecting dials.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_node_starts_no_task() {
+        let node = Node::loopback(test_engine(199).await).await.unwrap();
+        node.close().await;
+        node.redial(ended(7, true));
+        node.keep_reconnecting();
+        assert!(node.shared.tasks.lock().unwrap().is_empty());
+    }
+
+    async fn test_engine(key: u8) -> Engine {
+        let platform = crate::advanced::Platform::memory();
+        let registry = crate::advanced::AdapterRegistry::with_builtins();
+        Engine::create(platform, &[key; 32], registry)
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// A space `alice` creates and grants `bob`, its events carried by
+    /// hand.
+    async fn shared_space(alice: &Engine, bob: &Engine) -> EventId {
+        use frasil_space::{HistoryMode, Level, Via};
+        let space = alice.create_space().await.unwrap();
+        let keys = bob.public_keys().clone();
+        alice
+            .grant_device(
+                space,
+                keys,
+                Level::Write,
+                HistoryMode::WithHistory,
+                Via::Code,
+            )
+            .await
+            .unwrap();
+        bob.follow(space).await;
+        bob.ingest(space, alice.events(&space).await).await.unwrap();
+        space
+    }
+
+    async fn until_within(seconds: u64, what: &str, done: impl AsyncFn() -> bool) {
+        let waited = tokio::time::timeout(Duration::from_secs(seconds), async {
+            while !done().await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "not within {seconds} seconds: {what}");
+    }
+
+    /// A member Alice removes is dialed no more: reading the tickets she
+    /// keeps deletes his and dials nothing, and her task ends. Bob
+    /// listens on an endpoint of his own that dials nobody and counts the
+    /// connections it accepts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_members_ticket_is_not_dialed() {
+        use frasil_space::MemberRef;
+        let (alice, bob) = (test_engine(194).await, test_engine(195).await);
+        let space = shared_space(&alice, &bob).await;
+        let listener = Endpoint::bind(Config::new([196; 32], &[Alpn::Member]).loopback())
+            .await
+            .unwrap();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let (listening, counting, device) = (listener.clone(), accepted.clone(), bob.clone());
+        tokio::spawn(async move {
+            while let Some(Ok(connection)) = listening.accept().await {
+                counting.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(crate::member::run_member(
+                    device.clone(),
+                    connection,
+                    Vec::new(),
+                ));
+            }
+        });
+        let alice_node = Node::loopback(alice.clone()).await.unwrap();
+        alice_node
+            .dial(&listener.ticket(TicketKind::Member), vec![space])
+            .await
+            .unwrap();
+        until_within(30, "Alice keeps Bob's ticket", async || {
+            !alice.kept_endpoints(&space).await.unwrap().is_empty()
+        })
+        .await;
+        alice
+            .remove(space, MemberRef::device(bob.device_id()))
+            .await
+            .unwrap();
+        until_within(30, "the connection closed", async || {
+            !alice_node.connected_to(&listener.key())
+        })
+        .await;
+        alice_node.reconnect().await;
+        assert!(alice.kept_endpoints(&space).await.unwrap().is_empty());
+        until_within(30, "Alice's task ended", async || !alice_node.redialing()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        alice_node.close().await;
+        listener.close().await;
+    }
+
+    /// Two devices connect, each keeps the other's ticket, and the dialing
+    /// that opening started ends, as it did once after five minutes. The
+    /// member connection is then cut, and nothing but the connection's end
+    /// dials again: both stay open, and what Bob writes after the cut
+    /// reaches Alice on a connection formed afresh, with no call from
+    /// either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_connection_cut_after_the_dialing_from_open_ended_connects_again() {
+        use crate::member::hooks;
+        let (alice, bob) = (test_engine(197).await, test_engine(198).await);
+        let space = shared_space(&alice, &bob).await;
+        let alice_node = Node::loopback(alice.clone()).await.unwrap();
+        let bob_node = Node::loopback(bob.clone()).await.unwrap();
+        alice_node.keep_reconnecting();
+        bob_node.keep_reconnecting();
+        alice_node
+            .dial(&bob_node.ticket(TicketKind::Member), vec![space])
+            .await
+            .unwrap();
+        let attached = || {
+            alice.attaches_with(&space, &bob.device_id()) > 0
+                && bob.attaches_with(&space, &alice.device_id()) > 0
+        };
+        until_within(60, "attached", async || attached()).await;
+        until_within(60, "each keeps the other's ticket", async || {
+            !alice.kept_endpoints(&space).await.unwrap().is_empty()
+                && !bob.kept_endpoints(&space).await.unwrap().is_empty()
+        })
+        .await;
+        until_within(60, "the dialing from opening ended", async || {
+            !alice_node.redialing() && !bob_node.redialing()
+        })
+        .await;
+        let before = alice_node.served() + bob_node.served();
+        hooks::add(&hooks::CUT, alice.device_id());
+        until_within(60, "the connection was cut", async || {
+            !alice_node.connected_to(&bob_node.key()) && !bob_node.connected_to(&alice_node.key())
+        })
+        .await;
+        let doc = bob.new_document().unwrap();
+        bob.edit_document(space, &doc, |d| {
+            d.get_text("body").insert(0, "after the cut").unwrap();
+        })
+        .await
+        .unwrap();
+        until_within(90, "Alice reads what Bob wrote after the cut", async || {
+            alice
+                .document(&space, &doc.stream())
+                .await
+                .ok()
+                .is_some_and(|d| d.get_text("body").to_string() == "after the cut")
+        })
+        .await;
+        assert!(alice_node.served() + bob_node.served() > before);
+        assert!(attached());
+        alice_node.close().await;
+        bob_node.close().await;
+    }
+
+    /// A dial that completes after the member connected is not served.
+    /// Bob dials Alice and the space attaches. A dial of Alice's to Bob
+    /// that completes now is closed with nothing served on it, and its
+    /// space stays attached on the connection the two hold: they keep one
+    /// connection, not two that each carry what the other does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_that_completes_after_the_member_connected_is_closed() {
+        let (alice, bob) = (test_engine(201).await, test_engine(202).await);
+        let space = shared_space(&alice, &bob).await;
+        let alice_node = Node::loopback(alice.clone()).await.unwrap();
+        let bob_node = Node::loopback(bob.clone()).await.unwrap();
+        bob_node
+            .dial(&alice_node.ticket(TicketKind::Member), vec![space])
+            .await
+            .unwrap();
+        let attached = || {
+            alice.attaches_with(&space, &bob.device_id()) > 0
+                && bob.attaches_with(&space, &alice.device_id()) > 0
+        };
+        until_within(60, "attached", async || attached()).await;
+        let served = alice_node.served();
+        let dialed = alice_node
+            .shared
+            .endpoint
+            .dial(&bob_node.ticket(TicketKind::Member))
+            .await
+            .unwrap();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(30),
+            alice_node.serve_dialed(bob_node.key(), dialed, vec![space]),
+        )
+        .await;
+        assert_eq!(ended, Ok(None), "the dial was closed, not served");
+        assert_eq!(alice_node.served(), served);
+        assert_eq!(alice_node.held_with(&bob_node.key()), 1);
+        until_within(30, "Bob holds one connection with Alice", async || {
+            bob_node.served() == 2 && bob_node.held_with(&alice_node.key()) == 1
+        })
+        .await;
+        assert!(attached());
+        alice_node.close().await;
+        bob_node.close().await;
+    }
+
+    /// A dial that completes beside a connection on which this side
+    /// admitted no attach is served: the other side may have dialed that
+    /// one at the same moment, and each end closing its own dial for the
+    /// other's would leave them none. Nor does a connection that is
+    /// closing with `done` close a dial.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_beside_a_connection_with_no_attach_is_served() {
+        let (alice, bob) = (test_engine(203).await, test_engine(204).await);
+        let space = shared_space(&alice, &bob).await;
+        let alice_node = Node::loopback(alice.clone()).await.unwrap();
+        let bob_node = Node::loopback(bob.clone()).await.unwrap();
+        let key = bob_node.key();
+        let (further, _receiver) = mpsc::unbounded_channel();
+        let (closing, served) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        alice_node
+            .shared
+            .connections
+            .lock()
+            .unwrap()
+            .insert(u64::MAX, (key, further, closing.clone(), served.clone()));
+        assert!(alice_node.serving(&key));
+        assert!(!alice_node.attached_with(&key));
+        served.store(true, Ordering::Relaxed);
+        assert!(alice_node.attached_with(&key));
+        closing.store(true, Ordering::Relaxed);
+        assert!(!alice_node.attached_with(&key));
+        closing.store(false, Ordering::Relaxed);
+        served.store(false, Ordering::Relaxed);
+
+        let dialed = alice_node
+            .shared
+            .endpoint
+            .dial(&bob_node.ticket(TicketKind::Member))
+            .await
+            .unwrap();
+        let serving = alice_node.clone();
+        tokio::spawn(async move { serving.serve_dialed(key, dialed, vec![space]).await });
+        until_within(60, "attached on the dial", async || {
+            alice.attaches_with(&space, &bob.device_id()) > 0
+                && bob.attaches_with(&space, &alice.device_id()) > 0
+        })
+        .await;
+        assert_eq!(alice_node.served(), 1);
+        assert_eq!(alice_node.held_with(&key), 2);
         alice_node.close().await;
         bob_node.close().await;
     }
