@@ -857,7 +857,9 @@ A peer keeps exchange mailboxes in memory only, and drops each after
 limit. A Join, Hello, Offer or Welcome never goes to an exchange mailbox.
 
 The approver fetches the Request from the location a QR code names
-(section 2.8), and requires its commitment to equal the QR code's. An
+(section 2.8), or at another address of the same peer that its application
+gives, as when the joiner reaches that peer through an origin the approver
+cannot reach, and requires its commitment to equal the QR code's. An
 approver can also open the exchange itself, by a prompt that names a
 request ID (section 3.9); each side refuses an ID it has used.
 

@@ -635,35 +635,54 @@ export class Space extends Handle<raw.Space> {
    * device. The newcomer reads what the space held before, unless `history` is `from-now-on`: it
    * then reads only what is written after its admission, starts from a snapshot, and a document a
    * member edits concurrently with the admission can stop updating on it. In a space carved out of
-   * another, a newcomer is admitted from now on unless `history` is `with-history`.
+   * another, a newcomer is admitted from now on unless `history` is `with-history`. With `peer`,
+   * this device's own URL of the same peer, the exchange is read there and not at the address the
+   * text names: a newcomer in a browser names the origin it reaches the peer through, which this
+   * device may not reach, so pass the text as it is and the peer as this device reaches it.
    */
   admit(
     code: string,
     level: Exclude<Level, "administer">,
     name: string,
     confirm: Confirm,
-    options: { history?: HistoryMode } = {},
+    options: { history?: HistoryMode; peer?: string } = {},
   ): Promise<void> {
     return callAsync(
-      () => this.#raw().admit(code, level, name, confirm, options.history) as Promise<void>,
+      () =>
+        this.#raw().admit(
+          code,
+          level,
+          name,
+          confirm,
+          options.history,
+          options.peer,
+        ) as Promise<void>,
     );
   }
 
   /**
    * {@link Space.admit}, admitting the newcomer as an administrator at `rank`, 0 to 255, at most
    * this device's own: a larger rank outranks a smaller one. `admit` refuses `administer`, which
-   * has no default rank. Without `history`, the newcomer is admitted as `admit` admits it.
+   * has no default rank. Without `history`, the newcomer is admitted as `admit` admits it, and
+   * `peer` is as for `admit`.
    */
   admitAdministrator(
     code: string,
     rank: number,
     name: string,
     confirm: Confirm,
-    options: { history?: HistoryMode } = {},
+    options: { history?: HistoryMode; peer?: string } = {},
   ): Promise<void> {
     return callAsync(
       () =>
-        this.#raw().admitAdministrator(code, rank, name, confirm, options.history) as Promise<void>,
+        this.#raw().admitAdministrator(
+          code,
+          rank,
+          name,
+          confirm,
+          options.history,
+          options.peer,
+        ) as Promise<void>,
     );
   }
 

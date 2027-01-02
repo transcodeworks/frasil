@@ -198,8 +198,8 @@ difference: admission by code is not available in browsers yet (see
 | `space.createBlobs()`, `space.blobs(id)` | blobs: `put`, `list`, `get`, `status` (`absent` when a read would fetch it now, `keysPending` while the key has not arrived), and `contentHash(id)`, the SHA-256 of a blob's content |
 | `device.makePerson(unlockKey)`, `device.person()` | makes the device's person (first run, before `createSpace`), and its ID or `null` |
 | `device.personalSpace()` | the person's personal space, or `null` for a device of no person |
-| `device.joinPersonViaPeer(peerUrl, person, name, unlockKey, confirm)`, `device.admitDevice(text, name, confirm)` | a person's new device through a peer's exchange mailbox: it joins only `person`, and a device of another person that answers adds it to no list (`wrong_person`) |
-| `device.joinViaPeer(peerUrl, name, confirm)`, `space.admit(code, level, name, confirm, { history? })` | admission by code through a peer's exchange mailbox: `joining.text`, `joining.joined()`; `history` is `"with-history"`, the default outside a carve-out, or `"from-now-on"` (see [Admitting a device](#admitting-a-device)) |
+| `device.joinPersonViaPeer(peerUrl, person, name, unlockKey, confirm)`, `device.admitDevice(text, name, confirm, { peer? })` | a person's new device through a peer's exchange mailbox: it joins only `person`, and a device of another person that answers adds it to no list (`wrong_person`); `peer` as for `space.admit` |
+| `device.joinViaPeer(peerUrl, name, confirm)`, `space.admit(code, level, name, confirm, { history?, peer? })` | admission by code through a peer's exchange mailbox: `joining.text`, `joining.joined()`; `history` is `"with-history"`, the default outside a carve-out, or `"from-now-on"`; `peer` is the admitting device's own URL of the peer the text names, where it reads the exchange (see [Admitting a device](#admitting-a-device)) |
 | `space.inviteLink(level, lifetimeSeconds, { history? })`, `device.join(link, name, confirm)` | invite links; `history` as for `space.admit` |
 | `space.exportSpaceFile(kind, options?)`, `space.appendSpaceFile(file)`, `device.importSpaceFile(file, kind, { key? })`, `Device.sniffSpaceFile(file)` | space files: one space as bytes, with a way in (its keys, or an invite), that another device reads, or joins by, with nobody online; an invite comes back as an `invitation` to show, then `accept()` or `decline()` |
 | `space.grantPerson(person, level)`, `space.setLevel(member, level)`, `space.setSuggester(member, on)` | levels and suggesters |
@@ -577,6 +577,28 @@ compares the code, each side polls the peer for the other's cancel, until the
 code expires: the administrator's no ends the newcomer's `joined()` with
 `cancelled`, and the newcomer's no ends `admit` with `mismatch`, within about
 a second, and nothing is signed.
+
+The text names the peer as the newcomer reaches it, which may be an origin
+only the newcomer can use, such as its own page's when the page forwards to
+the peer. The admitting device then names its own address of that same peer,
+and passes the text as it is:
+
+```ts
+// The new device, in a page whose origin forwards to the peer.
+const joining = await device.joinPersonViaPeer(location.origin, person, "Browser", unlockKey, confirm);
+showQr(joining.text);
+
+// A device of the person, which reaches the peer at its own address.
+await phone.admitDevice(scanned, "Phone", confirm, { peer: "https://peer.example.org" });
+```
+
+`space.admit` and `space.admitAdministrator` take the same `peer`. Only where
+the exchange is read changes: the admitting device still takes the request
+only when it matches the text, and an address of another peer finds nothing
+and ends with `timeout` once the code expires. `peer` is the admitting
+device's to name, from what the application is set up with: never take it
+from the text or from the other party. The device connects to it as
+`device.connect` does.
 
 A newcomer is admitted **with history** unless the call asks otherwise: it
 receives the space's earlier keys and reads what the space held before,

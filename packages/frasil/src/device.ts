@@ -460,11 +460,22 @@ export class Device extends Handle<raw.Device> {
    * through the exchange mailbox at the peer that text names. Both screens then show the same
    * six-digit code: `confirm` is given it and the new device's name. `name` is what the new
    * device's screen shows for this device. The new device then reaches every space this device
-   * writes in that grants the person. Rejects with `not_allowed` for a device of no person,
-   * `mismatch` when either person did not confirm the code, `cancelled`, `expired` or `timeout`.
+   * writes in that grants the person. With `peer`, this device's own URL of that same peer, the
+   * exchange is read there and not at the address the text names: a new device in a browser names
+   * the origin it reaches the peer through, which this device may not reach, so pass the text as it
+   * is and the peer as this device reaches it. Rejects with `not_allowed` for a device of no
+   * person, or a `peer` that is not a peer's origin, `mismatch` when either person did not confirm
+   * the code, `cancelled`, `expired` or `timeout`.
    */
-  admitDevice(text: string, name: string, confirm: Confirm): Promise<void> {
-    return callAsync(() => this.raw().admitDevice(text, name, confirm) as Promise<void>);
+  admitDevice(
+    text: string,
+    name: string,
+    confirm: Confirm,
+    options: { peer?: string } = {},
+  ): Promise<void> {
+    return callAsync(
+      () => this.raw().admitDevice(text, name, confirm, options.peer) as Promise<void>,
+    );
   }
 
   /**

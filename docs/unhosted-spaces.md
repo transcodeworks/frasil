@@ -81,7 +81,7 @@ These routes need no peer, and work in an unhosted space:
   `Space::grant_person`. The welcome waits on the granting device until the
   two devices next connect; nothing is deposited at a peer.
 
-A person's new device admitted through a peer (`Device::admit_device` on
+A person's new device admitted through a peer (`Device::admit_device` or `Device::admit_device_at` on
 the approver, `Device::join_person_via_peer` on the new device) receives the person's hosted spaces through that peer at
 once, and each unhosted one over a member connection, the next time it
 connects to the approving device.
@@ -93,7 +93,7 @@ sends or keeps anything, and without waiting on a peer:
 
 | Call | Why |
 |---|---|
-| `Space::admit`, `admit_with`, `admit_administrator` | the code exchange goes through a peer's mailbox |
+| `Space::admit`, `admit_with`, `admit_administrator`, `admit_at`, `admit_administrator_at` | the code exchange goes through a peer's mailbox |
 | `Device::admit_spaces_via_peer` with an unhosted space among them | likewise, for the whole batch |
 | `Space::invite_link`, `invite_link_with`, `invite_link_for`, `revoke_invite_link` | the link's drop is kept at peers |
 | `Device::join` with an invite link of an unhosted space, which only a device that breaks the specification makes | a claim hands the claimant's list to peers; the device refuses once it reads the mark, before it signs, and forgets the space |

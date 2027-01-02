@@ -88,3 +88,58 @@ test("a browser becomes a person's new device through the peer's exchange mailbo
   expect(alice.errors).toEqual([]);
   expect(phone.errors).toEqual([]);
 });
+
+test("the admitting browser names the peer as it reaches it, and takes the text as it is", async ({
+  browser,
+}) => {
+  const alice = await devicePage(browser);
+  const phone = await devicePage(browser);
+  const bob = await devicePage(browser);
+  const aliceName = uniqueName("alice");
+  await alice.page.evaluate((name) => window.agent.create(name), aliceName);
+  const { person } = await alice.page.evaluate((name) => window.agent.makePerson(name), aliceName);
+  const space = await alice.page.evaluate(() => window.agent.createSpace());
+  await alice.page.evaluate(() => window.agent.connect());
+  await alice.page.evaluate((s) => window.agent.durable(s), space);
+  // Each page reaches the peer through its own origin; here every page has the same one.
+  const peer = await alice.page.evaluate(() => location.origin);
+
+  const phoneName = uniqueName("phone");
+  await phone.page.evaluate((name) => window.agent.create(name), phoneName);
+  await phone.page.evaluate(() => window.agent.connect());
+  const text = await phone.page.evaluate(
+    ([name, p]) => window.agent.joinPersonViaPeer(name, p, "Phone"),
+    [phoneName, person] as const,
+  );
+  const joinedPerson = phone.page.evaluate(() => window.agent.joinedPerson());
+  await alice.page.evaluate(([t, p]) => window.agent.admitDevice(t, p), [text, peer] as const);
+  expect(await joinedPerson).toContain(space);
+  expect(await phone.page.evaluate(() => window.agent.person())).toBe(person);
+
+  await bob.page.evaluate((name) => window.agent.create(name), uniqueName("bob"));
+  await bob.page.evaluate(() => window.agent.connect());
+  const code = await bob.page.evaluate(() => window.agent.joinViaPeer("Bob's browser"));
+  const joined = bob.page.evaluate(() => window.agent.joined());
+  await alice.page.evaluate(([s, t, p]) => window.agent.admit(s, t, "read", undefined, p), [
+    space,
+    code,
+    peer,
+  ] as const);
+  expect(await joined).toBe(space);
+  expect(await bob.page.evaluate((s) => window.agent.level(s), space)).toBe("read");
+
+  // An origin the device may not connect to is refused, and admits no one.
+  const other = await phone.page.evaluate(() => window.agent.joinViaPeer("Other"));
+  expect(
+    await alice.page.evaluate(
+      ([s, t]) =>
+        window.agent
+          .admit(s, t, "read", undefined, "http://peer.example")
+          .catch((error: { code: string }) => error.code),
+      [space, other] as const,
+    ),
+  ).toBe("not_allowed");
+  expect(alice.errors).toEqual([]);
+  expect(phone.errors).toEqual([]);
+  expect(bob.errors).toEqual([]);
+});
