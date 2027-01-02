@@ -13,6 +13,6 @@
  * @module
  */
 
-export { FrasilError } from "./errors.js";
+export { FrasilError, isFrasilError } from "./errors.js";
 export { IndexClient } from "./index-client.js";
 export type { Observable, Snapshot, Status } from "./observe.js";

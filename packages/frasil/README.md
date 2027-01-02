@@ -698,6 +698,13 @@ Every operation throws or rejects with a `FrasilError`:
   specification names it (`Malformed`);
 - `whatToDo`: what to do about it, in a sentence you can show or log.
 
+Branch on `code`, never on `message`: the message is for people and its
+words may change. `isFrasilError(error, code?)` tells a `FrasilError`, and
+one with a given code, also one thrown by another copy of the package,
+which `instanceof` does not. The code is the same as Rust's
+`frasil::Error::code()`. [docs/errors.md](https://github.com/transcodeworks/frasil/blob/main/docs/errors.md)
+lists every code, what it means, what to do and whether trying again helps.
+
 A document this device holds but cannot read whole, because its state from
 before the device's admission "from now on" came in a space snapshot the
 device no longer finds, rejects reads and edits with the code `missing`

@@ -338,7 +338,9 @@
 //!
 //! Every fallible call returns an [`Error`]. Its message says what
 //! happened; [`Error::what_to_do`] says what to do about it, and the
-//! alternate form, `{error:#}`, shows both.
+//! alternate form, `{error:#}`, shows both. A program branches on the
+//! variant or on [`Error::code`], a stable name that the browser package
+//! gives too, and never on the message, whose words may change.
 //!
 //! # Features
 //!

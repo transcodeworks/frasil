@@ -6,11 +6,19 @@
 //! failures that are the client's own: its store, its randomness, and the
 //! acts it refuses to sign. Each error's message says what happened and
 //! what to do about it.
+//!
+//! A program branches on the variant, or on [`Error::code`], and never on
+//! the message: the message is for people, and its words may change from
+//! one release to the next. Codes, variants and their fields do not.
+//! `docs/errors.md` lists every code, what it means and what to do.
 
 use frasil_base::errors::Class;
 use frasil_store::StoreError;
 
 /// A failure of the client.
+///
+/// Match on the variant, or compare [`Error::code`]; do not search the
+/// message, which is for people and may change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -161,6 +169,46 @@ impl Error {
         match self {
             Self::Class("Cancelled") => Self::Class("Mismatch"),
             error => error,
+        }
+    }
+
+    /// A stable name for this failure, for programs, logs, metrics and
+    /// bindings. For a failed check of the specification it is the class in
+    /// snake case, as the wire writes it (`missing`, `quota_exceeded`;
+    /// overview.md, "Error classes"), and [`class_name`](Self::class_name)
+    /// gives the class itself. For the client's own failures it is the
+    /// variant's name in snake case (`store`, `connection`), and
+    /// `invalid_input` for [`Invalid`](Self::Invalid). A failure keeps its
+    /// code from one release to the next; its message may change.
+    ///
+    /// A class and a variant may share a code: the class `Timeout` of an
+    /// admission and [`Timeout`](Self::Timeout) are both `timeout`, and
+    /// only the first has a class name.
+    pub fn code(&self) -> std::borrow::Cow<'static, str> {
+        use std::borrow::Cow::Borrowed;
+        match self {
+            Self::Class(name) => frasil_base::errors::snake_case(name).into(),
+            Self::Store(_) => Borrowed("store"),
+            Self::Conflict => Borrowed("conflict"),
+            Self::NoRandomness => Borrowed("no_randomness"),
+            Self::UnknownSpace => Borrowed("unknown_space"),
+            Self::UnknownStream => Borrowed("unknown_stream"),
+            Self::NotAllowed(_) => Borrowed("not_allowed"),
+            Self::SyncBeforeWriting => Borrowed("sync_before_writing"),
+            Self::RotationDue => Borrowed("rotation_due"),
+            Self::Adapter(_) => Borrowed("adapter"),
+            Self::OperationTooLarge(_) => Borrowed("operation_too_large"),
+            Self::Connection(_) => Borrowed("connection"),
+            Self::Timeout => Borrowed("timeout"),
+            Self::Delayed(_) => Borrowed("delayed"),
+            Self::LimitPassed => Borrowed("limit_passed"),
+            Self::Invalid(_) => Borrowed("invalid_input"),
+            Self::Unsupported(_) => Borrowed("unsupported"),
+            Self::Released => Borrowed("released"),
+            Self::IncompatibleData => Borrowed("incompatible_data"),
+            Self::OtherRevision => Borrowed("other_revision"),
+            Self::NeedsLaterVersion => Borrowed("needs_later_version"),
+            Self::Unhosted(_) => Borrowed("unhosted"),
         }
     }
 
@@ -337,6 +385,159 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::Error;
+
+    /// One error of every variant. The match has no catch-all, so a new
+    /// variant does not compile until it is listed here, and with it in
+    /// [`CODES`].
+    fn every_variant() -> Vec<Error> {
+        let every = vec![
+            Error::Class("Malformed"),
+            Error::Store(String::new()),
+            Error::Conflict,
+            Error::NoRandomness,
+            Error::UnknownSpace,
+            Error::UnknownStream,
+            Error::NotAllowed(""),
+            Error::SyncBeforeWriting,
+            Error::RotationDue,
+            Error::Adapter(String::new()),
+            Error::OperationTooLarge(String::new()),
+            Error::Connection(String::new()),
+            Error::Timeout,
+            Error::Delayed(String::new()),
+            Error::LimitPassed,
+            Error::Invalid(""),
+            Error::Unsupported(""),
+            Error::Released,
+            Error::IncompatibleData,
+            Error::OtherRevision,
+            Error::NeedsLaterVersion,
+            Error::Unhosted(""),
+        ];
+        for error in &every {
+            match error {
+                Error::Class(_)
+                | Error::Store(_)
+                | Error::Conflict
+                | Error::NoRandomness
+                | Error::UnknownSpace
+                | Error::UnknownStream
+                | Error::NotAllowed(_)
+                | Error::SyncBeforeWriting
+                | Error::RotationDue
+                | Error::Adapter(_)
+                | Error::OperationTooLarge(_)
+                | Error::Connection(_)
+                | Error::Timeout
+                | Error::Delayed(_)
+                | Error::LimitPassed
+                | Error::Invalid(_)
+                | Error::Unsupported(_)
+                | Error::Released
+                | Error::IncompatibleData
+                | Error::OtherRevision
+                | Error::NeedsLaterVersion
+                | Error::Unhosted(_) => {}
+            }
+        }
+        every
+    }
+
+    /// The code of each of [`every_variant`], in its order. A code never
+    /// changes once released: this list only grows.
+    const CODES: &[&str] = &[
+        "malformed",
+        "store",
+        "conflict",
+        "no_randomness",
+        "unknown_space",
+        "unknown_stream",
+        "not_allowed",
+        "sync_before_writing",
+        "rotation_due",
+        "adapter",
+        "operation_too_large",
+        "connection",
+        "timeout",
+        "delayed",
+        "limit_passed",
+        "invalid_input",
+        "unsupported",
+        "released",
+        "incompatible_data",
+        "other_revision",
+        "needs_later_version",
+        "unhosted",
+    ];
+
+    #[test]
+    fn every_variant_has_its_own_stable_code() {
+        let codes: Vec<String> = every_variant()
+            .iter()
+            .map(|error| error.code().into_owned())
+            .collect();
+        assert_eq!(codes, CODES);
+        // Past the class, no two variants share a code.
+        let own = &CODES[1..];
+        let unique: std::collections::BTreeSet<_> = own.iter().collect();
+        assert_eq!(unique.len(), own.len(), "{own:?}");
+        // Every variant's advice is its own sentence, not empty.
+        for error in every_variant() {
+            assert!(!error.what_to_do().is_empty(), "{error:?}");
+        }
+    }
+
+    /// A class's code is its wire name, for every class several documents
+    /// share and for those the client raises by name.
+    #[test]
+    fn a_class_has_its_wire_name_for_code() {
+        use frasil_base::errors::{Class, ErrorClass};
+        for class in ErrorClass::ALL {
+            let error = Error::class(*class);
+            assert_eq!(error.code(), class.wire_name());
+            assert_eq!(error.class_name(), Some(class.name()));
+        }
+        for (name, code) in [
+            ("Missing", "missing"),
+            ("QuotaExceeded", "quota_exceeded"),
+            ("AlreadyMember", "already_member"),
+            ("NoHybridKey", "no_hybrid_key"),
+            ("Timeout", "timeout"),
+        ] {
+            assert_eq!(Error::Class(name).code(), code);
+        }
+        // Only a class has a class name: that tells the class `Timeout`
+        // from the variant.
+        assert_eq!(Error::Timeout.class_name(), None);
+    }
+
+    /// Every code the client's own variants have is one the browser
+    /// package names in `KnownErrorCode`, so that a program can branch on
+    /// the same code in Rust and in JavaScript. The package is beside the
+    /// crates in the repository; a copy of this crate alone, as a registry
+    /// keeps it, has none to read.
+    #[test]
+    fn the_browser_package_knows_every_code() {
+        let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        if !packages.is_dir() {
+            return;
+        }
+        let path = packages.join("frasil/src/errors.ts");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let (_, union) = source
+            .split_once("export type KnownErrorCode =")
+            .expect("errors.ts declares KnownErrorCode");
+        let (union, _) = union.split_once(';').expect("the union ends");
+        let known: std::collections::BTreeSet<&str> = union
+            .split('|')
+            .map(|member| member.trim().trim_matches('"'))
+            .filter(|member| !member.is_empty())
+            .collect();
+        for code in &CODES[1..] {
+            assert!(known.contains(code), "KnownErrorCode lacks {code}");
+        }
+    }
 
     /// The classes a person acts on in an admission say what to do, and do
     /// not send the person to check protocol versions.
