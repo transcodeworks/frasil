@@ -192,10 +192,7 @@ impl Device {
         url: &str,
         after: Option<[u8; 16]>,
     ) -> Result<Vec<([u8; 16], Vec<u8>)>> {
-        match self.collect_own_answer(url, after).await? {
-            Ok(items) => Ok(items),
-            Err(code) => Err(Error::Connection(code)),
-        }
+        self.collect_own_answer(url, after).await?
     }
 
     async fn collect_own_answer(

@@ -46,9 +46,10 @@ try {
 }
 ```
 
-In Swift and Kotlin, `FrasilError` has the cases `Failed` and `Unhosted`,
-each with a `reason` that holds the message and the advice. The native
-bindings carry no code yet.
+In Swift and Kotlin, `FrasilError` has the cases `Failed`, `Unhosted` and
+`Refused`, each with a `reason` that holds the message and the advice;
+`Refused` also carries `status` and `code`. The native bindings carry no
+code for the other failures yet: they are `Failed`.
 
 ## Two kinds of code
 
@@ -82,7 +83,8 @@ admission and a call the application asked to stop, which has no class.
 | `rotation_due` | The space must rotate its keys before this device writes there. | Stay connected: the space rotates by itself, then writes go through. | Yes, after the rotation |
 | `adapter` | An adapter refused the change before it was written. | Change the edit so that it is a valid change. | No |
 | `operation_too_large` | One operation of an edit is larger than any unit carries; nothing of the edit was written. | Write a long text with `Document::set_text`, put large data in a blob and keep its ID. | No |
-| `connection` | A connection failed: the address did not resolve, nothing answered, the transport broke, or the peer failed (an HTTP 5xx). | Check the address and the network, then connect again. | Yes, later |
+| `connection` | A connection failed and nobody refused: the address did not resolve, nothing answered, the transport broke or stalled, or the peer failed with an HTTP status of 500 or more. | Check the address and the network, then connect again. | Yes, later |
+| `peer_refused` | A peer, or a server in front of it, answered and refused: see [A refused connection](#a-refused-connection). | By its status or code: sign in again for 401, 403 or `credential_refused`; wait for 429, `rate_limited` or `busy`. | Not at once: the same call meets the same answer |
 | `timeout` | A deadline passed. | Try again, or check the connection. | Yes |
 | `delayed` | A deposit in a device mailbox, such as a welcome, was not accepted yet. The device keeps it and deposits it again by itself, for up to 30 days. | Nothing: `Event::Delivered` tells when a peer took it. | Not needed |
 | `limit_passed` | A comparison's time limit passed, and the caller asked to stop there: nothing was written. | Give it a longer limit, or let it replace the part past the limit. | With a longer limit |
@@ -96,6 +98,65 @@ admission and a call the application asked to stop, which has no class.
 
 `Error::is_other_revision()`, and `isOtherRevision(error)` in the browser,
 tell `incompatible_data` and `other_revision` together.
+
+## A refused connection
+
+`peer_refused` means somebody answered, and said no. `connection` means
+nobody did, or the peer failed. The two call for different things: a
+person signs in again, or waits for the network.
+
+`Error::PeerRefused` carries a `PeerRefusal` with three fields, and the
+browser package's `FrasilError` has the first two:
+
+- `status` (`error.status` in the browser): the HTTP status, 400 to 499,
+  when a WebSocket handshake was answered so. `Error::peer_status()`
+  reads it. A page never sees one: see below.
+- `code` (`error.peerCode`): the peer's reason code as the wire writes
+  it, when it closed the connection with a code or refused a request,
+  such as `rate_limited`, `busy`, `credential_refused` or `not_found`.
+  `Error::peer_code()` reads it. The module `frasil::refusal` names the
+  codes, so that a comparison with a misspelt name does not compile. A
+  code is lower-case letters, digits and `_`, 64 at most: a refusal whose
+  code a peer wrote in another form carries none.
+- `detail`: the transport's words, or the code again, for a log.
+
+```rust
+match device.connect(url).await {
+    Err(error) if matches!(error.peer_status(), Some(401 | 403)) => ask_to_sign_in(),
+    Err(error) if error.peer_code() == Some(frasil::refusal::RATE_LIMITED) => try_later(),
+    Err(frasil::Error::Connection(_)) => show_offline(),
+    Err(error) => return Err(error),
+    Ok(peer) => use_it(peer),
+}
+```
+
+It is raised when the handshake is answered with a status of 400 to 499,
+when the peer closes the connection with a close code other than `done`
+and `reconnect` (transport.md, "Close codes"), and when it refuses a
+mailbox message, a deposit, an invite drop, a hold, a library attach or a
+recovery's present with a reason code. A reason code that names a class of
+the specification stays that class: a full library is `quota_exceeded`. A
+close with `revision_mismatch` stays `other_revision`. A close with `done`
+is the peer's normal close, and a call on a connection it ended fails with
+`connection`.
+
+`PeerStatus::closed_code`, and `closedCode` in the browser, is the code
+the peer closed a connection with when such a close ended it, `done`
+among them; `closed` keeps the words. `PeerStatus::refused` lists the
+spaces whose present the peer refused, with its code.
+
+A connection made with `Device::connect_when_reachable`, or one that lost
+its transport, goes on dialing after a handshake answered 400 to 499, as
+after any failed attempt: `Device::connect` on it answers with that
+attempt's `peer_refused`.
+
+**In a browser**, a WebSocket that fails to open tells the page nothing:
+the browser hides the handshake's status, and a refused handshake looks
+the same as no network. It is `connection` there, with the words "the
+WebSocket failed". Close codes and reason codes do reach a page, so those
+are `peer_refused` as elsewhere. An application that must tell an expired
+sign-in from being offline asks its own server once, with `fetch`, whose
+response shows the status.
 
 ## Classes an application acts on
 

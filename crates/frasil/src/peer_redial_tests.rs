@@ -6,6 +6,7 @@
 //! tokio's paused clock, so the waits are the driver's own and no test
 //! waits for them in real time.
 
+use crate::Error;
 use crate::advanced::{AdapterRegistry, Engine, Platform};
 use crate::peer::socket::{Cancel, ServerSocket, connect_socket};
 use crate::peer::{CONNECTION_ENDED, MailboxAsk, NETWORK_LOST, PeerHandle};
@@ -585,7 +586,7 @@ async fn commands_while_away_wait_for_the_next_transport_and_mailboxes_do_not() 
     )
     .await
     .expect("answered at once");
-    assert_eq!(answer, Err(CONNECTION_ENDED.to_owned()));
+    assert_eq!(answer, Err(Error::Connection(CONNECTION_ENDED.to_owned())));
     assert_eq!(peer.opened(), 1, "answered while away");
     for _ in 0..3 {
         handle.attach(space);
@@ -627,7 +628,7 @@ async fn a_mailbox_message_waiting_for_a_store_right_is_answered_at_a_loss() {
         .await
         .expect("answered while away")
         .unwrap();
-    assert_eq!(answer, Err(CONNECTION_ENDED.to_owned()));
+    assert_eq!(answer, Err(Error::Connection(CONNECTION_ENDED.to_owned())));
     assert_eq!(peer.opened(), 1);
     handle.close();
 }
@@ -798,7 +799,7 @@ async fn asks_to_dial_now_take_one_attempt_and_keep_the_bound_growing() {
     assert!(
         answers.iter().all(|answer| answer
             .as_ref()
-            .is_err_and(|why| why.contains("refused by the test"))),
+            .is_err_and(|why| why.text.contains("refused by the test"))),
         "{answers:?}"
     );
     assert_eq!(
@@ -1725,7 +1726,7 @@ async fn spaces_given_before_the_first_transport_are_presented_once_it_runs() {
     )
     .await
     .expect("answered at once");
-    assert_eq!(answer, Err(CONNECTION_ENDED.into()));
+    assert_eq!(answer, Err(Error::Connection(CONNECTION_ENDED.into())));
     until(|| link.handle().status().reconnect_attempts >= 2).await;
     assert!(peer.presents().is_empty());
     peer.failing.store(0, Ordering::SeqCst);
@@ -2216,4 +2217,132 @@ async fn online_or_shown_ends_the_wait_before_a_first_transport() {
         assert_eq!((status.reconnects, status.losses), (0, 0));
         device.close().await.unwrap();
     }
+}
+
+/// The request number of the newest control message of type `kind` the
+/// device sent, on any socket.
+fn last_request(peer: &Peer, kind: frasil_transport::frame::MessageType) -> u64 {
+    use frasil_transport::frame::{ConnectionKind, Extensions, StreamClass, read_message};
+    peer.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|bytes| {
+            let message = read_message(
+                bytes,
+                StreamClass::Control,
+                ConnectionKind::DeviceToPeer,
+                Extensions::NONE,
+            )
+            .ok()
+            .flatten()?;
+            (message.kind == kind).then(|| message.get(1)?.as_unsigned().ok())?
+        })
+        .expect("a message of that type")
+}
+
+/// A mailbox message the peer refuses with a reason code is answered with
+/// the peer's refusal and its code, not as a connection that failed.
+#[tokio::test(start_paused = true)]
+async fn a_mailbox_message_the_peer_refuses_is_answered_with_its_code() {
+    let peer = Peer::new(true);
+    let (_device, handle) = connected(&peer).await;
+    let handle = Arc::new(handle);
+    let asking = handle.clone();
+    let answer = tokio::spawn(async move {
+        asking
+            .mailbox(MailboxAsk::Collect {
+                address: [6; 32],
+                after: None,
+            })
+            .await
+    });
+    until(|| peer.sent.lock().unwrap().len() > 1 && !answer.is_finished()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let request = last_request(&peer, frasil_transport::frame::MessageType::MailboxGet);
+    peer.send(Ok(frasil_transport::messages::Refused {
+        request,
+        code: crate::refusal::RATE_LIMITED.into(),
+    }
+    .encode()));
+    let error = answer.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), "peer_refused", "{error}");
+    assert_eq!(error.peer_code(), Some(crate::refusal::RATE_LIMITED));
+    assert_eq!(error.peer_status(), None);
+    assert!(!handle.is_closed(), "a refused message ends nothing");
+    handle.close();
+}
+
+/// A first transport the peer closes with a code other than `reconnect`
+/// fails `Device::connect` with the peer's refusal and its code; a peer
+/// that closes a running connection so ends it, with the code in its
+/// status, and a call on it hears the refusal.
+#[tokio::test(start_paused = true)]
+async fn a_close_code_is_a_refusal_with_its_code() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    *peer.code_first.lock().unwrap() = Some(frasil_transport::Code::Busy.websocket());
+    let error = device.connect(URL).await.unwrap_err();
+    assert_eq!(error.code(), "peer_refused", "{error}");
+    assert_eq!(error.peer_code(), Some(crate::refusal::BUSY));
+    assert!(
+        error.to_string().contains("closed by the peer: busy"),
+        "{error}"
+    );
+
+    let link = device.connect(URL).await.unwrap();
+    assert_eq!(link.status().closed_code, None);
+    peer.close_with(frasil_transport::Code::CredentialRefused.websocket());
+    until(|| link.handle().is_closed()).await;
+    let status = link.status();
+    assert_eq!(
+        status.closed_code.as_deref(),
+        Some(crate::refusal::CREDENTIAL_REFUSED)
+    );
+    assert_eq!(
+        status.closed.as_deref(),
+        Some("closed by the peer: credential_refused")
+    );
+    let ended = status.ended().expect("ended");
+    assert_eq!(ended.peer_code(), Some(crate::refusal::CREDENTIAL_REFUSED));
+
+    // A loss ends nothing and names no code; the device's own close ends
+    // it with none.
+    let again = device.connect(URL).await.unwrap();
+    peer.cut();
+    until(|| again.status().reconnecting || again.status().connected).await;
+    assert_eq!(again.status().closed_code, None);
+    again.close();
+    until(|| again.handle().is_closed()).await;
+    assert_eq!(again.status().closed_code, None);
+    assert!(matches!(again.status().ended(), Some(Error::Connection(_))));
+
+    // A normal close of the peer's ends it with its code, `done`, and is
+    // no refusal: nor is a first transport closed so.
+    let done = frasil_transport::Code::Done;
+    let normal = device.connect(URL).await.unwrap();
+    peer.close_with(done.websocket());
+    until(|| normal.handle().is_closed()).await;
+    assert_eq!(normal.status().closed_code.as_deref(), Some(done.name()));
+    assert_eq!(
+        normal.status().ended(),
+        Some(Error::Connection("closed by the peer: done".into()))
+    );
+    *peer.code_first.lock().unwrap() = Some(done.websocket());
+    assert_eq!(
+        device.connect(URL).await.unwrap_err(),
+        Error::Connection("closed by the peer: done".into())
+    );
+    device.close().await.unwrap();
+}
+
+/// A close with `revision_mismatch` stays the error of another revision.
+#[tokio::test(start_paused = true)]
+async fn a_close_for_another_revision_stays_other_revision() {
+    let peer = Peer::new(true);
+    let device = device(&peer).await;
+    *peer.code_first.lock().unwrap() = Some(frasil_transport::Code::RevisionMismatch.websocket());
+    assert_eq!(device.connect(URL).await.unwrap_err(), Error::OtherRevision);
+    device.close().await.unwrap();
 }

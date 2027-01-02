@@ -79,6 +79,7 @@ mod records_values;
 mod recovery;
 mod recovery_agent;
 mod reentries;
+mod refusals;
 #[cfg(feature = "server-socket")]
 mod refused_for_now;
 mod reopened_in_any_order;

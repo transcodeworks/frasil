@@ -20,6 +20,7 @@
 use super::{Device, Peer, Space, SpaceId};
 use crate::error::{Error, Result};
 use crate::peer::{CONNECTION_ENDED, MailboxAsk};
+use crate::refusal;
 use frasil_admission::ext_invite_links::{drop_address, read_fragment};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level};
@@ -60,7 +61,7 @@ impl Peer {
         };
         let deadline = device.sleep(DROP_DEADLINE);
         tokio::select! {
-            answer = answer => answer.map_err(Error::Connection),
+            answer = answer => answer,
             () = deadline => Err(Error::Timeout),
         }
     }
@@ -80,10 +81,8 @@ impl Peer {
                 .drop_message(device, MailboxAsk::DropGet { address })
                 .await
             {
-                Err(Error::Connection(code)) if code == "not_found" => return Ok(None),
-                Err(Error::Connection(code)) if code == "busy" => {
-                    last = Error::Connection(code);
-                }
+                Err(error) if error.peer_code() == Some(refusal::NOT_FOUND) => return Ok(None),
+                Err(error) if error.peer_code() == Some(refusal::BUSY) => last = error,
                 Err(Error::Timeout) => last = Error::Timeout,
                 answer => return answer,
             }
@@ -101,15 +100,19 @@ impl Peer {
     /// times. A conflict after a try that was not answered is that try's
     /// drop: the address is the invite's own.
     async fn place_drop(&self, device: &Device, ask: &MailboxAsk) -> bool {
-        let conflict = frasil_peers::Code::Conflict.name();
-        let credential = frasil_peers::Code::CredentialRefused.name();
         let mut unanswered = false;
         let mut wait = DROP_RETRY;
         for _ in 0..DROP_TRIES {
             match self.drop_message(device, ask.clone()).await {
                 Ok(_) => return true,
-                Err(Error::Connection(code)) if unanswered && code == conflict => return true,
-                Err(Error::Connection(code)) if code == "busy" || code == credential => {}
+                Err(error) if unanswered && error.peer_code() == Some(refusal::CONFLICT) => {
+                    return true;
+                }
+                Err(error)
+                    if matches!(
+                        error.peer_code(),
+                        Some(refusal::BUSY | refusal::CREDENTIAL_REFUSED)
+                    ) => {}
                 Err(Error::Timeout) => unanswered = true,
                 Err(_) => return false,
             }
@@ -476,9 +479,8 @@ pub(super) async fn delete_spent_drops(device: &Device) {
                     // closes the connection on `MailboxDelete` and keeps no
                     // drop. A drop left anywhere expires, and its claims are
                     // refused as revoked.
-                    Err(Error::Connection(code)) => {
-                        code == "not_found" || (kept_at.is_none() && code == CONNECTION_ENDED)
-                    }
+                    Err(error) if error.peer_code() == Some(refusal::NOT_FOUND) => true,
+                    Err(Error::Connection(why)) => kept_at.is_none() && why == CONNECTION_ENDED,
                     Err(_) => false,
                 };
             }

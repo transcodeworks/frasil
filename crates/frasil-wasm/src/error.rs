@@ -8,7 +8,7 @@
 //!   failures it is the variant's name in snake case: `store`, `conflict`,
 //!   `no_randomness`, `unknown_space`, `unknown_stream`, `not_allowed`,
 //!   `sync_before_writing`, `rotation_due`, `adapter`,
-//!   `operation_too_large`, `connection`, `timeout`, `delayed`,
+//!   `operation_too_large`, `connection`, `peer_refused`, `timeout`, `delayed`,
 //!   `limit_passed`, `unsupported`, `released`, `incompatible_data`,
 //!   `other_revision`, `needs_later_version`, `unhosted`; and
 //!   `invalid_input` for an argument that does not read. This binding adds
@@ -18,6 +18,8 @@
 //!   specification names it, such as `Malformed`.
 //! - `whatToDo`: `frasil::Error::what_to_do`, a sentence an application can
 //!   show or log.
+//! - `status` and `peerCode`, for `peer_refused`, when the refusal carried
+//!   them: `frasil::Error::peer_status` and `frasil::Error::peer_code`.
 
 use frasil::Error;
 use js_sys::Reflect;
@@ -29,7 +31,15 @@ const NAME: &str = "FrasilError";
 /// `error` as the value JavaScript receives.
 pub(crate) fn error(error: Error) -> JsValue {
     let class = error.class_name().map(JsValue::from_str);
-    with_code(&error.code(), &error.to_string(), error.what_to_do(), class)
+    let value = with_code(&error.code(), &error.to_string(), error.what_to_do(), class);
+    // Defining properties on a fresh `Error` cannot fail.
+    if let Some(status) = error.peer_status() {
+        let _ = Reflect::set(&value, &"status".into(), &status.into());
+    }
+    if let Some(code) = error.peer_code() {
+        let _ = Reflect::set(&value, &"peerCode".into(), &code.into());
+    }
+    value
 }
 
 /// An error with this code, message, advice and class.

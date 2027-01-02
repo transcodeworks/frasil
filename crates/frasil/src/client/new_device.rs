@@ -654,7 +654,7 @@ where
                             if let super::deposits::Delivery::Refused(code) =
                                 device.deposit(peer.url(), own, sealed, true).await
                             {
-                                return Err(Error::Connection(format!("refused: {code}")));
+                                return Err(Error::refused_with(code));
                             }
                         }
                         let list = ListEvents {

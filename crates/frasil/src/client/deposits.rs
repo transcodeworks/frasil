@@ -87,7 +87,13 @@ impl Delivery {
         match self {
             Self::Delivered => Ok(()),
             Self::Delayed(why) => Err(Error::Delayed(why)),
-            Self::Refused(code) => Err(Error::Connection(format!("refused: {code}"))),
+            // The device's own connector opened no connection of its own,
+            // or the device gave the item up after keeping it as long as
+            // it does: no peer answered so.
+            Self::Refused(code) if code == UNSUPPORTED || code == EXPIRED => {
+                Err(Error::Connection(format!("refused: {code}")))
+            }
+            Self::Refused(code) => Err(Error::refused_with(code)),
         }
     }
 }
@@ -106,6 +112,10 @@ pub(crate) enum Answer {
 /// The reason a deposit is undelivered when the application's connector
 /// opens no connection of the device's own.
 const UNSUPPORTED: &str = "unsupported";
+
+/// The reason a deposit is undelivered when the device gave it up after
+/// keeping it [`KEEP_FOR`].
+const EXPIRED: &str = "expired";
 
 /// Whether a reason code leaves the item to go again later.
 fn goes_again(code: &str) -> bool {
@@ -502,10 +512,10 @@ impl Device {
             if self.forget_deposit(&id).await {
                 self.report(Event::Undelivered {
                     peer: record.peer,
-                    reason: "expired".into(),
+                    reason: EXPIRED.into(),
                 });
             }
-            return Delivery::Refused("expired".into());
+            return Delivery::Refused(EXPIRED.into());
         }
         record.attempts = record.attempts.saturating_add(1);
         record.next = now
@@ -678,7 +688,31 @@ pub(super) async fn retry(device: &Device) {
 
 #[cfg(test)]
 mod tests {
-    use super::{retry_bound, wait_with};
+    use super::{Delivery, EXPIRED, UNSUPPORTED, retry_bound, wait_with};
+    use crate::Error;
+
+    /// A deposit the peer refused for good fails with the peer's refusal
+    /// and its code; one the device's own connector could not send, or
+    /// that the device gave up, with no peer answering so, is a connection
+    /// that failed; one kept to go again is delayed.
+    #[test]
+    fn a_refused_deposit_fails_with_the_peers_code() {
+        let error = Delivery::Refused("credential_refused".into())
+            .into_result()
+            .unwrap_err();
+        assert_eq!(error.peer_code(), Some(crate::refusal::CREDENTIAL_REFUSED));
+        assert_eq!(error.code(), "peer_refused");
+        for own in [UNSUPPORTED, EXPIRED] {
+            assert!(matches!(
+                Delivery::Refused(own.into()).into_result(),
+                Err(Error::Connection(_))
+            ));
+        }
+        assert!(matches!(
+            Delivery::Delayed("busy".into()).into_result(),
+            Err(Error::Delayed(_))
+        ));
+    }
 
     /// transport.md, "A sender keeps what was refused": a random wait of
     /// up to a minute, doubled after each further refusal to at most an

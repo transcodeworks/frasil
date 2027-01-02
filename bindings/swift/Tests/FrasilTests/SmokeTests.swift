@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 @testable import Frasil
 
@@ -207,6 +208,53 @@ private final class Connections: PeerConnectionListener, @unchecked Sendable {
     try await Task.sleep(nanoseconds: 100_000_000)
     #expect(connections.heard.all().isEmpty)
     reports.cancel()
+    try await device.shutdown()
+}
+
+/// A server on the loopback host that answers every request with `status`
+/// and no upgrade, and its port.
+private func answering(_ status: String) async throws -> (NWListener, UInt16) {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+            let answer = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            connection.send(
+                content: Data(answer.utf8),
+                completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+    listener.start(queue: .global())
+    for _ in 0..<200 {
+        if let port = listener.port?.rawValue, port != 0 { return (listener, port) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    throw CancellationError()
+}
+
+@Test func aPeerThatAnswersAndRefusesIsRefusedWithItsStatus() async throws {
+    let (refusing, refusingPort) = try await answering("401 Unauthorized")
+    let (failing, failingPort) = try await answering("503 Service Unavailable")
+    defer {
+        refusing.cancel()
+        failing.cancel()
+    }
+    let device = try await Device.openInMemory(unlockKey: Data(repeating: 12, count: 32))
+    do {
+        try await device.connect(url: "http://127.0.0.1:\(refusingPort)")
+        Issue.record("a refused handshake connected")
+    } catch let FrasilError.Refused(_, status, code) {
+        #expect(status == 401)
+        #expect(code == nil)
+    }
+    // A server that answers 503 failed; it did not refuse.
+    do {
+        try await device.connect(url: "http://127.0.0.1:\(failingPort)")
+        Issue.record("a failing server connected")
+    } catch FrasilError.Failed(_) {
+    }
     try await device.shutdown()
 }
 

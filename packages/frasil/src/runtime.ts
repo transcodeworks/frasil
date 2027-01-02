@@ -56,14 +56,20 @@ export function toFrasilError(thrown: unknown): unknown {
       code,
       class: name,
       whatToDo,
+      status,
+      peerCode,
     } = thrown as Error & {
       code?: unknown;
       class?: unknown;
       whatToDo?: unknown;
+      status?: unknown;
+      peerCode?: unknown;
     };
     return new FrasilError(typeof code === "string" ? code : "unknown", thrown.message, {
       ...(typeof name === "string" ? { class: name } : {}),
       ...(typeof whatToDo === "string" ? { whatToDo } : {}),
+      ...(typeof status === "number" ? { status } : {}),
+      ...(typeof peerCode === "string" ? { peerCode } : {}),
     });
   }
   return thrown;

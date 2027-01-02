@@ -208,6 +208,41 @@ class SmokeTest {
         device.close()
     }
 
+    @Test fun aPeerThatAnswersAndRefusesIsRefusedWithItsStatus() = runBlocking {
+        // A server on the loopback host that answers the handshake 401, and
+        // one that answers 503, which is a failure of its own, not a refusal.
+        val refusing = answering(401)
+        val failing = answering(503)
+        val device = Device.openInMemory(ByteArray(32) { 12 })
+        try {
+            val refused = assertFailsWith<FrasilException.Refused> {
+                device.connect("http://127.0.0.1:${refusing.address.port}")
+            }
+            assertEquals(401.toUShort(), refused.status)
+            assertNull(refused.code)
+            assertFailsWith<FrasilException.Failed> {
+                device.connect("http://127.0.0.1:${failing.address.port}")
+            }
+        } finally {
+            refusing.stop(0)
+            failing.stop(0)
+            device.shutdown()
+            device.close()
+        }
+        Unit
+    }
+
+    private fun answering(status: Int): com.sun.net.httpserver.HttpServer {
+        val server =
+            com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.sendResponseHeaders(status, -1)
+            exchange.close()
+        }
+        server.start()
+        return server
+    }
+
     @Test fun connectingWhenReachableReturnsAtOnceAndReportsRetrying() = runBlocking {
         val device = Device.openInMemory(ByteArray(32) { 10 })
         val reports = CopyOnWriteArrayList<PeerConnectionReport>()
