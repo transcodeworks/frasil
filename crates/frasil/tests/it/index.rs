@@ -1141,3 +1141,44 @@ async fn follow_holds_a_held_space_once_accepted() {
     follow.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A following index drops the rows of a space the device forgets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_drops_a_forgotten_space() {
+    let dir = temp_dir("follow-forget");
+    let device = device(65).await;
+    let index = Index::open(&device, dir.join("index.db"), schema())
+        .await
+        .unwrap();
+    let follow = tokio::spawn({
+        let index = index.clone();
+        async move { index.follow().await }
+    });
+    let kept = create_space(&device, "shared").await.unwrap();
+    kept.insert(&List {
+        title: "Kept".into(),
+        position: None,
+    })
+    .await
+    .unwrap();
+    let forgotten = create_space(&device, "shared").await.unwrap();
+    forgotten
+        .insert(&List {
+            title: "Forgotten".into(),
+            position: None,
+        })
+        .await
+        .unwrap();
+    soon("both spaces' rows", || async {
+        titles(&index) == ["Forgotten", "Kept"]
+    })
+    .await;
+    forgotten.space().forget().await.unwrap();
+    soon("the forgotten space's rows gone", || async {
+        titles(&index) == ["Kept"]
+    })
+    .await;
+    assert_eq!(integer(&index, "SELECT count(*) FROM _spaces"), 1);
+    follow.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

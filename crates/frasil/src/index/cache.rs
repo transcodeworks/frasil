@@ -596,8 +596,7 @@ impl Index {
     /// arrive while a refresh runs are taken together. A refresh that fails
     /// is retried with backoff, and the others go on; [`Index::follow_with`]
     /// hears of each failure. Run it in a task of its own. The rows of a
-    /// space the device forgets stay until [`Index::sync`], or
-    /// [`Index::refresh`] of that space.
+    /// space the device forgets leave.
     ///
     /// # Errors
     ///
@@ -617,10 +616,11 @@ impl Index {
         const FIRST: std::time::Duration = std::time::Duration::from_millis(100);
         const LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
         let device = &self.inner.device;
-        // Both before the first sync, so that nothing falls between it and
+        // All before the first sync, so that nothing falls between it and
         // them.
         let mut notices = device.engine().subscribe();
         let mut welcomes = device.engine().subscribe_welcomes();
+        let mut forgotten = device.engine().subscribe_forgotten();
         let mut pending = Pending::default();
         let mut synced = false;
         let mut backoff = FIRST;
@@ -635,6 +635,13 @@ impl Index {
                     },
                     news = welcomes.recv() => match news {
                         Ok(news) => welcomed(&mut pending, news),
+                        Err(RecvError::Lagged(_)) => synced = false,
+                        Err(RecvError::Closed) => return Ok(()),
+                    },
+                    space = forgotten.recv() => match space {
+                        Ok(space) => {
+                            pending.whole.insert(SpaceId::of(space));
+                        }
                         Err(RecvError::Lagged(_)) => synced = false,
                         Err(RecvError::Closed) => return Ok(()),
                     },
@@ -655,6 +662,20 @@ impl Index {
             loop {
                 match welcomes.try_recv() {
                     Ok(news) => welcomed(&mut pending, news),
+                    Err(TryRecvError::Lagged(_)) => synced = false,
+                    Err(TryRecvError::Closed) => {
+                        gone = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            // A space forgotten leaves the cache.
+            loop {
+                match forgotten.try_recv() {
+                    Ok(space) => {
+                        pending.whole.insert(SpaceId::of(space));
+                    }
                     Err(TryRecvError::Lagged(_)) => synced = false,
                     Err(TryRecvError::Closed) => {
                         gone = true;

@@ -520,6 +520,8 @@ struct Shared {
     /// What became of welcomes whose checks passed: a space held for the
     /// application, or kept.
     welcome_news: broadcast::Sender<WelcomeNews>,
+    /// The spaces and logs the device forgot, each once it is forgotten.
+    forgotten: broadcast::Sender<EventId>,
     /// Whether the device holds the space of a welcome nobody asked for
     /// once its checks pass ([`crate::WelcomePolicy`]).
     holds_unrequested: std::sync::atomic::AtomicBool,
@@ -845,6 +847,7 @@ impl Engine {
                 notices,
                 refreshed: tokio::sync::Notify::new(),
                 welcome_news: broadcast::channel(256).0,
+                forgotten: broadcast::channel(256).0,
                 holds_unrequested: std::sync::atomic::AtomicBool::new(false),
                 fetches: Arc::default(),
                 losses: broadcast::channel(256).0,
@@ -1834,6 +1837,12 @@ impl Engine {
     /// What becomes of welcomes whose checks pass, from now on.
     pub(crate) fn subscribe_welcomes(&self) -> broadcast::Receiver<WelcomeNews> {
         self.shared.welcome_news.subscribe()
+    }
+
+    /// The spaces and logs the device forgets, from now on.
+    #[cfg_attr(not(feature = "index"), allow(dead_code))]
+    pub(crate) fn subscribe_forgotten(&self) -> broadcast::Receiver<EventId> {
+        self.shared.forgotten.subscribe()
     }
 
     /// Tells the application's events what became of a welcome.
@@ -3550,7 +3559,9 @@ impl Engine {
         // The pins of devices no log it holds names go, in a commit of
         // their own (at-rest.md, "Tables", `key_set`).
         state.key_sets.forget_space(space);
-        self.prune_key_sets(state).await
+        let pruned = self.prune_key_sets(state).await;
+        let _ = self.shared.forgotten.send(*space);
+        pruned
     }
 
     /// Whether this device may drop a space for its own erasure now: it
