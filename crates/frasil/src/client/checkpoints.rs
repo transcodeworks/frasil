@@ -2333,7 +2333,12 @@ impl Space {
     /// every build that writes no statements, state nothing (`stated` is
     /// `None`): say "not confirmed", not "out of date". A device that
     /// updated states its earlier features until it writes again. A
-    /// statement is a device's own claim, and only informs.
+    /// statement is a device's own claim, and only informs. `missing` lists
+    /// the features the space is going to need (as
+    /// [`update_state`](Self::update_state) counts its administrators'
+    /// statements) that a device's latest statement does not state, all of
+    /// them for one that states nothing: the devices with any are those an
+    /// administrator sees as not confirmed ready.
     ///
     /// # Errors
     ///
