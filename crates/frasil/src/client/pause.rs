@@ -19,14 +19,14 @@ impl Space {
     /// until [`Space::resume_sync`]. Its changes stay on this device, and
     /// [`Space::is_durable`] is false while any wait.
     pub fn pause_sync(&self) {
-        self.device.engine().links().pause(self.id().event());
+        self.device.engine().pause_peer_sync(self.id().event());
     }
 
     /// Resumes the space's sync with always-on peers: it offers its heads
     /// and fetches what it lacks at each connected peer, and so catches up.
     pub fn resume_sync(&self) {
         let space = self.id().event();
-        if !self.device.engine().links().resume(&space) {
+        if !self.device.engine().resume_peer_sync(&space) {
             return;
         }
         for peer in self.device.peers_of(&space) {
@@ -46,23 +46,21 @@ impl Device {
     /// every space of one library: [`Space::pause_sync`] for each. A space
     /// this device does not hold yet is paused from the moment it does.
     pub fn pause_sync(&self, spaces: impl IntoIterator<Item = SpaceId>) {
-        let mut links = self.engine().links();
+        let engine = self.engine();
         for space in spaces {
-            links.pause(space.event());
+            engine.pause_peer_sync(space.event());
         }
     }
 
     /// Resumes the sync of these spaces with always-on peers:
     /// [`Space::resume_sync`] for each.
     pub fn resume_sync(&self, spaces: impl IntoIterator<Item = SpaceId>) {
-        let resumed: Vec<_> = {
-            let mut links = self.engine().links();
-            spaces
-                .into_iter()
-                .map(SpaceId::event)
-                .filter(|space| links.resume(space))
-                .collect()
-        };
+        let engine = self.engine();
+        let resumed: Vec<_> = spaces
+            .into_iter()
+            .map(SpaceId::event)
+            .filter(|space| engine.resume_peer_sync(space))
+            .collect();
         for space in resumed {
             for peer in self.peers_of(&space) {
                 peer.forget_record_uploads(&space);

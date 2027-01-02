@@ -14,6 +14,7 @@ import {
   Space,
   type SpaceFileInfo,
   type SpaceId,
+  type SyncState,
 } from "./space.js";
 
 import { IndexedDbStore, Storage } from "./stores.js";
@@ -1383,6 +1384,7 @@ export type Event =
   | ErasedWhileLateEvent
   | ErasureUnansweredEvent
   | PeerConnectionEvent
+  | SyncChangedEvent
   | PeerNeedsVersionEvent
   | PeerErrorEvent
   | SlotHeldEvent
@@ -2070,6 +2072,22 @@ export type PeerConnectionEvent =
       readonly change: "ended";
       readonly why: string;
     };
+
+/**
+ * Where a space stands with the sources this device syncs it with changed: `state` is now
+ * `"catchingUp"`, `"caughtUp"` or `"away"`, or `"notYet"` again when its peers went before it was
+ * caught up with any ({@link Space.syncStatus}). Raised when the state changes,
+ * and only then: a second source caught up with, or a change of the count of changes to send, raises
+ * nothing ({@link Space.observeSync} follows those). Nothing is raised once `device.close()` was
+ * called, nor for a space that is not the device's own yet; once it is, its state comes with
+ * `"spaceWelcomed"`, unless it is `"notYet"`. These events tell changes, not where a space stands:
+ * read {@link Space.syncStatus} for that.
+ */
+export interface SyncChangedEvent {
+  readonly kind: "syncChanged";
+  readonly space: SpaceId;
+  readonly state: SyncState;
+}
 
 /** This peer needs a later version to follow the space checkpoints. */
 export interface PeerNeedsVersionEvent {

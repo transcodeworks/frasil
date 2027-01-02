@@ -61,6 +61,59 @@ export type WriteWait =
  */
 export type WriteRefusal = "readOnly" | "notMember" | "left" | "updateRequired" | (string & {});
 
+/**
+ * Where a space stands with the sources this device syncs it with, as {@link Space.syncStatus}
+ * gives it:
+ *
+ * - `"notYet"`: no source has been connected for the space since the device opened;
+ * - `"catchingUp"`: a source is connected, and either none has listed what it holds yet, or the
+ *   device lacks something one listed;
+ * - `"caughtUp"`: the device holds everything a connected source listed when its sync began, and
+ *   no connected source listed anything it lacks;
+ * - `"away"`: no source is connected now, though one was since the device opened.
+ */
+export type SyncState = "notYet" | "catchingUp" | "caughtUp" | "away";
+
+/**
+ * A source a space syncs with: an always-on peer, by its URL as given to
+ * {@link Device.connect}, or, on a native device, a member's device by its ID. A browser's sources
+ * are peers.
+ */
+export type SyncSource =
+  | { readonly peer: string; readonly member?: undefined }
+  | { readonly member: MemberId; readonly peer?: undefined };
+
+/** Where a space stands with one source. */
+export interface SyncSourceStatus {
+  readonly source: SyncSource;
+  /** Whether it has listed what it holds on its current connection. */
+  readonly listed: boolean;
+  /** Whether this device holds everything it listed. */
+  readonly caughtUp: boolean;
+}
+
+/** Where a space stands with the sources this device syncs it with, as {@link Space.syncStatus} gives it. */
+export interface SyncStatus {
+  readonly state: SyncState;
+  /** Every source connected for the space now, and where the space stands with each. */
+  readonly sources: SyncSourceStatus[];
+  /**
+   * While the space is `"caughtUp"`, when it last became so since the device opened; once it is no
+   * longer, when it stopped being so: seconds since 1970-01-01T00:00:00Z by this device's clock.
+   * `null` when the device has not been caught up in the space since it opened.
+   */
+  readonly caughtUpAt: number | null;
+  /** The sources it was caught up with then, or is now. */
+  readonly caughtUpWith: SyncSource[];
+  /**
+   * This device's changes in the space not yet durable, as {@link Space.pendingAuthoredChanges}
+   * counts them: what it has still to send. It is no part of `state`.
+   */
+  readonly pendingChanges: bigint;
+  /** Whether the space's sync with always-on peers is paused ({@link Space.pauseSync}). */
+  readonly paused: boolean;
+}
+
 /** A change of one space, as {@link Space.onChange} reports it. */
 export interface SpaceChange {
   /** The streams whose content changed. A feed that fell behind lists every stream. */
@@ -598,6 +651,67 @@ export class Space extends Handle<raw.Space> {
       () => this.waitWriteReady(60_000),
       (wake, fail) => this.onChange(() => wake(), fail),
       (error) => error instanceof Error && "code" in error && error.code === "sync_before_writing",
+    );
+  }
+
+  /**
+   * Where the space stands with the sources this device syncs it with: `"caughtUp"` once the device
+   * holds everything a connected source listed when its sync began, and no connected source listed
+   * anything it lacks. It says nothing of the source itself: a peer that another device has not
+   * reached yet may lack what that device wrote. It covers events, not file bytes, which are
+   * fetched as they are read, nor an index, which `Index.refresh` brings up to date after
+   * {@link Space.waitCaughtUp}.
+   */
+  syncStatus(): Promise<SyncStatus> {
+    return callAsync(() => this.#raw().syncStatus() as Promise<SyncStatus>);
+  }
+
+  /** Whether the space is caught up now, as {@link Space.syncStatus} says. */
+  async isCaughtUp(): Promise<boolean> {
+    return (await this.syncStatus()).state === "caughtUp";
+  }
+
+  /**
+   * Resolves with the status as soon as the space is caught up, as {@link Space.isCaughtUp} says,
+   * and at once when it already is. It opens no connection: the device's connections, and their
+   * redials, bring it there. Rejects with `timeout` when it is not caught up within `withinMs`
+   * milliseconds, as with a peer that is never reachable, and with `not_allowed` at once when the
+   * device closes.
+   *
+   * ```ts
+   * await device.connect(url);
+   * await space.waitCaughtUp(30_000);
+   * // Every event the peer listed is here: read, or bring an index up to date.
+   * ```
+   */
+  waitCaughtUp(withinMs: number): Promise<SyncStatus> {
+    return callAsync(() => this.#raw().waitCaughtUp(milliseconds(withinMs)) as Promise<SyncStatus>);
+  }
+
+  /**
+   * As {@link Space.waitCaughtUp}, until the device is caught up with an always-on peer: one of the
+   * status's `sources` is a peer that it holds everything of.
+   */
+  waitCaughtUpWithPeer(withinMs: number): Promise<SyncStatus> {
+    return callAsync(
+      () => this.#raw().waitCaughtUpWithPeer(milliseconds(withinMs)) as Promise<SyncStatus>,
+    );
+  }
+
+  /**
+   * Observes {@link Space.syncStatus}: it reads again as the space's sources change, as events
+   * arrive and as the count of changes to send moves. A `"syncChanged"` event says when the state
+   * alone changes.
+   */
+  observeSync(): Observable<SyncStatus> {
+    return observe(
+      () => this.syncStatus(),
+      (wake, fail) =>
+        follow<boolean>(
+          call(() => this.#raw().syncChanges()),
+          () => wake(),
+          fail,
+        ),
     );
   }
 

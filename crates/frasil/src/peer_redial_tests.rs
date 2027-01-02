@@ -20,13 +20,13 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 /// What one socket's reader gets next: a message, or the socket's end.
-type FromPeer = Result<Vec<u8>, String>;
+pub(crate) type FromPeer = Result<Vec<u8>, String>;
 
 /// The way to a socket's reader, and the close code it ends with.
 type Line = (mpsc::UnboundedSender<FromPeer>, Arc<Mutex<Option<u16>>>);
 
 /// The peer's side of every socket the connection opens.
-struct Peer {
+pub(crate) struct Peer {
     /// How many sockets were opened.
     opened: Mutex<usize>,
     /// The way to the newest socket's reader, and its close code.
@@ -47,7 +47,7 @@ struct Peer {
     /// Whether a socket can be opened again at all.
     reopens: bool,
     /// While false, an attempt to open a socket again waits.
-    dials: watch::Sender<bool>,
+    pub(crate) dials: watch::Sender<bool>,
     /// How many of the next attempts to open a socket again fail.
     failing: AtomicUsize,
     /// Every message the device sent, on any socket.
@@ -55,14 +55,14 @@ struct Peer {
 }
 
 /// One socket of the connection.
-struct Socket {
+pub(crate) struct Socket {
     peer: Arc<Peer>,
     from_peer: tokio::sync::Mutex<mpsc::UnboundedReceiver<FromPeer>>,
     code: Arc<Mutex<Option<u16>>>,
 }
 
 impl Peer {
-    fn new(reopens: bool) -> Arc<Self> {
+    pub(crate) fn new(reopens: bool) -> Arc<Self> {
         Arc::new(Self {
             opened: Mutex::new(0),
             current: Mutex::new(None),
@@ -79,7 +79,7 @@ impl Peer {
     }
 
     /// A fresh socket, whose first message is the peer's `PeerHello`.
-    fn open(self: &Arc<Self>) -> Arc<Socket> {
+    pub(crate) fn open(self: &Arc<Self>) -> Arc<Socket> {
         let (to_device, from_peer) = mpsc::unbounded_channel();
         let mut hello = PeerHello::encode(
             &[9; 32],
@@ -127,7 +127,7 @@ impl Peer {
         })
     }
 
-    fn opened(&self) -> usize {
+    pub(crate) fn opened(&self) -> usize {
         *self.opened.lock().unwrap()
     }
 
@@ -149,7 +149,7 @@ impl Peer {
 
     /// The `Present`s the device sent, on any socket: each space and its
     /// request number.
-    fn presents(&self) -> Vec<(frasil_events::EventId, u64)> {
+    pub(crate) fn presents(&self) -> Vec<(frasil_events::EventId, u64)> {
         use frasil_transport::frame::{ConnectionKind, Extensions, StreamClass, read_message};
         self.sent
             .lock()
@@ -188,7 +188,7 @@ impl Peer {
     }
 
     /// Sends the newest socket a message.
-    fn send(&self, message: FromPeer) {
+    pub(crate) fn send(&self, message: FromPeer) {
         if let Some((to_device, _)) = self.current.lock().unwrap().as_ref() {
             let _ = to_device.send(message);
         }
@@ -206,7 +206,7 @@ impl Peer {
     }
 
     /// The newest socket ends with no close code: it is lost.
-    fn cut(&self) {
+    pub(crate) fn cut(&self) {
         self.send(Err("reset by the test".into()));
     }
 
@@ -300,7 +300,7 @@ async fn connected(peer: &Arc<Peer>) -> (Engine, PeerHandle) {
 
 /// Waits, on the paused clock, until `check` holds: at most ten minutes of
 /// it, far beyond every wait of the driver's.
-async fn until(mut check: impl FnMut() -> bool) {
+pub(crate) async fn until(mut check: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(600), async {
         while !check() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -850,7 +850,7 @@ async fn asks_made_as_an_attempt_ends_go_with_it() {
 }
 
 /// A connector that opens each connection over a fresh socket of `peer`.
-struct Scripted(Arc<Peer>);
+pub(crate) struct Scripted(Arc<Peer>);
 
 impl crate::advanced::Connect for Scripted {
     fn connect(
@@ -880,7 +880,7 @@ impl crate::advanced::Connect for Scripted {
 }
 
 /// A device whose connections reach `peer`.
-async fn device(peer: &Arc<Peer>) -> crate::Device {
+pub(crate) async fn device(peer: &Arc<Peer>) -> crate::Device {
     let options = crate::Options::new().connect_with(Arc::new(Scripted(peer.clone())));
     // With a relay named, connecting asks the peer's URL for no discovery
     // document: nothing here goes to the network.

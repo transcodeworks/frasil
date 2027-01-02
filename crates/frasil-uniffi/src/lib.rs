@@ -17,10 +17,15 @@ uniffi::setup_scaffolding!();
 mod admission;
 mod cancel;
 mod reads;
+mod sync;
 
 pub use admission::{AdmissionListener, Invitation};
 pub use cancel::Cancellation;
 pub use reads::{BlobCacheUsage, BlobLocal, BlobReader, BlobState, ReadOptions, Verified};
+pub use sync::{
+    SyncListener, SyncReport, SyncReportListener, SyncSource, SyncSourceStatus, SyncState,
+    SyncStatus,
+};
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::runtime::{Handle, Runtime};

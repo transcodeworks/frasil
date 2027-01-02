@@ -591,6 +591,9 @@ struct Shared {
     /// now, which the welcomes it signs name (admission.md, "The welcome").
     #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
     syncing: std::sync::Mutex<Vec<(EventId, String)>>,
+    /// Where each space stands with the sources the device syncs it with
+    /// now ([`crate::sync_state`]).
+    sync_sources: crate::sync_state::Table,
 }
 
 /// A Frasil device: the client's root.
@@ -904,6 +907,7 @@ impl Engine {
                 own_key_set: Arc::default(),
                 lost: std::sync::Mutex::new(BTreeSet::new()),
                 links: std::sync::Mutex::new(crate::links::Links::default()),
+                sync_sources: crate::sync_state::Table::default(),
             }),
         };
         {
@@ -2010,6 +2014,11 @@ impl Engine {
     )]
     pub(crate) fn member_attached(&self, space: &EventId) -> bool {
         self.links().attached(space)
+    }
+
+    /// The table of where each space stands with its sources.
+    pub(crate) fn sync_table(&self) -> &crate::sync_state::Table {
+        &self.shared.sync_sources
     }
 
     /// Changes as they happen: events placed, by space.
@@ -4024,6 +4033,8 @@ impl Engine {
         Self::check_provisional_snapshots(state);
         Self::note_named_elsewhere(state);
         Box::pin(self.take_copies(state, reading)).await?;
+        // What the sources listed and this settle brought, by any route.
+        self.recheck_sources(state);
         Ok(())
     }
 

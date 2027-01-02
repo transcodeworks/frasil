@@ -112,6 +112,19 @@ Opening brings the cache up to date. After that:
   wrote it, reading its merged value and last change from Records.
 - `Index::rebuild` drops the cache and reads every space again.
 
+The cache shows what the device holds. To show a space as the peer holds
+it, as right after connecting, wait until the device is caught up with the
+peer, then refresh that space (see [how-it-works.md](how-it-works.md),
+"Knowing where a device stands"). The peer may itself lack what another
+device has not sent it yet. With no peer, `Space::wait_caught_up` waits
+for a member's device the same way:
+
+```rust,ignore
+device.connect("https://peer.example.org").await?;
+space.wait_caught_up_with_peer(Duration::from_secs(30)).await?;
+index.refresh(space.id()).await?;
+```
+
 A refresh reads a space's rows with their last changes in one pass
 (`Records::rows_with_metadata`), and writes a table only when its rows
 differ. `Index::revision` grows each time a refresh changes a table.

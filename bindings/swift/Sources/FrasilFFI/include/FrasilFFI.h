@@ -391,6 +391,27 @@ typedef void (*UniffiCallbackInterfaceAdmissionListenerMethod0)(uint64_t, RustBu
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceSyncListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfaceSyncListenerMethod1)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_REPORT_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SYNC_REPORT_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceSyncReportListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ARRIVAL_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ARRIVAL_LISTENER
 typedef struct UniffiVTableCallbackInterfaceArrivalListener {
@@ -514,6 +535,25 @@ typedef struct UniffiVTableCallbackInterfaceAdmissionListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceAdmissionListenerMethod0 _Nonnull confirm;
 } UniffiVTableCallbackInterfaceAdmissionListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SYNC_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SYNC_LISTENER
+typedef struct UniffiVTableCallbackInterfaceSyncListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceSyncListenerMethod0 _Nonnull status;
+    UniffiCallbackInterfaceSyncListenerMethod1 _Nonnull failed;
+} UniffiVTableCallbackInterfaceSyncListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SYNC_REPORT_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SYNC_REPORT_LISTENER
+typedef struct UniffiVTableCallbackInterfaceSyncReportListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceSyncReportListenerMethod0 _Nonnull reported;
+} UniffiVTableCallbackInterfaceSyncReportListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_ARRIVALLISTENER
@@ -921,6 +961,11 @@ uint64_t uniffi_frasil_uniffi_fn_method_device_join(uint64_t ptr, RustBuffer inv
 uint64_t uniffi_frasil_uniffi_fn_method_device_blob_cache_usage(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_SYNC_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_DEVICE_SYNC_REPORTS
+uint64_t uniffi_frasil_uniffi_fn_method_device_sync_reports(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_DURABLELISTENER
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_DURABLELISTENER
 uint64_t uniffi_frasil_uniffi_fn_clone_durablelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1191,6 +1236,31 @@ uint64_t uniffi_frasil_uniffi_fn_method_space_invite(uint64_t ptr, RustBuffer le
 uint64_t uniffi_frasil_uniffi_fn_method_space_invite_with(uint64_t ptr, RustBuffer level, RustBuffer history, RustBuffer name, uint64_t listener
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_IS_CAUGHT_UP
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_IS_CAUGHT_UP
+uint64_t uniffi_frasil_uniffi_fn_method_space_is_caught_up(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_OBSERVE_SYNC
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_OBSERVE_SYNC
+uint64_t uniffi_frasil_uniffi_fn_method_space_observe_sync(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_SYNC_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_SYNC_STATUS
+uint64_t uniffi_frasil_uniffi_fn_method_space_sync_status(uint64_t ptr
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_CAUGHT_UP
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_CAUGHT_UP
+uint64_t uniffi_frasil_uniffi_fn_method_space_wait_caught_up(uint64_t ptr, uint64_t within_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_CAUGHT_UP_WITH_PEER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SPACE_WAIT_CAUGHT_UP_WITH_PEER
+uint64_t uniffi_frasil_uniffi_fn_method_space_wait_caught_up_with_peer(uint64_t ptr, uint64_t within_ms
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SUBSCRIPTION
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SUBSCRIPTION
 uint64_t uniffi_frasil_uniffi_fn_clone_subscription(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1415,6 +1485,51 @@ RustBuffer uniffi_frasil_uniffi_fn_method_blobreader_verified(uint64_t ptr, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_BLOBREADER_WINDOW_BYTES
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_BLOBREADER_WINDOW_BYTES
 uint64_t uniffi_frasil_uniffi_fn_method_blobreader_window_bytes(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SYNCLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SYNCLISTENER
+uint64_t uniffi_frasil_uniffi_fn_clone_synclistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_SYNCLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_SYNCLISTENER
+void uniffi_frasil_uniffi_fn_free_synclistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_SYNCLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_SYNCLISTENER
+void uniffi_frasil_uniffi_fn_init_callback_vtable_synclistener(const UniffiVTableCallbackInterfaceSyncListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCLISTENER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCLISTENER_STATUS
+void uniffi_frasil_uniffi_fn_method_synclistener_status(uint64_t ptr, RustBuffer status, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCLISTENER_FAILED
+void uniffi_frasil_uniffi_fn_method_synclistener_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SYNCREPORTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_CLONE_SYNCREPORTLISTENER
+uint64_t uniffi_frasil_uniffi_fn_clone_syncreportlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_SYNCREPORTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_FREE_SYNCREPORTLISTENER
+void uniffi_frasil_uniffi_fn_free_syncreportlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_SYNCREPORTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_INIT_CALLBACK_VTABLE_SYNCREPORTLISTENER
+void uniffi_frasil_uniffi_fn_init_callback_vtable_syncreportlistener(const UniffiVTableCallbackInterfaceSyncReportListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCREPORTLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_FN_METHOD_SYNCREPORTLISTENER_REPORTED
+void uniffi_frasil_uniffi_fn_method_syncreportlistener_reported(uint64_t ptr, RustBuffer report, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_FRASIL_UNIFFI_RUSTBUFFER_ALLOC
@@ -2037,6 +2152,12 @@ uint16_t uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_SYNC_REPORTS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DEVICE_SYNC_REPORTS
+uint16_t uniffi_frasil_uniffi_checksum_method_device_sync_reports(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DURABLELISTENER_DURABLE
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_DURABLELISTENER_DURABLE
 uint16_t uniffi_frasil_uniffi_checksum_method_durablelistener_durable(void
@@ -2277,6 +2398,36 @@ uint16_t uniffi_frasil_uniffi_checksum_method_space_invite_with(void
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_IS_CAUGHT_UP
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_IS_CAUGHT_UP
+uint16_t uniffi_frasil_uniffi_checksum_method_space_is_caught_up(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_OBSERVE_SYNC
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_OBSERVE_SYNC
+uint16_t uniffi_frasil_uniffi_checksum_method_space_observe_sync(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SYNC_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_SYNC_STATUS
+uint16_t uniffi_frasil_uniffi_checksum_method_space_sync_status(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WAIT_CAUGHT_UP
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WAIT_CAUGHT_UP
+uint16_t uniffi_frasil_uniffi_checksum_method_space_wait_caught_up(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WAIT_CAUGHT_UP_WITH_PEER
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SPACE_WAIT_CAUGHT_UP_WITH_PEER
+uint16_t uniffi_frasil_uniffi_checksum_method_space_wait_caught_up_with_peer(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SUBSCRIPTION_CANCEL
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SUBSCRIPTION_CANCEL
 uint16_t uniffi_frasil_uniffi_checksum_method_subscription_cancel(void
@@ -2418,6 +2569,24 @@ uint16_t uniffi_frasil_uniffi_checksum_method_blobreader_verified(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_BLOBREADER_WINDOW_BYTES
 #define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_BLOBREADER_WINDOW_BYTES
 uint16_t uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCLISTENER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCLISTENER_STATUS
+uint16_t uniffi_frasil_uniffi_checksum_method_synclistener_status(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCLISTENER_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCLISTENER_FAILED
+uint16_t uniffi_frasil_uniffi_checksum_method_synclistener_failed(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCREPORTLISTENER_REPORTED
+#define UNIFFI_FFIDEF_UNIFFI_FRASIL_UNIFFI_CHECKSUM_METHOD_SYNCREPORTLISTENER_REPORTED
+uint16_t uniffi_frasil_uniffi_checksum_method_syncreportlistener_reported(void
 
 );
 #endif

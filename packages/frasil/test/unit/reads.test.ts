@@ -1,7 +1,7 @@
 /**
  * Reads for applications that cache, from the built package, on one device in memory: feeds that
- * say what changed, shared stores, waits, a blob's status and ranges, ranges of rows, receipts,
- * typed tables and the manifest's types.
+ * say what changed, shared stores, waits, where a space stands with its peers, a blob's status and
+ * ranges, ranges of rows, receipts, typed tables and the manifest's types.
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,6 +153,36 @@ describe("waits", () => {
     expect(receipt.unit).toMatch(/^[0-9a-f]{64}$/);
     const body = note.observe((doc) => doc.body);
     expect(await until(body, (text) => text === "hi!")).toBe("hi!");
+  });
+});
+
+describe("sync status", () => {
+  it("is not yet with no peer, times out, is observed, and ends its waits when the device closes", async () => {
+    const own = await frasil.Device.open(
+      frasil.Storage.memory(),
+      crypto.getRandomValues(new Uint8Array(32)),
+    );
+    const space = await own.createSpace();
+    const status = await space.syncStatus();
+    expect(status).toMatchObject({
+      state: "notYet",
+      sources: [],
+      caughtUpAt: null,
+      caughtUpWith: [],
+      paused: false,
+    });
+    expect(status.pendingChanges).toBe(await space.pendingAuthoredChanges());
+    expect(await space.isCaughtUp()).toBe(false);
+    await expect(space.waitCaughtUp(50)).rejects.toMatchObject({ code: "timeout" });
+    await expect(space.waitCaughtUpWithPeer(50)).rejects.toMatchObject({ code: "timeout" });
+    const observed = space.observeSync();
+    expect((await until(observed, (now) => now.state === "notYet")).paused).toBe(false);
+    space.pauseSync();
+    expect((await until(observed, (now) => now.paused)).state).toBe("notYet");
+    space.resumeSync();
+    const waiting = space.waitCaughtUp(60_000);
+    await own.close();
+    await expect(waiting).rejects.toMatchObject({ code: "not_allowed" });
   });
 });
 

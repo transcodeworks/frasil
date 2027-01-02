@@ -3368,6 +3368,12 @@ public protocol DeviceProtocol: AnyObject, Sendable {
      */
     func blobCacheUsage() async  -> BlobCacheUsage
 
+    /**
+     * Follows each change of where the device's spaces stand, from now
+     * on.
+     */
+    func syncReports(listener: SyncReportListener)  -> Subscription
+
 }
 /**
  * A device: its keys, its store and its connections.
@@ -4265,6 +4271,19 @@ open func blobCacheUsage()async  -> BlobCacheUsage  {
             errorHandler: nil
 
         )
+}
+
+    /**
+     * Follows each change of where the device's spaces stand, from now
+     * on.
+     */
+open func syncReports(listener: SyncReportListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_device_sync_reports(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSyncReportListener_lower(listener),$0
+    )
+})
 }
 
 
@@ -5690,6 +5709,39 @@ public protocol SpaceProtocol: AnyObject, Sendable {
      */
     func inviteWith(level: String, history: String, name: String, listener: AdmissionListener) async throws  -> Invitation
 
+    /**
+     * Whether the space is caught up now.
+     */
+    func isCaughtUp() async  -> Bool
+
+    /**
+     * Follows where the space stands: the current status, then each
+     * change.
+     */
+    func observeSync(listener: SyncListener)  -> Subscription
+
+    /**
+     * Where the space stands with the sources this device syncs it with:
+     * `CaughtUp` once the device holds everything a connected source
+     * listed when its sync began. It says nothing of the source itself,
+     * and covers events, not file bytes, nor an index.
+     */
+    func syncStatus() async  -> SyncStatus
+
+    /**
+     * Waits at most `within_ms` milliseconds until the space is caught
+     * up, and returns its status; at once when it already is. Fails with
+     * `Timeout` when it is not by then, and at once when the device shuts
+     * down.
+     */
+    func waitCaughtUp(withinMs: UInt64) async throws  -> SyncStatus
+
+    /**
+     * As `wait_caught_up`, until the device is caught up with an
+     * always-on peer.
+     */
+    func waitCaughtUpWithPeer(withinMs: UInt64) async throws  -> SyncStatus
+
 }
 /**
  * A space this device holds.
@@ -6460,6 +6512,108 @@ open func inviteWith(level: String, history: String, name: String, listener: Adm
         )
 }
 
+    /**
+     * Whether the space is caught up now.
+     */
+open func isCaughtUp()async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_is_caught_up(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_i8,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_i8,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
+     * Follows where the space stands: the current status, then each
+     * change.
+     */
+open func observeSync(listener: SyncListener) -> Subscription  {
+    return try!  FfiConverterTypeSubscription_lift(try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_space_observe_sync(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSyncListener_lower(listener),$0
+    )
+})
+}
+
+    /**
+     * Where the space stands with the sources this device syncs it with:
+     * `CaughtUp` once the device holds everything a connected source
+     * listed when its sync began. It says nothing of the source itself,
+     * and covers events, not file bytes, nor an index.
+     */
+open func syncStatus()async  -> SyncStatus  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_sync_status(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSyncStatus_lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
+     * Waits at most `within_ms` milliseconds until the space is caught
+     * up, and returns its status; at once when it already is. Fails with
+     * `Timeout` when it is not by then, and at once when the device shuts
+     * down.
+     */
+open func waitCaughtUp(withinMs: UInt64)async throws  -> SyncStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_wait_caught_up(
+                    self.uniffiCloneHandle(),
+                    FfiConverterUInt64.lower(withinMs)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSyncStatus_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
+    /**
+     * As `wait_caught_up`, until the device is caught up with an
+     * always-on peer.
+     */
+open func waitCaughtUpWithPeer(withinMs: UInt64)async throws  -> SyncStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_frasil_uniffi_fn_method_space_wait_caught_up_with_peer(
+                    self.uniffiCloneHandle(),
+                    FfiConverterUInt64.lower(withinMs)
+                )
+            },
+            pollFunc: ffi_frasil_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_frasil_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_frasil_uniffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSyncStatus_lift,
+            errorHandler: FfiConverterTypeFrasilError_lift
+        )
+}
+
 
 
 }
@@ -6630,6 +6784,464 @@ public func FfiConverterTypeSubscription_lift(_ handle: UInt64) throws -> Subscr
 #endif
 public func FfiConverterTypeSubscription_lower(_ value: Subscription) -> UInt64 {
     return FfiConverterTypeSubscription.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears where a space stands with its sources.
+ */
+public protocol SyncListener: AnyObject, Sendable {
+
+    /**
+     * The status, then each time it differs.
+     */
+    func status(status: SyncStatus)
+
+    /**
+     * The read failed.
+     */
+    func failed(message: String)
+
+}
+/**
+ * Hears where a space stands with its sources.
+ */
+open class SyncListenerImpl: SyncListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_synclistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_synclistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * The status, then each time it differs.
+     */
+open func status(status: SyncStatus)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_synclistener_status(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSyncStatus_lower(status),$0
+    )
+}
+}
+
+    /**
+     * The read failed.
+     */
+open func failed(message: String)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_synclistener_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(message),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceSyncListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceSyncListener = UniffiVTableCallbackInterfaceSyncListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeSyncListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface SyncListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeSyncListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface SyncListener: handle missing in uniffiClone")
+            }
+        },
+        status: { (
+            uniffiHandle: UInt64,
+            status: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSyncListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.status(
+                     status: try FfiConverterTypeSyncStatus_lift(status)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        failed: { (
+            uniffiHandle: UInt64,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSyncListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.failed(
+                     message: try FfiConverterString.lift(message)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceSyncListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceSyncListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitSyncListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_synclistener(UniffiCallbackInterfaceSyncListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<SyncListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = SyncListener
+
+    public static func lift(_ handle: UInt64) throws -> SyncListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SyncListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: SyncListener) -> UInt64 {
+         if let rustImpl = value as? SyncListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: SyncListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncListener_lift(_ handle: UInt64) throws -> SyncListener {
+    return try FfiConverterTypeSyncListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncListener_lower(_ value: SyncListener) -> UInt64 {
+    return FfiConverterTypeSyncListener.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears each change of where the device's spaces stand.
+ */
+public protocol SyncReportListener: AnyObject, Sendable {
+
+    /**
+     * A space's state changed.
+     */
+    func reported(report: SyncReport)
+
+}
+/**
+ * Hears each change of where the device's spaces stand.
+ */
+open class SyncReportListenerImpl: SyncReportListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_frasil_uniffi_fn_clone_syncreportlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_frasil_uniffi_fn_free_syncreportlistener(handle, $0) }
+    }
+
+
+
+
+    /**
+     * A space's state changed.
+     */
+open func reported(report: SyncReport)  {try! rustCall() {
+    uniffi_frasil_uniffi_fn_method_syncreportlistener_reported(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSyncReport_lower(report),$0
+    )
+}
+}
+
+
+
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceSyncReportListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceSyncReportListener = UniffiVTableCallbackInterfaceSyncReportListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeSyncReportListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface SyncReportListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeSyncReportListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface SyncReportListener: handle missing in uniffiClone")
+            }
+        },
+        reported: { (
+            uniffiHandle: UInt64,
+            report: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSyncReportListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.reported(
+                     report: try FfiConverterTypeSyncReport_lift(report)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceSyncReportListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceSyncReportListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitSyncReportListener() {
+    uniffi_frasil_uniffi_fn_init_callback_vtable_syncreportlistener(UniffiCallbackInterfaceSyncReportListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncReportListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<SyncReportListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = SyncReportListener
+
+    public static func lift(_ handle: UInt64) throws -> SyncReportListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SyncReportListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: SyncReportListener) -> UInt64 {
+         if let rustImpl = value as? SyncReportListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncReportListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: SyncReportListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReportListener_lift(_ handle: UInt64) throws -> SyncReportListener {
+    return try FfiConverterTypeSyncReportListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReportListener_lower(_ value: SyncReportListener) -> UInt64 {
+    return FfiConverterTypeSyncReportListener.lower(value)
 }
 
 
@@ -9288,6 +9900,275 @@ public func FfiConverterTypeReadOptions_lower(_ value: ReadOptions) -> RustBuffe
 
 
 /**
+ * A change of where a space stands, as the device reports it: only when
+ * the state changes, and nothing once `Device::shutdown` was called.
+ */
+public struct SyncReport: Equatable, Hashable {
+    /**
+     * The space's ID.
+     */
+    public var space: String
+    /**
+     * Where it stands now.
+     */
+    public var state: SyncState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The space's ID.
+         */space: String,
+        /**
+         * Where it stands now.
+         */state: SyncState) {
+        self.space = space
+        self.state = state
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncReport {
+        return
+            try SyncReport(
+                space: FfiConverterString.read(from: &buf),
+                state: FfiConverterTypeSyncState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SyncReport, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.space, into: &buf)
+        FfiConverterTypeSyncState.write(value.state, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReport_lift(_ buf: RustBuffer) throws -> SyncReport {
+    return try FfiConverterTypeSyncReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReport_lower(_ value: SyncReport) -> RustBuffer {
+    return FfiConverterTypeSyncReport.lower(value)
+}
+
+
+/**
+ * Where a space stands with one source.
+ */
+public struct SyncSourceStatus: Equatable, Hashable {
+    /**
+     * The source.
+     */
+    public var source: SyncSource
+    /**
+     * Whether it has listed what it holds on its current connection.
+     */
+    public var listed: Bool
+    /**
+     * Whether this device holds everything it listed.
+     */
+    public var caughtUp: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The source.
+         */source: SyncSource,
+        /**
+         * Whether it has listed what it holds on its current connection.
+         */listed: Bool,
+        /**
+         * Whether this device holds everything it listed.
+         */caughtUp: Bool) {
+        self.source = source
+        self.listed = listed
+        self.caughtUp = caughtUp
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncSourceStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncSourceStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncSourceStatus {
+        return
+            try SyncSourceStatus(
+                source: FfiConverterTypeSyncSource.read(from: &buf),
+                listed: FfiConverterBool.read(from: &buf),
+                caughtUp: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SyncSourceStatus, into buf: inout [UInt8]) {
+        FfiConverterTypeSyncSource.write(value.source, into: &buf)
+        FfiConverterBool.write(value.listed, into: &buf)
+        FfiConverterBool.write(value.caughtUp, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncSourceStatus_lift(_ buf: RustBuffer) throws -> SyncSourceStatus {
+    return try FfiConverterTypeSyncSourceStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncSourceStatus_lower(_ value: SyncSourceStatus) -> RustBuffer {
+    return FfiConverterTypeSyncSourceStatus.lower(value)
+}
+
+
+/**
+ * Where a space stands with the sources the device syncs it with, and
+ * what it has still to send.
+ */
+public struct SyncStatus: Equatable, Hashable {
+    /**
+     * Where it stands.
+     */
+    public var state: SyncState
+    /**
+     * Every source connected for the space now, and where the space
+     * stands with each.
+     */
+    public var sources: [SyncSourceStatus]
+    /**
+     * While `CaughtUp`, when the device last became so since it opened;
+     * once it is no longer, when it stopped being so: seconds since
+     * 1970-01-01T00:00:00Z by the device's clock. None when it has not
+     * been caught up in the space since it opened.
+     */
+    public var caughtUpAt: UInt64?
+    /**
+     * The sources it was caught up with then, or is now.
+     */
+    public var caughtUpWith: [SyncSource]
+    /**
+     * This device's changes in the space not yet durable: what it has
+     * still to send. It is no part of `state`.
+     */
+    public var pendingChanges: UInt64
+    /**
+     * Whether the space's sync with always-on peers is paused.
+     */
+    public var paused: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Where it stands.
+         */state: SyncState,
+        /**
+         * Every source connected for the space now, and where the space
+         * stands with each.
+         */sources: [SyncSourceStatus],
+        /**
+         * While `CaughtUp`, when the device last became so since it opened;
+         * once it is no longer, when it stopped being so: seconds since
+         * 1970-01-01T00:00:00Z by the device's clock. None when it has not
+         * been caught up in the space since it opened.
+         */caughtUpAt: UInt64?,
+        /**
+         * The sources it was caught up with then, or is now.
+         */caughtUpWith: [SyncSource],
+        /**
+         * This device's changes in the space not yet durable: what it has
+         * still to send. It is no part of `state`.
+         */pendingChanges: UInt64,
+        /**
+         * Whether the space's sync with always-on peers is paused.
+         */paused: Bool) {
+        self.state = state
+        self.sources = sources
+        self.caughtUpAt = caughtUpAt
+        self.caughtUpWith = caughtUpWith
+        self.pendingChanges = pendingChanges
+        self.paused = paused
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncStatus {
+        return
+            try SyncStatus(
+                state: FfiConverterTypeSyncState.read(from: &buf),
+                sources: FfiConverterSequenceTypeSyncSourceStatus.read(from: &buf),
+                caughtUpAt: FfiConverterOptionUInt64.read(from: &buf),
+                caughtUpWith: FfiConverterSequenceTypeSyncSource.read(from: &buf),
+                pendingChanges: FfiConverterUInt64.read(from: &buf),
+                paused: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SyncStatus, into buf: inout [UInt8]) {
+        FfiConverterTypeSyncState.write(value.state, into: &buf)
+        FfiConverterSequenceTypeSyncSourceStatus.write(value.sources, into: &buf)
+        FfiConverterOptionUInt64.write(value.caughtUpAt, into: &buf)
+        FfiConverterSequenceTypeSyncSource.write(value.caughtUpWith, into: &buf)
+        FfiConverterUInt64.write(value.pendingChanges, into: &buf)
+        FfiConverterBool.write(value.paused, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncStatus_lift(_ buf: RustBuffer) throws -> SyncStatus {
+    return try FfiConverterTypeSyncStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncStatus_lower(_ value: SyncStatus) -> RustBuffer {
+    return FfiConverterTypeSyncStatus.lower(value)
+}
+
+
+/**
  * What a space needs of a later version of Frasil than this build, now or
  * soon (units.md, 3.11 "Feature statements").
  */
@@ -11146,6 +12027,192 @@ public func FfiConverterTypePeerConnectionReport_lower(_ value: PeerConnectionRe
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * A source a space syncs with.
+ */
+
+public enum SyncSource: Equatable, Hashable {
+
+    /**
+     * An always-on peer, by its URL as given to `Device::connect`.
+     */
+    case peer(
+        /**
+         * The peer's URL.
+         */url: String
+    )
+    /**
+     * A member's device, over a member connection.
+     */
+    case member(
+        /**
+         * Its member ID.
+         */id: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncSource: FfiConverterRustBuffer {
+    typealias SwiftType = SyncSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .peer(url: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .member(id: try FfiConverterString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncSource, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .peer(url):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(url, into: &buf)
+
+
+        case let .member(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(id, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncSource_lift(_ buf: RustBuffer) throws -> SyncSource {
+    return try FfiConverterTypeSyncSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncSource_lower(_ value: SyncSource) -> RustBuffer {
+    return FfiConverterTypeSyncSource.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Where a space stands with the sources the device syncs it with.
+ */
+
+public enum SyncState: Equatable, Hashable {
+
+    /**
+     * No source has been connected for the space since the device opened.
+     */
+    case notYet
+    /**
+     * A source is connected, and either none has listed what it holds
+     * yet, or the device lacks something one listed.
+     */
+    case catchingUp
+    /**
+     * The device holds everything a connected source listed when its
+     * sync began, and no connected source listed anything it lacks.
+     */
+    case caughtUp
+    /**
+     * No source is connected now, though one was since the device opened.
+     */
+    case away
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncState: FfiConverterRustBuffer {
+    typealias SwiftType = SyncState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .notYet
+
+        case 2: return .catchingUp
+
+        case 3: return .caughtUp
+
+        case 4: return .away
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncState, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .notYet:
+            writeInt(&buf, Int32(1))
+
+
+        case .catchingUp:
+            writeInt(&buf, Int32(2))
+
+
+        case .caughtUp:
+            writeInt(&buf, Int32(3))
+
+
+        case .away:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncState_lift(_ buf: RustBuffer) throws -> SyncState {
+    return try FfiConverterTypeSyncState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncState_lower(_ value: SyncState) -> RustBuffer {
+    return FfiConverterTypeSyncState.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Which checks of the object format have passed on what a [`BlobReader`]
  * gave (units.md, 3.3 Reading an object).
  */
@@ -12127,6 +13194,31 @@ fileprivate struct FfiConverterSequenceTypePendingListCheckpoint: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSyncSourceStatus: FfiConverterRustBuffer {
+    typealias SwiftType = [SyncSourceStatus]
+
+    public static func write(_ value: [SyncSourceStatus], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSyncSourceStatus.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SyncSourceStatus] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SyncSourceStatus]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSyncSourceStatus.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffer {
     typealias SwiftType = [WelcomeDecline]
 
@@ -12144,6 +13236,31 @@ fileprivate struct FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWelcomeDecline.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSyncSource: FfiConverterRustBuffer {
+    typealias SwiftType = [SyncSource]
+
+    public static func write(_ value: [SyncSource], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSyncSource.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SyncSource] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SyncSource]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSyncSource.read(from: &buf))
         }
         return seq
     }
@@ -12392,6 +13509,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage() != 31009) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_device_sync_reports() != 58541) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_durablelistener_durable() != 34948) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12512,6 +13632,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_space_invite_with() != 28810) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_space_is_caught_up() != 40128) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_observe_sync() != 35284) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_sync_status() != 26447) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_wait_caught_up() != 20291) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_space_wait_caught_up_with_peer() != 11320) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12584,6 +13719,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes() != 14590) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_frasil_uniffi_checksum_method_synclistener_status() != 26835) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_synclistener_failed() != 12754) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_frasil_uniffi_checksum_method_syncreportlistener_reported() != 22923) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_frasil_uniffi_checksum_constructor_device_open() != 9822) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12604,6 +13748,8 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitKeySetListener()
     uniffiCallbackInitLossListener()
     uniffiCallbackInitPeerConnectionListener()
+    uniffiCallbackInitSyncListener()
+    uniffiCallbackInitSyncReportListener()
     uniffiCallbackInitWelcomeListener()
     uniffiCallbackInitWriteReadyListener()
     uniffiCallbackInitWriteStateListener()

@@ -58,6 +58,12 @@ private final class KeySets: KeySetListener, @unchecked Sendable {
     func reported(report: KeySetReport) { heard.add(report) }
 }
 
+private final class Syncs: SyncListener, @unchecked Sendable {
+    let heard = Heard<SyncStatus>()
+    func status(status: SyncStatus) { heard.add(status) }
+    func failed(message: String) {}
+}
+
 private final class Connections: PeerConnectionListener, @unchecked Sendable {
     let heard = Heard<PeerConnectionReport>()
     func reported(report: PeerConnectionReport) { heard.add(report) }
@@ -272,6 +278,26 @@ private func answering(_ status: String) async throws -> (NWListener, UInt16) {
         try await device.connectWhenReachable(url: "http://peer.example")
     }
     reports.cancel()
+    try await device.shutdown()
+}
+
+@Test func aSpaceWithNoPeerIsNotYetCaughtUp() async throws {
+    let device = try await Device.openInMemory(unlockKey: Data(repeating: 10, count: 32))
+    let space = try await device.createSpace()
+    let status = await space.syncStatus()
+    #expect(status.state == .notYet)
+    #expect(status.sources.isEmpty && status.caughtUpAt == nil && !status.paused)
+    #expect(await space.isCaughtUp() == false)
+    // No peer: the wait times out.
+    await #expect(throws: FrasilError.self) {
+        try await space.waitCaughtUp(withinMs: 100)
+    }
+    let syncs = Syncs()
+    let following = space.observeSync(listener: syncs)
+    #expect(try await syncs.heard.until { _ in true }.state == .notYet)
+    space.pauseSync()
+    #expect(try await syncs.heard.until { $0.paused }.state == .notYet)
+    following.cancel()
     try await device.shutdown()
 }
 

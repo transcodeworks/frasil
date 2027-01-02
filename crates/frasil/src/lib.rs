@@ -94,6 +94,13 @@
 //!   [`Space::flush`] waits until it has, such as before a device that
 //!   changed who administers goes offline; [`Space::wait_durable`] returns
 //!   as soon as it has, or at its deadline.
+//! - **Caught up.** Each side of a sync lists what it holds (units.md,
+//!   3.14 "The exchange"). [`Space::sync_status`] says whether the device
+//!   holds everything its connected peers and members listed, and names
+//!   them; [`Space::wait_caught_up`] waits until it does,
+//!   [`Space::observe_sync`] observes it, and [`Event::SyncChanged`]
+//!   reports each change of the state. It covers events, not file bytes,
+//!   nor an index.
 //! - **Welcomes.** A grant of a person sends each of its devices a
 //!   welcome, over a member connection and in its device mailbox at the
 //!   granting device's peers; a device collects its mailbox there and keeps
@@ -603,6 +610,9 @@ mod stub_intake_tests;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod stub_parent_tests;
 mod sync;
+mod sync_state;
+#[cfg(all(test, any(feature = "server-socket", feature = "iroh")))]
+mod sync_state_tests;
 mod tasks;
 #[cfg(feature = "adapter-loro")]
 pub(crate) mod text;
@@ -686,7 +696,7 @@ pub use client::{
     Arrival, Arrivals, BlobId, DeclineState, Device, Event, Events, HeldWelcome, KeySetConflict,
     Member, MemberId, MemberKind, Observation, Observed, Options, Origin, PeerChange, Receipt,
     Space, SpaceChange, SpaceChanges, SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind,
-    UnitId, VersionId, WelcomeDecline,
+    SyncSource, SyncSourceStatus, SyncState, SyncStatus, UnitId, VersionId, WelcomeDecline,
 };
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,

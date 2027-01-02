@@ -518,6 +518,9 @@ struct Attach {
     /// on the attach: for [`LEAVING_LINGER`] at most
     /// (ext-unhosted-spaces.md, 3.6 Leaving).
     acking: Option<Instant>,
+    /// The attach as a source of its space, while both sides admitted it
+    /// and the other side has not detached ([`Driver::note_source`]).
+    source: Option<crate::sync_state::Source>,
 }
 
 /// What a side last listed in `Addresses` on an attach.
@@ -560,6 +563,7 @@ impl Attach {
             remote_detached: false,
             telling: None,
             acking: None,
+            source: None,
         }
     }
 }
@@ -1874,6 +1878,7 @@ impl Driver {
                         self.forget_at(attach, "admit").await;
                         self.share(attach).await?;
                         self.sources_known(attach).await?;
+                        self.note_source(attach).await;
                         self.acknowledge(attach).await?;
                     }
                     Event::Detached { attach, code } => {
@@ -1897,6 +1902,7 @@ impl Driver {
                         {
                             state.remote_detached = true;
                             state.leaving = Some(Instant::now());
+                            state.source = None;
                             #[cfg(test)]
                             self.release_events(attach);
                             continue;
@@ -2272,6 +2278,7 @@ impl Driver {
         }
         self.sources_known(attach).await?;
         self.acknowledge(attach).await?;
+        self.note_source(attach).await;
         Ok(events)
     }
 
@@ -2384,8 +2391,42 @@ impl Driver {
         self.queue(attach, have).await
     }
 
-    /// The links stop counting an attach.
+    /// An attach both sides admitted, and the other side has not detached,
+    /// is a source of its space: connected, and listed by the other side's
+    /// last `Heads` once they came. Any other attach is none.
+    async fn note_source(&mut self, attach: u32) {
+        let Some(remote) = self.session.remote_device().copied() else {
+            return;
+        };
+        let device = self.device.clone();
+        let Some(state) = self.attaches.get_mut(&attach) else {
+            return;
+        };
+        if state.local != Local::Admitted || !state.remote_admitted || state.remote_detached {
+            state.source = None;
+            return;
+        }
+        let space = state.space;
+        let source = state.source.get_or_insert_with(|| {
+            let source = crate::sync_state::Source::new(
+                &device,
+                space,
+                Acknowledger::Member(remote.0),
+                device.next_source_link(),
+            );
+            source.connect();
+            source
+        });
+        if let Some(heads) = state.sync.their_heads() {
+            source.listed(heads).await;
+        }
+    }
+
+    /// The links stop counting an attach, and it is no source of its space.
     fn uncount(&mut self, attach: u32) {
+        if let Some(state) = self.attaches.get_mut(&attach) {
+            state.source = None;
+        }
         if let Some((space, remote)) = self.counted.remove(&attach) {
             self.device.links().detach(&space, remote);
         }
@@ -3123,7 +3164,6 @@ impl Driver {
         {
             return Ok(());
         }
-        #[cfg(test)]
         let heads = matches!(units_message.message, UnitMessage::Heads { .. });
         #[cfg(test)]
         if let UnitMessage::Ack { heads } = &units_message.message {
@@ -3187,6 +3227,10 @@ impl Driver {
             hooks::add(&hooks::HELD_BACK, (me, remote));
         }
         self.queue(attach, replies).await?;
+        // What the other side listed: the attach's source entry lists it.
+        if heads {
+            self.note_source(attach).await;
+        }
         self.end_drained(space).await
     }
 
