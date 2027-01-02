@@ -164,6 +164,9 @@ private final class Connections: PeerConnectionListener, @unchecked Sendable {
     #expect(before.pending.isEmpty)
     // No administrator announced a feature this build lacks.
     #expect(try await space.updateState() == UpdateState(need: "none", missing: [], askedBy: []))
+    // Its creator writes at once.
+    #expect(try await space.writeState() == .ready)
+    #expect(await space.isWriteReady())
 
     // Alone in the space, its administrator votes by the checkpoint itself.
     let checkpoint = try await space.proposeCheckpoint()

@@ -13,7 +13,13 @@ import type {
   PersonId,
   SpaceFileInvitation,
 } from "./device.js";
-import { milliseconds, type Observable, observe } from "./observe.js";
+import {
+  type ChangeSource,
+  milliseconds,
+  type Observable,
+  observe,
+  waitingSource,
+} from "./observe.js";
 import { call, callAsync, follow, Handle, type raw } from "./runtime.js";
 import {
   Blobs,
@@ -27,6 +33,33 @@ import {
 
 /** A space's ID: the ID of its genesis event, as 64 hex digits. */
 export type SpaceId = string;
+
+/**
+ * Whether an edit in a space goes through now, from {@link Space.writeState}: `ready`; `waiting`
+ * while it fails for a reason that ends by itself; `refused` while waiting does not change it.
+ */
+export type WriteState =
+  | { readonly kind: "ready" }
+  | { readonly kind: "waiting"; readonly reason: WriteWait }
+  | { readonly kind: "refused"; readonly reason: WriteRefusal };
+
+/**
+ * What an edit waits for. `syncFirst`: the device was opened as restored and has not synced the
+ * space since (or, for a guest, its last sync is too old). `ownChanges`: it lacks changes it made
+ * there itself, and gets them back from a peer or a member. `opening`: it cannot open the space
+ * yet, as it waits for the space's keys or a member's snapshot. `rotationDue`: the space owes a
+ * rotation for a member it lost. `checkpoint`: the next edit would build on a checkpoint the device
+ * does not accept yet. Later versions may add reasons.
+ */
+export type WriteWait =
+  "syncFirst" | "ownChanges" | "opening" | "rotationDue" | "checkpoint" | (string & {});
+
+/**
+ * Why an edit is refused. `readOnly`: the device's level is below `write`. `notMember`: it is no
+ * member of the space in its own view, as after its removal. `left`: it sent a leave request.
+ * `updateRequired`: the space needs a later version of Frasil. Later versions may add reasons.
+ */
+export type WriteRefusal = "readOnly" | "notMember" | "left" | "updateRequired" | (string & {});
 
 /** A change of one space, as {@link Space.onChange} reports it. */
 export interface SpaceChange {
@@ -490,11 +523,33 @@ export class Space extends Handle<raw.Space> {
   }
 
   /**
-   * Whether this device may write in the space as far as a restore goes: `true` unless the device
-   * was opened as restored and has not synced the space since. Until then each write there rejects
-   * with `sync_before_writing`. A browser's store opened in restore mode `never-restored` is never
-   * restored; one opened in mode `none` is restored at every open. The device's level is a
-   * separate question: see {@link Space.level}.
+   * Whether an edit in the space goes through now, and if not, why: `{ kind: "ready" }`;
+   * `{ kind: "waiting", reason }` while every edit fails for a reason that ends by itself once the
+   * device has synced or the space has moved on; or `{ kind: "refused", reason }` while every edit
+   * fails for a reason that waiting does not change. It says nothing of one document alone, as a
+   * released one. It can change more than once while the device is open:
+   * {@link Space.observeWriteState} follows it. Rejects with `unknown_space`.
+   *
+   * ```ts
+   * const state = await space.writeState();
+   * if (state.kind === "waiting" && state.reason === "opening") showBanner("Opening the space…");
+   * ```
+   */
+  writeState(): Promise<WriteState> {
+    return callAsync(() => this.#raw().writeState() as Promise<WriteState>);
+  }
+
+  /**
+   * Whether no edit in the space waits for something that ends by itself: `false` exactly while
+   * {@link Space.writeState} is `waiting`, as after a restore until the device has synced the space
+   * (a browser's store opened in restore mode `none` is restored at every open, one in mode
+   * `never-restored` never is), while the device cannot open the space yet because it waits for
+   * keys or a member's snapshot, while the space owes a rotation for a member it lost, and while the
+   * next edit would build on a checkpoint the device does not accept yet. Each write meanwhile
+   * rejects. It is `true` where waiting does not help, as for a read-only member, after a leave
+   * request, in a space that needs a later version and for a space the device no longer holds:
+   * {@link Space.writeState} tells those apart from `ready`. It can turn `false` again, as after a
+   * member is removed, so observe it with {@link Space.observeWriteReady} rather than read it once.
    */
   isWriteReady(): Promise<boolean> {
     return callAsync(() => this.#raw().isWriteReady() as Promise<boolean>);
@@ -503,8 +558,9 @@ export class Space extends Handle<raw.Space> {
   /**
    * Resolves once this device may write in the space, as {@link Space.isWriteReady} says, and at
    * once when it already may. The device syncs the space on its own connections meanwhile. Rejects
-   * with `sync_before_writing` when it has not synced the space within `withinMs` milliseconds, as
-   * when no peer that holds the space is reachable.
+   * with `sync_before_writing` when an edit still waits after `withinMs` milliseconds, as when no
+   * peer or member that holds what it waits for is reachable. It does not wait where
+   * {@link Space.writeState} is `refused`.
    *
    * ```ts
    * await space.waitWriteReady(30_000);
@@ -516,39 +572,32 @@ export class Space extends Handle<raw.Space> {
   }
 
   /**
-   * Observes whether this device may write in the space, as {@link Space.isWriteReady} says:
-   * `false` while a device opened as restored has not synced the space, then `true` once it has.
-   * It changes at most once while the device is open.
+   * Observes whether this device may write in the space, as {@link Space.isWriteReady} says. It
+   * changes as the device syncs and as the space moves on, and may turn `false` and `true` again
+   * while the device is open.
    */
   observeWriteReady(): Observable<boolean> {
-    return observe(
-      () => this.isWriteReady(),
-      (wake, fail) => {
-        let stopped = false;
-        const wait = (): void => {
-          this.waitWriteReady(60_000).then(
-            () => {
-              if (!stopped) wake();
-            },
-            (error: unknown) => {
-              if (stopped) return;
-              if (
-                error instanceof Error &&
-                "code" in error &&
-                error.code === "sync_before_writing"
-              ) {
-                wait();
-              } else {
-                fail(error);
-              }
-            },
-          );
-        };
-        wait();
-        return () => {
-          stopped = true;
-        };
-      },
+    return observe(() => this.isWriteReady(), this.#writeChanges());
+  }
+
+  /**
+   * Observes whether an edit in the space goes through now, and if not, why, as
+   * {@link Space.writeState} says. {@link Space.observeWriteReady} is `false` exactly while it is
+   * `waiting`. It reads again at each change of the space and at the end of each wait: a leave
+   * request this device sends, and a rotation the space owes because of a change elsewhere, as a
+   * person revoking a device, show at the space's next change, while {@link Space.writeState}
+   * answers at once.
+   */
+  observeWriteState(): Observable<WriteState> {
+    return observe(() => this.writeState(), this.#writeChanges());
+  }
+
+  /** What may change whether this device may write: each change of the space, and each wait's end. */
+  #writeChanges(): ChangeSource {
+    return waitingSource(
+      () => this.waitWriteReady(60_000),
+      (wake, fail) => this.onChange(() => wake(), fail),
+      (error) => error instanceof Error && "code" in error && error.code === "sync_before_writing",
     );
   }
 

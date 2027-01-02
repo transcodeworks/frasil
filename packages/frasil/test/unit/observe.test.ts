@@ -5,7 +5,13 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrasilError } from "../../src/errors.js";
-import { asyncSource, observe, sharedStore, structurallyEqual } from "../../src/observe.js";
+import {
+  asyncSource,
+  observe,
+  sharedStore,
+  structurallyEqual,
+  waitingSource,
+} from "../../src/observe.js";
 
 /** A change source the test drives. */
 function source() {
@@ -175,6 +181,87 @@ describe("change sources", () => {
     await settle();
     expect(store.get().status).toBe("failed");
     expect(store.get().error).toBe(refused);
+    stop();
+  });
+
+  /** A state that a wait ends, as whether a device may write: the test sets it and ends waits. */
+  function readiness() {
+    let ready = false;
+    let waits: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+    return {
+      get ready() {
+        return ready;
+      },
+      wait: (): Promise<void> =>
+        ready
+          ? Promise.resolve()
+          : new Promise<void>((resolve, reject) => waits.push({ resolve, reject })),
+      set(value: boolean) {
+        ready = value;
+        if (!value) return;
+        for (const wait of waits) wait.resolve();
+        waits = [];
+      },
+      reject(error: unknown) {
+        for (const wait of waits) wait.reject(error);
+        waits = [];
+      },
+      get waiting() {
+        return waits.length;
+      },
+    };
+  }
+
+  it("follow a state that turns false again and true after it", async () => {
+    const state = readiness();
+    const feed = source();
+    const store = observe(
+      async () => state.ready,
+      waitingSource(state.wait, feed.changes, () => false),
+      { gracePeriod: 0 },
+    );
+    const seen: unknown[] = [];
+    const stop = store.subscribe(() => seen.push(store.get().value));
+    await settle();
+    expect(store.get().value).toBe(false);
+    // A wait ends with no change of the space, as after a restore.
+    state.set(true);
+    await settle();
+    expect(store.get().value).toBe(true);
+    // A change turns it back, as a removal that owes a rotation, and the wait after it hears the
+    // rotation.
+    state.set(false);
+    feed.change();
+    await settle();
+    expect(store.get().value).toBe(false);
+    expect(state.waiting).toBe(1);
+    state.set(true);
+    await settle();
+    expect(store.get().value).toBe(true);
+    expect(seen).toEqual([false, true, false, true]);
+    stop();
+    expect(feed.following).toBe(0);
+  });
+
+  it("wait again after a wait that timed out, and fail on any other error", async () => {
+    const state = readiness();
+    const feed = source();
+    const timedOut = new FrasilError("sync_before_writing", "not yet");
+    const store = observe(
+      async () => state.ready,
+      waitingSource(state.wait, feed.changes, (error) => error === timedOut),
+    );
+    const stop = store.subscribe(() => {});
+    await settle();
+    state.reject(timedOut);
+    await settle();
+    expect(state.waiting).toBe(1);
+    expect(store.get().status).toBe("ready");
+    const broken = new FrasilError("unknown_space", "gone");
+    state.reject(broken);
+    await settle();
+    expect(store.get().status).toBe("failed");
+    expect(store.get().error).toBe(broken);
     stop();
   });
 });

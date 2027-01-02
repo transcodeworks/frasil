@@ -4,8 +4,8 @@
 //! leave again, and a guest that keeps nothing at rest.
 #![cfg(all(feature = "adapter-loro", feature = "ext-guests"))]
 
-use frasil::Error;
 use frasil::advanced::{AdapterRegistry, Engine, ManualClock, Platform};
+use frasil::{Device, Error, Options, SpaceId, WriteRefusal, WriteState, WriteWait};
 use frasil_events::EventId;
 use frasil_space::ext_guests::Preset;
 use frasil_space::{HistoryMode, Level, MemberRef, Via};
@@ -29,6 +29,16 @@ async fn device(key: u8, clock: &Arc<ManualClock>) -> (Engine, Platform) {
 
 async fn carry(from: &Engine, to: &Engine, space: EventId) {
     to.ingest(space, from.events(&space).await).await.unwrap();
+}
+
+/// The device's write state in the space, and whether it is write-ready.
+async fn write_state(device: &Engine, space: EventId) -> (WriteState, bool) {
+    let device = Device::from_engine(device.clone(), Options::new()).unwrap();
+    let space = device.space(SpaceId::from_bytes(space.0)).await.unwrap();
+    (
+        space.write_state().await.unwrap(),
+        space.is_write_ready().await,
+    )
 }
 
 fn guest(level: Level, session: u8) -> Preset {
@@ -116,6 +126,11 @@ async fn a_session_expires_at_the_guest_and_at_its_administrator() {
         })
         .await;
     assert_eq!(late.unwrap_err(), Error::Class("SessionEnded"));
+    // No wait ends that: the device is told it is refused.
+    assert_eq!(
+        write_state(&bob, space).await,
+        (WriteState::Refused(WriteRefusal::NotMember), true)
+    );
     // ...and its administrator removes it.
     assert!(alice.act_on_leave_requests(space).await.unwrap().is_some());
     assert!(!member(&alice, space, &bob).await);
@@ -275,4 +290,20 @@ async fn heartbeats_keep_a_bounded_window_open() {
         })
         .await;
     assert_eq!(late.unwrap_err(), Error::Class("WindowElapsed"));
+    // The window opens again once another member follows Bob's events, so
+    // his edits wait, and he is told so.
+    assert_eq!(
+        write_state(&bob, space).await,
+        (WriteState::Waiting(WriteWait::SyncFirst), false)
+    );
+    assert!(bob.heartbeat(space).await.unwrap().is_some());
+    carry(&bob, &alice, space).await;
+    assert!(alice.heartbeat(space).await.unwrap().is_some());
+    carry(&alice, &bob, space).await;
+    assert_eq!(write_state(&bob, space).await, (WriteState::Ready, true));
+    bob.edit_document(space, &note, |doc| {
+        doc.get_text("body").insert(0, "answered ").unwrap();
+    })
+    .await
+    .unwrap();
 }

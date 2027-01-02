@@ -252,7 +252,19 @@ async fn a_device_away_at_the_grant_gets_the_space_when_it_connects() {
     let device = stored(&dir, 44).await;
     let arrived = arrives(&device, space.id()).await;
     assert_eq!(arrived.level().await, Some(Level::Read));
-    reads(&arrived, &note, "before").await;
+    let held = reads(&arrived, &note, "before").await;
+    // A reader is refused, and no wait ends it: the device is write-ready,
+    // and its write state says why an edit fails.
+    assert_eq!(
+        arrived.write_state().await.unwrap(),
+        frasil::WriteState::Refused(frasil::WriteRefusal::ReadOnly)
+    );
+    assert!(arrived.is_write_ready().await);
+    arrived.wait_write_ready(Duration::ZERO).await.unwrap();
+    let refused = held
+        .edit(|doc| doc.get_text("body").insert(0, "reader "))
+        .await;
+    assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
     granter.close().await.unwrap();
     device.close().await.unwrap();
     drop((arrived, device));

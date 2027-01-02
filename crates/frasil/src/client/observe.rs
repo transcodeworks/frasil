@@ -418,18 +418,40 @@ impl Space {
         )
     }
 
-    /// Observes whether this device may write in the space as far as a
-    /// restore goes, as [`Space::is_write_ready`] says: `false` while a
-    /// device opened as restored has not synced the space, then `true`
-    /// once it has; and `false` while the device lacks events it signed there
-    /// itself.
-    /// Every observer of the space shares one reader.
+    /// Observes whether no edit in the space waits for something that ends
+    /// by itself, as [`Space::is_write_ready`] says: `false` while a device
+    /// opened as restored has not synced the space, while it cannot open
+    /// the space yet, while the space owes a rotation, and in the other
+    /// waits [`Space::write_state`] names; `true` otherwise. It can change
+    /// more than once while the device is open. Every observer of the
+    /// space shares one reader.
     pub fn observe_write_ready(&self) -> Observed<bool> {
         self.device.observed(
             Some(key(self, &[0; 16], "write-ready", &[])),
             self,
             Scope::every(self),
             |space| async move { Ok(space.is_write_ready().await) },
+        )
+    }
+
+    /// Observes whether an edit in the space goes through now, and if not,
+    /// why, as [`Space::write_state`] says: it changes as the device syncs,
+    /// as keys and snapshots arrive, and as the space's members change.
+    /// [`Space::observe_write_ready`] is `false` exactly while it is
+    /// [`WriteState::Waiting`](crate::WriteState::Waiting). Every observer
+    /// of the space shares one reader.
+    ///
+    /// The reader reads again at each change of this space. A wait that
+    /// begins with a change elsewhere, as a rotation the space owes because
+    /// a person revoked a device or a space it grants lost a member, is
+    /// heard at this space's next change; [`Space::write_state`] answers
+    /// at once, and an edit made meanwhile fails with the wait's error.
+    pub fn observe_write_state(&self) -> Observed<crate::WriteState> {
+        self.device.observed(
+            Some(key(self, &[0; 16], "write-state", &[])),
+            self,
+            Scope::every(self),
+            |space| async move { space.write_state().await },
         )
     }
 }

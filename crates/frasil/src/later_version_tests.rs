@@ -239,9 +239,22 @@ async fn a_device_offline_across_a_later_checkpoint_is_told_once_and_again_after
     // More of the space arrives: no second report.
     carry(&alice, &bob, space, true).await;
     assert_eq!(reports(&mut events, space).await, 0, "told only once");
-    // An edit is refused, and nothing is signed.
+    // An edit is refused, and nothing is signed: the device is told so,
+    // and no wait ends it.
     let held = bob.engine().events(&space).await.len();
     let doc = bob.engine().new_document().unwrap();
+    let state = crate::write_state_tests::agrees(
+        bob.engine(),
+        space,
+        bob.engine().edit_document(space, &doc, |d| {
+            let _ = d.get_text("body").insert(0, "b");
+        }),
+    )
+    .await;
+    assert_eq!(
+        state,
+        crate::WriteState::Refused(crate::WriteRefusal::UpdateRequired)
+    );
     let refused = bob
         .engine()
         .edit_document(space, &doc, |d| {

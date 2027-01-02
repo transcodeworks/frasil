@@ -168,6 +168,9 @@ export {
   type StreamInfo,
   type StreamKind,
   type UpdateState,
+  type WriteRefusal,
+  type WriteState,
+  type WriteWait,
 } from "./space.js";
 export { type Commit, IndexedDbStore, MemoryStore, Storage, type Store } from "./stores.js";
 export {

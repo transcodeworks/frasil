@@ -205,6 +205,13 @@
 //! may, [`Space::observe_write_ready`] observes it, and
 //! [`Event::WriteReady`] reports each space as it becomes writable.
 //!
+//! A restore is one of the waits these follow: each is `false`, or waits,
+//! while every edit fails for a reason that ends by itself, as while the
+//! device cannot open a space it just joined, because its keys or a
+//! member's snapshot have not arrived, or while the space owes a rotation
+//! for a member it lost. [`Space::write_state`] names the reason, and the
+//! refusals that waiting does not change, as a read-only level.
+//!
 //! A partial device keeps at rest the units it only witnessed that its
 //! space events rest on. After a restart, any device may hold a space event
 //! of an author that administered that it cannot place yet, which may be
@@ -619,6 +626,9 @@ mod void_snapshot_tests;
 mod welcomes;
 #[cfg(all(test, feature = "adapter-loro"))]
 mod with_history_keys_tests;
+mod write_state;
+#[cfg(test)]
+mod write_state_tests;
 mod writer;
 
 pub mod advanced;
@@ -762,6 +772,7 @@ pub use invite_links::Claimant;
 pub use later_version::{DeviceFeatures, UpdateNeed, UpdateState};
 #[cfg(feature = "adapter-loro")]
 pub use text::{LineEnding, TextStyle};
+pub use write_state::{WriteRefusal, WriteState, WriteWait};
 /// Space files (ext-space-files.md): what [`SpaceFile`] exports, imports
 /// and reads.
 #[cfg(feature = "space-files")]

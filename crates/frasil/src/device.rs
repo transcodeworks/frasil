@@ -1734,15 +1734,22 @@ impl Engine {
         Self::check_may_sign(&*self.lock().await, space).is_ok()
     }
 
-    /// Whether this device may write in its documents in a space: always,
-    /// unless it was restored and has not synced the space since
-    /// (at-rest.md, "After a restore"), or it follows the space only to
-    /// check a welcome, or it lacks events it signed there itself
-    /// ([`check_own_chain`](Self::check_own_chain)). A replica whose space
-    /// event waits again still writes
+    /// Whether no edit in a space waits for something that ends by itself:
+    /// its [`write_state`](Self::write_state) is not
+    /// [`WriteState::Waiting`](crate::WriteState::Waiting), and the device
+    /// does not follow the space only to check a welcome, which ends by
+    /// itself too. A space the device does not hold waits for nothing: as
+    /// for a refusal, the answer is `true`, and an edit says why it fails.
+    /// The one place that derives
+    /// [`Space::is_write_ready`](crate::Space::is_write_ready) from the
+    /// write state. A replica whose space event waits again still writes
     /// there ([`may_sign`](Self::may_sign)).
     pub(crate) async fn may_write(&self, space: &EventId) -> bool {
-        Self::check_may_write_units(&*self.lock().await, space).is_ok()
+        let mut state = self.lock().await;
+        match self.write_state_in(&mut state, space) {
+            Ok(write) => !write.is_waiting(),
+            Err(_) => !state.hidden(space),
+        }
     }
 
     /// The counts of the welcomes this device received with no exchange
@@ -6947,10 +6954,7 @@ impl Engine {
         // whose cut a peer it reaches does not hold yet (roster.md, section
         // 4; 3.15.7). A parent held as a stub counts by the cuts its stub
         // carries.
-        if let Some(replica) = state.replicas.get(&space)
-            && let Some(log) = replica.log()
-        {
-            let avoided = replica.checkpoint_facts().avoided();
+        if let Some(replica) = state.replicas.get(&space) {
             let ours: BTreeSet<EventId> = events.iter().map(Event::id).collect();
             for event in &events {
                 // An earlier event of this commit is not in the log yet.
@@ -6960,7 +6964,7 @@ impl Engine {
                     .filter(|parent| !ours.contains(*parent))
                     .copied()
                     .collect();
-                if crate::checkpoints::reaches_avoided(log, &avoided, &parents).is_some() {
+                if crate::write_state::builds_on_avoided(replica, &parents) {
                     return Err(Error::NotAllowed(
                         "the event would build on a checkpoint this device does not accept",
                     ));
@@ -10400,7 +10404,7 @@ std::thread_local! {
 
 /// Whether a test lets this thread sign roster events without
 /// `administer`; never outside tests.
-fn signs_unchecked() -> bool {
+pub(crate) fn signs_unchecked() -> bool {
     #[cfg(test)]
     return SIGN_UNCHECKED.with(std::cell::Cell::get);
     #[cfg(not(test))]
