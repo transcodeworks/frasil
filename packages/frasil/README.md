@@ -210,7 +210,7 @@ difference: admission by code is not available in browsers yet (see
 | `device.makePerson(unlockKey)`, `device.person()` | makes the device's person (first run, before `createSpace`), and its ID or `null` |
 | `device.personalSpace()` | the person's personal space, or `null` for a device of no person |
 | `device.devices()`, `device.recovery()` | the person's devices as its signed device list says, revoked ones included, in the order added: `[{ id, thisDevice, active, addedBy }]`; and what can bring the person back, `{ sheets, passkeys, agents }`, those not revoked. Both read this device's own person only, and every device of the person gives the same answer once it holds the same list events; the `"devicesChanged"` event tells when either changes |
-| `device.joinPersonViaPeer(peerUrl, person, name, unlockKey, confirm)`, `device.admitDevice(text, name, confirm, { peer? })` | a person's new device through a peer's exchange mailbox: it joins only `person`, and a device of another person that answers adds it to no list (`wrong_person`); `peer` as for `space.admit` |
+| `device.joinPersonViaPeer(peerUrl, person, name, unlockKey, confirm)`, `device.admitDevice(text, name, confirm, { peer? })` | a person's new device through a peer's exchange mailbox: it joins only `person`, and a device of another person that answers adds it to no list (`wrong_person`); `joining.finish()` resolves to `{ person, arrived, arriving, problem }` once the device is the person's, and `joining.joined()` to `arrived`; `peer` as for `space.admit` |
 | `device.joinViaPeer(peerUrl, name, confirm)`, `space.admit(code, level, name, confirm, { history?, peer? })` | admission by code through a peer's exchange mailbox: `joining.text`, `joining.joined()`; `history` is `"with-history"`, the default outside a carve-out, or `"from-now-on"`; `peer` is the admitting device's own URL of the peer the text names, where it reads the exchange (see [Admitting a device](#admitting-a-device)) |
 | `space.inviteLink(level, lifetimeSeconds, { history? })`, `device.join(link, name, confirm)` | invite links; `history` as for `space.admit` |
 | `space.exportSpaceFile(kind, options?)`, `space.appendSpaceFile(file)`, `device.importSpaceFile(file, kind, { key? })`, `Device.sniffSpaceFile(file)` | space files: one space as bytes, with a way in (its keys, or an invite), that another device reads, or joins by, with nobody online; an invite comes back as an `invitation` to show, then `accept()` or `decline()` |
@@ -611,6 +611,21 @@ and ends with `timeout` once the code expires. `peer` is the admitting
 device's to name, from what the application is set up with: never take it
 from the text or from the other party. The device connects to it as
 `device.connect` does.
+
+The new device is the person's once it has checked the list it was added to
+and kept its keys sealed again. From then on `joining.finish()` no longer
+rejects: it waits up to a minute for the person's spaces, and resolves to
+`{ person, arrived, arriving, problem }`. A space in `arriving` goes on
+arriving by itself, and a `spaceWelcomed` event names it once it has;
+`problem` is the first failure after that point, such as welcomes that
+could not be collected, which the device collects again from the peer.
+`joining.joined()` resolves to `arrived` alone.
+
+```ts
+const { arrived, arriving, problem } = await joining.finish();
+show(arrived);
+if (arriving.length > 0 || problem) showStillArriving(arriving);
+```
 
 A newcomer is admitted **with history** unless the call asks otherwise: it
 receives the space's earlier keys and reads what the space held before,

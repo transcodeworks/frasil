@@ -183,6 +183,18 @@ as it is: `Space::admit_at`, `Space::admit_administrator_at`, and
 `Device::admit_device_at` for a person's new device. It still takes the
 Request only when its commitment is the code's.
 
+A person's new device that joins through a peer
+(`Device::join_person_via_peer`) is the person's once it has checked the
+list it was added to and kept its keys sealed again. From then on
+`JoiningPerson::finish` no longer fails. It waits up to a minute for the
+spaces that grant the person, and its `Joined` lists those that arrived,
+the IDs of those still on their way, and the first failure after that
+point, such as welcomes that could not be collected. A space still on its
+way goes on arriving by itself, and `Event::SpaceWelcomed` names it once
+it has; welcomes left at the peer are collected again as the device
+collects its mailbox there. `JoiningPerson::joined` gives only the spaces
+that arrived.
+
 Invite links and lookups through an account are the other ways in. A lookup
 is shown as unverified until a code is compared. A device that is already a
 direct member of another space can be admitted from that space's roster,

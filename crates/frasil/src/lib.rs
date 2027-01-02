@@ -725,7 +725,7 @@ pub use client::{
 #[cfg(feature = "ephemeral")]
 pub use client::{Ephemeral, EphemeralStream};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-pub use client::{Joining, JoiningPerson, Peer, PeerStatus, SpaceAdmission};
+pub use client::{Joined, Joining, JoiningPerson, Peer, PeerStatus, SpaceAdmission};
 /// One document: a Loro document lent to the application, edited directly
 /// (decision: one document).
 #[cfg(all(feature = "adapter-loro", not(target_arch = "wasm32")))]

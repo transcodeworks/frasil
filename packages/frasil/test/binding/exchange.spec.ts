@@ -137,9 +137,16 @@ test("the admitting browser names the peer as it reaches it, and takes the text 
     ([name, p]) => window.agent.joinPersonViaPeer(name, p, "Phone"),
     [phoneName, person] as const,
   );
-  const joinedPerson = phone.page.evaluate(() => window.agent.joinedPerson());
+  const finished = phone.page.evaluate(() => window.agent.finishedPerson());
   await alice.page.evaluate(([t, p]) => window.agent.admitDevice(t, p), [text, peer] as const);
-  expect(await joinedPerson).toContain(space);
+  // `finish` names the person and every space that arrived, with none left arriving.
+  const personal = await alice.page.evaluate(() => window.agent.personalSpace());
+  expect(await finished).toEqual({
+    person,
+    arrived: [personal, space].sort(),
+    arriving: [],
+    problem: null,
+  });
   expect(await phone.page.evaluate(() => window.agent.person())).toBe(person);
 
   await bob.page.evaluate((name) => window.agent.create(name), uniqueName("bob"));

@@ -178,6 +178,12 @@ export interface Agent {
   joined(): Promise<string>;
   joinPersonViaPeer(kept: string, person: string, name: string): Promise<string>;
   joinedPerson(): Promise<string[]>;
+  finishedPerson(): Promise<{
+    person: string;
+    arrived: string[];
+    arriving: string[];
+    problem: string | null;
+  }>;
   admitDevice(text: string, peer?: string): Promise<string>;
   person(): Promise<string | null>;
   personalSpace(): Promise<string | null>;

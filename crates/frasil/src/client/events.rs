@@ -106,7 +106,8 @@ pub enum Event {
     /// passed and the device kept it, or the application accepted it once
     /// it was held. Not reported for a space a route of the device's own
     /// took up, such as an exchange or an invite link, whose call returns
-    /// the space.
+    /// the space; reported for one such a call left arriving
+    /// ([`Joined::arriving`](super::Joined::arriving)), once it has arrived.
     SpaceWelcomed {
         /// The space.
         space: SpaceId,

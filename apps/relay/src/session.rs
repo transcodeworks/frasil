@@ -411,6 +411,12 @@ impl Session {
                 if get.kind == Kind::Drop && !self.shared.settings.extensions.invite_links {
                     return Err(malformed());
                 }
+                if get.kind == Kind::Device
+                    && get.collector.is_some()
+                    && let Some(code) = crate::testing::collection_refused(&get.address)
+                {
+                    return Ok(vec![refused(get.request, code)]);
+                }
                 let collector = get
                     .collector
                     .as_ref()

@@ -530,6 +530,20 @@ const agent = {
   },
 
   /**
+   * Waits until the device is the person's, through `finish`. Resolves to the person, the IDs of
+   * the spaces that arrived and of those still arriving, and the problem's code, or null.
+   */
+  async finishedPerson() {
+    const joined = await this.joiningPerson.finish();
+    return {
+      person: joined.person,
+      arrived: joined.arrived.map((space) => space.id).sort(),
+      arriving: [...joined.arriving].sort(),
+      problem: joined.problem?.code ?? null,
+    };
+  },
+
+  /**
    * Adds the device whose `text` is entered to this device's person, reading the exchange at `peer`
    * when given. Resolves to the six digits.
    */

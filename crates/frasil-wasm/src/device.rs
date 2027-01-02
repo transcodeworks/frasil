@@ -1144,14 +1144,30 @@ impl Joining {
 /// waiting for a device of the person to enter its text.
 #[wasm_bindgen]
 pub struct JoiningPerson {
-    /// Taken by `joined()`.
+    /// Taken by `finish()` or `joined()`.
     inner: RefCell<Option<frasil::JoiningPerson>>,
+}
+
+impl JoiningPerson {
+    /// The admission, taken once, by `call`.
+    fn take(&self, call: &str) -> Result<frasil::JoiningPerson, JsValue> {
+        self.inner
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut joining| joining.take())
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "JoiningPerson.{call} is called once, and not after the other of finish and joined."
+                ))
+            })
+    }
 }
 
 #[wasm_bindgen]
 impl JoiningPerson {
     /// The text a device of the person enters in `Device.admitDevice`:
-    /// show it as a QR code. Empty once `joined()` was called.
+    /// show it as a QR code. Empty once `finish()` or `joined()` was
+    /// called.
     #[wasm_bindgen(getter)]
     pub fn text(&self) -> String {
         self.inner
@@ -1161,15 +1177,41 @@ impl JoiningPerson {
             .unwrap_or_default()
     }
 
-    /// Waits until this device is the person's and the person's spaces
-    /// have arrived; resolves to them. Once only.
+    /// Waits until this device is the person's, then for the person's
+    /// spaces up to a deadline; resolves to `{ person, arrived, arriving,
+    /// problem }`: the person's ID in hex, the spaces that arrived, the
+    /// IDs of those still arriving, and the first failure after the device
+    /// took the person as a structured FrasilError, or `undefined`. Once
+    /// only, and not after `joined()`.
+    pub fn finish(&self) -> Result<Promise, JsValue> {
+        let joining = self.take("finish")?;
+        Ok(promise(async move {
+            let joined = joining.finish().await.js()?;
+            Ok(Obj::new()
+                .set("person", joined.person.to_string())
+                .set(
+                    "arrived",
+                    crate::convert::array(joined.arrived, |space| Space::from(space).into()),
+                )
+                .set(
+                    "arriving",
+                    array(&joined.arriving, |space| JsValue::from(space.to_string())),
+                )
+                .set(
+                    "problem",
+                    joined
+                        .problem
+                        .map(crate::error::error)
+                        .unwrap_or(JsValue::UNDEFINED),
+                )
+                .build())
+        }))
+    }
+
+    /// `finish()`, resolving to the spaces that arrived. Once only, and
+    /// not after `finish()`.
     pub fn joined(&self) -> Result<Promise, JsValue> {
-        let joining = self
-            .inner
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut joining| joining.take())
-            .ok_or_else(|| invalid("JoiningPerson.joined is called once."))?;
+        let joining = self.take("joined")?;
         Ok(promise(async move {
             let spaces = joining.joined().await.js()?;
             Ok(crate::convert::array(spaces, |space| {

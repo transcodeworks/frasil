@@ -60,6 +60,7 @@ export {
   type HeldWelcome,
   type HistoryMode,
   type Ingested,
+  type Joined,
   Joining,
   JoiningPerson,
   type KeySetConflict,
