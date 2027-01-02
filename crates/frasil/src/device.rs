@@ -572,6 +572,10 @@ struct Shared {
     content_hashes: std::sync::Mutex<BTreeMap<(EventId, frasil_adapter::Locator), [u8; 32]>>,
     /// What the device's member connections share.
     links: std::sync::Mutex<crate::links::Links>,
+    /// The administration connections in a row, by space and peer, that
+    /// left the device's skeleton events there as they were: which of its
+    /// pseudonyms the next one presents ([`Engine::administration_at`]).
+    administration_turns: std::sync::Mutex<BTreeMap<(EventId, Acknowledger), usize>>,
     /// The object providers the application gave (at-rest.md, "Held
     /// objects"), never held across an await.
     providers: std::sync::Mutex<crate::held::Providers>,
@@ -785,6 +789,7 @@ impl Engine {
                 providers: std::sync::Mutex::new(crate::held::Providers::default()),
                 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
                 syncing: std::sync::Mutex::new(Vec::new()),
+                administration_turns: std::sync::Mutex::new(BTreeMap::new()),
                 #[cfg(feature = "ephemeral")]
                 fresh_only: std::sync::Mutex::new(BTreeSet::new()),
                 state: Mutex::new(State {
@@ -917,18 +922,83 @@ impl Engine {
     }
 
     /// What an administration connection for a space presents and stores
-    /// (peers.md, "Administration connections"): the newest pseudonym's
-    /// device ID, which credential 3 presents, its `Present` proof over
-    /// `presented`, made with its Ed25519 seed, and the events
-    /// its pseudonyms signed that no peer has acknowledged yet. `None`
-    /// while the device holds no pseudonym there, and for a space it shows
-    /// no peer, such as an unhosted one, whose pseudonym and ID no
-    /// administration connection presents (ext-unhosted-spaces.md, "The
-    /// client's rule").
-    #[cfg_attr(not(any(feature = "server", feature = "iroh")), allow(dead_code))]
+    /// at the peer `by` (peers.md, "Administration connections"): one
+    /// pseudonym's device ID, which credential 3 presents, its `Present`
+    /// proof over `presented`, made with its Ed25519 seed, and the events
+    /// that pseudonym signed that no peer has acknowledged yet. A
+    /// connection stores only the skeleton events of the pseudonym it
+    /// presents, so each of the device's pseudonyms with events that wait
+    /// has a connection of its own, the oldest first: a pseudonym the
+    /// device enrolled before a checkpoint keeps what it signed until a
+    /// peer holds it, though the device has enrolled again since. After
+    /// connections in a row that left the device's skeleton events there
+    /// as they were, the next presents the pseudonym after the one the
+    /// last of them presented, so that one whose events a peer does not
+    /// take keeps none of the others from its turn. With none that waits,
+    /// the newest is presented. `None` while the device holds no
+    /// pseudonym there, and for a space it shows no peer, such as an
+    /// unhosted one, whose pseudonym and ID no administration connection
+    /// presents (ext-unhosted-spaces.md, "The client's rule").
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn administration_at(
+        &self,
+        space: &EventId,
+        by: &Acknowledger,
+        presented: impl FnOnce(&[u8; 32]) -> Vec<u8>,
+    ) -> Option<([u8; 32], [u8; 64], Vec<Vec<u8>>)> {
+        let turn = self
+            .shared
+            .administration_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(*space, *by))
+            .copied()
+            .unwrap_or(0);
+        self.administration_in_turn(space, turn, presented).await
+    }
+
+    /// [`Engine::administration_at`] a peer no connection has ended at:
+    /// the oldest pseudonym with events that wait.
+    #[cfg(test)]
     pub(crate) async fn administration(
         &self,
         space: &EventId,
+        presented: impl FnOnce(&[u8; 32]) -> Vec<u8>,
+    ) -> Option<([u8; 32], [u8; 64], Vec<Vec<u8>>)> {
+        self.administration_in_turn(space, 0, presented).await
+    }
+
+    /// Notes how an administration connection of `space` to the peer `by`
+    /// ended: one that left the device's skeleton events as they were
+    /// passes the turn on, and any other starts again from the oldest
+    /// pseudonym with events that wait.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn administration_ended(&self, space: EventId, by: Acknowledger, changed: bool) {
+        let mut turns = self
+            .shared
+            .administration_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changed {
+            turns.remove(&(space, by));
+        } else {
+            let turn = turns.entry((space, by)).or_insert(0);
+            *turn = turn.wrapping_add(1);
+        }
+    }
+
+    /// [`Engine::administration_at`], after `turn` connections in a row
+    /// that changed nothing.
+    async fn administration_in_turn(
+        &self,
+        space: &EventId,
+        turn: usize,
         presented: impl FnOnce(&[u8; 32]) -> Vec<u8>,
     ) -> Option<([u8; 32], [u8; 64], Vec<Vec<u8>>)> {
         let state = self.lock().await;
@@ -936,39 +1006,108 @@ impl Engine {
             return None;
         }
         let held = state.pseudonyms.get(space)?;
+        let waiting = Self::skeleton_waiting_in(&state, space);
+        // The pseudonyms with events that wait, oldest first. A space
+        // dropped for its own erasure presents its erasure again, to learn
+        // whether the peer erased it (peers.md, 3.16): its author alone.
+        let with: Vec<&Signer> = held
+            .iter()
+            .map(|(_, signer)| signer)
+            .filter(|signer| {
+                waiting
+                    .iter()
+                    .any(|(author, _)| author == signer.device_id())
+            })
+            .collect();
         let erasing = state
             .erasing
             .get(space)
-            .filter(|residue| !residue.refetching);
-        let (_, pseudonym) = if let Some(residue) = erasing {
-            let (_, signed) = residue.erasure.as_ref()?;
-            let erasure = frasil_events::decode(signed).ok()?;
-            held.iter()
-                .find(|(_, signer)| signer.device_id() == erasure.author())?
-        } else {
-            held.last()?
+            .is_some_and(|residue| !residue.refetching);
+        let pseudonym = match with.get(turn.checked_rem(with.len()).unwrap_or(0)) {
+            Some(signer) => *signer,
+            None if erasing => return None,
+            None => &held.last()?.1,
         };
         let public = pseudonym.device_id().0;
         let message = frasil_peers::proof::proof_message(&presented(&public));
         let proof: [u8; 64] = pseudonym.sign(Scheme::Ed25519, &message).try_into().ok()?;
-        // A space dropped for its own erasure presents its erasure again,
-        // to learn whether the peer erased it (peers.md, 3.16).
-        let pending: Vec<Vec<u8>> = if let Some(residue) = erasing {
-            residue
+        let pending = waiting
+            .into_iter()
+            .filter(|(author, _)| author == pseudonym.device_id())
+            .map(|(_, signed)| signed)
+            .collect();
+        Some((public, proof, pending))
+    }
+
+    /// The device's own skeleton events of a space that an administration
+    /// connection stores, each with the pseudonym that signed it: those no
+    /// peer has acknowledged yet, and for a space dropped for its own
+    /// erasure the erasure alone.
+    fn skeleton_waiting_in(state: &State, space: &EventId) -> Vec<(DeviceId, Vec<u8>)> {
+        if let Some(residue) = state
+            .erasing
+            .get(space)
+            .filter(|residue| !residue.refetching)
+        {
+            return residue
                 .erasure
                 .as_ref()
-                .map(|(_, signed)| vec![signed.clone()])
-                .unwrap_or_default()
-        } else {
-            match state.replicas.get(space) {
-                Some(replica) => Self::own_skeleton_pending(&state, space)
-                    .into_iter()
-                    .filter_map(|id| replica.event(id).map(Event::signed))
-                    .collect(),
-                None => Vec::new(),
-            }
+                .and_then(|(_, signed)| {
+                    let erasure = frasil_events::decode(signed).ok()?;
+                    Some((*erasure.author(), signed.clone()))
+                })
+                .into_iter()
+                .collect();
+        }
+        let Some(replica) = state.replicas.get(space) else {
+            return Vec::new();
         };
-        Some((public, proof, pending))
+        Self::own_skeleton_pending(state, space)
+            .into_iter()
+            .filter_map(|id| replica.event(id))
+            .map(|event| (*event.author(), event.signed()))
+            .collect()
+    }
+
+    /// The device's own skeleton events of a space that wait for a peer,
+    /// as its administration connections store them
+    /// ([`Engine::administration_at`]): those `by` signed, or with `None`
+    /// those of every pseudonym it holds there. None for a space it shows
+    /// no peer.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn skeleton_waiting(
+        &self,
+        space: &EventId,
+        by: Option<&[u8; 32]>,
+    ) -> Vec<EventId> {
+        let state = self.lock().await;
+        if !Self::shown_in(&state, space) || !state.pseudonyms.contains_key(space) {
+            return Vec::new();
+        }
+        Self::skeleton_waiting_in(&state, space)
+            .into_iter()
+            .filter(|(author, _)| by.is_none_or(|by| author.0 == *by))
+            .filter_map(|(_, signed)| frasil_events::decode(&signed).ok())
+            .map(|event| event.id())
+            .collect()
+    }
+
+    /// Whether `pseudonym` is the newest the device holds in a space: the
+    /// one that signs what it signs there from now on.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn is_newest_pseudonym(&self, space: &EventId, pseudonym: &[u8; 32]) -> bool {
+        let state = self.lock().await;
+        state
+            .pseudonyms
+            .get(space)
+            .and_then(|held| held.last())
+            .is_some_and(|(_, signer)| signer.device_id().0 == *pseudonym)
     }
 
     /// Whether the device holds skeleton events of its own pseudonyms in a

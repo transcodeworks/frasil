@@ -1095,6 +1095,55 @@ async fn a_late_grant_is_reported_to_its_administrator() {
     peer.shutdown().await;
 }
 
+/// An administration connection stores only the skeleton events of the
+/// pseudonym it presents (peers.md, "Administration connections"), and a
+/// device whose enrolment a checkpoint made late enrols its slot again
+/// with a new pseudonym once it votes ("A late enrolment"). What the
+/// first pseudonym signed and no peer holds yet goes on a connection that
+/// presents that pseudonym, so that the peer stores it and places what
+/// cites it, the device's vote among it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_enrolled_again_stores_what_its_first_pseudonym_signed() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1).await;
+    let bob = device(2).await;
+    let erin = device(5).await;
+    let space = alice.create_space().await.unwrap();
+    let id = event_of(&space);
+    share(&alice, &space, &bob, Level::Administer).await;
+    alice.connect(&peer.origin).await.unwrap();
+    until(|| async { space.is_durable().await }).await;
+
+    // Apart from the peer, Bob grants Erin, which enrols his pseudonym,
+    // while Alice checkpoints. He takes her checkpoint from her device
+    // and votes: his enrolment is late, and his device enrols again.
+    let bobs_space = bob.space(space.id()).await.unwrap();
+    bob.engine()
+        .grant_device(
+            id,
+            erin.engine().public_keys().clone(),
+            Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    let c = within(space.propose_checkpoint()).await.unwrap();
+    hand(&alice, &bob, &id).await;
+    bob.engine().acknowledge_checkpoint(id).await.unwrap();
+    assert_eq!(in_effect(&bobs_space).await, Some(c));
+
+    // At the peer, both pseudonyms' events are stored, each on its own
+    // connection: Bob's vote is placed there and reaches Alice.
+    bob.connect(&peer.origin).await.unwrap();
+    until(|| async { in_effect(&space).await == Some(c) }).await;
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    erin.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_enrolment_concurrent_with_a_cut_does_not_hold_back_what_follows_it() {
     // Bob enrols his administrator pseudonym apart, concurrently with
