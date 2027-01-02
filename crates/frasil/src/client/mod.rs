@@ -43,6 +43,7 @@ mod observe;
 mod pause;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub(crate) mod peers;
+mod person_devices;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 mod person_grants;
 mod reads;
@@ -165,6 +166,7 @@ pub use new_device::JoiningPerson;
 pub use observe::{Observation, Observed, Status};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub use peers::{Peer, PeerStatus};
+pub use person_devices::{PersonDevice, Recovery};
 #[cfg(feature = "ephemeral")]
 pub use presence::Presence;
 #[cfg(feature = "adapter-blobs")]

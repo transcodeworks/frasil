@@ -69,7 +69,10 @@ const budgets = {
   // and a store's refusal for want of room.
   // 199,294 and 29,459 on 2026-12-04, each budget a tenth above: the `leaveActedOn` call and its
   // event, with the leave's other bindings.
-  glue: { raw: 219_224, gzip: 32_405 },
+  // 215,368 and 32,477 on 2027-01-01, the gzip budget a tenth above, the raw one still holds: the
+  // person's devices and recovery (`devices`, `recovery` and the `devicesChanged` event), 205
+  // gzipped; 32,272 came before them.
+  glue: { raw: 219_224, gzip: 35_725 },
   // 38,909 and 7,774 on 2026-10-27 (32,435 and 6,948 on 2026-10-22), without comments (the
   // declarations keep them); 576 and 95 of the growth are the space-files calls.
   // 62,830 and 12,750 on 2026-11-07, each budget a tenth above: observed stores and their sharing,

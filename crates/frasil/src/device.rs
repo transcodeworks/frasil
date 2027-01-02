@@ -540,6 +540,9 @@ struct Shared {
     /// requests, as an acknowledgement says so (admission.md, 3.17 Leave
     /// requests, "An acknowledgement at the leaver").
     leave_acted: broadcast::Sender<EventId>,
+    /// A change of the list members of this device's person, or of their
+    /// kinds and revocations ([`crate::persons::own_members_in`]).
+    devices_changed: broadcast::Sender<()>,
     /// What the device finds of key sets (crypto.md, 2.7 and 3.12).
     key_set_news: broadcast::Sender<crate::key_sets::KeySetNews>,
     /// Each change of whether a space needs a later version than this
@@ -858,6 +861,7 @@ impl Engine {
                 losses: broadcast::channel(256).0,
                 write_ready: broadcast::channel(256).0,
                 leave_acted: broadcast::channel(256).0,
+                devices_changed: broadcast::channel(16).0,
                 key_set_news: broadcast::channel(256).0,
                 later_news,
                 own_key_set: Arc::default(),
@@ -2083,6 +2087,12 @@ impl Engine {
     /// Tells every holder of [`Engine::leave_acted`] of a space.
     pub(crate) fn report_leave_acted(&self, space: EventId) {
         let _ = self.shared.leave_acted.send(space);
+    }
+
+    /// Each change of the list members of this device's person, or of
+    /// their revocations, as this device takes the list's events.
+    pub(crate) fn devices_changed(&self) -> broadcast::Receiver<()> {
+        self.shared.devices_changed.subscribe()
     }
 
     /// What the device finds of key sets, from now on: each statement that
@@ -4548,6 +4558,15 @@ impl Engine {
     async fn keep_list_events(&self, state: &mut State, signed: Vec<Vec<u8>>) -> Result<bool> {
         let mut new: Vec<([u8; 32], Event)> = Vec::new();
         let mut pending = signed;
+        // The person's own list as it was, when an event of it came.
+        let own_before = state
+            .person
+            .filter(|person| {
+                pending.iter().any(|bytes| {
+                    frasil_events::decode(bytes).is_ok_and(|event| event.log_id().0 == *person)
+                })
+            })
+            .map(|_| crate::persons::own_members_in(state));
         // Each touched list as it was, for the adds an agent roots.
         #[cfg(feature = "ext-recovery-agent")]
         let mut before: BTreeMap<[u8; 32], Option<frasil_identity::MergedList>> = BTreeMap::new();
@@ -4672,6 +4691,11 @@ impl Engine {
             )?;
         }
         state.vault.commit(batch).await?;
+        if let Some(before) = own_before
+            && crate::persons::own_members_in(state) != before
+        {
+            let _ = self.shared.devices_changed.send(());
+        }
         Ok(true)
     }
 

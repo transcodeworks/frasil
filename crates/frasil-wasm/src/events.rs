@@ -318,6 +318,7 @@ fn event_out(event: &Event) -> JsValue {
             .set("seq", JsValue::from(*seq))
             .build(),
         Event::BadDerivation => Obj::new().set("kind", "badDerivation").build(),
+        Event::DevicesChanged => Obj::new().set("kind", "devicesChanged").build(),
         _ => Obj::new().set("kind", "other").build(),
     }
 }

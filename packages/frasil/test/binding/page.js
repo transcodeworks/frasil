@@ -556,6 +556,16 @@ const agent = {
     return this.device.personalSpace();
   },
 
+  /** The person's devices, as `device.devices()` gives them. */
+  async devices() {
+    return this.device.devices();
+  },
+
+  /** What can bring the person back, as `device.recovery()` gives it. */
+  async recovery() {
+    return this.device.recovery();
+  },
+
   /** Waits until the device joined through the mailbox. Resolves to the space's ID. */
   async joined() {
     return (await this.joining.joined()).id;

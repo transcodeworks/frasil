@@ -296,6 +296,28 @@ export class Device extends Handle<raw.Device> {
   }
 
   /**
+   * The devices of this device's person, as its copy of the person's signed device list says now,
+   * revoked ones included, in the order the list added them; empty for a device of no person. Every
+   * device of the person gives the same list once it holds the same events: another device's
+   * change shows once its list event arrives, and a `"devicesChanged"` event tells when. The list
+   * holds keys, not names: a device's name is the application's to keep. A recovery sheet or a
+   * passkey is no device: {@link Device.recovery} counts those.
+   */
+  devices(): Promise<PersonDevice[]> {
+    return callAsync(() => this.raw().devices() as Promise<PersonDevice[]>);
+  }
+
+  /**
+   * What can bring this device's person back when every device of it is lost, from its device
+   * list: each recovery sheet and passkey is an entry signed on it, so every device of the person
+   * gives the same answer once it holds the same events. A sheet counts from the moment it is
+   * made: the list cannot tell whether the person still has the paper.
+   */
+  recovery(): Promise<Recovery> {
+    return callAsync(() => this.raw().recovery() as Promise<Recovery>);
+  }
+
+  /**
    * The personal space of the device's person (identity.md, "The person ID and the personal
    * space"), once the device knows it: it made the person or recovered into it, and still knows
    * it after a reload. `null` for a device of no person, and while the device cannot tell which
@@ -1372,7 +1394,8 @@ export type Event =
   | ListCheckpointPendingEvent
   | ListCheckpointRivalEvent
   | KeySetConflictEvent
-  | BadDerivationEvent;
+  | BadDerivationEvent
+  | DevicesChangedEvent;
 
 /**
  * A valid checkpoint of the space waits for votes: it takes effect once each administrator in
@@ -1689,6 +1712,51 @@ export interface KeySetConflict {
  */
 export interface BadDerivationEvent {
   readonly kind: "badDerivation";
+}
+
+/**
+ * The devices of this device's person, or what can bring it back, changed as this device holds the
+ * person's device list: a device, a recovery sheet, a passkey or an agent was added or revoked,
+ * here or on another device of the person. {@link Device.devices} and {@link Device.recovery}
+ * give the new answer. Changes taken together can come as one. Not reported as this device becomes
+ * a device of its person: read both once that call resolves.
+ */
+export interface DevicesChangedEvent {
+  readonly kind: "devicesChanged";
+}
+
+/** A device of this device's person, as the person's device list says ({@link Device.devices}). */
+export interface PersonDevice {
+  /** The device's ID, by which spaces name it as a member. */
+  readonly id: MemberId;
+  /** This device itself. */
+  readonly thisDevice: boolean;
+  /**
+   * On the list and not revoked; a revoked device reaches none of the person's spaces. A device
+   * that a recovery agent's route added is active while it still waits, and reaches none of them
+   * until its wait ends or the person confirms it.
+   */
+  readonly active: boolean;
+  /**
+   * The list member that added it: a device of the person, or the recovery sheet's key or the
+   * passkey the person came back with, which {@link Device.devices} does not list. `null` for the
+   * person's first device, and for one added before a list checkpoint after which this device no
+   * longer holds that addition.
+   */
+  readonly addedBy: MemberId | null;
+}
+
+/**
+ * What can bring this device's person back when every device of it is lost, from its device list
+ * ({@link Device.recovery}): each count is of those not revoked.
+ */
+export interface Recovery {
+  /** Recovery sheets made ({@link Device.createRecoverySheet}). */
+  readonly sheets: number;
+  /** Passkeys added. */
+  readonly passkeys: number;
+  /** Recovery agents named. */
+  readonly agents: number;
 }
 
 /** How many deposit tokens a device holds for a peer, and whether it draws there. */

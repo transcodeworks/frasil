@@ -97,7 +97,6 @@ impl PersonList {
 
     /// An event the device holds, placed (or, for a kept list, kept alone
     /// or its first event).
-    #[cfg_attr(not(feature = "ext-recovery-agent"), allow(dead_code))]
     pub fn event(&self, id: EventId) -> Option<&Event> {
         match self {
             Self::Whole(list) => list.log().event(id),

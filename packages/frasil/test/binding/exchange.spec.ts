@@ -80,6 +80,32 @@ test("a browser becomes a person's new device through the peer's exchange mailbo
     doc,
   ] as const);
 
+  // Both hold the person's list: the same devices, the phone added by Alice's browser.
+  const alices = await alice.page.evaluate(() => window.agent.devices());
+  const phones = await phone.page.evaluate(() => window.agent.devices());
+  const aliceId = alices.find((device) => device.thisDevice)?.id;
+  const phoneId = phones.find((device) => device.thisDevice)?.id;
+  expect(alices.map(({ thisDevice: _, ...rest }) => rest)).toEqual([
+    { id: aliceId, active: true, addedBy: null },
+    { id: phoneId, active: true, addedBy: aliceId },
+  ]);
+  expect(phones.map(({ thisDevice: _, ...rest }) => rest)).toEqual(
+    alices.map(({ thisDevice: _, ...rest }) => rest),
+  );
+  // A sheet made on one shows on the other once the list event arrives.
+  expect(await phone.page.evaluate(() => window.agent.recovery())).toEqual({
+    sheets: 0,
+    passkeys: 0,
+    agents: 0,
+  });
+  await alice.page.evaluate(() => window.agent.createRecoverySheet());
+  expect((await alice.page.evaluate(() => window.agent.recovery())).sheets).toBe(1);
+  await expect
+    .poll(async () => (await phone.page.evaluate(() => window.agent.recovery())).sheets, {
+      timeout: 30_000,
+    })
+    .toBe(1);
+
   // Its keys were kept naming the person: it opens again as the person's device.
   await phone.page.evaluate(() => window.agent.close());
   await reload(phone.page);

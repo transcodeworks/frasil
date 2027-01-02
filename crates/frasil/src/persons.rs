@@ -38,6 +38,64 @@ pub struct Person {
     pub sealed: [u8; SEALED_DEVICE_KEYS_BYTES],
 }
 
+/// A list member of this device's person, as this device holds the list
+/// (identity.md, "The state of a list at a place").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnMember {
+    /// Its device ID.
+    pub device: DeviceId,
+    /// Its kind, from the first `add` that names it.
+    pub kind: Kind,
+    /// Not revoked, and not forked.
+    pub active: bool,
+    /// The author of that `add`, a list member of any kind; `None` for
+    /// the list's first event, and for an `add` this device no longer
+    /// holds.
+    pub added_by: Option<DeviceId>,
+}
+
+/// The list members of this device's person, in the order the list added
+/// them: each by its first `add`'s place in the list's canonical order,
+/// those added before a kept checkpoint first (identity.md, "List
+/// checkpoints"), then by device ID. Empty for a device of no person.
+pub(crate) fn own_members_in(state: &crate::device::State) -> Vec<OwnMember> {
+    let Some(person) = state.person else {
+        return Vec::new();
+    };
+    let Some(list) = state.lists.get(&person) else {
+        return Vec::new();
+    };
+    let merged = list.merge();
+    let order: std::collections::BTreeMap<EventId, usize> = list
+        .canonical()
+        .into_iter()
+        .enumerate()
+        .map(|(at, id)| (id, at))
+        .collect();
+    let mut members: Vec<(Option<usize>, OwnMember)> = merged
+        .members()
+        .values()
+        .map(|member| {
+            let first = member.adds.first().copied();
+            let added_by = first
+                .filter(|add| add.0 != person)
+                .and_then(|add| list.event(add))
+                .map(|event| *event.author());
+            (
+                first.and_then(|add| order.get(&add).copied()),
+                OwnMember {
+                    device: member.device,
+                    kind: member.kind,
+                    active: merged.active(&member.device).is_some(),
+                    added_by,
+                },
+            )
+        })
+        .collect();
+    members.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.device.0.cmp(&y.device.0)));
+    members.into_iter().map(|(_, member)| member).collect()
+}
+
 /// The most list events one `frasil:list` unit carries (units.md, "Limits").
 const LIST_EVENTS_PER_UNIT: usize = frasil_units::limits::MAX_LIST_EVENTS;
 
@@ -75,6 +133,11 @@ impl Engine {
             .get(person)
             .map(crate::lists::PersonList::heads)
             .unwrap_or_default()
+    }
+
+    /// The list members of this device's person ([`own_members_in`]).
+    pub(crate) async fn own_list_members(&self) -> Vec<OwnMember> {
+        own_members_in(&*self.lock().await)
     }
 
     /// The devices a person's merged list vouches for, by device ID, as this
