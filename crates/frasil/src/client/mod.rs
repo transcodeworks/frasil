@@ -163,7 +163,7 @@ pub use live::{Changes, Live};
 pub use local_admission::DeviceInvitation;
 pub use membership::PersonId;
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
-pub use new_device::JoiningPerson;
+pub use new_device::{Joined, JoiningPerson};
 pub use observe::{Observation, Observed, Status};
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub use peers::{Peer, PeerStatus};

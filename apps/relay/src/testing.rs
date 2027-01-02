@@ -450,6 +450,57 @@ pub(crate) fn present_refused(
     Some(refusals.code)
 }
 
+type RefusedCollections = std::sync::Mutex<std::collections::HashMap<[u8; 32], Arc<EventRefusals>>>;
+
+fn refused_collections() -> &'static RefusedCollections {
+    static REFUSED: std::sync::OnceLock<RefusedCollections> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(RefusedCollections::default)
+}
+
+/// Has every peer of the process refuse with `code` the next `times`
+/// collections of the device mailbox of `device`, a device ID, as a peer
+/// answers `busy` while its storage fails for a moment: nothing is taken
+/// from the mailbox. [`EventRefusals::refused`] names the mailbox's
+/// address once per refusal.
+pub fn refuse_collections(
+    device: [u8; 32],
+    code: &'static str,
+    times: usize,
+) -> Arc<EventRefusals> {
+    let address =
+        frasil_transport::mailbox::address(frasil_transport::mailbox::Kind::Device, &device);
+    let refusals = Arc::new(EventRefusals {
+        code,
+        remaining: std::sync::atomic::AtomicUsize::new(times),
+        refused: std::sync::Mutex::new(Vec::new()),
+    });
+    refused_collections()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(address, refusals.clone());
+    refusals
+}
+
+/// The code a test has a collection of the device mailbox at `address`
+/// refused with, if any.
+pub(crate) fn collection_refused(address: &[u8; 32]) -> Option<&'static str> {
+    use std::sync::atomic::Ordering;
+    let refused = refused_collections()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let refusals = refused.get(address)?;
+    refusals
+        .remaining
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .ok()?;
+    refusals
+        .refused
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(*address);
+    Some(refusals.code)
+}
+
 /// Makes each page of a move between libraries hold one record or copy,
 /// in every node of the process, so that a test's small move spans
 /// several pages.

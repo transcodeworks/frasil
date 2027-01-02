@@ -39,7 +39,7 @@ use frasil_identity::PublicKeys;
 use frasil_space::Status;
 use frasil_store::store::MaybeSend;
 use frasil_transport::mailbox::{Kind, address};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -49,7 +49,31 @@ use tokio::sync::oneshot;
 #[derive(Debug)]
 pub struct JoiningPerson {
     text: String,
-    done: oneshot::Receiver<Result<Vec<Space>>>,
+    done: oneshot::Receiver<Result<Joined>>,
+}
+
+/// What a new device's admission to its person brought
+/// ([`JoiningPerson::finish`]): the device is a device of the person, and
+/// each space that grants the person has arrived, is still arriving, or
+/// could not be taken.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Joined {
+    /// The person this device is a device of now.
+    pub person: super::PersonId,
+    /// The spaces that have arrived from the peer and admit this device:
+    /// open on this device now.
+    pub arrived: Vec<Space>,
+    /// The spaces this device was welcomed to that had not arrived by the
+    /// deadline. The device goes on fetching each; once one has arrived,
+    /// [`Event::SpaceWelcomed`](super::Event::SpaceWelcomed) names it.
+    pub arriving: Vec<SpaceId>,
+    /// The first failure after this device took the person, if any: its
+    /// welcomes could not be collected, a welcome could not be taken, or a
+    /// space's mark disagrees with its welcome. The spaces it concerns are
+    /// in neither list. Welcomes left in the device's mailbox at the peer
+    /// are collected again as the device collects its mailbox there.
+    pub problem: Option<Error>,
 }
 
 impl JoiningPerson {
@@ -61,27 +85,47 @@ impl JoiningPerson {
     }
 
     /// Waits until a device of the person has added this device to the
-    /// person's list, and the spaces that grant the person have arrived
-    /// from the peer. Returns them; [`Device::person`] is the person from
-    /// then on.
+    /// person's list, then for the spaces that grant the person to arrive
+    /// from the peer, up to a deadline. Once this device has taken the
+    /// person and kept its keys sealed again under its unlock key, the call
+    /// no longer fails: [`Joined`] says which spaces arrived, which are
+    /// still arriving, and what went wrong, if anything. [`Device::person`]
+    /// is the person from then on.
     ///
     /// # Errors
     ///
+    /// Only before this device took the person and kept its keys:
     /// `WrongPerson` when a device of another person than the expected one
     /// answered, which added this device to no list; `Mismatch` when this
     /// device's person did not confirm the code: if the other device had
     /// signed the `add` already, it ends with `AlreadyListed`, and this
     /// device's keys stay on the person's list until a device of the person
     /// revokes them, so this device joins that person again only with new
-    /// device keys; `Cancelled` when the other device cancelled; `Expired` once the
-    /// code's lifetime passed; the list's classes (`WrongPerson`,
+    /// device keys; `Cancelled` when the other device cancelled; `Expired`
+    /// once the code's lifetime passed; the list's classes (`WrongPerson`,
     /// `WrongMember`, `WrongApprover`, `NotFollowing`, `NotInList`);
-    /// [`Error::Timeout`] when a space does not arrive;
-    /// [`Error::Connection`] when the device closed first.
-    pub async fn joined(self) -> Result<Vec<Space>> {
+    /// [`Error::Connection`] when the device closed first. After each of
+    /// these the device is no person's. The store's, when the keys sealed
+    /// again cannot be kept: the device is then on the person's list and
+    /// acts as the person's until it closes, and opens again as no
+    /// person's.
+    pub async fn finish(self) -> Result<Joined> {
         self.done
             .await
             .map_err(|_| Error::Connection("the device closed before the admission".into()))?
+    }
+
+    /// [`JoiningPerson::finish`], giving the spaces that arrived
+    /// ([`Joined::arrived`]). A space still arriving at the deadline is
+    /// left out, and opens by itself later, and a failure after this
+    /// device took the person is not shown: use [`JoiningPerson::finish`]
+    /// to learn of either.
+    ///
+    /// # Errors
+    ///
+    /// As [`JoiningPerson::finish`].
+    pub async fn joined(self) -> Result<Vec<Space>> {
+        self.finish().await.map(|joined| joined.arrived)
     }
 }
 
@@ -102,7 +146,7 @@ impl Device {
     /// screen shows for this device. `unlock_key` is the key this device
     /// was opened with: once admitted, its keys are sealed again under it
     /// to name the person, and kept as [`Device::make_person`] keeps them.
-    /// [`JoiningPerson::joined`] waits for the person's spaces.
+    /// [`JoiningPerson::finish`] waits for the person's spaces.
     ///
     /// # Errors
     ///
@@ -245,7 +289,7 @@ async fn run_joiner<F>(
     unlock_key: &[u8; 32],
     confirm: impl FnOnce(String, String) -> F,
     shown: oneshot::Sender<Result<String>>,
-) -> Result<Vec<Space>>
+) -> Result<Joined>
 where
     F: Future<Output = bool>,
 {
@@ -366,7 +410,9 @@ where
                     let events = ListEvents::read(&plaintext).map_err(Error::class)?.events;
                     let sealed = engine.adopt_person(host.log, events, unlock_key).await?;
                     device.keep_sealed_keys(&host.log, &sealed).await?;
-                    return welcomed(device, peer, &host).await;
+                    // The device is the person's from here on: what
+                    // follows fails no longer, and reports instead.
+                    return Ok(welcomed(device, peer, &host).await);
                 }
                 MessageType::Cancel => return Err(Error::Class("Cancelled")),
                 _ => {}
@@ -404,74 +450,187 @@ async fn collect_welcomes(
     }
 }
 
-/// Collects the welcomes, follows each space they name, and waits until
-/// each has arrived from the peer and admits this device: the delivery is
-/// valid there, and the person's grant reaches the device.
-async fn welcomed(device: &Device, peer: &Peer, host: &ResponseBody) -> Result<Vec<Space>> {
+/// A space this device was welcomed to, waited for until it admits the
+/// device.
+struct Awaited {
+    space: EventId,
+    /// The welcome's event: the delivery, valid once the space arrived.
+    event: EventId,
+    unhosted: bool,
+    /// The welcome's peer hints, kept once the space admits the device.
+    peers: Vec<String>,
+}
+
+/// What became of an awaited space at one look.
+enum Look {
+    Arrived,
+    Waiting,
+    Failed(Error),
+}
+
+/// Whether `awaited` has arrived and admits this device: the delivery is
+/// valid there, and the person's grant reaches the device. Key 10 agrees
+/// with the genesis once it is read (admission.md, "The welcome"). The
+/// peer hints are kept on arrival.
+async fn look(device: &Device, awaited: &Awaited) -> Look {
     let engine = device.engine();
     let me = engine.device_id();
+    if let Err(error) = engine.check_mark(&awaited.space, awaited.unhosted).await {
+        return Look::Failed(error);
+    }
+    let admitted = engine
+        .read(&awaited.space, |replica| {
+            matches!(replica.status(&awaited.event), Some(Status::Valid(_)))
+                && replica.level_of(&me).is_some()
+        })
+        .await
+        .unwrap_or(false);
+    if !admitted {
+        return Look::Waiting;
+    }
+    let _ = engine.keep_peer_hints(&awaited.space, &awaited.peers).await;
+    Look::Arrived
+}
+
+/// Collects the welcomes, follows each space they name, and waits, up to
+/// the deadline, until each has arrived from the peer and admits this
+/// device. Fails no longer: the device has taken the person. A failure
+/// goes to [`Joined::problem`], and a space still on its way at the
+/// deadline to [`Joined::arriving`], which [`follow_arriving`] goes on
+/// watching.
+async fn welcomed(device: &Device, peer: &Peer, host: &ResponseBody) -> Joined {
+    let engine = device.engine();
+    let mut joined = Joined {
+        person: super::MemberId::from_bytes(host.log),
+        arrived: Vec::new(),
+        arriving: Vec::new(),
+        problem: None,
+    };
+    let problem = |joined: &mut Joined, error: Error| {
+        joined.problem.get_or_insert(error);
+    };
     // The approver deposits every welcome before it sends the Result; a
-    // peer that has not yet made them readable gets a little time.
+    // peer that has not yet made them readable gets a little time. Those
+    // left uncollected stay in the device's mailbox at the peer, which the
+    // device collects again by itself.
     let mut waited = Duration::ZERO;
     let welcomes = loop {
-        let welcomes = collect_welcomes(device, peer, &host.approver).await?;
-        if !welcomes.is_empty() || waited >= ANSWER_DEADLINE {
-            break welcomes;
+        match collect_welcomes(device, peer, &host.approver).await {
+            Ok(welcomes) if !welcomes.is_empty() || waited >= ANSWER_DEADLINE => break welcomes,
+            Ok(_) => {}
+            Err(error) => {
+                problem(&mut joined, error);
+                break Vec::new();
+            }
         }
         device.sleep(POLL_EVERY).await;
         waited += POLL_EVERY;
     };
-    let mut awaited: BTreeMap<EventId, EventId> = BTreeMap::new();
-    // Each welcome's peer hints, kept once its space admits the device.
-    let mut hints: Vec<(EventId, Vec<String>)> = Vec::new();
+    // Subscribed before the first look, so that nothing placed after it
+    // goes unseen by the follower.
+    let notices = engine.subscribe();
+    let mut awaited: Vec<Awaited> = Vec::new();
     for welcome in &welcomes {
-        if awaited.contains_key(&EventId(welcome.space)) {
+        if awaited.iter().any(|one| one.space.0 == welcome.space) {
             continue;
         }
-        let space = engine.begin_welcomed(welcome, true).await?;
-        device.present(space);
-        awaited.insert(space, welcome.event);
-        hints.push((space, welcome.peers.clone()));
+        match engine.begin_welcomed(welcome, true).await {
+            Ok(space) => {
+                device.present(space);
+                awaited.push(Awaited {
+                    space,
+                    event: welcome.event,
+                    unhosted: welcome.unhosted,
+                    peers: welcome.peers.clone(),
+                });
+            }
+            Err(error) => problem(&mut joined, error),
+        }
     }
-    let mut arrived = Vec::new();
     let tick = Duration::from_millis(250);
     let mut waited = Duration::ZERO;
     while !awaited.is_empty() {
-        let mut still = BTreeMap::new();
-        for (space, event) in awaited {
-            // Key 10 agrees with the genesis once it is read (admission.md,
-            // "The welcome").
-            let unhosted = welcomes
-                .iter()
-                .any(|welcome| welcome.space == space.0 && welcome.unhosted);
-            engine.check_mark(&space, unhosted).await?;
-            let admitted = engine
-                .read(&space, |replica| {
-                    matches!(replica.status(&event), Some(Status::Valid(_)))
-                        && replica.level_of(&me).is_some()
-                })
-                .await
-                .unwrap_or(false);
-            if admitted {
-                if let Some((_, peers)) = hints.iter().find(|(of, _)| *of == space) {
-                    let _ = engine.keep_peer_hints(&space, peers).await;
-                }
-                arrived.push(Space::new(device.clone(), SpaceId::of(space)));
-            } else {
-                still.insert(space, event);
+        let mut still = Vec::new();
+        for one in awaited {
+            match look(device, &one).await {
+                Look::Arrived => joined
+                    .arrived
+                    .push(Space::new(device.clone(), SpaceId::of(one.space))),
+                Look::Waiting => still.push(one),
+                Look::Failed(error) => problem(&mut joined, error),
             }
         }
         awaited = still;
-        if awaited.is_empty() {
+        if awaited.is_empty() || waited >= SPACE_DEADLINE {
             break;
-        }
-        if waited >= SPACE_DEADLINE {
-            return Err(Error::Timeout);
         }
         device.sleep(tick).await;
         waited += tick;
     }
-    Ok(arrived)
+    if !awaited.is_empty() {
+        joined.arriving = awaited.iter().map(|one| SpaceId::of(one.space)).collect();
+        follow_arriving(device, awaited, notices);
+    }
+    joined
+}
+
+/// How often, at most, [`follow_arriving`] looks again while nothing is
+/// placed in a space it watches: how soon it ends after the device closed.
+const FOLLOW_EVERY: Duration = Duration::from_secs(5);
+
+/// Watches, off the caller, the spaces [`welcomed`] left arriving: each
+/// that arrives and admits this device has its peer hints kept, and
+/// [`Event::SpaceWelcomed`](super::Event::SpaceWelcomed) names it, as for
+/// a space a welcome brought. Looks again whenever something is placed in
+/// one of them, and every [`FOLLOW_EVERY`] besides. It ends once none is
+/// left, a space the device forgot among them, and within
+/// [`FOLLOW_EVERY`] of [`Device::close`]; it holds the device only while
+/// it looks, so it ends too once the application has dropped the device.
+fn follow_arriving(
+    device: &Device,
+    mut awaited: Vec<Awaited>,
+    mut notices: tokio::sync::broadcast::Receiver<crate::device::Notice>,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    let held = std::sync::Arc::downgrade(&device.inner);
+    device.spawn(Box::pin(async move {
+        loop {
+            let Some(inner) = held.upgrade() else {
+                return;
+            };
+            let device = Device { inner };
+            if device.is_closed() {
+                return;
+            }
+            let mut still = Vec::new();
+            for one in awaited {
+                match look(&device, &one).await {
+                    Look::Arrived => device
+                        .engine()
+                        .welcome_news(crate::device::WelcomeNews::Kept(one.space)),
+                    Look::Waiting => still.push(one),
+                    Look::Failed(_) => {}
+                }
+            }
+            awaited = still;
+            if awaited.is_empty() {
+                return;
+            }
+            let mut pause = device.sleep(FOLLOW_EVERY);
+            drop(device);
+            loop {
+                tokio::select! {
+                    notice = notices.recv() => match notice {
+                        Ok(notice) if awaited.iter().any(|one| one.space == notice.space) => break,
+                        Ok(_) => {}
+                        Err(RecvError::Lagged(_)) => break,
+                        Err(RecvError::Closed) => return,
+                    },
+                    () = &mut pause => break,
+                }
+            }
+        }
+    }));
 }
 
 /// [`Device::admit_device`]: the approver, ctx `0x01`, through the mailbox
@@ -740,5 +899,56 @@ where
         }
         device.sleep(POLL_EVERY).await;
         waited += POLL_EVERY;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Options, Storage};
+    use std::sync::Arc;
+
+    /// A space left arriving that never arrives holds the device no longer
+    /// than its application does: the watch ends with the device's close.
+    #[tokio::test(start_paused = true)]
+    async fn the_watch_of_an_arriving_space_ends_with_the_device() {
+        let device = Device::open_with(
+            Storage::Memory,
+            &[1; 32],
+            Options::new().loopback().never_restored(),
+        )
+        .await
+        .expect("a device");
+        let space = EventId([9; 32]);
+        device.engine().follow(space).await;
+        tokio::time::sleep(FOLLOW_EVERY).await;
+        let held = Arc::strong_count(&device.inner);
+        let watchers = device.engine().notices().receiver_count();
+        assert!(watchers > 0, "the device's own upkeep watches too");
+        let awaited = vec![Awaited {
+            space,
+            event: EventId([8; 32]),
+            unhosted: false,
+            peers: Vec::new(),
+        }];
+        follow_arriving(&device, awaited, device.engine().subscribe());
+        tokio::time::sleep(FOLLOW_EVERY * 3).await;
+        assert_eq!(
+            device.engine().notices().receiver_count(),
+            watchers + 1,
+            "the space is watched"
+        );
+        assert_eq!(
+            Arc::strong_count(&device.inner),
+            held,
+            "the device is held only for a look"
+        );
+        device.close().await.expect("closed");
+        tokio::time::sleep(FOLLOW_EVERY * 3).await;
+        assert_eq!(
+            device.engine().notices().receiver_count(),
+            0,
+            "the watch ended, as every other of a closed device does"
+        );
     }
 }

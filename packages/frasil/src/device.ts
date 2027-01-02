@@ -5,7 +5,7 @@
  */
 
 import { FrasilError } from "./errors.js";
-import { call, callAsync, Handle, raw } from "./runtime.js";
+import { call, callAsync, Handle, raw, toFrasilError } from "./runtime.js";
 import {
   type CheckpointId,
   type ImportedSpaceFile,
@@ -1021,14 +1021,63 @@ export class JoiningPerson extends Handle<raw.JoiningPerson> {
   }
 
   /**
-   * Waits until this device is one of the person's ({@link Device.person}) and the spaces that
-   * grant the person have arrived; resolves to them. Once only. Rejects with `mismatch` when the
-   * person did not confirm the code, `cancelled`, `expired`, or `timeout`.
+   * Waits until this device is one of the person's ({@link Device.person}), then for the spaces
+   * that grant the person, up to a deadline. Once this device has taken the person it no longer
+   * rejects: {@link Joined} says which spaces arrived, which are still arriving, and what went
+   * wrong, if anything. Once only, and not after {@link JoiningPerson.joined}. Rejects, with the
+   * device no person's, with `mismatch` when the person did not confirm the code, `cancelled`, or
+   * `expired`.
+   */
+  async finish(): Promise<Joined> {
+    const joined = await callAsync(
+      () =>
+        this.raw().finish() as Promise<{
+          person: MemberId;
+          arrived: raw.Space[];
+          arriving: SpaceId[];
+          problem?: unknown;
+        }>,
+    );
+    // The module hands the failure over as it throws one: the same conversion gives the same error.
+    const problem = joined.problem === undefined ? undefined : toFrasilError(joined.problem);
+    return {
+      person: joined.person,
+      arrived: joined.arrived.map((space) => Space.wrap(space, this.#device)),
+      arriving: joined.arriving,
+      ...(problem instanceof FrasilError ? { problem } : {}),
+    };
+  }
+
+  /**
+   * {@link JoiningPerson.finish}, resolving to the spaces that arrived. A space still arriving at
+   * the deadline is left out and opens by itself later, and a failure after this device took the
+   * person is not shown: `finish` tells of either. Once only, and not after `finish`. Rejects as
+   * `finish` does.
    */
   async joined(): Promise<Space[]> {
     const spaces = await callAsync(() => this.raw().joined() as Promise<raw.Space[]>);
     return spaces.map((space) => Space.wrap(space, this.#device));
   }
+}
+
+/** What a new device's admission to its person brought, from {@link JoiningPerson.finish}. */
+export interface Joined {
+  /** The person this device is a device of now. */
+  readonly person: MemberId;
+  /** The spaces that arrived and admit this device: open here now. */
+  readonly arrived: readonly Space[];
+  /**
+   * The spaces this device was welcomed to that had not arrived by the deadline. The device goes
+   * on fetching each; a `spaceWelcomed` event names it once it has arrived.
+   */
+  readonly arriving: readonly SpaceId[];
+  /**
+   * The first failure after this device took the person, if any: its welcomes could not be
+   * collected, a welcome could not be taken, or a space's mark disagrees with its welcome. The
+   * spaces it concerns are in neither list; welcomes left at the peer are collected again as the
+   * device collects its mailbox there.
+   */
+  readonly problem?: FrasilError;
 }
 
 /**
@@ -1876,7 +1925,8 @@ export interface WelcomeHeldEvent {
 /**
  * A welcome brought a space that is now the device's: its checks passed and the device kept it,
  * or the application accepted it once held. Not reported for a space the device's own call took
- * up, such as a join, whose call returns the space.
+ * up, such as a join, whose call returns the space; reported for one that
+ * {@link JoiningPerson.finish} left in `arriving`, once it has arrived.
  */
 export interface SpaceWelcomedEvent {
   readonly kind: "spaceWelcomed";
