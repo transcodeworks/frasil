@@ -424,6 +424,44 @@ mod blobs {
         Withdrawn,
     }
 
+    /// Why a blob's bytes are or are not readable on this device now, from
+    /// [`Blobs::availability`]. A read that fails with `Missing` is
+    /// explained by asking, and a screen can show it before any read.
+    /// Kept in memory: nothing is sent to answer it, and a device opened
+    /// again starts from what its connections say from then on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[non_exhaustive]
+    pub enum Availability {
+        /// Every byte is on this device: a read gives them with no
+        /// connection.
+        Here,
+        /// A peer or a member that takes this space's requests is
+        /// connected, and none has said it lacks the blob: a read asks
+        /// for it.
+        Reachable,
+        /// Nothing is connected that could send it: a read fails with
+        /// `Missing` at once. It may change when a peer or a member
+        /// connects.
+        NoSource,
+        /// Every source connected for the space was asked, on its current
+        /// connection, and none serves it: a peer answered that it does
+        /// not hold it, or a member that it does not, or what they sent
+        /// failed its checks. Its author's device has not uploaded it
+        /// yet, or nobody keeps it any more. It is what each connection
+        /// said when it was last asked: nothing tells this device that a
+        /// source has received the bytes since, so a read is what asks
+        /// again, and the answer changes once a source serves a chunk of
+        /// the blob or says it holds it. It is forgotten when another
+        /// source connects, or a connection is made again, and when the
+        /// bytes arrive on this device.
+        NotAtSources,
+        /// The bytes cannot be opened yet: the key of the state they, or
+        /// the change that adds the blob, are sealed under has not reached
+        /// this device (`Sealed`). It ends by itself once a member or a
+        /// peer delivers that key; connecting changes nothing until then.
+        KeyPending,
+    }
+
     impl Space {
         /// A blob stream of the space, once this device holds it: at once
         /// if it does, else as soon as a change of it arrives, for at most
@@ -495,6 +533,78 @@ mod blobs {
                 None if self.can_fetch() => BlobStatus::Absent,
                 None => BlobStatus::Missing,
             })
+        }
+
+        /// Why a blob's bytes are or are not readable on this device now:
+        /// here, reachable, no source connected, not at the sources
+        /// connected, or waiting for a key ([`Availability`]). It asks
+        /// nothing of any connection: it reads what the device holds and
+        /// what its connections heard, as a read would find it.
+        ///
+        /// A read that fails with `Missing` is [`Availability::NoSource`]
+        /// or [`Availability::NotAtSources`] by the time it returns, unless
+        /// something connected meanwhile: the first waits for a
+        /// connection, the second for the blob's author or another member
+        /// to bring the bytes to a source. [`Availability::NotAtSources`]
+        /// does not change by itself when one has: a read asks again, and
+        /// ends as the last one did while the sources still lack the blob.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Invalid`] when the stream holds no blob of this ID and
+        /// none of its changes waits for a key.
+        pub async fn availability(&self, id: BlobId) -> Result<Availability> {
+            let entry = match self.entry(id).await {
+                Ok(entry) => entry,
+                // Not listed yet, while a change of the stream waits for its
+                // key: it may be the one that adds the blob.
+                Err(error @ Error::Invalid(_)) => {
+                    let stream = self.opening().stream();
+                    let awaits = self
+                        .space()
+                        .read(|replica| replica.stream_awaits_keys(&stream))
+                        .await
+                        .unwrap_or(false);
+                    return if awaits {
+                        Ok(Availability::KeyPending)
+                    } else {
+                        Err(error)
+                    };
+                }
+                Err(error) => return Err(error),
+            };
+            // A blob stored in this space opens under its object's state; a
+            // reference carries its own key.
+            if entry.reference.is_none()
+                && self
+                    .space()
+                    .read(|replica| replica.object_awaits_key(&entry.object))
+                    .await
+                    .unwrap_or(false)
+            {
+                return Ok(Availability::KeyPending);
+            }
+            if self.holds_entry(&entry).await {
+                return Ok(Availability::Here);
+            }
+            // The test a read makes before it asks, and while it waits.
+            if !self.has_source() {
+                return Ok(Availability::NoSource);
+            }
+            let space = self.space().id().event();
+            Ok(
+                if self
+                    .space()
+                    .device
+                    .engine()
+                    .fetches()
+                    .lacked(&space, &entry.object)
+                {
+                    Availability::NotAtSources
+                } else {
+                    Availability::Reachable
+                },
+            )
         }
 
         /// Whether the change that put a blob is durable, as
@@ -726,4 +836,4 @@ mod blobs {
 }
 
 #[cfg(feature = "adapter-blobs")]
-pub use blobs::BlobStatus;
+pub use blobs::{Availability, BlobStatus};

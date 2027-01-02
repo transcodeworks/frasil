@@ -2193,7 +2193,8 @@ impl Engine {
     }
 
     /// Tells blob feeds and member connections that an object became
-    /// whole, and that it is no longer withdrawn.
+    /// whole, and that it is no longer withdrawn; no connection of the
+    /// space counts as lacking it any more.
     pub(crate) fn arrived(&self, space: EventId, locator: frasil_adapter::Locator) {
         let mut id = [0; 32];
         id.copy_from_slice(&locator[..32]);
@@ -2202,6 +2203,7 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&(space, id));
+        self.shared.fetches.arrived(&space, &locator);
         let _ = self.shared.arrivals.send((space, locator));
         let _ = self.shared.wholes.send((space, locator));
     }
@@ -6066,6 +6068,12 @@ impl Engine {
                     out.extend(wants);
                 }
                 Action::ObjectsHeld(locators) => {
+                    // The other side holds them: it lacks them no more.
+                    if let Some(taker) = session.taker_if_any() {
+                        for locator in &locators {
+                            taker.holds(locator);
+                        }
+                    }
                     let missing = self.missing_objects(&space).await;
                     for locator in locators {
                         if missing.contains(&locator) {
@@ -6439,7 +6447,7 @@ impl Engine {
         let taker = session.taker_if_any();
         let taken = || {
             if let Some(taker) = &taker {
-                taker.progressed();
+                taker.progressed(&locator);
             }
         };
         let asked = crate::objects::Asked {

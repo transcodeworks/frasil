@@ -205,6 +205,7 @@ describe("blobs", () => {
     ]);
     stop();
     expect(await blobs.status(second)).toEqual({ kind: "readable" });
+    expect(await blobs.availability(second)).toBe("here");
     expect(await blobs.getRange(second, 1, 10)).toEqual(new Uint8Array([2, 3]));
     expect(await blobs.getWhenAvailable(second, 1000)).toEqual(new Uint8Array([1, 2, 3]));
     const status = blobs.observeStatus(second);

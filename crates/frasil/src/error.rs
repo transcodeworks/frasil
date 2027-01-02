@@ -319,7 +319,7 @@ impl Error {
                 "the grant would make a chain of spaces granted to one another longer than eight: grant a space nearer the top of the chain, or grant its members directly"
             }
             Self::Class("Missing") => {
-                "what this needs has not reached this device whole: let it sync with a peer or a member that holds it, then try again; a document whose earlier state came in a space snapshot this device no longer finds stays unread here, and the members that hold it read it whole"
+                "what this needs has not reached this device whole: let it sync with a peer or a member that holds it, then try again; for a blob's bytes, ask Blobs::availability why; a document whose earlier state came in a space snapshot this device no longer finds stays unread here, and the members that hold it read it whole"
             }
             Self::Class(_) => {
                 "nothing was taken; check that both sides run the same protocol, and report it if it persists"

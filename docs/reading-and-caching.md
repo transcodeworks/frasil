@@ -195,6 +195,52 @@ or the change that adds it, is sealed under has not reached this device yet;
 connecting changes nothing until a member or a peer delivers it), or
 withdrawn.
 
+`blobs.availability(id)` says why the bytes are or are not readable now,
+and explains a read that fails with `Missing`:
+
+| `Availability` | Browser | Meaning |
+| --- | --- | --- |
+| `Here` | `"here"` | Every byte is on this device: a read gives them with no connection. |
+| `Reachable` | `"reachable"` | A peer or a member that takes the space's requests is connected, and none has said it lacks the blob: a read asks. |
+| `NoSource` | `"noSource"` | Nothing is connected that could send it: a read fails with `Missing` at once. Show "offline", and wait for a connection. |
+| `NotAtSources` | `"notAtSources"` | Every source connected was asked, on its current connection, and none served it: a peer answered that it does not hold it, a member said so, or what they sent failed its checks. Its author's device has not uploaded it yet, or nobody keeps it. Show "not uploaded yet", and read again later: a read asks again. |
+| `KeyPending` | `"keyPending"` | The key it is sealed under has not reached this device. It ends by itself when a member or a peer delivers the key. |
+
+It asks nothing of any connection: it reads what the device holds and what
+its connections heard, in memory. `NotAtSources` is of the connections
+there are now, as each answered when it was last asked: nothing tells the
+device that a peer has received the bytes since, so the answer does not
+change by itself when the author uploads them. A read asks again, and
+fetches the blob once a source holds it; while none does, it ends as the
+last read did. The answer is forgotten when another peer or member
+connects, when a connection is made again, and when the bytes arrive on
+this device.
+
+A device that puts a file and wants it off the device at once publishes the
+put when a peer that carries the space is connected, and otherwise keeps it
+here, where a peer takes it once one connects. `Space::sync_status` lists
+the connected sources:
+
+```rust
+use frasil::{PutVersion, SyncSource};
+
+let peer_here = space
+    .sync_status()
+    .await
+    .sources
+    .iter()
+    .any(|status| matches!(status.source, SyncSource::Peer(_)));
+let how = PutVersion::new().named("report.pdf");
+let how = if peer_here { how.published() } else { how };
+let id = files.put_version(&bytes, &how).await?;
+```
+
+A published put returns once the peer holds the bytes, or fails with
+`Missing` and puts nothing, if the peer goes meanwhile: put it again
+without `published()`. Unpublished, the put returns at once, and the bytes
+are this device's until a peer or a member takes them: `blobs.local(id)`
+stays `Kept` until a peer has answered that it holds them.
+
 A blob this device put is readable here at once; whether it has left the
 device is a separate question, and it has two halves. In Rust, and
 in Swift and Kotlin as `isDurable` and `pending`,

@@ -239,7 +239,7 @@ difference: admission by code is not available in browsers yet (see
 | `space.onChange(cb)`, `records.onChange(cb)`, `await blobs.onChange(cb)`, `await drive.onChange(cb)` | change feeds that name the streams, rows, blobs or entries that changed, and whether this device made the change (`origin`) |
 | `space.observe(read)`, `records.observeRows(table)`, `records.observeRow(table, key)`, `drive.observe()`, `blobs.observeList()`, `blobs.observeStatus(id)`, `document.observe(read)`, `observe(read, changes)` | stores of observed reads: `get()` and `subscribe(listener)`, with a `status` of `"loading"`, `"ready"` or `"failed"` |
 | `space.documentWhenAvailable(id, withinMs)`, `recordsWhenAvailable`, `blobsWhenAvailable`, `blobs.getWhenAvailable(id, withinMs)` | waits for what has not arrived yet |
-| `blobs.status(id)`, `blobs.getRange(id, offset, length, options?)` | where a blob's bytes stand, and part of a blob |
+| `blobs.status(id)`, `blobs.availability(id)`, `blobs.getRange(id, offset, length, options?)` | where a blob's bytes stand; why they are or are not readable now (`"here"`, `"reachable"`, `"noSource"` with nothing connected that could send them, `"notAtSources"` when every connected peer was asked and none served them, `"keyPending"`), which explains a read that rejects with `missing`; and part of a blob |
 | `records.rowsRange(table, { after, limit })`, `records.rowsWithPrefix(table, prefix)` | pages of rows, and rows by key prefix |
 | `records.writeWithReceipt(write)`, `document.editWithReceipt(edit)`, `drive.batchWithReceipt(changes)` | a write with a `Receipt`: `unit`, `isDurable()`, `durable(withinMs)` |
 | `records.table<T>(name, validator?)`, `manifestToTypeScript(manifest)` | typed rows, checked by a Standard Schema validator; row types from an index's manifest |
@@ -301,7 +301,8 @@ A device fetches a blob when it is read, and leaves it in a cache of sealed
 bytes whose budget is 256 MiB unless `Device.open` is given another: `get`,
 `getStream`, `getRange`, `contentHash` and `getWhenAvailable` fetch a blob
 the device does not hold, and `get` resolves to `undefined` when nothing
-connected could send it. The device evicts the blob read longest ago when
+connected could send it; `blobs.availability(id)` tells that case from a
+blob the connected peers did not hold when last asked. The device evicts the blob read longest ago when
 the budget is full, and a read fetches an evicted blob again. A read's
 options say otherwise for one read: `{ keep: true }` keeps the blob,
 `{ uncached: true }` stores nothing of it, and `{ local: true }` fetches

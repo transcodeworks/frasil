@@ -523,13 +523,9 @@ impl Blobs {
                 .into_iter()
                 .filter(|peer| peer.handle().is_reachable())
                 .collect();
-            // A connection that takes the space's requests could send it.
-            let any = !peers.is_empty()
-                || engine.member_attached(&space)
-                || engine.fetches().taken(&space);
-            (peers, any)
+            (peers, self.has_source())
         };
-        if !connected().1 {
+        if !self.has_source() {
             return Err(Error::Class("Missing"));
         }
         // Every chunk is wanted while this read waits: each connection of
@@ -751,6 +747,25 @@ impl Blobs {
     /// Without a connection, nothing can be fetched.
     #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
     pub(super) fn can_fetch(&self) -> bool {
+        false
+    }
+
+    /// Whether something is connected that could send the space's blobs:
+    /// a peer reachable now, a member attached, or a connection that takes
+    /// the space's requests. A read of a blob that is not here fails with
+    /// `Missing` at once when nothing is, and once the last goes while it
+    /// waits; [`Availability::NoSource`] says so before a read.
+    ///
+    /// [`Availability::NoSource`]: super::Availability::NoSource
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub(super) fn has_source(&self) -> bool {
+        let space = self.space().id().event();
+        self.can_fetch() || self.space().device.engine().fetches().taken(&space)
+    }
+
+    /// Without a connection, nothing could send a blob.
+    #[cfg(not(any(feature = "server", feature = "iroh", feature = "server-socket")))]
+    pub(super) fn has_source(&self) -> bool {
         false
     }
 

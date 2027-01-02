@@ -84,6 +84,19 @@ export type BlobStatus =
   | { readonly kind: "keysPending" }
   | { readonly kind: "withdrawn" };
 
+/**
+ * Why a blob's bytes are or are not readable on this device now, as {@link Blobs.availability}
+ * gives it: here (every byte is on this device), reachable (a peer that takes the space's requests
+ * is connected and has not said it lacks the blob: a read asks), no source (nothing is connected
+ * that could send it: a read fails with `missing` at once), not at sources (every connected peer
+ * was asked, on its current connection, and none served it: the blob's author has not uploaded it
+ * yet, or nobody keeps it; it is what the peers said when last asked, so a read is what asks
+ * again, and it is forgotten when a peer connects again or the bytes arrive on this device), or
+ * key pending (the key it is sealed under has not reached this device; it ends by itself once the
+ * key arrives).
+ */
+export type Availability = "here" | "reachable" | "noSource" | "notAtSources" | "keyPending";
+
 /** A receipt for one write: the change it made, and whether a peer keeps it yet. */
 export class Receipt extends Handle<raw.Receipt> {
   readonly #unit: ChangeId;
@@ -1204,6 +1217,17 @@ export class Blobs extends Handle<raw.Blobs> {
    */
   status(id: BlobId): Promise<BlobStatus> {
     return callAsync(() => this.raw().status(id) as Promise<BlobStatus>);
+  }
+
+  /**
+   * Why a blob's bytes are or are not readable on this device now: `"here"`, `"reachable"`,
+   * `"noSource"`, `"notAtSources"` or `"keyPending"` ({@link Availability}). A read that finds
+   * nothing to fetch the blob from is `"noSource"` or `"notAtSources"`: the first waits for a
+   * connection, the second for the blob's author or another member to bring the bytes to a peer,
+   * and a read asks the peers again. Nothing is sent to answer.
+   */
+  availability(id: BlobId): Promise<Availability> {
+    return callAsync(() => this.raw().availability(id) as Promise<Availability>);
   }
 
   /**

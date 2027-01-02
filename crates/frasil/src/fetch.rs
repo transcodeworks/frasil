@@ -221,6 +221,13 @@ struct Taking {
     /// does not count as holding (units.md, "Sync", sources between
     /// members). It is done with them unless it takes them later.
     declined: BTreeSet<u64>,
+    /// The objects the other side does not serve on this connection, as
+    /// far as the device heard: it answered that it lacks one, left the
+    /// chunks asked of one unserved, or does not count as holding it.
+    /// One leaves once the other side serves a chunk of it or says it
+    /// holds it, and once the object is whole here. In memory only, and
+    /// of this connection alone: a connection made again starts with none.
+    lacks: BTreeSet<Locator>,
 }
 
 impl Live {
@@ -246,6 +253,24 @@ impl Live {
             end = Some(*taking.given_up.get(locator)?);
         }
         end
+    }
+
+    /// Whether no connection of the space serves an object: one at least
+    /// takes the space's requests, none is being made, and each lacks the
+    /// object or gave it up.
+    fn lacked(&self, space: &EventId, locator: &Locator) -> bool {
+        if self.expecting(space) {
+            return false;
+        }
+        let mut takers = self
+            .takers
+            .values()
+            .filter(|taking| taking.space == *space)
+            .peekable();
+        takers.peek().is_some()
+            && takers.all(|taking| {
+                taking.lacks.contains(locator) || taking.given_up.contains_key(locator)
+            })
     }
 
     /// Tells each request of a space that has no end yet the one it has
@@ -375,6 +400,7 @@ impl Requests {
                 given_up: BTreeMap::new(),
                 unserved: BTreeSet::new(),
                 declined: BTreeSet::new(),
+                lacks: BTreeSet::new(),
             },
         );
         Taker {
@@ -416,6 +442,26 @@ impl Requests {
     )]
     pub(crate) fn expecting(&self, space: &EventId) -> bool {
         self.live().expecting(space)
+    }
+
+    /// Whether every connection that takes the space's requests now
+    /// does not serve an object, as far as the device heard on each
+    /// connection: one at least takes them, none is being made, and each
+    /// lacks the object or gave it up ([`Taker::lacks`]).
+    #[cfg_attr(not(feature = "adapter-blobs"), allow(dead_code))]
+    pub(crate) fn lacked(&self, space: &EventId, locator: &Locator) -> bool {
+        self.live().lacked(space, locator)
+    }
+
+    /// An object became whole at this device: no connection of the space
+    /// counts as lacking it any more.
+    pub(crate) fn arrived(&self, space: &EventId, locator: &Locator) {
+        let mut live = self.live();
+        for taking in live.takers.values_mut() {
+            if taking.space == *space {
+                taking.lacks.remove(locator);
+            }
+        }
     }
 
     /// Whether a connection takes the space's requests now.
@@ -547,12 +593,16 @@ impl Taker {
     /// space that this connection still holds, having neither given its
     /// object up nor left its chunks unserved, counts it: its chunks are
     /// queued behind what the connection brings, and whoever waits for
-    /// them is not stalled ([`Fetch::progress`]).
-    pub(crate) fn progressed(&self) {
-        let live = self.requests.live();
-        let Some(taking) = live.takers.get(&self.id) else {
+    /// them is not stalled ([`Fetch::progress`]). The other side serves
+    /// the object the chunk is of, `locator`: it lacks it no more.
+    pub(crate) fn progressed(&self, locator: &Locator) {
+        let mut live = self.requests.live();
+        let Some(taking) = live.takers.get_mut(&self.id) else {
             return;
         };
+        taking.lacks.remove(locator);
+        let live = &*live;
+        let taking = &live.takers[&self.id];
         for request in live.requests.values() {
             if request.space == self.space
                 && !taking.given_up.contains_key(&request.locator)
@@ -584,6 +634,7 @@ impl Taker {
             taking.unserved.retain(|id| known.contains(id));
             taking.declined.retain(|id| known.contains(id));
             taking.unserved.extend(wanted);
+            taking.lacks.insert(*locator);
         }
         live.tell_again(&self.space);
     }
@@ -597,16 +648,47 @@ impl Taker {
     pub(crate) fn decline(&self, ids: &[u64]) {
         let mut live = self.requests.live();
         let known: BTreeSet<u64> = live.requests.keys().copied().collect();
+        let objects: Vec<Locator> = ids
+            .iter()
+            .filter_map(|id| live.requests.get(id))
+            .map(|request| request.locator)
+            .collect();
         let Some(taking) = live.takers.get_mut(&self.id) else {
             return;
         };
         taking.declined.retain(|id| known.contains(id));
+        taking.lacks.extend(objects);
         let mut more = false;
         for id in ids {
             more |= known.contains(id) && taking.declined.insert(*id);
         }
         if more {
             live.tell_again(&self.space);
+        }
+    }
+
+    /// The other side answered that it does not hold an object
+    /// (transport.md, "Objects over HTTP"): the connection counts it as
+    /// lacking the object until it serves a chunk of it or says it holds
+    /// it ([`Requests::lacked`]). Nothing else changes: a request for the
+    /// object is tried again as before.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn lacks(&self, locator: &Locator) {
+        let mut live = self.requests.live();
+        if let Some(taking) = live.takers.get_mut(&self.id) {
+            taking.lacks.insert(*locator);
+        }
+    }
+
+    /// The other side says it holds an object (units.md, "Sync", sources
+    /// between members): it no longer counts as lacking it.
+    pub(crate) fn holds(&self, locator: &Locator) {
+        let mut live = self.requests.live();
+        if let Some(taking) = live.takers.get_mut(&self.id) {
+            taking.lacks.remove(locator);
         }
     }
 
@@ -1543,6 +1625,59 @@ mod tests {
         assert_eq!(other.end(), None, "the second connection will try");
         second.unserved(&[3; 64]);
         assert_eq!(other.ended().await, FetchEnd::Unserved);
+    }
+
+    /// An object is lacked while every connection of the space lacks it
+    /// or gave it up, and none is being made. A connection lacks it by
+    /// what it heard on it, until it serves a chunk of it or says it holds
+    /// it, or the object is whole here; a connection made again lacks
+    /// nothing.
+    #[tokio::test]
+    async fn an_object_is_lacked_while_every_connection_lacks_it() {
+        let requests = Arc::new(Requests::default());
+        let lacked = || requests.lacked(&SPACE, &[2; 64]);
+        assert!(!lacked(), "no connection");
+        let first = requests.attach(SPACE);
+        assert!(!lacked(), "nothing heard yet");
+        first.lacks(&[2; 64]);
+        assert!(lacked());
+        assert!(!requests.lacked(&SPACE, &[3; 64]));
+        assert!(!requests.lacked(&EventId([9; 32]), &[2; 64]));
+        // A connection being made may serve it, and once made it has said
+        // nothing.
+        let expected = requests.expect(SPACE);
+        assert!(!lacked(), "a connection is being made");
+        let second = requests.attach(SPACE);
+        drop(expected);
+        assert!(!lacked(), "the second has said nothing");
+        let fetch = requests.add(SPACE, [2; 64], 0..1, FetchPriority::Position);
+        second.unserved(&[2; 64]);
+        assert!(lacked());
+        // A lack alone ends no request: the first has not left it unserved.
+        assert_eq!(fetch.end(), None);
+        // It serves a chunk of it after all, then gives it up.
+        second.progressed(&[2; 64]);
+        assert!(!lacked());
+        second.give_up(&[2; 64], FetchEnd::Refused);
+        assert!(lacked());
+        // The first says it holds it, then declines the request.
+        first.holds(&[2; 64]);
+        assert!(!lacked());
+        first.decline(&[fetch.id]);
+        assert!(lacked());
+        // Whole here: the first lacks it no more.
+        requests.arrived(&SPACE, &[2; 64]);
+        assert!(!lacked());
+        first.lacks(&[2; 64]);
+        assert!(lacked());
+        // Gone, then made again.
+        drop(first);
+        assert!(lacked(), "the second gave it up");
+        drop(second);
+        assert!(!lacked(), "no connection");
+        let third = requests.attach(SPACE);
+        assert!(!lacked(), "a connection made again lacks nothing");
+        drop(third);
     }
 
     /// Two fetches that need one slice ask for it once, and it goes once
