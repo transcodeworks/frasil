@@ -55,6 +55,16 @@ pub enum Event {
         /// The space.
         space: SpaceId,
     },
+    /// The devices of this device's person, or what can bring it back,
+    /// changed as this device holds the person's device list: a device, a
+    /// recovery sheet, a passkey or an agent was added or revoked, here or
+    /// on another device of the person whose list event arrived.
+    /// [`Device::devices`](super::Device::devices) and
+    /// [`Device::recovery`](super::Device::recovery) give the new answer.
+    /// Changes taken together can come as one. Not reported as this device
+    /// becomes a device of its person, by making it, joining it or
+    /// recovering it: read both once that call returns.
+    DevicesChanged,
     /// This device is no longer a member of the space: it holds the event
     /// that removes it, or removes its person, and the space's roster
     /// resolves without it (roster.md, "Space events a replica cannot
@@ -886,6 +896,20 @@ impl Later {
     }
 }
 
+/// The next change of the person's devices: changes this holder fell
+/// behind on come as one.
+async fn next_devices(devices: &mut Option<broadcast::Receiver<()>>) {
+    loop {
+        let Some(receiver) = devices.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => return,
+            Err(broadcast::error::RecvError::Closed) => *devices = None,
+        }
+    }
+}
+
 /// What became of the next welcome the device took.
 async fn next_welcome(
     welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
@@ -926,6 +950,8 @@ pub struct Events {
     welcomes: Option<broadcast::Receiver<crate::device::WelcomeNews>>,
     /// What the device finds of key sets, while it sends it.
     key_sets: Option<broadcast::Receiver<crate::key_sets::KeySetNews>>,
+    /// Changes of the person's devices, while the device sends them.
+    devices: Option<broadcast::Receiver<()>>,
     /// Changes of whether a space needs a later version, while the device
     /// sends them.
     later_news: Option<broadcast::Receiver<crate::later_version::LaterNews>>,
@@ -959,6 +985,7 @@ impl Events {
         let acted = Some(engine.leave_acted());
         let welcomes = Some(engine.subscribe_welcomes());
         let key_sets = Some(engine.key_set_news());
+        let devices = Some(engine.devices_changed());
         let later_news = Some(engine.later_news());
         Self {
             later_news,
@@ -968,6 +995,7 @@ impl Events {
             acted,
             welcomes,
             key_sets,
+            devices,
             engine,
             counts: BTreeMap::new(),
             queued: VecDeque::new(),
@@ -1008,6 +1036,7 @@ impl Events {
                 loss = next_loss(&mut self.losses) => return Some(loss),
                 ready = next_ready(&mut self.ready) => return Some(ready),
                 news = next_key_set(&mut self.key_sets) => return Some(news),
+                () = next_devices(&mut self.devices) => return Some(Event::DevicesChanged),
                 change = next_later(&mut self.later_news) => {
                     match change {
                         LaterChange::News(news) => self.later_changed(news).await,

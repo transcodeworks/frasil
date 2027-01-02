@@ -74,6 +74,30 @@ async fn a_new_device_joins_its_person_through_an_exchange_mailbox() {
     let spaces = within(joining.joined()).await.unwrap();
     assert_eq!(*shown.lock().unwrap(), *seen.lock().unwrap());
     assert_eq!(browser.person().await, Some(person));
+    // The new device holds the person's list as the laptop does: the
+    // same devices, each added by whom the list says.
+    let listed = |devices: Vec<frasil::PersonDevice>| {
+        devices
+            .into_iter()
+            .map(|device| (device.id, device.active, device.added_by))
+            .collect::<Vec<_>>()
+    };
+    let laptops = listed(laptop.devices().await);
+    assert_eq!(
+        laptops,
+        [
+            (laptop.id(), true, None),
+            (browser.id(), true, Some(laptop.id()))
+        ]
+    );
+    assert_eq!(listed(browser.devices().await), laptops);
+    assert!(
+        browser
+            .devices()
+            .await
+            .iter()
+            .all(|device| device.this_device == (device.id == browser.id()))
+    );
     // Every space of the laptop grants the person: its personal space,
     // and the space it made.
     let mut reached: Vec<String> = spaces.iter().map(|s| s.id().to_string()).collect();

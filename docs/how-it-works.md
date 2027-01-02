@@ -630,7 +630,12 @@ flowchart TD
 ```
 
 A person who still has a device, a passkey or the recovery sheet then revokes
-the lost device from the device list. The recovery agent
+the lost device from the device list. Each device of the person reads that
+list: `Device::devices` gives the person's devices, revoked ones included,
+and `Device::recovery` how many sheets, passkeys and agents are on it and
+not revoked, so an application can ask for a sheet while none exists.
+`Event::DevicesChanged` tells when either changes, here or on another of
+the person's devices. Both read the device's own person only. The recovery agent
 extension adds one more route, with a waiting period the person can veto.
 With the `ext-recovery-agent` feature, a device names an agent with
 `Device::name_agent`, from the keys and proof the agent returns

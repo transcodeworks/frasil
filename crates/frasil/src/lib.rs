@@ -189,7 +189,9 @@
 //! [`Passkey`]. On a new device, [`Device::recover`] or
 //! [`Device::recover_with_passkey`] fetches the personal space from a peer,
 //! signs the device into the person's list, and reaches each space that
-//! grants the person. Recovery keeps the resealed keys through [KeepKeys],
+//! grants the person. [`Device::recovery`] says whether a sheet, a passkey
+//! or an agent exists, and [`Device::devices`] lists the person's devices,
+//! both from the person's signed device list. Recovery keeps the resealed keys through [KeepKeys],
 //! including IndexedDB's automatic keeper, and reports storage failures.
 //! Native hosts can supply a [DeviceBoundSlot] backed by a device-only
 //! Keychain or Keystore item for continuity across store restores.
@@ -546,6 +548,8 @@ mod peer;
 mod peer_redial_tests;
 #[cfg(all(test, feature = "server-socket", feature = "ext-unhosted-spaces"))]
 mod peer_unhosted_tests;
+#[cfg(test)]
+mod person_devices_tests;
 mod persons;
 mod platform;
 #[cfg(test)]
@@ -722,6 +726,7 @@ pub use client::{LastChange, Records, Row, RowWithMetadata, Transaction};
 #[cfg(feature = "adapter-records")]
 pub use client::{Marked, RecordsUndo, Version};
 pub use client::{Passkey, PasskeyAssertion, PasskeyFuture, PrfOutput, RecoverySheet};
+pub use client::{PersonDevice, Recovery};
 #[cfg(feature = "adapter-records")]
 pub use client::{RecordChange, RecordChanges};
 /// Review (decision: a client toolkit): a suggestion read against its

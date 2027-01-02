@@ -677,6 +677,45 @@ impl Device {
         })
     }
 
+    /// The devices of this device's person, as its copy of the person's
+    /// device list says now, revoked ones included, in the order the list
+    /// added them (`Device::devices`): each `{ id, thisDevice, active,
+    /// addedBy }`, `addedBy` `null` for the person's first device. Empty
+    /// for a device of no person.
+    pub fn devices(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            Ok(array(device.devices().await, |listed| {
+                Obj::new()
+                    .set("id", listed.id.to_string())
+                    .set("thisDevice", listed.this_device)
+                    .set("active", listed.active)
+                    .set(
+                        "addedBy",
+                        listed
+                            .added_by
+                            .map_or(JsValue::NULL, |by| JsValue::from(by.to_string())),
+                    )
+                    .build()
+            }))
+        })
+    }
+
+    /// What can bring this device's person back when every device is
+    /// lost, from its device list (`Device::recovery`): `{ sheets,
+    /// passkeys, agents }`, each a count of those not revoked.
+    pub fn recovery(&self) -> Promise {
+        let device = self.inner.clone();
+        promise(async move {
+            let recovery = device.recovery().await;
+            Ok(Obj::new()
+                .set("sheets", number(recovery.sheets))
+                .set("passkeys", number(recovery.passkeys))
+                .set("agents", number(recovery.agents))
+                .build())
+        })
+    }
+
     /// The personal space of the device's person: 64 hex digits; `null`
     /// for a device of no person, and while the device cannot tell which
     /// space it is.
