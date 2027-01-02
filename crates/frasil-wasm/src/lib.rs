@@ -97,6 +97,8 @@ pub mod space;
 pub mod space_file;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub mod streams;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod sync;
 
 /// A promise for `future`, which owns everything it uses.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

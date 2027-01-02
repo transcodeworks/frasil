@@ -691,6 +691,89 @@ async fn a_lost_connection_connects_again_by_itself_and_syncs() {
     peer.shutdown().await;
 }
 
+/// A lost connection leaves the space away, not caught up, while the
+/// device cannot reach the peer: a wait times out. Once a transport runs
+/// again, the space is caught up only after the new exchange, and then
+/// holds what another device wrote while it was away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_connection_is_away_until_a_new_exchange_catches_up() {
+    let peer = spawn_loopback().await.unwrap();
+    let front = Front::start(&peer).await;
+    let (alice, bob, space) = two_members().await;
+    let alice = Device::from_engine(alice, Options::new()).unwrap();
+    let alices = alice
+        .space(frasil::SpaceId::from_bytes(space.0))
+        .await
+        .unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let mut events = alice.events();
+    let into = told.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            if let Event::SyncChanged { state, .. } = event {
+                lock(&into).push(state);
+            }
+        }
+    });
+    let link = alice.connect(&front.origin).await.unwrap();
+    let bob_link = connect_server(&bob, &peer.origin, vec![space])
+        .await
+        .unwrap();
+    let status = within(alices.wait_caught_up(DEADLINE)).await.unwrap();
+    assert_eq!(
+        status.sources[0].source,
+        frasil::SyncSource::Peer(link.url().to_owned())
+    );
+
+    // Every transport opened from now on closes before any grant.
+    front.close_early(usize::MAX, None);
+    front.cut_all();
+    until(|| async { alices.sync_status().await.state == frasil::SyncState::Away }).await;
+    let status = alices.sync_status().await;
+    assert!(status.sources.is_empty());
+    assert_eq!(
+        status.caught_up_with,
+        [frasil::SyncSource::Peer(link.url().to_owned())],
+        "whom it was caught up with, until it stopped"
+    );
+    let waited = alices.wait_caught_up(Duration::from_secs(1)).await;
+    assert!(matches!(waited, Err(frasil::Error::Timeout)), "{waited:?}");
+
+    // Bob writes while Alice is away; once she reaches the peer again, the
+    // wait returns only once she holds it.
+    let doc = bob.new_document().unwrap();
+    bob.edit_document(space, &doc, |d| {
+        d.get_text("body").insert(0, "while away").unwrap();
+    })
+    .await
+    .unwrap();
+    durable(&bob, &space).await;
+    front.close_early(0, None);
+    let status = within(alices.wait_caught_up(DEADLINE)).await.unwrap();
+    assert!(status.is_caught_up());
+    assert_eq!(
+        text_of(alice.engine(), &space, &doc.stream())
+            .await
+            .as_deref(),
+        Some("while away")
+    );
+    assert!(link.status().losses >= 1);
+    until(|| async { lock(&told).len() >= 5 }).await;
+    assert_eq!(
+        *lock(&told),
+        [
+            frasil::SyncState::CatchingUp,
+            frasil::SyncState::CaughtUp,
+            frasil::SyncState::Away,
+            frasil::SyncState::CatchingUp,
+            frasil::SyncState::CaughtUp,
+        ]
+    );
+    link.close();
+    bob_link.close();
+    peer.shutdown().await;
+}
+
 /// `Device::connect` called again at once after a WebSocket was dropped
 /// with no close frame returns the same connection, which dials now: the
 /// peer sees one WebSocket more that presents the space, not two, and the

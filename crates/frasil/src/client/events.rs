@@ -557,6 +557,34 @@ pub enum Event {
         /// What changed.
         change: PeerChange,
     },
+    /// Where the space stands with the sources this device syncs it with
+    /// changed ([`SyncState`](super::SyncState)): it is now catching up,
+    /// caught up, or away, or not yet again when its sources went before it
+    /// was caught up with any. Raised when the state changes, and only then: a
+    /// second source caught up with, a source that connects without
+    /// listing yet, or a change of the count of changes to send raises
+    /// nothing; [`Space::observe_sync`](super::Space::observe_sync) and
+    /// [`Event::PendingChanges`] tell those. A space that is not yet when
+    /// the device opens raises nothing until that changes. Nothing is
+    /// raised once [`Device::close`](super::Device::close) returned, nor
+    /// for a space that is not the device's own yet, followed only to
+    /// check a welcome or held for the application; once it is the
+    /// device's, its state is raised with
+    /// [`Event::SpaceWelcomed`], unless it is not yet.
+    ///
+    /// These events tell changes, not where a space stands: an [`Events`]
+    /// asked for later starts after what was raised before. One that fell
+    /// more than 256 of these changes behind skips those it missed and is
+    /// told where each space stands now, when that differs from what it
+    /// was last told, so that a space caught up and away again meanwhile
+    /// may raise nothing. [`Space::sync_status`](super::Space::sync_status)
+    /// says where it stands.
+    SyncChanged {
+        /// The space.
+        space: SpaceId,
+        /// Where it stands now.
+        state: super::SyncState,
+    },
     /// This peer needs a later version to follow the space's checkpoints.
     PeerNeedsVersion {
         /// The space.
@@ -910,6 +938,28 @@ async fn next_devices(devices: &mut Option<broadcast::Receiver<()>>) {
     }
 }
 
+/// The next change of a space's sync state, or `None` when this holder
+/// fell behind and changes were skipped: it then starts after the changes
+/// made so far, for its caller to read where each space stands. Pending
+/// forever once the device stopped sending them.
+async fn next_sync(
+    news: &mut Option<broadcast::Receiver<(frasil_events::EventId, super::SyncState)>>,
+) -> Option<(frasil_events::EventId, super::SyncState)> {
+    loop {
+        let Some(receiver) = news.as_mut() else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Ok(news) => return Some(news),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                *receiver = receiver.resubscribe();
+                return None;
+            }
+            Err(broadcast::error::RecvError::Closed) => *news = None,
+        }
+    }
+}
+
 /// What became of the next welcome the device took.
 async fn next_welcome(
     welcomes: &mut Option<broadcast::Receiver<crate::device::WelcomeNews>>,
@@ -970,6 +1020,10 @@ pub struct Events {
     removed: BTreeSet<frasil_events::EventId>,
     /// The checkpoint reports this holder gave.
     checkpoint_reports: Vec<Event>,
+    /// Changes of the spaces' sync states, while the device sends them.
+    sync: Option<broadcast::Receiver<(frasil_events::EventId, super::SyncState)>>,
+    /// The sync state this holder last raised of each space.
+    sync_told: BTreeMap<frasil_events::EventId, super::SyncState>,
 }
 
 impl Events {
@@ -987,7 +1041,10 @@ impl Events {
         let key_sets = Some(engine.key_set_news());
         let devices = Some(engine.devices_changed());
         let later_news = Some(engine.later_news());
+        let sync = Some(engine.sync_news());
         Self {
+            sync,
+            sync_told: BTreeMap::new(),
             later_news,
             later: Later::default(),
             losses,
@@ -1037,6 +1094,34 @@ impl Events {
                 ready = next_ready(&mut self.ready) => return Some(ready),
                 news = next_key_set(&mut self.key_sets) => return Some(news),
                 () = next_devices(&mut self.devices) => return Some(Event::DevicesChanged),
+                news = next_sync(&mut self.sync) => {
+                    // Nothing once the device closed.
+                    if self.engine.sync_closed() {
+                        continue;
+                    }
+                    // A holder that fell behind is told where each space
+                    // stands now, when that is not what it was last told.
+                    let (changes, behind) = match news {
+                        Some(change) => (vec![change], false),
+                        None => (self.engine.sync_states(), true),
+                    };
+                    for (space, state) in changes {
+                        // Nothing of a space that is not the device's own yet.
+                        if self.engine.is_hidden(&space).await {
+                            continue;
+                        }
+                        let told = self.sync_told.get(&space).copied();
+                        if told == Some(state) || (behind && told.unwrap_or_default() == state) {
+                            continue;
+                        }
+                        self.sync_told.insert(space, state);
+                        self.queued.push_back(Event::SyncChanged {
+                            space: SpaceId::of(space),
+                            state,
+                        });
+                    }
+                    continue;
+                }
                 change = next_later(&mut self.later_news) => {
                     match change {
                         LaterChange::News(news) => self.later_changed(news).await,
@@ -1063,6 +1148,16 @@ impl Events {
                 news = next_welcome(&mut self.welcomes) => {
                     match news {
                         crate::device::WelcomeNews::Kept(space) => {
+                            // Where it stands, now that it is the device's.
+                            let state = self.engine.sync_standing(&space).state;
+                            if state != super::SyncState::NotYet
+                                && self.sync_told.insert(space, state) != Some(state)
+                            {
+                                self.queued.push_back(Event::SyncChanged {
+                                    space: SpaceId::of(space),
+                                    state,
+                                });
+                            }
                             return Some(Event::SpaceWelcomed { space: SpaceId::of(space) });
                         }
                         crate::device::WelcomeNews::DeclineConfirmed(space) => {

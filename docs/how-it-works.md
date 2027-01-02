@@ -754,6 +754,88 @@ replica that knows no feature statements keeps and forwards the unit as
 any unit of the system stream. See [units.md](spec/units.md), 2.12 and
 3.11, and [Checkpoints](checkpoints.md), "Soon and now".
 
+## Knowing where a device stands
+
+When a connection starts to sync a space, each side lists what it holds
+(`Heads`), and each sends the other what it lacks ([units.md](spec/units.md),
+3.14 "Sync", "The exchange"). Once a device holds everything the other side
+listed, and the connection stays up, what arrives after is pushed as it is
+stored. So a device can say, with no polling and no new message, whether it
+is **caught up**: it holds every event a connected source listed when its
+sync began. A source is an always-on peer that granted the space with the
+fetch right on a connection now, while the space's sync with peers is not
+paused, or a member's device on a member connection whose attach both sides
+admitted.
+
+```mermaid
+stateDiagram-v2
+    [*] --> NotYet
+    NotYet --> CatchingUp: a source connects
+    CatchingUp --> NotYet: every source lost before any was caught up with
+    CatchingUp --> CaughtUp: everything each source listed is held
+    CaughtUp --> CatchingUp: another source lists more
+    CaughtUp --> Away: every source lost, moved or paused
+    CatchingUp --> Away: every source lost, moved or paused
+    Away --> CatchingUp: a source connects again
+```
+
+- `Space::sync_status` gives the state, each source (`SyncSource::Peer` by
+  the URL given to `Device::connect`, `SyncSource::Member` by its ID) with
+  whether it has listed and whether the device holds all of it, when the
+  device last became caught up and with whom, whether sync is paused, and
+  the count of the device's own changes still to send. That count is no part
+  of the state: a device can be caught up with changes of its own to send.
+- An event counts once it is placed, or held as its base's stub, or, for a
+  stream the device does not hold, as a checked witness. One waiting for a
+  parent does not count until the parent arrives. Events that arrive by any
+  route count: from another source, a member, or a file.
+- A lost transport, a peer's `moved`, a forgotten space, a closed connection
+  and a pause drop the source at once. After a redial the device is caught
+  up again only once the new exchange's list is held, not on what it held
+  before. A second source that lists more than the first keeps the space
+  catching up until the device holds that too.
+- `Space::wait_caught_up(within)` returns as soon as the space is caught up,
+  at once when it already is. It fails with `Error::Timeout` after `within`,
+  as with a peer that is never reachable, and with `Error::NotAllowed` at
+  once when the device closes. `Space::wait_caught_up_with_peer` waits for a
+  peer's word, not a member's.
+- `Space::observe_sync` follows the status, and `Event::SyncChanged` reports
+  each change of the state, and only those. The events tell changes: a
+  screen that shows the state reads `Space::sync_status` or observes it.
+
+```rust
+device.connect("https://peer.example.org").await?;
+let space = device.space(space_id).await?;
+let status = space.wait_caught_up(Duration::from_secs(30)).await?;
+// Every event the peer listed is here: show the space as up to date.
+```
+
+What it cannot say: that the source itself holds everything (a peer that
+another device has not reached yet, a member that was offline), or that
+nobody has changes still to send. `SyncStatus::sources` names the sources,
+so that a screen can say with whom the device is caught up. A connection
+that stopped carrying without closing counts as connected until its
+keep-alive finds out, so for that long a space may still read caught up.
+An event a source listed that the device never comes to place, such as one
+the source then does not serve, keeps the space catching up while that
+source is connected: its entry in `sources` stays listed and not caught up, and a
+wait times out. It covers
+events, not file bytes, which arrive as they are read or kept, and not an
+index, which is brought up to date after the wait (see [index.md](index.md),
+"Opening and keeping it current"). Nothing of it is kept at rest: each time
+the device opens, a space starts as not yet.
+
+`PeerStatus::caught_up`, on a connection's status, is older and says less:
+the spaces in which the device held, at least once on that connection,
+everything the peer listed. It stays set across a lost transport.
+
+In the browser package these are `space.syncStatus()`, `space.isCaughtUp()`,
+`space.waitCaughtUp(withinMs)`, `space.waitCaughtUpWithPeer(withinMs)`,
+`space.observeSync()` and the `syncChanged` event; in the Swift and Kotlin
+bindings, `syncStatus`, `isCaughtUp`, `waitCaughtUp(withinMs)`,
+`waitCaughtUpWithPeer(withinMs)`, `observeSync(listener)` and
+`syncReports(listener)`.
+
 ## Writing straight after opening
 
 A device opened from a store that may have been restored from a backup

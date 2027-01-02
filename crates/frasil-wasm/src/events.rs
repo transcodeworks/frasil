@@ -200,6 +200,11 @@ fn event_out(event: &Event) -> JsValue {
                 .build(),
             _ => Obj::new().set("kind", "other").build(),
         },
+        Event::SyncChanged { space, state } => Obj::new()
+            .set("kind", "syncChanged")
+            .set("space", space.to_string())
+            .set("state", crate::sync::state_name(*state))
+            .build(),
         Event::PeerNeedsVersion { space, peer } => Obj::new()
             .set("kind", "peerNeedsVersion")
             .set("space", space.to_string())

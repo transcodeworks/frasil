@@ -684,6 +684,15 @@ internal interface UniffiCallbackInterfaceWriteStateListenerMethod1 : com.sun.jn
 internal interface UniffiCallbackInterfaceAdmissionListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`code`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceSyncListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`status`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceSyncListenerMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceSyncReportListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "arrived")
 internal open class UniffiVTableCallbackInterfaceArrivalListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -955,6 +964,47 @@ internal open class UniffiVTableCallbackInterfaceAdmissionListener(
     }
 
 }
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "status", "failed")
+internal open class UniffiVTableCallbackInterfaceSyncListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `status`: UniffiCallbackInterfaceSyncListenerMethod0? = null,
+    @JvmField internal var `failed`: UniffiCallbackInterfaceSyncListenerMethod1? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `status`: UniffiCallbackInterfaceSyncListenerMethod0? = null,
+        `failed`: UniffiCallbackInterfaceSyncListenerMethod1? = null,
+    ): UniffiVTableCallbackInterfaceSyncListener(`uniffiFree`,`uniffiClone`,`status`,`failed`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSyncListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `status` = other.`status`
+        `failed` = other.`failed`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "reported")
+internal open class UniffiVTableCallbackInterfaceSyncReportListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `reported`: UniffiCallbackInterfaceSyncReportListenerMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `reported`: UniffiCallbackInterfaceSyncReportListenerMethod0? = null,
+    ): UniffiVTableCallbackInterfaceSyncReportListener(`uniffiFree`,`uniffiClone`,`reported`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSyncReportListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `reported` = other.`reported`
+    }
+
+}
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
@@ -1098,6 +1148,8 @@ external fun uniffi_frasil_uniffi_checksum_method_device_join(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage(
 ): Int
+external fun uniffi_frasil_uniffi_checksum_method_device_sync_reports(
+): Int
 external fun uniffi_frasil_uniffi_checksum_method_durablelistener_durable(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_method_durablelistener_failed(
@@ -1178,6 +1230,16 @@ external fun uniffi_frasil_uniffi_checksum_method_space_invite(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_method_space_invite_with(
 ): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_is_caught_up(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_observe_sync(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_sync_status(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_wait_caught_up(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_space_wait_caught_up_with_peer(
+): Int
 external fun uniffi_frasil_uniffi_checksum_method_subscription_cancel(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_method_welcomelistener_held(
@@ -1226,6 +1288,12 @@ external fun uniffi_frasil_uniffi_checksum_method_blobreader_verified(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes(
 ): Int
+external fun uniffi_frasil_uniffi_checksum_method_synclistener_status(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_synclistener_failed(
+): Int
+external fun uniffi_frasil_uniffi_checksum_method_syncreportlistener_reported(
+): Int
 external fun uniffi_frasil_uniffi_checksum_constructor_device_open(
 ): Int
 external fun uniffi_frasil_uniffi_checksum_constructor_device_open_in_memory(
@@ -1258,6 +1326,8 @@ internal object UniffiLib {
         uniffiCallbackInterfaceKeySetListener.register(this)
         uniffiCallbackInterfaceLossListener.register(this)
         uniffiCallbackInterfacePeerConnectionListener.register(this)
+        uniffiCallbackInterfaceSyncListener.register(this)
+        uniffiCallbackInterfaceSyncReportListener.register(this)
         uniffiCallbackInterfaceWelcomeListener.register(this)
         uniffiCallbackInterfaceWriteReadyListener.register(this)
         uniffiCallbackInterfaceWriteStateListener.register(this)
@@ -1425,6 +1495,8 @@ external fun uniffi_frasil_uniffi_fn_method_device_join(`ptr`: Long,`invitation`
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_device_blob_cache_usage(`ptr`: Long,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_device_sync_reports(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
 external fun uniffi_frasil_uniffi_fn_clone_durablelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_free_durablelistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1533,6 +1605,16 @@ external fun uniffi_frasil_uniffi_fn_method_space_invite(`ptr`: Long,`level`: Ru
 ): Long
 external fun uniffi_frasil_uniffi_fn_method_space_invite_with(`ptr`: Long,`level`: RustBuffer.ByValue,`history`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`listener`: Long,
 ): Long
+external fun uniffi_frasil_uniffi_fn_method_space_is_caught_up(`ptr`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_observe_sync(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_sync_status(`ptr`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_wait_caught_up(`ptr`: Long,`withinMs`: Long,
+): Long
+external fun uniffi_frasil_uniffi_fn_method_space_wait_caught_up_with_peer(`ptr`: Long,`withinMs`: Long,
+): Long
 external fun uniffi_frasil_uniffi_fn_clone_subscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_frasil_uniffi_fn_free_subscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1623,6 +1705,24 @@ external fun uniffi_frasil_uniffi_fn_method_blobreader_verified(`ptr`: Long,unif
 ): RustBuffer.ByValue
 external fun uniffi_frasil_uniffi_fn_method_blobreader_window_bytes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
+external fun uniffi_frasil_uniffi_fn_clone_synclistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_free_synclistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_init_callback_vtable_synclistener(`vtable`: UniffiVTableCallbackInterfaceSyncListener,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_synclistener_status(`ptr`: Long,`status`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_synclistener_failed(`ptr`: Long,`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_clone_syncreportlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
+external fun uniffi_frasil_uniffi_fn_free_syncreportlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_frasil_uniffi_fn_init_callback_vtable_syncreportlistener(`vtable`: UniffiVTableCallbackInterfaceSyncReportListener,
+): Unit
+external fun uniffi_frasil_uniffi_fn_method_syncreportlistener_reported(`ptr`: Long,`report`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
 external fun ffi_frasil_uniffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun ffi_frasil_uniffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1922,6 +2022,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_device_blob_cache_usage() != 31009) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_device_sync_reports() != 58541) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_durablelistener_durable() != 34948) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2042,6 +2145,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_frasil_uniffi_checksum_method_space_invite_with() != 28810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_is_caught_up() != 40128) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_observe_sync() != 35284) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_sync_status() != 26447) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_caught_up() != 20291) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_space_wait_caught_up_with_peer() != 11320) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_frasil_uniffi_checksum_method_subscription_cancel() != 4179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2112,6 +2230,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_method_blobreader_window_bytes() != 14590) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_synclistener_status() != 26835) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_synclistener_failed() != 12754) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_frasil_uniffi_checksum_method_syncreportlistener_reported() != 22923) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_frasil_uniffi_checksum_constructor_device_open() != 9822) {
@@ -6570,6 +6697,12 @@ public interface DeviceInterface {
      */
     suspend fun `blobCacheUsage`(): BlobCacheUsage
 
+    /**
+     * Follows each change of where the device's spaces stand, from now
+     * on.
+     */
+    fun `syncReports`(`listener`: SyncReportListener): Subscription
+
     companion object
 }
 
@@ -7623,6 +7756,23 @@ open class Device: Disposable, AutoCloseable, DeviceInterface
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+
+    /**
+     * Follows each change of where the device's spaces stand, from now
+     * on.
+     */override fun `syncReports`(`listener`: SyncReportListener): Subscription {
+            return FfiConverterTypeSubscription.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_device_sync_reports(
+        it,
+        FfiConverterTypeSyncReportListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+
 
 
 
@@ -9739,6 +9889,39 @@ public interface SpaceInterface {
      */
     suspend fun `inviteWith`(`level`: kotlin.String, `history`: kotlin.String, `name`: kotlin.String, `listener`: AdmissionListener): Invitation
 
+    /**
+     * Whether the space is caught up now.
+     */
+    suspend fun `isCaughtUp`(): kotlin.Boolean
+
+    /**
+     * Follows where the space stands: the current status, then each
+     * change.
+     */
+    fun `observeSync`(`listener`: SyncListener): Subscription
+
+    /**
+     * Where the space stands with the sources this device syncs it with:
+     * `CaughtUp` once the device holds everything a connected source
+     * listed when its sync began. It says nothing of the source itself,
+     * and covers events, not file bytes, nor an index.
+     */
+    suspend fun `syncStatus`(): SyncStatus
+
+    /**
+     * Waits at most `within_ms` milliseconds until the space is caught
+     * up, and returns its status; at once when it already is. Fails with
+     * `Timeout` when it is not by then, and at once when the device shuts
+     * down.
+     */
+    suspend fun `waitCaughtUp`(`withinMs`: kotlin.ULong): SyncStatus
+
+    /**
+     * As `wait_caught_up`, until the device is caught up with an
+     * always-on peer.
+     */
+    suspend fun `waitCaughtUpWithPeer`(`withinMs`: kotlin.ULong): SyncStatus
+
     companion object
 }
 
@@ -10700,6 +10883,124 @@ open class Space: Disposable, AutoCloseable, SpaceInterface
     }
 
 
+    /**
+     * Whether the space is caught up now.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `isCaughtUp`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_is_caught_up(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * Follows where the space stands: the current status, then each
+     * change.
+     */override fun `observeSync`(`listener`: SyncListener): Subscription {
+            return FfiConverterTypeSubscription.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_space_observe_sync(
+        it,
+        FfiConverterTypeSyncListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * Where the space stands with the sources this device syncs it with:
+     * `CaughtUp` once the device holds everything a connected source
+     * listed when its sync began. It says nothing of the source itself,
+     * and covers events, not file bytes, nor an index.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `syncStatus`() : SyncStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_sync_status(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeSyncStatus.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * Waits at most `within_ms` milliseconds until the space is caught
+     * up, and returns its status; at once when it already is. Fails with
+     * `Timeout` when it is not by then, and at once when the device shuts
+     * down.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `waitCaughtUp`(`withinMs`: kotlin.ULong) : SyncStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_wait_caught_up(
+                uniffiHandle,
+                FfiConverterULong.lower(`withinMs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeSyncStatus.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * As `wait_caught_up`, until the device is caught up with an
+     * always-on peer.
+     */
+    @Throws(FrasilException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `waitCaughtUpWithPeer`(`withinMs`: kotlin.ULong) : SyncStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_frasil_uniffi_fn_method_space_wait_caught_up_with_peer(
+                uniffiHandle,
+                FfiConverterULong.lower(`withinMs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_frasil_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_frasil_uniffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeSyncStatus.lift(it) },
+        // Error FFI converter
+        FrasilException.ErrorHandler,
+    )
+    }
+
+
 
 
 
@@ -10994,6 +11295,673 @@ public object FfiConverterTypeSubscription: FfiConverter<Subscription, Long> {
     override fun allocationSize(value: Subscription) = 8UL
 
     override fun write(value: Subscription, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears where a space stands with its sources.
+ */
+public interface SyncListener {
+
+    /**
+     * The status, then each time it differs.
+     */
+    fun `status`(`status`: SyncStatus)
+
+    /**
+     * The read failed.
+     */
+    fun `failed`(`message`: kotlin.String)
+
+    companion object
+}
+
+/**
+ * Hears where a space stands with its sources.
+ */
+open class SyncListenerImpl: Disposable, AutoCloseable, SyncListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_frasil_uniffi_fn_free_synclistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_frasil_uniffi_fn_clone_synclistener(handle, status)
+        }
+    }
+
+
+    /**
+     * The status, then each time it differs.
+     */override fun `status`(`status`: SyncStatus)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_synclistener_status(
+        it,
+        FfiConverterTypeSyncStatus.lower(`status`),_status)
+}
+    }
+
+
+
+
+    /**
+     * The read failed.
+     */override fun `failed`(`message`: kotlin.String)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_synclistener_failed(
+        it,
+        FfiConverterString.lower(`message`),_status)
+}
+    }
+
+
+
+
+
+
+
+
+
+
+    /**
+     * @suppress
+     */
+    companion object
+
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceSyncListener {
+    internal object `status`: UniffiCallbackInterfaceSyncListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`status`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeSyncListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`status`(
+                    FfiConverterTypeSyncStatus.lift(`status`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `failed`: UniffiCallbackInterfaceSyncListenerMethod1 {
+        override fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeSyncListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`failed`(
+                    FfiConverterString.lift(`message`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeSyncListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeSyncListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceSyncListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `status`,
+        `failed`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_frasil_uniffi_fn_init_callback_vtable_synclistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncListener: FfiConverter<SyncListener, Long> {
+    internal val handleMap = UniffiHandleMap<SyncListener>()
+
+    override fun lower(value: SyncListener): Long {
+        if (value is SyncListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): SyncListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SyncListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): SyncListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: SyncListener) = 8UL
+
+    override fun write(value: SyncListener, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears each change of where the device's spaces stand.
+ */
+public interface SyncReportListener {
+
+    /**
+     * A space's state changed.
+     */
+    fun `reported`(`report`: SyncReport)
+
+    companion object
+}
+
+/**
+ * Hears each change of where the device's spaces stand.
+ */
+open class SyncReportListenerImpl: Disposable, AutoCloseable, SyncReportListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_frasil_uniffi_fn_free_syncreportlistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_frasil_uniffi_fn_clone_syncreportlistener(handle, status)
+        }
+    }
+
+
+    /**
+     * A space's state changed.
+     */override fun `reported`(`report`: SyncReport)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_frasil_uniffi_fn_method_syncreportlistener_reported(
+        it,
+        FfiConverterTypeSyncReport.lower(`report`),_status)
+}
+    }
+
+
+
+
+
+
+
+
+
+
+    /**
+     * @suppress
+     */
+    companion object
+
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceSyncReportListener {
+    internal object `reported`: UniffiCallbackInterfaceSyncReportListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`report`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeSyncReportListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`reported`(
+                    FfiConverterTypeSyncReport.lift(`report`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeSyncReportListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeSyncReportListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceSyncReportListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `reported`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_frasil_uniffi_fn_init_callback_vtable_syncreportlistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncReportListener: FfiConverter<SyncReportListener, Long> {
+    internal val handleMap = UniffiHandleMap<SyncReportListener>()
+
+    override fun lower(value: SyncReportListener): Long {
+        if (value is SyncReportListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): SyncReportListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SyncReportListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): SyncReportListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: SyncReportListener) = 8UL
+
+    override fun write(value: SyncReportListener, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -13418,6 +14386,194 @@ public object FfiConverterTypeReadOptions: FfiConverterRustBuffer<ReadOptions> {
 
 
 /**
+ * A change of where a space stands, as the device reports it: only when
+ * the state changes, and nothing once `Device::shutdown` was called.
+ */
+data class SyncReport (
+    /**
+     * The space's ID.
+     */
+    var `space`: kotlin.String
+    ,
+    /**
+     * Where it stands now.
+     */
+    var `state`: SyncState
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncReport: FfiConverterRustBuffer<SyncReport> {
+    override fun read(buf: ByteBuffer): SyncReport {
+        return SyncReport(
+            FfiConverterString.read(buf),
+            FfiConverterTypeSyncState.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SyncReport) = (
+            FfiConverterString.allocationSize(value.`space`) +
+            FfiConverterTypeSyncState.allocationSize(value.`state`)
+    )
+
+    override fun write(value: SyncReport, buf: ByteBuffer) {
+            FfiConverterString.write(value.`space`, buf)
+            FfiConverterTypeSyncState.write(value.`state`, buf)
+    }
+}
+
+
+
+/**
+ * Where a space stands with one source.
+ */
+data class SyncSourceStatus (
+    /**
+     * The source.
+     */
+    var `source`: SyncSource
+    ,
+    /**
+     * Whether it has listed what it holds on its current connection.
+     */
+    var `listed`: kotlin.Boolean
+    ,
+    /**
+     * Whether this device holds everything it listed.
+     */
+    var `caughtUp`: kotlin.Boolean
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncSourceStatus: FfiConverterRustBuffer<SyncSourceStatus> {
+    override fun read(buf: ByteBuffer): SyncSourceStatus {
+        return SyncSourceStatus(
+            FfiConverterTypeSyncSource.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SyncSourceStatus) = (
+            FfiConverterTypeSyncSource.allocationSize(value.`source`) +
+            FfiConverterBoolean.allocationSize(value.`listed`) +
+            FfiConverterBoolean.allocationSize(value.`caughtUp`)
+    )
+
+    override fun write(value: SyncSourceStatus, buf: ByteBuffer) {
+            FfiConverterTypeSyncSource.write(value.`source`, buf)
+            FfiConverterBoolean.write(value.`listed`, buf)
+            FfiConverterBoolean.write(value.`caughtUp`, buf)
+    }
+}
+
+
+
+/**
+ * Where a space stands with the sources the device syncs it with, and
+ * what it has still to send.
+ */
+data class SyncStatus (
+    /**
+     * Where it stands.
+     */
+    var `state`: SyncState
+    ,
+    /**
+     * Every source connected for the space now, and where the space
+     * stands with each.
+     */
+    var `sources`: List<SyncSourceStatus>
+    ,
+    /**
+     * While `CaughtUp`, when the device last became so since it opened;
+     * once it is no longer, when it stopped being so: seconds since
+     * 1970-01-01T00:00:00Z by the device's clock. None when it has not
+     * been caught up in the space since it opened.
+     */
+    var `caughtUpAt`: kotlin.ULong?
+    ,
+    /**
+     * The sources it was caught up with then, or is now.
+     */
+    var `caughtUpWith`: List<SyncSource>
+    ,
+    /**
+     * This device's changes in the space not yet durable: what it has
+     * still to send. It is no part of `state`.
+     */
+    var `pendingChanges`: kotlin.ULong
+    ,
+    /**
+     * Whether the space's sync with always-on peers is paused.
+     */
+    var `paused`: kotlin.Boolean
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncStatus: FfiConverterRustBuffer<SyncStatus> {
+    override fun read(buf: ByteBuffer): SyncStatus {
+        return SyncStatus(
+            FfiConverterTypeSyncState.read(buf),
+            FfiConverterSequenceTypeSyncSourceStatus.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterSequenceTypeSyncSource.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SyncStatus) = (
+            FfiConverterTypeSyncState.allocationSize(value.`state`) +
+            FfiConverterSequenceTypeSyncSourceStatus.allocationSize(value.`sources`) +
+            FfiConverterOptionalULong.allocationSize(value.`caughtUpAt`) +
+            FfiConverterSequenceTypeSyncSource.allocationSize(value.`caughtUpWith`) +
+            FfiConverterULong.allocationSize(value.`pendingChanges`) +
+            FfiConverterBoolean.allocationSize(value.`paused`)
+    )
+
+    override fun write(value: SyncStatus, buf: ByteBuffer) {
+            FfiConverterTypeSyncState.write(value.`state`, buf)
+            FfiConverterSequenceTypeSyncSourceStatus.write(value.`sources`, buf)
+            FfiConverterOptionalULong.write(value.`caughtUpAt`, buf)
+            FfiConverterSequenceTypeSyncSource.write(value.`caughtUpWith`, buf)
+            FfiConverterULong.write(value.`pendingChanges`, buf)
+            FfiConverterBoolean.write(value.`paused`, buf)
+    }
+}
+
+
+
+/**
  * What a space needs of a later version of Frasil than this build, now or
  * soon (units.md, 3.11 "Feature statements").
  */
@@ -15743,6 +16899,157 @@ public object FfiConverterTypePeerConnectionReport : FfiConverterRustBuffer<Peer
 
 
 /**
+ * A source a space syncs with.
+ */
+sealed class SyncSource {
+
+    /**
+     * An always-on peer, by its URL as given to `Device::connect`.
+     */
+    data class Peer(
+        /**
+         * The peer's URL.
+         */
+        val `url`: kotlin.String) : SyncSource()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * A member's device, over a member connection.
+     */
+    data class Member(
+        /**
+         * Its member ID.
+         */
+        val `id`: kotlin.String) : SyncSource()
+
+    {
+
+
+        companion object
+    }
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncSource : FfiConverterRustBuffer<SyncSource>{
+    override fun read(buf: ByteBuffer): SyncSource {
+        return when(buf.getInt()) {
+            1 -> SyncSource.Peer(
+                FfiConverterString.read(buf),
+                )
+            2 -> SyncSource.Member(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: SyncSource) = when(value) {
+        is SyncSource.Peer -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`url`)
+            )
+        }
+        is SyncSource.Member -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`id`)
+            )
+        }
+    }
+
+    override fun write(value: SyncSource, buf: ByteBuffer) {
+        when(value) {
+            is SyncSource.Peer -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`url`, buf)
+                Unit
+            }
+            is SyncSource.Member -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`id`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * Where a space stands with the sources the device syncs it with.
+ */
+
+enum class SyncState {
+
+    /**
+     * No source has been connected for the space since the device opened.
+     */
+    NOT_YET,
+    /**
+     * A source is connected, and either none has listed what it holds
+     * yet, or the device lacks something one listed.
+     */
+    CATCHING_UP,
+    /**
+     * The device holds everything a connected source listed when its
+     * sync began, and no connected source listed anything it lacks.
+     */
+    CAUGHT_UP,
+    /**
+     * No source is connected now, though one was since the device opened.
+     */
+    AWAY;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncState: FfiConverterRustBuffer<SyncState> {
+    override fun read(buf: ByteBuffer) = try {
+        SyncState.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SyncState) = 4UL
+
+    override fun write(value: SyncState, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * Which checks of the object format have passed on what a [`BlobReader`]
  * gave (units.md, 3.3 Reading an object).
  */
@@ -16700,6 +18007,34 @@ public object FfiConverterSequenceTypePendingListCheckpoint: FfiConverterRustBuf
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeSyncSourceStatus: FfiConverterRustBuffer<List<SyncSourceStatus>> {
+    override fun read(buf: ByteBuffer): List<SyncSourceStatus> {
+        val len = buf.getInt()
+        return List<SyncSourceStatus>(len) {
+            FfiConverterTypeSyncSourceStatus.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SyncSourceStatus>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSyncSourceStatus.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SyncSourceStatus>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSyncSourceStatus.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffer<List<WelcomeDecline>> {
     override fun read(buf: ByteBuffer): List<WelcomeDecline> {
         val len = buf.getInt()
@@ -16718,6 +18053,34 @@ public object FfiConverterSequenceTypeWelcomeDecline: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWelcomeDecline.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeSyncSource: FfiConverterRustBuffer<List<SyncSource>> {
+    override fun read(buf: ByteBuffer): List<SyncSource> {
+        val len = buf.getInt()
+        return List<SyncSource>(len) {
+            FfiConverterTypeSyncSource.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SyncSource>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSyncSource.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SyncSource>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSyncSource.write(it, buf)
         }
     }
 }

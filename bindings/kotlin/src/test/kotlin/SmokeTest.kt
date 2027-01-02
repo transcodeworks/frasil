@@ -20,6 +20,9 @@ import frasil.PeerConnectionReport
 import frasil.WelcomeListener
 import frasil.WelcomePolicy
 import frasil.ReadOptions
+import frasil.SyncListener
+import frasil.SyncState
+import frasil.SyncStatus
 import frasil.UpdateState
 import frasil.WriteState
 import java.util.concurrent.CopyOnWriteArrayList
@@ -256,6 +259,30 @@ class SmokeTest {
         assertEquals(PeerConnectionReport.Retrying("https://127.0.0.1:1", null), reports[0])
         // Only a URL the device may not use fails.
         assertFailsWith<FrasilException> { device.connectWhenReachable("http://peer.example") }
+        following.cancel()
+        device.shutdown()
+        device.close()
+    }
+
+    @Test fun aSpaceWithNoPeerIsNotYetCaughtUp() = runBlocking {
+        val device = Device.openInMemory(ByteArray(32) { 10 })
+        val space = device.createSpace()
+        val status = space.syncStatus()
+        assertEquals(SyncState.NOT_YET, status.state)
+        assertTrue(status.sources.isEmpty())
+        assertNull(status.caughtUpAt)
+        assertFalse(status.paused)
+        assertFalse(space.isCaughtUp())
+        // No peer: the wait times out.
+        assertFailsWith<FrasilException> { space.waitCaughtUp(100uL) }
+        val heard = CopyOnWriteArrayList<SyncStatus>()
+        val following = space.observeSync(object : SyncListener {
+            override fun status(status: SyncStatus) { heard.add(status) }
+            override fun failed(message: String) {}
+        })
+        assertEquals(SyncState.NOT_YET, heard.until { true }.state)
+        space.pauseSync()
+        assertEquals(SyncState.NOT_YET, heard.until { it.paused }.state)
         following.cancel()
         device.shutdown()
         device.close()

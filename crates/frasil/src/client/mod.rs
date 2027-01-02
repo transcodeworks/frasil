@@ -51,6 +51,7 @@ mod recovery;
 mod release;
 mod space;
 mod streams;
+mod sync_status;
 #[cfg(all(
     feature = "ext-deposit-tokens",
     any(feature = "server", feature = "iroh", feature = "server-socket")
@@ -192,6 +193,7 @@ pub use streams::{Document, OnLimit, SetText};
 pub use streams::{LastChange, Records, Row, RowWithMetadata, Transaction};
 #[cfg(any(feature = "adapter-loro", feature = "adapter-records"))]
 pub use suggestions::{Suggestion, SuggestionId};
+pub use sync_status::{SyncSource, SyncSourceStatus, SyncState, SyncStatus};
 #[cfg(all(
     feature = "ext-deposit-tokens",
     any(feature = "server", feature = "iroh", feature = "server-socket")
@@ -1311,6 +1313,7 @@ impl Device {
             )?,
             None => peers::connect_default_when_reachable(&self.inner.engine, url, spaces.clone())?,
         };
+        self.inner.engine.name_source(handle.source_link(), url);
         let peer = Peer::new(url, handle, spaces);
         {
             let mut peers = self
@@ -1395,6 +1398,7 @@ impl Device {
             }
             None => peers::connect_default(&self.inner.engine, url, spaces.clone()).await?,
         };
+        self.inner.engine.name_source(handle.source_link(), url);
         Ok(Peer::new(url, handle, spaces))
     }
 
@@ -1580,6 +1584,9 @@ impl Device {
         // A welcome's check settles nothing from now on, so that none acts
         // on the store once the application opens it again.
         self.inner.engine.close_checks();
+        // No change of where a space stands is told from now on, and every
+        // wait for one returns.
+        self.inner.engine.close_sync();
         // Lent documents: what the window holds reaches a unit.
         #[cfg(feature = "adapter-loro")]
         self.inner.engine.flush_all_lent().await?;

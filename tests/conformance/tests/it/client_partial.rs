@@ -186,6 +186,66 @@ async fn a_partial_replica_agrees_with_a_full_one() {
     peer.shutdown().await;
 }
 
+/// A partial replica is caught up with its peer though the peer lists the
+/// head of a document it does not hold: it holds that head as a witness,
+/// which counts. After a new exchange, which lists the peer's heads again,
+/// the wait returns, with the document it holds as the full device wrote
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_partial_replica_is_caught_up_over_streams_it_does_not_hold() {
+    let peer = spawn_loopback().await.unwrap();
+    let alice = device(1, Options::new()).await;
+    let space = alice.create_space().await.unwrap();
+    alice.connect(&peer.origin).await.unwrap();
+    let alpha = space.create_document().unwrap();
+    alpha
+        .edit(|doc| doc.get_text("body").insert(0, "Alpha"))
+        .await
+        .unwrap();
+    let beta = space.create_document().unwrap();
+    beta.edit(|doc| doc.get_text("body").insert(0, "Beta"))
+        .await
+        .unwrap();
+    let bob = device(2, Options::new().partial()).await;
+    let bobs_space = admit(&space, &bob, &peer.origin, Level::Write).await;
+    assert!(bob.engine().is_partial());
+    document_reading(&bobs_space, alpha.id(), "Alpha").await;
+
+    // Alice writes in both; the last change, and so a head at the peer,
+    // is Beta's, which Bob does not hold.
+    alpha
+        .edit(|doc| doc.get_text("body").insert(5, " one"))
+        .await
+        .unwrap();
+    beta.edit(|doc| doc.get_text("body").insert(4, " two"))
+        .await
+        .unwrap();
+    within(space.wait_durable(DEADLINE)).await.unwrap();
+    document_reading(&bobs_space, alpha.id(), "Alpha one").await;
+
+    // A new exchange: the peer lists its heads again.
+    bobs_space.pause_sync();
+    assert_eq!(
+        bobs_space.sync_status().await.state,
+        frasil::SyncState::Away
+    );
+    bobs_space.resume_sync();
+    let status = within(bobs_space.wait_caught_up(DEADLINE)).await.unwrap();
+    assert!(status.caught_up_with_peer(), "{status:?}");
+    let held: Vec<StreamId> = bobs_space
+        .streams()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(held, vec![alpha.id()], "Beta stays out");
+
+    alice.close().await.unwrap();
+    bob.close().await.unwrap();
+    peer.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partial_replica_joins_with_history_over_streams_it_does_not_hold() {
     let alice = device(10, Options::new()).await;

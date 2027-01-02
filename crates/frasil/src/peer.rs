@@ -621,7 +621,10 @@ pub struct PeerStatus {
     /// (peers.md, "Presenting a credential", recovery entries).
     pub registered: BTreeSet<(EventId, [u8; 32])>,
     /// Spaces in which the device has held every head the peer sent under
-    /// the fetch right: it fetched all the peer served, at least once.
+    /// the fetch right: it fetched all the peer served, at least once on
+    /// this connection. A space stays here across a lost transport and the
+    /// transport that follows; [`Space::sync_status`](crate::Space::sync_status)
+    /// says where a space stands now.
     pub caught_up: BTreeSet<EventId>,
     /// Spaces this connection created at the peer.
     pub created: Vec<EventId>,
@@ -739,9 +742,17 @@ pub struct PeerHandle {
     closing: Arc<AtomicBool>,
     /// Where the connection stands.
     phase: watch::Sender<Phase>,
+    /// The connection's number among the sources of its spaces
+    /// ([`crate::sync_state`]), the same across its transports.
+    link: u64,
 }
 
 impl PeerHandle {
+    /// The connection's number among the sources of its spaces.
+    pub(crate) fn source_link(&self) -> u64 {
+        self.link
+    }
+
     /// What the connection has done so far.
     pub fn status(&self) -> PeerStatus {
         self.status
@@ -1701,6 +1712,10 @@ struct Attached {
     /// Events the peer refused `busy` or `rate_limited`, and when each is
     /// sent again (peers.md, "An event refused for now").
     refused_for_now: RefusedForNow,
+    /// The connection as a source of the space: connected once the peer
+    /// granted fetch and live delivery, listed by each `Heads` under them,
+    /// and gone with this attachment, as when its transport ends.
+    source: crate::sync_state::Source,
 }
 
 /// Where the connection's messages go.
@@ -3267,17 +3282,20 @@ async fn start(
     let first = handshake(&device, opened, &runtime).await?;
     let closing = Arc::new(AtomicBool::new(false));
     let phase = watch::Sender::new(Phase::Carrying);
+    let link = device.next_source_link();
     let handle = PeerHandle {
         status: status.clone(),
         commands,
         by,
         closing: closing.clone(),
         phase: phase.clone(),
+        link,
     };
     let spawner = runtime.clone();
     match first {
         Some(dialed) => {
-            let (mut driver, rx) = Driver::new(device, dialed, runtime, by, redial, status, held);
+            let (mut driver, rx) =
+                Driver::new(device, dialed, runtime, (by, link), redial, status, held);
             driver.closing = closing;
             driver.phase = phase;
             driver.also = also;
@@ -3294,6 +3312,7 @@ async fn start(
                     device,
                     runtime,
                     by,
+                    link,
                     also,
                     redial,
                     status,
@@ -3332,12 +3351,14 @@ fn start_unopened(
     let held: VecDeque<Command> = spaces.into_iter().map(Command::Attach).collect();
     let closing = Arc::new(AtomicBool::new(false));
     let phase = watch::Sender::new(Phase::Retrying(None));
+    let link = device.next_source_link();
     let handle = PeerHandle {
         status: status.clone(),
         commands,
         by,
         closing: closing.clone(),
         phase: phase.clone(),
+        link,
     };
     let spawner = runtime.clone();
     spawner.spawn(serve_from_dial(
@@ -3345,6 +3366,7 @@ fn start_unopened(
             device,
             runtime,
             by,
+            link,
             also: Vec::new(),
             redial,
             status,
@@ -3363,6 +3385,8 @@ struct First {
     device: Engine,
     runtime: Runtime,
     by: Acknowledger,
+    /// The connection's number among the sources of its spaces.
+    link: u64,
     also: Vec<Acknowledger>,
     redial: Redial,
     status: Arc<Mutex<PeerStatus>>,
@@ -3384,6 +3408,7 @@ async fn serve_from_dial(
         device,
         runtime,
         by,
+        link,
         also,
         redial,
         status,
@@ -3416,8 +3441,15 @@ async fn serve_from_dial(
             }
             phase.send_replace(Phase::Carrying);
             answer_dialing(&mut dialing, &Ok(()));
-            let (mut driver, rx) =
-                Driver::new(device, dialed, runtime, by, Some(redial), status, held);
+            let (mut driver, rx) = Driver::new(
+                device,
+                dialed,
+                runtime,
+                (by, link),
+                Some(redial),
+                status,
+                held,
+            );
             driver.last_bound = bound;
             driver.closing = closing;
             driver.phase = phase;
@@ -3425,6 +3457,7 @@ async fn serve_from_dial(
             driver.serve_to_end(rx, commands).await;
         }
         Err(why) => {
+            device.source_link_ended(link);
             {
                 let mut status = lock(&status);
                 status.reconnecting = false;
@@ -3558,6 +3591,9 @@ struct Driver {
     runtime: Runtime,
     side: DeviceSide,
     by: Acknowledger,
+    /// The connection's number among the sources of its spaces
+    /// ([`PeerHandle::source_link`]).
+    link: u64,
     /// The peer's other names an administration connection to it may be
     /// opened by: each endpoint key of an origin reached over iroh.
     also: Vec<Acknowledger>,
@@ -3649,7 +3685,7 @@ impl Driver {
         device: Engine,
         dialed: Dialed,
         runtime: Runtime,
-        by: Acknowledger,
+        (by, link): (Acknowledger, u64),
         redial: Option<Redial>,
         status: Arc<Mutex<PeerStatus>>,
         held: VecDeque<Command>,
@@ -3667,6 +3703,7 @@ impl Driver {
             runtime,
             side,
             by,
+            link,
             also: Vec::new(),
             incoming: tx,
             ended,
@@ -3720,6 +3757,7 @@ impl Driver {
         commands: mpsc::UnboundedReceiver<Command>,
     ) {
         let why = self.serve(incoming, commands).await;
+        self.device.source_link_ended(self.link);
         // The fetches that run beside the connection end with it.
         #[cfg(any(feature = "server", feature = "server-socket"))]
         self.fetches.stop.cancel();
@@ -4467,6 +4505,7 @@ impl Driver {
                 present_wait: None,
                 present_scheduled: false,
                 refused_for_now: RefusedForNow::default(),
+                source: crate::sync_state::Source::new(&self.device, space, self.by, self.link),
             },
         );
         self.present_current(space).await
@@ -5515,6 +5554,11 @@ impl Driver {
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
+        // A source of the space from here on: the peer serves its whole
+        // state and pushes what it stores, and its `Heads` follow.
+        if attached.subscribed && all.contains(&Right::Fetch) && !paused {
+            attached.source.connect();
+        }
         if !attached.started && (fetches || stores) {
             attached.started = true;
             messages.extend(self.device.sync_start(&mut attached.session).await?);
@@ -6110,6 +6154,15 @@ impl Driver {
             .unwrap_or_else(PoisonError::into_inner)
             .lost
             .extend(lost);
+        // What the peer listed, under the fetch right and live delivery:
+        // the space's source entry lists it.
+        if heads
+            && attached.heads_under_fetch
+            && attached.subscribed
+            && let Some(listed) = attached.session.their_heads().map(<[EventId]>::to_vec)
+        {
+            attached.source.listed(&listed).await;
+        }
         if attached.heads_under_fetch
             && self
                 .device
@@ -6246,6 +6299,10 @@ impl Driver {
         let Some(attached) = self.spaces.get_mut(&space) else {
             return Ok(());
         };
+        // A source again, until the peer's `Heads` list what it holds.
+        if attached.subscribed && attached.rights.contains(&Right::Fetch) {
+            attached.source.connect();
+        }
         if attached.started {
             let messages = self.device.sync_start(&mut attached.session).await?;
             self.send_sync(space, messages).await?;
