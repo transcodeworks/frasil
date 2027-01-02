@@ -46,8 +46,8 @@ try {
 }
 ```
 
-In Swift and Kotlin, `FrasilError` has the cases `Failed`, `Unhosted` and
-`Refused`, each with a `reason` that holds the message and the advice;
+In Swift and Kotlin, `FrasilError` has the cases `Failed`, `Unhosted`,
+`Refused` and `StoreFull`, each with a `reason` that holds the message and the advice;
 `Refused` also carries `status` and `code`. The native bindings carry no
 code for the other failures yet: they are `Failed`.
 
@@ -74,6 +74,7 @@ admission and a call the application asked to stop, which has no class.
 | Code | What happened | What to do | Retry helps |
 | --- | --- | --- | --- |
 | `store` | The device's store or its device-bound slot failed: the medium did, not a record. | Check that the store's location is writable and has room, then open the device again. | Once the medium works |
+| `store_full` | The store, or a file the device writes, had no room for a write. The write that met it changed nothing; a call that writes in steps keeps the steps before it. | Make room on the device. In a browser, ask for persistent storage with `navigator.storage.persist()`. Then call again. | Once there is room |
 | `conflict` | Another process of the same device committed to its store first. | Open each device in one process only. In a browser, another tab of the same device committed first. | No |
 | `no_randomness` | The platform has no working source of randomness, so nothing was signed, sealed or wrapped. | Run on a platform with one. | No |
 | `unknown_space` | This device does not hold the space. | Create it, join it, or use one that `Device::spaces` lists. | No |
@@ -98,6 +99,35 @@ admission and a call the application asked to stop, which has no class.
 
 `Error::is_other_revision()`, and `isOtherRevision(error)` in the browser,
 tell `incompatible_data` and `other_revision` together.
+
+## A full store
+
+`store_full` is raised where the medium says it had no room:
+
+- SQLite's `SQLITE_FULL`, which it gives when the disk has no room for a
+  write or the database reached its page limit;
+- the operating system's "no space left" (`ENOSPC`) and "disk quota
+  exceeded" (`EDQUOT`) errors, for the files a directory store keeps beside
+  its database and for space files;
+- in a browser, IndexedDB's `QuotaExceededError`, and a store the
+  application supplies whose `commit` or `saveSealedKeys` rejects with an
+  error named `QuotaExceededError` or whose `cause` is one;
+- a store with no room for an object's parts after the device dropped what
+  its cache holds to make some.
+
+Before it fails a write of blob bytes a read fetched, the device drops cached
+blobs to make room and writes again; a write it cannot do without, such as an
+edit, fails at once. When the store still has no room for those bytes, a blob
+with an open reader is read on through memory, and the read does not fail
+for the store; only a fetch with no reader, as under `keep`, fails with
+`store_full`. Some full media are not told apart, and fail as `store`:
+
+- SQLite reports a disk quota that runs out under it as an I/O error, the
+  same as a failing disk;
+- a store the application supplies that fails in another way when it is
+  full, with no `QuotaExceededError`;
+- a medium that reports no room only when the data is flushed, after the
+  write was taken, as some network file systems do.
 
 ## A refused connection
 

@@ -221,7 +221,12 @@ impl Engine {
             .await;
         match removed {
             Ok(_) => Error::Class("Mismatch"),
-            Err(error @ (Error::Store(_) | Error::NoRandomness | Error::Conflict)) => error,
+            Err(
+                error @ (Error::Store(_)
+                | Error::StoreFull(_)
+                | Error::NoRandomness
+                | Error::Conflict),
+            ) => error,
             Err(_) => Error::Class("AlreadyMember"),
         }
     }

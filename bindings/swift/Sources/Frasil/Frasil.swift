@@ -10584,6 +10584,16 @@ public enum FrasilError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
          * The peer's code as the wire writes it, such as `rate_limited`.
          */code: String?
     )
+    /**
+     * The device's store, or a file it writes, had no room for a write:
+     * the disk is full, or the user's disk quota ran out. The write that
+     * met it changed nothing; make room and call again.
+     */
+    case StoreFull(
+        /**
+         * What had no room, and what to do.
+         */reason: String
+    )
 
 
 
@@ -10624,6 +10634,9 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
             status: try FfiConverterOptionUInt16.read(from: &buf),
             code: try FfiConverterOptionString.read(from: &buf)
             )
+        case 4: return .StoreFull(
+            reason: try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10651,6 +10664,11 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
             FfiConverterString.write(reason, into: &buf)
             FfiConverterOptionUInt16.write(status, into: &buf)
             FfiConverterOptionString.write(code, into: &buf)
+
+
+        case let .StoreFull(reason):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(reason, into: &buf)
 
         }
     }

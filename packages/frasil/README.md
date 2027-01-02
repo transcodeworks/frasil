@@ -512,8 +512,8 @@ What still fails under a full store:
   store, so the download makes no progress and rejects, and the blob stays
   marked as kept, to be fetched when there is room.
 - `blobs.put(data)`, and every other write: documents, rows, entries. They
-  reject with a `store` error whose `cause` is the browser's exception, and
-  the cache does not give way for them.
+  reject with a `store_full` error, and the cache does not give way for
+  them.
 - Kept blobs are never evicted to make room, nor is a blob this device put
   that no peer holds yet.
 

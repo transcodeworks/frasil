@@ -652,7 +652,7 @@ const PERSON_FILE: &str = "person";
 /// the whole new one.
 #[cfg(feature = "sqlite")]
 fn write_whole(path: &std::path::Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let failed = |error: std::io::Error| Error::Store(format!("{}: {error}", path.display()));
+    let failed = |error: std::io::Error| Error::of_file(path, &error);
     let partial = path.join(format!("{name}.partial"));
     std::fs::write(&partial, bytes).map_err(failed)?;
     std::fs::rename(&partial, path.join(name)).map_err(failed)
@@ -848,7 +848,7 @@ impl Device {
                 let store = Arc::new(
                     crate::browser::IndexedDbStore::open(&name)
                         .await
-                        .map_err(|error| Error::Store(error.to_string()))?,
+                        .map_err(Error::from)?,
                 );
                 let platform = options.platform(crate::browser::platform(store.clone()));
                 if options.keep_keys.is_none() {
@@ -858,8 +858,7 @@ impl Device {
             }
             #[cfg(feature = "sqlite")]
             Storage::Directory(path) => {
-                std::fs::create_dir_all(&path)
-                    .map_err(|error| Error::Store(format!("{}: {error}", path.display())))?;
+                std::fs::create_dir_all(&path).map_err(|error| Error::of_file(&path, &error))?;
                 let platform = Platform::sqlite(
                     path.join(STORE_FILE),
                     Arc::new(frasil_store::MemorySlot::new()),
@@ -1743,7 +1742,7 @@ async fn open_directory(
     unlock_key: &[u8; 32],
     adapters: AdapterRegistry,
 ) -> Result<Engine> {
-    let failed = |error: std::io::Error| Error::Store(format!("{}: {error}", path.display()));
+    let failed = |error: std::io::Error| Error::of_file(path, &error);
     let keys = path.join(KEYS_FILE);
     let person = match std::fs::read(path.join(PERSON_FILE)) {
         Ok(bytes) => {
@@ -1801,7 +1800,7 @@ async fn open_indexed_db(
     unlock_key: &[u8; 32],
     adapters: AdapterRegistry,
 ) -> Result<Engine> {
-    let stored = |error: frasil_store::StoreError| Error::Store(error.to_string());
+    let stored = Error::from;
     match store.load_sealed_keys().await.map_err(stored)? {
         Some(sealed) => {
             let person = sealed
@@ -2092,7 +2091,7 @@ async fn collect_mailboxes(device: &Device) {
                 continue;
             }
             match device.engine().take_device_item(&item).await {
-                Err(Error::Store(_)) => break,
+                Err(Error::Store(_) | Error::StoreFull(_)) => break,
                 Err(_) => {
                     welcomed |= frasil_admission::welcome::Welcome::open(
                         &item,

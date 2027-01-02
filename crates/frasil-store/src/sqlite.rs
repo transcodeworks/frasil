@@ -58,8 +58,18 @@ pub struct SqliteStore {
     next: AtomicUsize,
 }
 
+/// A failure of SQLite's: [`StoreError::full`] for `SQLITE_FULL`, which
+/// SQLite reports when the disk has no room for a write or the database
+/// reached its page limit, and rolls the transaction back.
+///
+/// SQLite reports a disk quota the user ran out of (`EDQUOT`) as an I/O
+/// error, as it does a failing disk, so that one is not told apart.
 fn failed(error: rusqlite::Error) -> StoreError {
-    StoreError::new(format!("sqlite: {error}"))
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        StoreError::full(format!("sqlite: {error}"))
+    } else {
+        StoreError::new(format!("sqlite: {error}"))
+    }
 }
 
 /// The first byte string after every string that starts with `prefix`, or
@@ -504,7 +514,39 @@ impl Store for SqliteStore {
 
 #[cfg(test)]
 mod tests {
-    use super::prefix_end;
+    use super::{SqliteStore, lock, prefix_end};
+    use crate::store::Commit;
+
+    /// A commit past the disk's room, here the database's page limit,
+    /// fails as [`StoreError::full`](crate::StoreError::full), writes
+    /// nothing, and leaves the store working.
+    #[test]
+    fn a_commit_with_no_room_is_full_and_writes_nothing() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let pages: i64 = lock(&store.writer)
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        lock(&store.writer)
+            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+            .unwrap();
+        let commit = Commit::new(vec![(b"big".to_vec(), vec![7; 64 * 1024])], Vec::new());
+        let failed = store.commit_now(std::slice::from_ref(&commit)).unwrap_err();
+        assert!(failed.is_full(), "{failed}");
+        assert_eq!(store.get_now(b"big").unwrap(), None);
+
+        lock(&store.writer)
+            .query_row("PRAGMA max_page_count = 1073741823", [], |_| Ok(()))
+            .unwrap();
+        assert_eq!(store.commit_now(&[commit]).unwrap(), vec![true]);
+        assert_eq!(store.get_now(b"big").unwrap(), Some(vec![7; 64 * 1024]));
+    }
+
+    /// Any other failure is not full.
+    #[test]
+    fn another_failure_is_not_full() {
+        let failed = super::failed(rusqlite::Error::InvalidQuery);
+        assert!(!failed.is_full(), "{failed}");
+    }
 
     #[test]
     fn prefix_ends() {

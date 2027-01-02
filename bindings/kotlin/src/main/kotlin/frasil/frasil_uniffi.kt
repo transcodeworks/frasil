@@ -15142,6 +15142,22 @@ sealed class FrasilException: kotlin.Exception() {
             get() = "reason=${ `reason` }, status=${ `status` }, code=${ `code` }"
     }
 
+    /**
+     * The device's store, or a file it writes, had no room for a write:
+     * the disk is full, or the user's disk quota ran out. The write that
+     * met it changed nothing; make room and call again.
+     */
+    class StoreFull(
+
+        /**
+         * What had no room, and what to do.
+         */
+        val `reason`: kotlin.String
+        ) : FrasilException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+
 
 
 
@@ -15172,6 +15188,9 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 FfiConverterOptionalUShort.read(buf),
                 FfiConverterOptionalString.read(buf),
                 )
+            4 -> FrasilException.StoreFull(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -15195,6 +15214,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 + FfiConverterOptionalUShort.allocationSize(value.`status`)
                 + FfiConverterOptionalString.allocationSize(value.`code`)
             )
+            is FrasilException.StoreFull -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
         }
     }
 
@@ -15215,6 +15239,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 FfiConverterString.write(value.`reason`, buf)
                 FfiConverterOptionalUShort.write(value.`status`, buf)
                 FfiConverterOptionalString.write(value.`code`, buf)
+                Unit
+            }
+            is FrasilException.StoreFull -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

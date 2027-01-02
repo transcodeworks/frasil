@@ -182,7 +182,8 @@ mod document {
         /// in an object; [`Error::NotAllowed`] unless this device writes in
         /// the space; [`Error::SyncBeforeWriting`];
         /// [`Error::RotationDue`]; `Missing` as for [`Document::read`];
-        /// [`Error::Store`], with nothing written.
+        /// [`Error::Store`], or [`Error::StoreFull`] when the store has no
+        /// room, with nothing written.
         pub async fn edit<E: core::fmt::Display>(
             &self,
             edit: impl FnOnce(&loro::LoroDoc) -> core::result::Result<(), E>,
@@ -210,8 +211,8 @@ mod document {
         /// to see what the document holds.
         ///
         /// A change in several units writes each as its own commit. An
-        /// error after the first, such as [`Error::Store`] when the disk
-        /// fills, can leave some written and syncing: the text stays as it
+        /// error after the first, such as [`Error::StoreFull`] when the
+        /// disk fills, can leave some written and syncing: the text stays as it
         /// was at every replica, those units stay pending for good and
         /// show in history, and calling again writes the change anew.
         ///
@@ -222,7 +223,8 @@ mod document {
         /// [`Error::NotAllowed`] unless this device writes in the space, or
         /// when live handles hold every incarnation a unit could take;
         /// [`Error::SyncBeforeWriting`]; [`Error::RotationDue`];
-        /// [`Error::Store`], possibly after some units were written.
+        /// [`Error::Store`] or [`Error::StoreFull`], possibly after some
+        /// units were written.
         pub async fn set_text(
             &self,
             container: impl loro::IntoContainerId,

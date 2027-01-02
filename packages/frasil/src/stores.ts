@@ -134,8 +134,13 @@ const SEALED = "device";
 function storeError(what: string, cause: unknown): FrasilError {
   const detail = cause instanceof Error || cause instanceof DOMException ? ` ${cause.message}` : "";
   // The cause stays on the error: a write the browser refused past the origin's quota is told
-  // from other failures by its name, `QuotaExceededError`.
-  return new FrasilError("store", `The store could not ${what}.${detail}`, { cause });
+  // from other failures by its name, `QuotaExceededError`, and is `store_full`.
+  const full =
+    (cause instanceof Error || cause instanceof DOMException) &&
+    cause.name === "QuotaExceededError";
+  return new FrasilError(full ? "store_full" : "store", `The store could not ${what}.${detail}`, {
+    cause,
+  });
 }
 
 /** A request's result, as a promise. */

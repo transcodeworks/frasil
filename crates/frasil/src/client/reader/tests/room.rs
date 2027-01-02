@@ -249,7 +249,7 @@ async fn a_part_no_reader_takes_fails_as_the_store_does() {
         .engine
         .receive_sent(absent.of, absent.parts[0].clone())
         .await;
-    assert!(matches!(sent, Err(Error::Store(_))), "{sent:?}");
+    assert!(matches!(sent, Err(Error::StoreFull(_))), "{sent:?}");
     assert!(!absent.holds(0).await);
 }
 
@@ -374,7 +374,7 @@ async fn a_chunk_held_stays_when_the_store_refuses_it_again() {
             .engine
             .receive_sent(absent.of, absent.parts[0].clone())
             .await;
-        assert!(matches!(again, Err(Error::Store(_))), "{again:?}");
+        assert!(matches!(again, Err(Error::StoreFull(_))), "{again:?}");
         assert_eq!(store.records().await, records);
         assert!(absent.holds(0).await);
         store.refusing.store(0, Ordering::SeqCst);
@@ -435,7 +435,8 @@ async fn a_part_another_call_stored_stays_when_the_store_refuses_it() {
     assert!(
         matches!(
             (&one, &other),
-            (Ok(Received::Kept), Err(Error::Store(_))) | (Err(Error::Store(_)), Ok(Received::Kept))
+            (Ok(Received::Kept), Err(Error::StoreFull(_)))
+                | (Err(Error::StoreFull(_)), Ok(Received::Kept))
         ),
         "{one:?} {other:?}"
     );
@@ -469,7 +470,7 @@ async fn an_object_held_stays_when_a_later_commit_of_it_is_refused() {
     let records = store.records().await;
     store.refuse_at(&[2]);
     let again = absent.engine.store_parts(absent.of, &parts, false).await;
-    assert!(matches!(again, Err(Error::Store(_))), "{again:?}");
+    assert!(matches!(again, Err(Error::StoreFull(_))), "{again:?}");
     assert_eq!(store.records().await, records);
     assert_eq!(held(&absent, absent.id).await, absent.bytes);
 }
@@ -491,7 +492,7 @@ async fn records_another_call_is_writing_stay_when_a_commit_is_refused() {
     assert!(
         matches!(
             (&one, &other),
-            (Ok(()), Err(Error::Store(_))) | (Err(Error::Store(_)), Ok(()))
+            (Ok(()), Err(Error::StoreFull(_))) | (Err(Error::StoreFull(_)), Ok(()))
         ),
         "{one:?} {other:?}"
     );
@@ -513,8 +514,8 @@ async fn records_no_call_stored_go_when_every_commit_is_refused() {
         absent.engine.store_parts(absent.of, &parts, false),
         absent.engine.store_parts(absent.of, &parts, false),
     );
-    assert!(matches!(one, Err(Error::Store(_))), "{one:?}");
-    assert!(matches!(other, Err(Error::Store(_))), "{other:?}");
+    assert!(matches!(one, Err(Error::StoreFull(_))), "{one:?}");
+    assert!(matches!(other, Err(Error::StoreFull(_))), "{other:?}");
     assert_eq!(store.records().await, records);
     assert!(!absent.holds(0).await);
 }

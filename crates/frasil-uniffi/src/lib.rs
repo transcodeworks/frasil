@@ -79,14 +79,22 @@ pub enum FrasilError {
         /// The peer's code as the wire writes it, such as `rate_limited`.
         code: Option<String>,
     },
+    /// The device's store, or a file it writes, had no room for a write:
+    /// the disk is full, or the user's disk quota ran out. The write that
+    /// met it changed nothing; make room and call again.
+    StoreFull {
+        /// What had no room, and what to do.
+        reason: String,
+    },
 }
 
 impl core::fmt::Display for FrasilError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Failed { reason } | Self::Unhosted { reason } | Self::Refused { reason, .. } => {
-                f.write_str(reason)
-            }
+            Self::Failed { reason }
+            | Self::Unhosted { reason }
+            | Self::Refused { reason, .. }
+            | Self::StoreFull { reason } => f.write_str(reason),
         }
     }
 }
@@ -107,6 +115,7 @@ impl From<frasil::Error> for FrasilError {
         let reason = format!("{error:#}");
         match error {
             frasil::Error::Unhosted(_) => Self::Unhosted { reason },
+            frasil::Error::StoreFull(_) => Self::StoreFull { reason },
             frasil::Error::PeerRefused(refusal) => Self::Refused {
                 reason,
                 status: refusal.status,
@@ -2680,6 +2689,23 @@ mod tests {
         );
         assert!(matches!(
             FrasilError::from(frasil::Error::Timeout),
+            FrasilError::Failed { .. }
+        ));
+    }
+
+    /// A store with no room crosses as its own case; another failure of a
+    /// store stays `Failed`.
+    #[test]
+    fn a_full_store_crosses_as_its_own_case() {
+        let full = frasil::Error::StoreFull("sqlite: database or disk is full".into());
+        assert_eq!(
+            FrasilError::from(full.clone()),
+            FrasilError::StoreFull {
+                reason: format!("{full:#}"),
+            }
+        );
+        assert!(matches!(
+            FrasilError::from(frasil::Error::Store("failed".into())),
             FrasilError::Failed { .. }
         ));
     }

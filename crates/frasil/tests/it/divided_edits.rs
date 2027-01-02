@@ -761,7 +761,7 @@ impl frasil_store::Store for FillingStore {
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_err()
         {
-            return Box::pin(async { Err(frasil_store::StoreError::new("the disk is full")) });
+            return Box::pin(async { Err(frasil_store::StoreError::full("the disk is full")) });
         }
         self.inner.commit(commit)
     }
@@ -799,7 +799,7 @@ async fn a_store_that_fails_leaves_nothing_of_a_divided_edit() {
     // which holds all its units.
     store.fill(MAX_UNIT, 0);
     let failed = document.edit(|doc| many(doc, 0, LINES)).await;
-    assert!(matches!(failed, Err(Error::Store(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::StoreFull(_))), "{failed:?}");
     assert_eq!(alice.engine().events(&id).await, events);
     assert_eq!(document.text("body").await.unwrap(), "Title\n");
 
@@ -843,7 +843,7 @@ async fn a_divided_edit_after_a_change_of_a_text_cut_short_takes_a_free_incarnat
             SetText::default().limit(Duration::ZERO),
         )
         .await;
-    assert!(matches!(failed, Err(Error::Store(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::StoreFull(_))), "{failed:?}");
     store.armed.store(false, Ordering::SeqCst);
     assert_eq!(document.text("body").await.unwrap(), "Title\n");
 

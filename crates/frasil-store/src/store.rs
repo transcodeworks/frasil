@@ -80,9 +80,11 @@ impl StoreError {
     }
 
     /// A commit the medium refused because it has no room for what the
-    /// commit puts, as a browser refuses a write past its origin's quota:
-    /// nothing was written, and the store works as before. A device makes
-    /// room in its cache and commits again.
+    /// commit puts, as a browser refuses a write past its origin's quota,
+    /// or SQLite one past the disk's room: nothing was written, and the
+    /// store works as before. A device makes room in its cache and commits
+    /// again; a commit it cannot do without fails with `frasil`'s
+    /// `Error::StoreFull`.
     pub fn full(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),

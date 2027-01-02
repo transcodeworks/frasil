@@ -772,8 +772,8 @@ impl Engine {
     /// `compare`'s, with nothing written; [`Error::NotAllowed`] when no
     /// incarnation is free for a unit, with nothing written;
     /// [`Error::Adapter`] when Loro fails; `TooLarge`; as
-    /// [`Engine::write_unit`], such as [`Error::Store`], possibly after
-    /// some units were written.
+    /// [`Engine::write_unit`], such as [`Error::StoreFull`], possibly
+    /// after some units were written.
     pub async fn write_document_text(
         &self,
         space: EventId,
