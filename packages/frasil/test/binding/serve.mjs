@@ -8,8 +8,10 @@
 // connections, as a peer moving them to another of its machines does; the device's other
 // WebSockets, such as the one it collects its device mailbox on, stay open. `?hold` has the proxy
 // then answer none of that page's WebSockets, so the next one the device opens stays connecting.
-// `POST /test/refuse` has the proxy drop every later WebSocket of that page as it asks to upgrade,
-// as a peer that cannot be reached does, until `POST /test/admit`.
+// `?code=<close code>` closes them with that code instead, as a peer that refuses the connection
+// does. `POST /test/refuse` has the proxy drop every later WebSocket of that page as it asks to
+// upgrade, as a peer that cannot be reached does, or with `?status=<HTTP status>` answer it with
+// that status, as a server that refuses the handshake does, until `POST /test/admit`.
 // `GET /test/sockets` says how many of the page's WebSockets are open, those that presented a
 // space and the others, how many were held, and how many were refused.
 //
@@ -109,7 +111,7 @@ const PRESENT = 18;
  * with `reconnect`, as a peer moving the connection to another of its machines does, and whether
  * the browser presented a space on it.
  *
- * @type {Map<string, Set<{ close: () => void, presented: boolean }>>}
+ * @type {Map<string, Set<{ close: (code?: number) => void, presented: boolean }>>}
  */
 const tagged = new Map();
 
@@ -127,6 +129,8 @@ const holding = new Map();
  * @type {Map<string, number>}
  */
 const refusing = new Map();
+/** @type {Map<string, number>} The HTTP status a refused page's WebSocket is answered with. */
+const answering = new Map();
 
 /** The `frasil-test-tag` cookie of a request, if it has one. */
 function tagOf(/** @type {import("node:http").IncomingMessage} */ incoming) {
@@ -140,7 +144,7 @@ function tagOf(/** @type {import("node:http").IncomingMessage} */ incoming) {
 /**
  * Pipes the peer's side of a WebSocket to the browser's, frame by frame (the peer's frames are
  * unmasked), and returns a call that, at the next frame boundary, stops the peer's bytes and sends
- * the browser a close frame with `reconnect` instead.
+ * the browser a close frame with the code it is given, `reconnect` if none.
  *
  * @param {import("node:stream").Duplex} upstream @param {import("node:stream").Duplex} socket
  */
@@ -151,11 +155,12 @@ function relayFrames(upstream, socket) {
   let header = Buffer.alloc(0);
   let closing = false;
   let closed = false;
+  let code = RECONNECT;
   const close = () => {
     if (closed) return;
     closed = true;
     upstream.destroy();
-    socket.write(Buffer.from([0x88, 0x02, RECONNECT >> 8, RECONNECT & 0xff]));
+    socket.write(Buffer.from([0x88, 0x02, code >> 8, code & 0xff]));
     // The browser answers with its own close; the socket ends after it, or at once if not.
     setTimeout(() => socket.destroy(), 1_000);
   };
@@ -193,8 +198,9 @@ function relayFrames(upstream, socket) {
     }
     if (closing && remaining === 0 && header.length === 0) close();
   });
-  return () => {
+  return (/** @type {number} */ with_ = RECONNECT) => {
     closing = true;
+    code = with_;
     if (remaining === 0 && header.length === 0) close();
   };
 }
@@ -268,7 +274,8 @@ const server = createServer(async (incoming, outgoing) => {
     const tag = tagOf(incoming);
     const sockets = tag ? [...(tagged.get(tag) ?? [])].filter((socket) => socket.presented) : [];
     if (tag && url.searchParams.has("hold")) holding.set(tag, holding.get(tag) ?? 0);
-    for (const socket of sockets) socket.close();
+    const code = Number(url.searchParams.get("code") ?? RECONNECT);
+    for (const socket of sockets) socket.close(code);
     outgoing.writeHead(200, { "content-type": types[".json"] });
     outgoing.end(JSON.stringify({ closed: sockets.length }));
     return;
@@ -278,7 +285,12 @@ const server = createServer(async (incoming, outgoing) => {
     incoming.method === "POST"
   ) {
     const tag = tagOf(incoming);
-    if (tag && url.pathname === "/test/refuse") refusing.set(tag, refusing.get(tag) ?? 0);
+    if (tag && url.pathname === "/test/refuse") {
+      refusing.set(tag, refusing.get(tag) ?? 0);
+      const status = url.searchParams.get("status");
+      if (status) answering.set(tag, Number(status));
+      else answering.delete(tag);
+    }
     if (tag && url.pathname === "/test/admit") refusing.delete(tag);
     outgoing.writeHead(200, { "content-type": types[".json"] });
     outgoing.end(JSON.stringify({ refusing: tag !== null && refusing.has(tag) }));
@@ -354,10 +366,16 @@ server.on("upgrade", (incoming, socket, head) => {
     return;
   }
   const tag = tagOf(incoming);
-  // A refused page's WebSocket is dropped: the browser sees it fail to open.
+  // A refused page's WebSocket is dropped, or answered with the status asked for: the browser
+  // sees it fail to open either way.
   if (tag && refusing.has(tag)) {
     refusing.set(tag, (refusing.get(tag) ?? 0) + 1);
-    socket.destroy();
+    const status = answering.get(tag);
+    if (status) {
+      socket.end(`HTTP/1.1 ${status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    } else {
+      socket.destroy();
+    }
     return;
   }
   // A held page's WebSocket gets no answer: the browser waits for one, connecting.
@@ -383,10 +401,10 @@ server.on("upgrade", (incoming, socket, head) => {
     if (head.length > 0) upstream.write(head);
     let reconnecting = false;
     const reconnect = relayFrames(upstream, socket);
-    const close = () => {
+    const close = (/** @type {number | undefined} */ code = undefined) => {
       reconnecting = true;
       socket.unpipe(upstream);
-      reconnect();
+      reconnect(code);
     };
     socket.pipe(upstream);
     upstream.on("error", () => {

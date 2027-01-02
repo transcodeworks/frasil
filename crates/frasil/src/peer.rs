@@ -649,6 +649,9 @@ pub struct PeerStatus {
     /// close code of the peer's other than `reconnect`, or a `PeerHello`
     /// the device refused. A lost transport does not end it.
     pub closed: Option<String>,
+    /// The code the peer closed the connection with, as the wire writes
+    /// it, when such a close ended it: `done` for a normal close.
+    pub closed_code: Option<String>,
     /// Whether the connection is waiting to connect again, or connecting
     /// again, after the peer closed it with `reconnect` or after its
     /// transport was lost (transport.md, "Reconnecting elsewhere",
@@ -680,6 +683,12 @@ pub struct PeerStatus {
 }
 
 impl PeerStatus {
+    /// Notes that the connection ended, and why.
+    fn end(&mut self, why: &Why) {
+        self.closed = Some(why.text.clone());
+        self.closed_code.clone_from(&why.code);
+    }
+
     /// Notes a fork the peer reported. The same event offered again, on
     /// the grant and again in answer to the peer's `Heads` (units.md,
     /// "Sync", the exchange), is refused again; it is one fork.
@@ -846,7 +855,7 @@ impl PeerHandle {
     /// why when that attempt failed, after which the connection goes on as
     /// after any failed attempt, under a doubled bound, or when the
     /// connection ended. Asks made together are answered by one attempt.
-    pub(crate) async fn dial_now(&self) -> std::result::Result<(), String> {
+    pub(crate) async fn dial_now(&self) -> std::result::Result<(), Why> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         if self.commands.send(Command::Redial(Some(reply))).is_err() {
             return Err(CONNECTION_ENDED.into());
@@ -918,17 +927,16 @@ impl PeerHandle {
     }
 
     /// Sends a mailbox message and waits for its answer: the items of a
-    /// `MailboxGet`, none for a put or a delete the peer accepted, or the
-    /// code of a refusal. An invite drop's placement or delete waits until
-    /// the connection holds the space's store right.
+    /// `MailboxGet`, none for a put or a delete the peer accepted, or
+    /// [`Error::PeerRefused`] with the code of the peer's refusal. An
+    /// invite drop's placement or delete waits until the connection holds
+    /// the space's store right.
     pub(crate) async fn mailbox(&self, ask: MailboxAsk) -> MailboxAnswer {
         let (reply, answer) = tokio::sync::oneshot::channel();
         if self.commands.send(Command::Mailbox(ask, reply)).is_err() {
-            return Err(CONNECTION_ENDED.into());
+            return Err(connection_ended());
         }
-        answer
-            .await
-            .unwrap_or_else(|_| Err(CONNECTION_ENDED.into()))
+        answer.await.unwrap_or_else(|_| Err(connection_ended()))
     }
 }
 
@@ -991,8 +999,17 @@ pub(crate) enum MailboxAsk {
 /// the peer may have closed it over the message.
 pub(crate) const CONNECTION_ENDED: &str = "the connection ended";
 
-/// A mailbox's items, each with its 16-byte ID, or the code of a refusal.
-pub(crate) type MailboxAnswer = std::result::Result<Vec<([u8; 16], Vec<u8>)>, String>;
+/// [`CONNECTION_ENDED`] as an error.
+pub(crate) fn connection_ended() -> Error {
+    Error::Connection(CONNECTION_ENDED.into())
+}
+
+/// A mailbox's items, each with its 16-byte ID, or why there are none:
+/// [`Error::PeerRefused`] with the code of the peer's refusal,
+/// [`Error::Connection`] when the connection ended before the answer
+/// came, or with `unhosted` when the device sends nothing of the space to
+/// a peer.
+pub(crate) type MailboxAnswer = std::result::Result<Vec<([u8; 16], Vec<u8>)>, Error>;
 
 /// Where a mailbox message's answer goes.
 type MailboxReply = tokio::sync::oneshot::Sender<MailboxAnswer>;
@@ -1115,11 +1132,11 @@ pub(crate) const NETWORK_LOST: &str = "the device's network went offline";
 
 /// Where the answer to [`PeerHandle::dial_now`] goes: `Ok` once a transport
 /// runs, or why the attempt it waited for failed or the connection ended.
-type DialReply = tokio::sync::oneshot::Sender<std::result::Result<(), String>>;
+type DialReply = tokio::sync::oneshot::Sender<std::result::Result<(), Why>>;
 
 /// Answers every ask of [`PeerHandle::dial_now`] in `dialing` with
 /// `answer`; the asks that await no answer go too.
-fn answer_dialing(dialing: &mut Vec<Option<DialReply>>, answer: &std::result::Result<(), String>) {
+fn answer_dialing(dialing: &mut Vec<Option<DialReply>>, answer: &std::result::Result<(), Why>) {
     for reply in dialing.drain(..).flatten() {
         let _ = reply.send(answer.clone());
     }
@@ -1146,7 +1163,7 @@ enum Incoming {
     Closed(String),
     /// The peer closed the transport with a close code of section 2.5
     /// other than `reconnect`: the connection ends with it.
-    Refused(String),
+    Refused(Why),
     /// The peer closed the connection with `reconnect` (transport.md,
     /// "Reconnecting elsewhere").
     Reconnect,
@@ -1159,6 +1176,90 @@ enum Incoming {
     Again(crate::fetch::Request),
 }
 
+/// Why a connection ended, or why an attempt at a transport failed: the
+/// words its status shows, and how the peer refused, when it answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Why {
+    /// The words, as [`PeerStatus::closed`] shows them.
+    pub(crate) text: String,
+    /// The HTTP status, 400 to 499, a peer answered a handshake with.
+    pub(crate) status: Option<u16>,
+    /// The code a peer closed the transport with, other than `reconnect`,
+    /// as the wire writes it (transport.md, "Close codes").
+    pub(crate) code: Option<String>,
+}
+
+/// Whether a close of the peer's with the code named `code` refuses: every
+/// code but `done`, a normal close, which names no error class
+/// (transport.md, "Close codes").
+pub(crate) fn refuses(code: &str) -> bool {
+    code != frasil_transport::Code::Done.name()
+}
+
+impl From<String> for Why {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            status: None,
+            code: None,
+        }
+    }
+}
+
+impl From<&str> for Why {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl Why {
+    /// A close of the peer's with the code named `code`.
+    fn closed_by(code: &str) -> Self {
+        Self {
+            text: format!("closed by the peer: {code}"),
+            status: None,
+            code: Some(code.to_owned()),
+        }
+    }
+
+    /// Why a call failed with `error`: a refusal's own words and fields,
+    /// or the error's message.
+    fn of(error: &Error) -> Self {
+        match error {
+            Error::PeerRefused(refusal) => Self {
+                text: refusal.detail.clone(),
+                status: refusal.status,
+                code: refusal.code.clone(),
+            },
+            // The words alone: the call's error says again that a
+            // connection failed.
+            Error::Connection(why) => why.clone().into(),
+            error => error.to_string().into(),
+        }
+    }
+
+    /// As a call's error: [`Error::PeerRefused`] when the peer refused,
+    /// [`Error::Connection`] otherwise, a normal close of the peer's
+    /// among them.
+    fn refused(&self) -> Error {
+        if self.status.is_some() || self.code.as_deref().is_some_and(refuses) {
+            Error::peer_refused(self.status, self.code.clone(), self.text.clone())
+        } else {
+            Error::Connection(self.text.clone())
+        }
+    }
+
+    /// As a call's error, as [`refused`](Self::refused) gives it, and
+    /// [`Error::OtherRevision`] when the other end runs another revision.
+    pub(crate) fn error(&self) -> Error {
+        if is_other_revision(&self.text) {
+            Error::OtherRevision
+        } else {
+            self.refused()
+        }
+    }
+}
+
 /// How a transport ended.
 enum Ended {
     /// The device ended it, or failed itself.
@@ -1166,7 +1267,7 @@ enum Ended {
     /// It was lost, with no close code.
     Closed(String),
     /// The peer closed it with a close code other than `reconnect`.
-    Refused(String),
+    Refused(Why),
     /// The peer closed it with `reconnect`.
     Reconnect,
 }
@@ -1178,15 +1279,14 @@ enum Unopened {
     Lost(Error),
     /// The peer closed it with a close code other than `reconnect`, or
     /// its `PeerHello` was refused: the connection ends.
-    Refused(String),
+    Refused(Why),
 }
 
 impl From<Unopened> for Error {
     fn from(unopened: Unopened) -> Self {
         match unopened {
             Unopened::Lost(error) => error,
-            Unopened::Refused(why) if is_other_revision(&why) => Error::OtherRevision,
-            Unopened::Refused(why) => Error::Connection(why),
+            Unopened::Refused(why) => why.error(),
         }
     }
 }
@@ -1887,10 +1987,7 @@ fn read(bytes: &[u8]) -> std::result::Result<Option<Message>, String> {
 fn coded_close(code: u16) -> Option<Incoming> {
     match frasil_transport::Code::from_websocket(code)? {
         frasil_transport::Code::Reconnect => Some(Incoming::Reconnect),
-        other => Some(Incoming::Refused(format!(
-            "closed by the peer: {}",
-            other.name()
-        ))),
+        other => Some(Incoming::Refused(Why::closed_by(other.name()))),
     }
 }
 
@@ -2008,7 +2105,8 @@ async fn receive(
     let deadline = runtime.sleep(ADMINISTRATION_DEADLINE);
     tokio::select! {
         message = incoming.recv() => match message {
-            Some(Incoming::Closed(why) | Incoming::Refused(why)) => Err(Error::Connection(why)),
+            Some(Incoming::Closed(why)) => Err(Error::Connection(why)),
+            Some(Incoming::Refused(why)) => Err(why.error()),
             // An administration connection is opened again whenever the
             // device has skeleton events to store; this one ends.
             Some(Incoming::Reconnect) => Err(Error::Connection("closed by the peer: reconnect".into())),
@@ -2058,8 +2156,7 @@ const ADMINISTRATOR_REFUSED: &str = "the peer refused the administrator pseudony
 /// "Erasure").
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub(crate) fn refused_as_erased(error: &Error) -> bool {
-    matches!(error, Error::Connection(why)
-        if why.strip_prefix(ADMINISTRATOR_REFUSED) == Some(": erased"))
+    error.peer_code() == Some(crate::refusal::ERASED)
 }
 
 /// One administration connection's flow, after the transport opened.
@@ -2197,6 +2294,9 @@ async fn administer(
                 }
                 MessageType::EventRefused if device.erasing().await.contains(&space) => {
                     let refused = EventRefused::read(&message).map_err(Error::class)?;
+                    // Not a refusal of the present: `refused_as_erased`
+                    // does not take it. Administration errors stay inside
+                    // the device.
                     return Err(Error::Connection(format!(
                         "erasure store refused: {}",
                         refused.code
@@ -2234,11 +2334,13 @@ async fn administer(
                     }
                 }
                 MessageType::Refused => {
-                    let code = Refused::read(&message)
-                        .map_or_else(|_| "unreadable".to_owned(), |refused| refused.code);
-                    return Err(Error::Connection(format!(
-                        "{ADMINISTRATOR_REFUSED}: {code}"
-                    )));
+                    let Ok(refused) = Refused::read(&message) else {
+                        return Err(Error::Connection(format!(
+                            "{ADMINISTRATOR_REFUSED}: unreadable"
+                        )));
+                    };
+                    let detail = format!("{ADMINISTRATOR_REFUSED}: {}", refused.code);
+                    return Err(Error::peer_refused(None, Some(refused.code), detail));
                 }
                 // The awaiting report: the requests and snapshots not yet
                 // stable at the peer that this slot has not acknowledged.
@@ -2451,9 +2553,8 @@ impl Bare {
                     {
                         return Ok(answer);
                     }
-                    Some(Incoming::Closed(why) | Incoming::Refused(why)) => {
-                        return Err(Error::Connection(why));
-                    }
+                    Some(Incoming::Closed(why)) => return Err(Error::Connection(why)),
+                    Some(Incoming::Refused(why)) => return Err(why.error()),
                     Some(Incoming::Reconnect) => {
                         return Err(Error::Connection("closed by the peer: reconnect".into()));
                     }
@@ -2564,7 +2665,7 @@ impl Bare {
                 .map(|items| Ok(items.items))
                 .map_err(|class| Error::Connection(format!("{class:?}"))),
             MessageType::Refused => Refused::read(&answer)
-                .map(|refused| Err(refused.code))
+                .map(|refused| Err(Error::refused_with(refused.code)))
                 .map_err(|class| Error::Connection(format!("{class:?}"))),
             other => Err(Error::Connection(format!("an answer of type {other:?}"))),
         }
@@ -2934,11 +3035,11 @@ async fn handshake(
     let nonce = device
         .platform()
         .nonce::<32>()
-        .map_err(|error| Unopened::Refused(error.to_string()))?;
+        .map_err(|error| Unopened::Refused(error.to_string().into()))?;
     // A `PeerHello` of another version or revision ends the connection:
     // connecting again would only meet it again.
     let side = DeviceSide::answer_with(&channel, &hello, nonce, Purpose::SpaceTraffic)
-        .map_err(|closed| Unopened::Refused(format!("{:?}", closed.class)))?;
+        .map_err(|closed| Unopened::Refused(format!("{:?}", closed.class).into()))?;
     if let Err(error) = wire.control(&side.hello).await {
         return match reader_end(&mut rx, runtime).await {
             Some(Ended::Reconnect) => Ok(None),
@@ -3043,8 +3144,8 @@ async fn dial_again(
     dialing: &mut Vec<Option<DialReply>>,
     mut bound: Duration,
     after: Away<'_>,
-) -> std::result::Result<(Dialed, Option<Duration>), String> {
-    let ended = |dialing: &mut Vec<Option<DialReply>>, why: String| {
+) -> std::result::Result<(Dialed, Option<Duration>), Why> {
+    let ended = |dialing: &mut Vec<Option<DialReply>>, why: Why| {
         answer_dialing(dialing, &Err(why.clone()));
         Err(why)
     };
@@ -3055,7 +3156,7 @@ async fn dial_again(
         if waits {
             let random = match device.platform().nonce::<8>() {
                 Ok(random) => random,
-                Err(error) => return ended(dialing, error.to_string()),
+                Err(error) => return ended(dialing, error.to_string().into()),
             };
             let wait = random_wait_with(bound, random);
             lock(status).reconnect_wait = Some((bound, wait));
@@ -3080,11 +3181,14 @@ async fn dial_again(
             };
             match opened {
                 Ok(opened) => handshake(device, opened, runtime).await,
-                Err(Error::Unsupported(why)) => Err(Unopened::Refused(match after {
-                    Away::Reconnect => format!("closed by the peer: reconnect ({why})"),
-                    Away::Lost(lost) => lost.to_owned(),
-                    Away::Unopened => why.to_owned(),
-                })),
+                Err(Error::Unsupported(why)) => Err(Unopened::Refused(
+                    match after {
+                        Away::Reconnect => format!("closed by the peer: reconnect ({why})"),
+                        Away::Lost(lost) => lost.to_owned(),
+                        Away::Unopened => why.to_owned(),
+                    }
+                    .into(),
+                )),
                 Err(error) => Err(Unopened::Lost(error)),
             }
         };
@@ -3095,8 +3199,10 @@ async fn dial_again(
             // opened, is an attempt that failed; any other close code, or
             // a refused `PeerHello`, ends the connection.
             Some(Err(Unopened::Refused(why))) => return ended(dialing, why),
-            Some(Ok(None)) => "closed by the peer: reconnect".to_owned(),
-            Some(Err(Unopened::Lost(error))) => error.to_string(),
+            Some(Ok(None)) => "closed by the peer: reconnect".into(),
+            // A handshake the peer answered 400 to 499 is an attempt that
+            // failed too, and an ask to dial now hears the refusal.
+            Some(Err(Unopened::Lost(error))) => Why::of(&error),
         };
         // The asks taken before the failure was noticed went with this
         // attempt: none of them starts another.
@@ -3294,9 +3400,9 @@ async fn serve_from_dial(
                 let mut status = lock(&status);
                 status.reconnecting = false;
                 status.opening = false;
-                status.closed = Some(why.clone());
+                status.end(&why);
             }
-            phase.send_replace(Phase::Ended(why));
+            phase.send_replace(Phase::Ended(why.text));
         }
     }
 }
@@ -3373,7 +3479,7 @@ fn take_away(
         // next one opens after this.
         Command::Offline => {}
         Command::Mailbox(_, reply) if lost => {
-            let _ = reply.send(Err(CONNECTION_ENDED.into()));
+            let _ = reply.send(Err(connection_ended()));
         }
         command => {
             if !repeats(held, &command) {
@@ -3618,9 +3724,9 @@ impl Driver {
             let mut status = self.status();
             status.reconnecting = false;
             status.transport_lost = None;
-            status.closed = Some(why.clone());
+            status.end(&why);
         }
-        self.phase.send_replace(Phase::Ended(why));
+        self.phase.send_replace(Phase::Ended(why.text));
     }
 
     /// Runs the connection over each transport it opens, until it ends for
@@ -3629,7 +3735,7 @@ impl Driver {
         &mut self,
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
         mut commands: mpsc::UnboundedReceiver<Command>,
-    ) -> String {
+    ) -> Why {
         let mut notices = self.device.subscribe();
         loop {
             let ended = self.run(&mut incoming, &mut commands, &mut notices).await;
@@ -3646,7 +3752,8 @@ impl Driver {
                 // A close code other than `reconnect` ends the connection,
                 // on any transport (transport.md, "Reconnecting
                 // elsewhere"), and so does the device.
-                Ended::Stopped(why) | Ended::Refused(why) => return why,
+                Ended::Stopped(why) => return why.into(),
+                Ended::Refused(why) => return why,
                 // A lost transport is followed by another (transport.md,
                 // "Connecting again after a loss").
                 Ended::Closed(why) => Some(why),
@@ -3973,9 +4080,11 @@ impl Driver {
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         lost: Option<String>,
-    ) -> std::result::Result<mpsc::UnboundedReceiver<Incoming>, String> {
+    ) -> std::result::Result<mpsc::UnboundedReceiver<Incoming>, Why> {
         let Some(redial) = self.redial.clone() else {
-            return Err(lost.unwrap_or_else(|| "closed by the peer: reconnect".into()));
+            return Err(lost
+                .unwrap_or_else(|| "closed by the peer: reconnect".into())
+                .into());
         };
         let bound = first_bound(
             lost.is_some(),
@@ -3992,12 +4101,12 @@ impl Driver {
             // that waited for a store right, or for the transport, is
             // answered as one in flight is.
             for (_, _, reply) in std::mem::take(&mut self.mailboxes.waiting) {
-                let _ = reply.send(Err(CONNECTION_ENDED.into()));
+                let _ = reply.send(Err(connection_ended()));
             }
             for command in self.held.drain(..) {
                 match command {
                     Command::Mailbox(_, reply) => {
-                        let _ = reply.send(Err(CONNECTION_ENDED.into()));
+                        let _ = reply.send(Err(connection_ended()));
                     }
                     command => held.push_back(command),
                 }
@@ -4140,7 +4249,7 @@ impl Driver {
             .partition(|(s, ..)| *s == space);
         self.mailboxes.waiting = waiting;
         for (_, _, reply) in gone {
-            let _ = reply.send(Err(UNHOSTED_CODE.to_owned()));
+            let _ = reply.send(Err(Error::Connection(UNHOSTED_CODE.to_owned())));
         }
         false
     }
@@ -4166,7 +4275,7 @@ impl Driver {
             .partition(|(s, ..)| *s == space);
         self.mailboxes.waiting = waiting;
         for (_, _, reply) in gone {
-            let _ = reply.send(Err(code.clone()));
+            let _ = reply.send(Err(Error::refused_with(code.clone())));
         }
         #[cfg(feature = "ext-libraries")]
         {
@@ -4176,7 +4285,7 @@ impl Driver {
                 .partition(|ask| ask.space == space);
             self.holds = kept;
             for ask in gone {
-                holds::answer(device, &ask, Err(code.clone()));
+                holds::answer(device, &ask, Err(holds::refused(&code)));
             }
         }
     }
@@ -4195,7 +4304,11 @@ impl Driver {
             }
             #[cfg(feature = "ext-libraries")]
             Request::Hold(ask) => {
-                holds::answer(self.device.device_id(), &ask, Err(moved_code().to_owned()));
+                holds::answer(
+                    self.device.device_id(),
+                    &ask,
+                    Err(holds::refused(moved_code())),
+                );
                 ask.space
             }
         };
@@ -4361,11 +4474,11 @@ impl Driver {
             // deposited there (ext-unhosted-spaces.md, "The client's
             // rule"): the ask is answered at once.
             if !self.shows(space).await {
-                let _ = reply.send(Err(UNHOSTED_CODE.to_owned()));
+                let _ = reply.send(Err(Error::Connection(UNHOSTED_CODE.to_owned())));
                 return Ok(());
             }
             if self.moved.contains(&space) {
-                let _ = reply.send(Err(moved_code().to_owned()));
+                let _ = reply.send(Err(Error::refused_with(moved_code())));
                 return Ok(());
             }
             let stores = self
@@ -5159,7 +5272,10 @@ impl Driver {
                 let Ok(refused) = Refused::read(&message) else {
                     return Ok(());
                 };
-                if self.mailbox_answered(refused.request, Err(refused.code.clone())) {
+                if self.mailbox_answered(
+                    refused.request,
+                    Err(Error::refused_with(refused.code.clone())),
+                ) {
                     return Ok(());
                 }
                 let Some(request) = self.requests.remove(&refused.request) else {
@@ -8097,7 +8213,7 @@ mod server {
         let (socket, response) =
             tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
                 .await
-                .map_err(|error| Error::Connection(error.to_string()))?;
+                .map_err(|error| handshake_failed(&error))?;
         let echoed = response
             .headers()
             .get("Sec-WebSocket-Protocol")
@@ -8108,6 +8224,21 @@ mod server {
             ));
         }
         over(socket, heard, origin)
+    }
+
+    /// A WebSocket handshake that did not complete: a peer, or a server in
+    /// front of it, that answered with an HTTP status of 400 to 499
+    /// refused ([`Error::PeerRefused`]); any other failure, a status of
+    /// 500 or more among them, is [`Error::Connection`].
+    fn handshake_failed(error: &tokio_tungstenite::tungstenite::Error) -> Error {
+        match error {
+            tokio_tungstenite::tungstenite::Error::Http(response)
+                if response.status().is_client_error() =>
+            {
+                Error::peer_refused(Some(response.status().as_u16()), None, error.to_string())
+            }
+            error => Error::Connection(error.to_string()),
+        }
     }
 
     /// The connection's parts over a WebSocket of the connect route that
@@ -8197,7 +8328,7 @@ mod server {
 mod iroh {
     //! The iroh binding's `frasil/p1/peer` (transport.md, section 3.16).
 
-    use super::{AtomicBool, Incoming, Ordering, sort};
+    use super::{AtomicBool, Incoming, Ordering, Why, sort};
     use crate::error::{Error, Result};
     use frasil_events::EventId;
     use frasil_iroh::{Alpn, Config, Connection, Endpoint, FrameReceiver, FrameSender};
@@ -8247,7 +8378,7 @@ mod iroh {
                         ended.store(true, Ordering::Release);
                         let name = frasil_transport::Code::from_number(number)
                             .map_or_else(|| number.to_string(), |code| code.name().to_owned());
-                        let _ = tx.send(Incoming::Refused(format!("closed by the peer: {name}")));
+                        let _ = tx.send(Incoming::Refused(Why::closed_by(&name)));
                         return;
                     }
                     Err(error) => break error.to_string(),
@@ -9485,7 +9616,11 @@ impl Driver {
             return Ok(());
         }
         if self.moved.contains(&ask.space) {
-            holds::answer(self.device.device_id(), &ask, Err(moved_code().to_owned()));
+            holds::answer(
+                self.device.device_id(),
+                &ask,
+                Err(holds::refused(moved_code())),
+            );
             return Ok(());
         }
         let in_flight = self
@@ -9509,7 +9644,8 @@ impl Driver {
             // A hold names both spaces to the peer: neither may be one it
             // is never shown (ext-unhosted-spaces.md, "The client's rule").
             if !self.shows(ask.space).await || !self.shows(ask.source).await {
-                holds::answer(self.device.device_id(), &ask, Err(UNHOSTED_CODE.to_owned()));
+                let unhosted = Error::Connection(UNHOSTED_CODE.to_owned());
+                holds::answer(self.device.device_id(), &ask, Err(unhosted));
                 continue;
             }
             let stores = self
@@ -9573,7 +9709,7 @@ impl Driver {
             self.holds.push(ask);
             return Ok(());
         }
-        holds::answer(self.device.device_id(), &ask, Err(code.clone()));
+        holds::answer(self.device.device_id(), &ask, Err(holds::refused(&code)));
         self.status().refused.push((ask.space, code));
         Ok(())
     }
@@ -9590,9 +9726,19 @@ pub(crate) mod holds {
     use std::sync::{Mutex, PoisonError};
     use tokio::sync::oneshot;
 
-    /// A peer's answer to a `HoldObject`: accepted, or the code of its
-    /// refusal.
-    pub(crate) type Answer = std::result::Result<(), String>;
+    /// A peer's answer to a `HoldObject`: accepted, or its refusal
+    /// ([`refused`]).
+    pub(crate) type Answer = std::result::Result<(), crate::Error>;
+
+    /// A hold's refusal code as the client's error: the library class it
+    /// names, or the peer's refusal with the code.
+    pub(crate) fn refused(code: &str) -> crate::Error {
+        use frasil_base::errors::Class as _;
+        match frasil_libraries::LibraryClass::from_wire_name(code) {
+            Some(class) => crate::Error::Class(class.name()),
+            None => crate::Error::refused_with(code),
+        }
+    }
 
     /// A hold to register: the holding space, the source that stores the
     /// object, its locator and its key.

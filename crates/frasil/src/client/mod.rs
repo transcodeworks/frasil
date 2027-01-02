@@ -1195,6 +1195,8 @@ impl Device {
     /// # Errors
     ///
     /// [`Error::Connection`] when the peer does not answer;
+    /// [`Error::PeerRefused`] when it answers the handshake with an HTTP
+    /// status of 400 to 499, or closes the connection with a code;
     /// [`Error::OtherRevision`] when it runs another revision;
     /// [`Error::NotAllowed`] for a URL that is not HTTPS;
     /// [`Error::Unsupported`] in a build without the `server` feature and
@@ -1231,12 +1233,7 @@ impl Device {
             peer.present(space);
         }
         if let Err(why) = peer.handle().dial_now().await {
-            let why = peer.status().closed.unwrap_or(why);
-            return Err(if crate::peer::is_other_revision(&why) {
-                Error::OtherRevision
-            } else {
-                Error::Connection(why)
-            });
+            return Err(peer.status().ended().unwrap_or_else(|| why.error()));
         }
         Ok(peer)
     }

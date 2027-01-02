@@ -25,11 +25,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 const AGAIN_EVERY: Duration = Duration::from_millis(250);
 
 /// A refusal code as the client's error: the library class it names, or
-/// a connection error with the code.
+/// the peer's refusal with the code.
 fn refused(code: &str) -> Error {
     match LibraryClass::from_wire_name(code) {
         Some(class) => Error::Class(class.name()),
-        None => Error::Connection(format!("the peer refused: {code}")),
+        None => Error::refused_with(code),
     }
 }
 
@@ -139,6 +139,6 @@ mod tests {
             refused("quota_exceeded"),
             Error::Class("QuotaExceeded")
         ));
-        assert!(matches!(refused("busy"), Error::Connection(_)));
+        assert_eq!(refused("busy").peer_code(), Some(crate::refusal::BUSY));
     }
 }

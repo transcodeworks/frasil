@@ -162,7 +162,7 @@ async fn a_mailbox_ask_of_an_unhosted_space_is_answered_unhosted() {
     )
     .await
     .expect("answered at once");
-    assert_eq!(answer, Err("unhosted".to_owned()));
+    assert_eq!(answer, Err(crate::Error::Connection("unhosted".to_owned())));
     assert!(!peer.carried(&address));
     assert!(!peer.carried(&unhosted.0));
 }

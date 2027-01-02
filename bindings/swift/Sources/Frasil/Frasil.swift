@@ -10566,6 +10566,24 @@ public enum FrasilError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
          * What was refused, and what to do instead.
          */reason: String
     )
+    /**
+     * A peer, or a server in front of it, answered and refused: a
+     * handshake answered with an HTTP status of 400 to 499, a close of the
+     * peer's with a code, or a request refused with a reason code. Unlike
+     * a `Failed` connection, somebody answered: the same call at once
+     * meets the same answer.
+     */
+    case Refused(
+        /**
+         * What was refused, and what to do.
+         */reason: String,
+        /**
+         * The HTTP status, when the refusal was an HTTP answer.
+         */status: UInt16?,
+        /**
+         * The peer's code as the wire writes it, such as `rate_limited`.
+         */code: String?
+    )
 
 
 
@@ -10601,6 +10619,11 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
         case 2: return .Unhosted(
             reason: try FfiConverterString.read(from: &buf)
             )
+        case 3: return .Refused(
+            reason: try FfiConverterString.read(from: &buf),
+            status: try FfiConverterOptionUInt16.read(from: &buf),
+            code: try FfiConverterOptionString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10621,6 +10644,13 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
         case let .Unhosted(reason):
             writeInt(&buf, Int32(2))
             FfiConverterString.write(reason, into: &buf)
+
+
+        case let .Refused(reason,status,code):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            FfiConverterOptionUInt16.write(status, into: &buf)
+            FfiConverterOptionString.write(code, into: &buf)
 
         }
     }
@@ -11562,6 +11592,30 @@ fileprivate struct FfiConverterOptionUInt8: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterUInt8.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = UInt16?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt16.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt16.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

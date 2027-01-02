@@ -27,6 +27,8 @@ export interface Status {
   lost: string | null;
   losses: number;
   closed: string | null;
+  /** The code the peer closed the connection with, when it ended that way. */
+  closedCode: string | null;
   spaces: string[];
   refused: { space: string; code: string }[];
   refusedChanges: number;

@@ -835,6 +835,15 @@ pub struct PeerStatus {
     ///
     /// [`Device::close`]: super::Device::close
     pub closed: Option<String>,
+    /// The code the peer closed the connection with, as the wire writes it
+    /// (transport.md, "Close codes"), when a close of the peer's other than
+    /// `reconnect` ended it: such as `credential_refused`, `busy` or
+    /// `revision_mismatch`, and `done` for a normal close, which is no
+    /// refusal. `None` while it runs, and when it ended otherwise. Compare
+    /// it with the constants of
+    /// [`refusal`](crate::refusal); [`closed`](Self::closed) keeps the
+    /// words.
+    pub closed_code: Option<String>,
     /// Whether it ended because the peer runs another protocol
     /// revision ([`crate::Error::OtherRevision`]).
     pub other_revision: bool,
@@ -871,6 +880,30 @@ pub struct PeerStatus {
     /// (`RolledBack`), since the device opened. This device's own events
     /// among them count as not durable again, and are offered again.
     pub rolled_back: Vec<SpaceId>,
+}
+
+impl PeerStatus {
+    /// The error a call on an ended connection answers with:
+    /// [`Error::OtherRevision`](crate::Error::OtherRevision) for a peer of
+    /// another revision, [`Error::PeerRefused`](crate::Error::PeerRefused)
+    /// with [`closed_code`](Self::closed_code) for a close of the peer's
+    /// that refuses, and [`Error::Connection`](crate::Error::Connection)
+    /// otherwise, a normal close (`done`) among them.
+    /// `None` while it runs.
+    pub(crate) fn ended(&self) -> Option<crate::Error> {
+        let closed = self.closed.clone()?;
+        Some(if self.other_revision {
+            crate::Error::OtherRevision
+        } else if self
+            .closed_code
+            .as_deref()
+            .is_some_and(crate::peer::refuses)
+        {
+            crate::Error::peer_refused(None, self.closed_code.clone(), closed)
+        } else {
+            crate::Error::Connection(closed)
+        })
+    }
 }
 
 impl Peer {
@@ -980,6 +1013,7 @@ impl Peer {
                 .as_deref()
                 .is_some_and(crate::peer::is_other_revision),
             closed: raw.closed,
+            closed_code: raw.closed_code,
             spaces: raw.granted.keys().map(|id| SpaceId::of(*id)).collect(),
             waiting: raw.waiting.iter().map(|id| SpaceId::of(*id)).collect(),
             refused: raw

@@ -1238,6 +1238,13 @@ export interface PeerStatus {
    * `null` while it runs.
    */
   readonly closed: string | null;
+  /**
+   * The code the peer closed the connection with, as the wire writes it, when a close of the
+   * peer's other than `reconnect` ended it: such as `credential_refused`, `busy` or
+   * `revision_mismatch`, and `done` for a normal close, which is no refusal. `null` while it
+   * runs, and when it ended otherwise. `closed` keeps the words.
+   */
+  readonly closedCode: string | null;
   /** The spaces the peer keeps and syncs on this connection. */
   readonly spaces: SpaceId[];
   /**

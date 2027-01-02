@@ -66,12 +66,27 @@ pub enum FrasilError {
         /// What was refused, and what to do instead.
         reason: String,
     },
+    /// A peer, or a server in front of it, answered and refused: a
+    /// handshake answered with an HTTP status of 400 to 499, a close of the
+    /// peer's with a code, or a request refused with a reason code. Unlike
+    /// a `Failed` connection, somebody answered: the same call at once
+    /// meets the same answer.
+    Refused {
+        /// What was refused, and what to do.
+        reason: String,
+        /// The HTTP status, when the refusal was an HTTP answer.
+        status: Option<u16>,
+        /// The peer's code as the wire writes it, such as `rate_limited`.
+        code: Option<String>,
+    },
 }
 
 impl core::fmt::Display for FrasilError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Failed { reason } | Self::Unhosted { reason } => f.write_str(reason),
+            Self::Failed { reason } | Self::Unhosted { reason } | Self::Refused { reason, .. } => {
+                f.write_str(reason)
+            }
         }
     }
 }
@@ -92,6 +107,11 @@ impl From<frasil::Error> for FrasilError {
         let reason = format!("{error:#}");
         match error {
             frasil::Error::Unhosted(_) => Self::Unhosted { reason },
+            frasil::Error::PeerRefused(refusal) => Self::Refused {
+                reason,
+                status: refusal.status,
+                code: refusal.code,
+            },
             _ => Self::Failed { reason },
         }
     }
@@ -2660,6 +2680,31 @@ mod tests {
         );
         assert!(matches!(
             FrasilError::from(frasil::Error::Timeout),
+            FrasilError::Failed { .. }
+        ));
+    }
+
+    /// A peer's refusal crosses as its own case, with its status and code;
+    /// a connection that failed with no refusal stays `Failed`.
+    #[test]
+    fn a_peer_refusal_crosses_with_its_status_and_code() {
+        let refused =
+            frasil::Error::peer_refused(Some(401), None, "HTTP error: 401 Unauthorized".into());
+        assert_eq!(
+            FrasilError::from(refused.clone()),
+            FrasilError::Refused {
+                reason: format!("{refused:#}"),
+                status: Some(401),
+                code: None,
+            }
+        );
+        let busy = frasil::Error::peer_refused(None, Some("busy".into()), "busy".into());
+        assert!(matches!(
+            FrasilError::from(busy),
+            FrasilError::Refused { status: None, code: Some(code), .. } if code == "busy"
+        ));
+        assert!(matches!(
+            FrasilError::from(frasil::Error::Connection("unreachable".into())),
             FrasilError::Failed { .. }
         ));
     }

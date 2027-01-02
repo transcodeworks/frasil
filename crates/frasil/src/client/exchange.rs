@@ -114,7 +114,7 @@ pub(super) async fn ask(
     let answer = peer.handle().mailbox(message);
     let deadline = device.sleep(ANSWER_DEADLINE);
     tokio::select! {
-        answer = answer => answer.map_err(Error::Connection),
+        answer = answer => answer,
         () = deadline => Err(Error::Timeout),
     }
 }
@@ -272,7 +272,7 @@ where
 /// Whether a peer refused a put because a Cancel marked the exchange
 /// mailbox (admission.md, 3.6 Exchange mailboxes, step 9).
 pub(super) fn refused_as_cancelled(error: &Error) -> bool {
-    matches!(error, Error::Connection(code) if code == "cancelled")
+    error.peer_code() == Some(crate::refusal::CANCELLED)
 }
 
 /// Whether a mailbox item is a Cancel of `request`.

@@ -104,8 +104,28 @@ pub enum Error {
     /// it; large opaque data belongs in an object, put with `Blobs::put`,
     /// whose ID the document then holds.
     OperationTooLarge(String),
-    /// A connection failed.
+    /// A connection failed with no refusal: the address did not resolve,
+    /// nothing answered, the transport broke or stalled, or the peer
+    /// answered an HTTP status of 500 or more, which is a failure of its
+    /// own. Trying again later may succeed. A peer that answered and
+    /// refused is [`PeerRefused`](Self::PeerRefused).
     Connection(String),
+    /// A peer, or a server in front of it, answered and refused: a
+    /// WebSocket handshake answered with an HTTP status of 400 to 499, a
+    /// close of the peer's with a code other than `done` and `reconnect`
+    /// (transport.md, "Close codes"), or a request the peer refused with a
+    /// reason code (transport.md, "Reason codes"; peers.md, "Refusal
+    /// codes"). Unlike [`Connection`](Self::Connection), somebody answered:
+    /// the same call at once meets the same answer. A code that names a
+    /// class of the specification is that [`Class`](Self::Class) instead,
+    /// such as `QuotaExceeded` for a library that is full.
+    ///
+    /// In a browser a WebSocket that fails to open shows no HTTP status,
+    /// so a refused handshake there is a [`Connection`](Self::Connection).
+    ///
+    /// The refusal is behind a pointer so that this variant does not make
+    /// every error, and every result that may hold one, larger.
+    PeerRefused(Box<PeerRefusal>),
     /// A deadline passed.
     Timeout,
     /// A deposit in a device mailbox, such as a welcome, was not accepted
@@ -151,6 +171,23 @@ pub enum Error {
     /// that is not there (the message says which). Nothing was signed,
     /// sent or kept, and nothing waited on a peer.
     Unhosted(&'static str),
+}
+
+/// How a peer refused: what [`Error::PeerRefused`] carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PeerRefusal {
+    /// The HTTP status, 400 to 499, when the refusal was an HTTP answer;
+    /// [`Error::peer_status`] reads it.
+    pub status: Option<u16>,
+    /// The peer's code as the wire writes it, such as `rate_limited`,
+    /// `busy` or `not_found`; [`Error::peer_code`] reads it, and
+    /// [`refusal`](crate::refusal) names the codes. Lower-case letters,
+    /// digits and `_`, 64 at most: what a peer sends in another form is
+    /// not passed on.
+    pub code: Option<String>,
+    /// The transport's words, or the code again, for a log.
+    pub detail: String,
 }
 
 impl Error {
@@ -199,6 +236,7 @@ impl Error {
             Self::Adapter(_) => Borrowed("adapter"),
             Self::OperationTooLarge(_) => Borrowed("operation_too_large"),
             Self::Connection(_) => Borrowed("connection"),
+            Self::PeerRefused(_) => Borrowed("peer_refused"),
             Self::Timeout => Borrowed("timeout"),
             Self::Delayed(_) => Borrowed("delayed"),
             Self::LimitPassed => Borrowed("limit_passed"),
@@ -283,6 +321,9 @@ impl Error {
                 "write a long text with Document::set_text, which divides it, and put large opaque data in an object with Blobs::put, keeping its ID in the document; or make the operation smaller"
             }
             Self::Connection(_) => "check the address and the network, then connect again",
+            Self::PeerRefused(_) => {
+                "the peer answered and refused: for 401 or 403, or credential_refused, sign in again or check the credentials the application gives; for 429, rate_limited or busy, wait and try again; the device presents its spaces again by itself"
+            }
             Self::Timeout => "try again, or check the connection",
             Self::Delayed(_) => {
                 "nothing to do: the device delivers it by itself once the peer takes it"
@@ -327,6 +368,7 @@ impl core::fmt::Display for Error {
                 write!(f, "an operation is too large for any unit: {message}")
             }
             Self::Connection(message) => write!(f, "the connection failed: {message}"),
+            Self::PeerRefused(refusal) => write!(f, "the peer refused: {}", refusal.detail),
             Self::Timeout => f.write_str("a deadline passed"),
             Self::Delayed(why) => write!(f, "delivery delayed: {why}"),
             Self::LimitPassed => {
@@ -372,6 +414,58 @@ impl From<frasil_base::ErrorClass> for Error {
 }
 
 impl Error {
+    /// A refusal a peer answered: [`PeerRefused`](Self::PeerRefused), for
+    /// an application that builds one, as in a test of its own handling.
+    pub fn peer_refused(status: Option<u16>, code: Option<String>, detail: String) -> Self {
+        Self::PeerRefused(Box::new(PeerRefusal {
+            status,
+            code,
+            detail,
+        }))
+    }
+
+    /// A refusal of the peer's with this reason code, the code as its
+    /// words. The code is the peer's text: one that is not written as the
+    /// wire writes a code, in at most 64 lower-case letters, digits and
+    /// `_`, is not passed on, so that what an application logs or shows of
+    /// a refusal is never text of a peer's choosing.
+    #[cfg_attr(
+        not(any(feature = "server", feature = "iroh", feature = "server-socket")),
+        allow(dead_code)
+    )]
+    pub(crate) fn refused_with(code: impl Into<String>) -> Self {
+        let code = code.into();
+        let written = !code.is_empty()
+            && code.len() <= 64
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if written {
+            Self::peer_refused(None, Some(code.clone()), code)
+        } else {
+            Self::peer_refused(None, None, "a reason code that does not read".into())
+        }
+    }
+
+    /// The HTTP status a peer refused with, for a
+    /// [`PeerRefused`](Self::PeerRefused) that was an HTTP answer.
+    pub fn peer_status(&self) -> Option<u16> {
+        match self {
+            Self::PeerRefused(refusal) => refusal.status,
+            _ => None,
+        }
+    }
+
+    /// The code a peer refused with, as the wire writes it, for a
+    /// [`PeerRefused`](Self::PeerRefused) that carried one; compare it
+    /// with the constants of [`refusal`](crate::refusal).
+    pub fn peer_code(&self) -> Option<&str> {
+        match self {
+            Self::PeerRefused(refusal) => refusal.code.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether data or a party the device met follows another protocol
     /// revision: `IncompatibleData` or `OtherRevision`.
     pub fn is_other_revision(&self) -> bool {
@@ -403,6 +497,7 @@ mod tests {
             Error::Adapter(String::new()),
             Error::OperationTooLarge(String::new()),
             Error::Connection(String::new()),
+            Error::peer_refused(None, None, String::new()),
             Error::Timeout,
             Error::Delayed(String::new()),
             Error::LimitPassed,
@@ -428,6 +523,7 @@ mod tests {
                 | Error::Adapter(_)
                 | Error::OperationTooLarge(_)
                 | Error::Connection(_)
+                | Error::PeerRefused(_)
                 | Error::Timeout
                 | Error::Delayed(_)
                 | Error::LimitPassed
@@ -458,6 +554,7 @@ mod tests {
         "adapter",
         "operation_too_large",
         "connection",
+        "peer_refused",
         "timeout",
         "delayed",
         "limit_passed",
@@ -485,6 +582,28 @@ mod tests {
         for error in every_variant() {
             assert!(!error.what_to_do().is_empty(), "{error:?}");
         }
+    }
+
+    /// A refusal carries the peer's code when it is written as the wire
+    /// writes one, and no text of the peer's choosing otherwise.
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    #[test]
+    fn a_refusal_passes_on_a_code_only() {
+        let refused = Error::refused_with("rate_limited");
+        assert_eq!(refused.peer_code(), Some("rate_limited"));
+        assert_eq!(refused.to_string(), "the peer refused: rate_limited");
+        for text in [
+            "Rate_Limited".to_owned(),
+            "busy\nanother line".to_owned(),
+            "busy\u{1b}[2J".to_owned(),
+            "a".repeat(65),
+        ] {
+            let refused = Error::refused_with(text.clone());
+            assert_eq!(refused.code(), "peer_refused");
+            assert_eq!(refused.peer_code(), None, "{text:?}");
+            assert!(!refused.to_string().contains(&text), "{refused}");
+        }
+        assert_eq!(Error::refused_with("").peer_code(), None);
     }
 
     /// A class's code is its wire name, for every class several documents

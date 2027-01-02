@@ -19,7 +19,11 @@
  *   a long string inserted or set at once; nothing was written: write a long text with `setText`,
  *   and put large opaque data in a blob), `too_large` (a live channel's message or value is over
  *   16,384 bytes, or the device already keeps 31 values in the space; nothing was sent),
- *   `connection` (a connection failed), `timeout`, `delayed`
+ *   `connection` (a connection failed and nobody refused: offline, unreachable, or a peer that
+ *   failed with a 5xx; try again later), `peer_refused` (a peer answered and refused: its reason
+ *   code in {@link FrasilError.peerCode}, such as `rate_limited` or `busy`, or an HTTP status in
+ *   {@link FrasilError.status}; in a browser a WebSocket that fails to open shows no status, so a
+ *   refused handshake there is `connection`), `timeout`, `delayed`
  *   (a deposit in a device mailbox, such as a welcome, was kept to be sent again by itself),
  *   `limit_passed` (a comparison's time limit passed under `stopAtLimit`; nothing was written),
  *   `unsupported` (not in this build), `released` (the stream is released), `invalid_input` (an
@@ -53,6 +57,7 @@ export type KnownErrorCode =
   | "operation_too_large"
   | "too_large"
   | "connection"
+  | "peer_refused"
   | "timeout"
   | "delayed"
   | "limit_passed"
@@ -93,15 +98,30 @@ export class FrasilError extends Error {
   readonly class?: string;
   /** What to do about it, in a sentence an application can show or log. */
   readonly whatToDo: string;
+  /**
+   * For `peer_refused` as an HTTP answer: the status, 400 to 499. A page never has one: a browser
+   * shows no status of a WebSocket that fails to open.
+   */
+  readonly status?: number;
+  /** For `peer_refused`: the peer's reason code as the wire writes it, such as `rate_limited`. */
+  readonly peerCode?: string;
 
   constructor(
     code: ErrorCode,
     message: string,
-    fields: { class?: string; whatToDo?: string; cause?: unknown } = {},
+    fields: {
+      class?: string;
+      whatToDo?: string;
+      cause?: unknown;
+      status?: number;
+      peerCode?: string;
+    } = {},
   ) {
     super(message, fields.cause === undefined ? undefined : { cause: fields.cause });
     this.code = code;
     if (fields.class !== undefined) this.class = fields.class;
+    if (fields.status !== undefined) this.status = fields.status;
+    if (fields.peerCode !== undefined) this.peerCode = fields.peerCode;
     this.whatToDo =
       fields.whatToDo ?? advice[code as KnownErrorCode] ?? "report the failure if it persists";
   }

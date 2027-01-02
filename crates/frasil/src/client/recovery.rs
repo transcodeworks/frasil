@@ -515,11 +515,11 @@ mod recovering {
                 return Err(match code.as_str() {
                     "credential_refused" => Error::Class("CredentialRefused"),
                     "no_library" => Error::Class("NotFound"),
-                    _ => Error::Connection(code.clone()),
+                    _ => Error::refused_with(code.clone()),
                 });
             }
-            if let Some(why) = peer.status().closed {
-                return Err(Error::Connection(why));
+            if let Some(error) = peer.status().ended() {
+                return Err(error);
             }
             // The list member signs only once the device holds all the peer
             // serves: a list event of its own that the device lacked would

@@ -705,6 +705,15 @@ which `instanceof` does not. The code is the same as Rust's
 `frasil::Error::code()`. [docs/errors.md](https://github.com/transcodeworks/frasil/blob/main/docs/errors.md)
 lists every code, what it means, what to do and whether trying again helps.
 
+A peer that answered and refused rejects with `peer_refused`, with the
+peer's reason code in `peerCode` (such as `rate_limited`, `busy` or
+`credential_refused`). `connection` means nobody answered, or the peer
+failed. A browser hides the status of a WebSocket handshake that was
+refused, so a refused handshake is `connection` in a page, and `status`,
+the HTTP status of a refusal, is never set there; close codes and reason
+codes are `peer_refused`. A connection's `status().closedCode` is the code
+the peer closed it with, `done` for a normal close.
+
 A document this device holds but cannot read whole, because its state from
 before the device's admission "from now on" came in a space snapshot the
 device no longer finds, rejects reads and edits with the code `missing`

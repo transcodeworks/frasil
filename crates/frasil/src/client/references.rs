@@ -249,7 +249,7 @@ impl Blobs {
         tokio::select! {
             answer = answer => match answer {
                 Ok(Ok(())) | Err(_) => Ok(()),
-                Ok(Err(code)) => Err(refused(&code)),
+                Ok(Err(error)) => Err(error),
             },
             () = device.sleep(HOLD_WAIT) => Ok(()),
         }
@@ -264,19 +264,5 @@ impl Blobs {
     #[allow(clippy::unused_async)]
     async fn hold(&self, _: Locator, _: EventId, _: [u8; 32]) -> Result<()> {
         Ok(())
-    }
-}
-
-/// A hold's refusal code as the client's error: the library class it
-/// names, or a connection error with the code.
-#[cfg(all(
-    feature = "ext-libraries",
-    any(feature = "server", feature = "iroh", feature = "server-socket")
-))]
-fn refused(code: &str) -> Error {
-    use frasil_base::errors::Class as _;
-    match frasil_libraries::LibraryClass::from_wire_name(code) {
-        Some(class) => Error::Class(class.name()),
-        None => Error::Connection(format!("the peer refused the hold: {code}")),
     }
 }

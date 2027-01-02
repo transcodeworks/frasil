@@ -634,6 +634,7 @@ mod write_state_tests;
 mod writer;
 
 pub mod advanced;
+pub mod refusal;
 
 /// The drive extension's format (ext-drive.md) over a plain Loro document,
 /// for an application that keeps its own copy of a drive document and syncs
@@ -734,7 +735,7 @@ pub use client::{Suggestion, SuggestionId};
 pub use declines::MAX_DECLINES;
 #[cfg(feature = "adapter-loro")]
 pub use documents::{TextOutcome, TextWritten};
-pub use error::{Error, Result};
+pub use error::{Error, PeerRefusal, Result};
 pub use frasil_base::cbor::Value;
 /// A device ID, which a [`NonceStore`] keys nonces by: the hash of a
 /// device's Ed25519 key and the commitment to its other keys (crypto.md,

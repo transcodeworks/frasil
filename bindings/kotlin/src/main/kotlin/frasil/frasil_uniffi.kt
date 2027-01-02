@@ -15114,6 +15114,34 @@ sealed class FrasilException: kotlin.Exception() {
             get() = "reason=${ `reason` }"
     }
 
+    /**
+     * A peer, or a server in front of it, answered and refused: a
+     * handshake answered with an HTTP status of 400 to 499, a close of the
+     * peer's with a code, or a request refused with a reason code. Unlike
+     * a `Failed` connection, somebody answered: the same call at once
+     * meets the same answer.
+     */
+    class Refused(
+
+        /**
+         * What was refused, and what to do.
+         */
+        val `reason`: kotlin.String,
+
+        /**
+         * The HTTP status, when the refusal was an HTTP answer.
+         */
+        val `status`: kotlin.UShort?,
+
+        /**
+         * The peer's code as the wire writes it, such as `rate_limited`.
+         */
+        val `code`: kotlin.String?
+        ) : FrasilException() {
+        override val message
+            get() = "reason=${ `reason` }, status=${ `status` }, code=${ `code` }"
+    }
+
 
 
 
@@ -15139,6 +15167,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
             2 -> FrasilException.Unhosted(
                 FfiConverterString.read(buf),
                 )
+            3 -> FrasilException.Refused(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalUShort.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -15155,6 +15188,13 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 4UL
                 + FfiConverterString.allocationSize(value.`reason`)
             )
+            is FrasilException.Refused -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+                + FfiConverterOptionalUShort.allocationSize(value.`status`)
+                + FfiConverterOptionalString.allocationSize(value.`code`)
+            )
         }
     }
 
@@ -15168,6 +15208,13 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
             is FrasilException.Unhosted -> {
                 buf.putInt(2)
                 FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is FrasilException.Refused -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`reason`, buf)
+                FfiConverterOptionalUShort.write(value.`status`, buf)
+                FfiConverterOptionalString.write(value.`code`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -15984,6 +16031,38 @@ public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
         } else {
             buf.put(1)
             FfiConverterUByte.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalUShort: FfiConverterRustBuffer<kotlin.UShort?> {
+    override fun read(buf: ByteBuffer): kotlin.UShort? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUShort.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UShort?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUShort.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UShort?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUShort.write(value, buf)
         }
     }
 }
