@@ -261,7 +261,7 @@ async fn a_file_takes_versions_and_a_stale_save_is_a_conflict() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn versions_name_their_author_and_an_old_one_is_restored() {
     let device = device(5).await;
-    let person = device.make_person(&[6; 32]).await.unwrap();
+    let person = device.make_person(&[5; 32]).await.unwrap();
     let space = device.create_space().await.unwrap();
     let drive = space.create_drive().await.unwrap();
     let files = space.create_blobs().unwrap();

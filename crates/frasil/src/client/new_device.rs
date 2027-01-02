@@ -107,9 +107,9 @@ impl Device {
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for a device of a person already, or a URL that
-    /// is not HTTPS; `BadSeal` when `unlock_key` does not open this
-    /// device's keys; [`Error::Connection`] when the peer does not answer;
-    /// `Expired` without a wall clock.
+    /// is not HTTPS; [`Error::WrongUnlockKey`] when `unlock_key` is not
+    /// the key this device was opened with; [`Error::Connection`] when the
+    /// peer does not answer; `Expired` without a wall clock.
     pub async fn join_person_via_peer<F>(
         &self,
         url: &str,

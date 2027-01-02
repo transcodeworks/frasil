@@ -485,6 +485,11 @@ struct Shared {
     /// connections: for tests (admission.md, 3.10 Welcomes, "Taking a
     /// welcome").
     pub(crate) welcome_counts: WelcomeCounts,
+    /// The sealed device keys the device was opened or made with, and the
+    /// person they name. They opened under the device's unlock key, and
+    /// are held in memory, where nothing damages them: a key that does not
+    /// open them is another key ([`Engine::is_unlock_key`]).
+    sealed_keys: std::sync::OnceLock<(Vec<u8>, [u8; 32])>,
     /// The spaces a route of the device's own is taking up, each with how
     /// many are: no welcome is checked for one of them meanwhile
     /// ([`Engine::take_up`]).
@@ -653,6 +658,10 @@ impl Engine {
         .map_err(Error::class)?;
         let vault = Vault::create(platform.clone(), &keys.store_secret, public.device_id()).await?;
         let device = Self::assemble(platform, &keys, public, vault, None, registry).await?;
+        let _ = device
+            .shared
+            .sealed_keys
+            .set((sealed.to_vec(), DEVICE_MEMBER));
         device.start_key_set().await?;
         Ok((device, sealed))
     }
@@ -662,7 +671,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// The classes of `open_device_keys`; the store's.
+    /// The classes of `open_device_keys`: `Decrypt` when `unlock_key` does
+    /// not open the keys, or their bytes are damaged, which the
+    /// authenticated cipher does not tell apart; the store's.
     pub async fn open(
         platform: Platform,
         sealed: &[u8],
@@ -670,6 +681,27 @@ impl Engine {
         registry: AdapterRegistry,
     ) -> Result<Self> {
         Self::open_as(platform, sealed, unlock_key, None, registry).await
+    }
+
+    /// Whether `unlock_key` is the key the device's keys are sealed under:
+    /// whether it opens the sealed keys the device was opened or made with.
+    /// Those bytes opened under the device's key and are held in memory, so
+    /// a key that does not open them is another key, never damaged data.
+    pub(crate) fn is_unlock_key(&self, unlock_key: &[u8; 32]) -> bool {
+        let device = self.device_id();
+        self.shared
+            .sealed_keys
+            .get()
+            .is_none_or(|(sealed, person)| {
+                frasil_store::open_device_keys(
+                    sealed,
+                    KeyKind::UnlockKey,
+                    unlock_key,
+                    person,
+                    Some(&device),
+                )
+                .is_ok()
+            })
     }
 
     /// Opens a device of a person: its sealed device keys name the person
@@ -704,6 +736,10 @@ impl Engine {
             _ => None,
         };
         let device = Self::assemble(platform, &keys, public, vault, kept, registry).await?;
+        let _ = device
+            .shared
+            .sealed_keys
+            .set((sealed.to_vec(), person.unwrap_or(DEVICE_MEMBER)));
         device.lock().await.person = person;
         device.load().await?;
         device.load_forgotten().await?;
@@ -774,6 +810,7 @@ impl Engine {
                 ),
                 probe_waits: std::sync::Mutex::new(None),
                 welcome_counts: WelcomeCounts::default(),
+                sealed_keys: std::sync::OnceLock::new(),
                 taking_up: std::sync::Mutex::new(BTreeMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 retaken: std::sync::Mutex::new(BTreeSet::new()),

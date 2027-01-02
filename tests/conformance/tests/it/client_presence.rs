@@ -140,7 +140,7 @@ impl Scene {
         let alice = device(1).await;
         let bob = device(2).await;
         let carol = device(3).await;
-        let person = alice.make_person(&[11; 32]).await.unwrap();
+        let person = alice.make_person(&[1; 32]).await.unwrap();
         let space = bob.create_space().await.unwrap();
         let id = space.id();
         let event = frasil_events::EventId(*id.as_bytes());

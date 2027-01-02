@@ -211,7 +211,8 @@ export class Device extends Handle<raw.Device> {
   /**
    * Opens the device kept in `storage`, or creates one there if it holds none. `unlockKey` seals
    * the device's keys: 32 bytes of high entropy, such as a passkey's PRF output, never a password,
-   * and never stored beside the store.
+   * and never stored beside the store. A key that does not open the keys kept rejects with the
+   * class `Decrypt`, as damaged keys do: the cipher that seals them does not tell the two apart.
    */
   static async open(
     storage: Storage,
@@ -309,8 +310,9 @@ export class Device extends Handle<raw.Device> {
    * Makes a person of this device (identity.md, "Making a person"): its device list and its
    * personal space. Call it on first run, before {@link Device.createSpace}, so that the spaces
    * it creates grant the person. The device's keys are sealed again under `unlockKey`, the key it
-   * was opened with, and kept in its storage in place of the old ones. Idempotent: resolves to the
-   * person it is a device of already.
+   * was opened with, and kept in its storage in place of the old ones; another key rejects with
+   * `wrong_unlock_key`, and nothing is changed. Idempotent: resolves to the person it is a device
+   * of already.
    */
   async makePerson(unlockKey: Uint8Array): Promise<PersonId> {
     return (await this.advanced.makePerson(unlockKey)).person;
@@ -433,7 +435,8 @@ export class Device extends Handle<raw.Device> {
    * it and the other device's name. `unlockKey` is the key this device was opened with: once
    * admitted, its keys are sealed again under it to name the person, and kept in its storage in
    * place of the old ones, as {@link Device.makePerson} keeps them. {@link JoiningPerson.joined}
-   * waits for the person's spaces. Rejects with `not_allowed` for a device of a person already.
+   * waits for the person's spaces. Rejects with `not_allowed` for a device of a person already,
+   * and with `wrong_unlock_key` for a key the device was not opened with.
    */
   async joinPersonViaPeer(
     peerUrl: string,

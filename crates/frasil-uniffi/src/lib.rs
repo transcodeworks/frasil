@@ -86,6 +86,14 @@ pub enum FrasilError {
         /// What had no room, and what to do.
         reason: String,
     },
+    /// A call that seals the device's keys again was given another unlock
+    /// key than the one the device was opened with: nothing was changed.
+    /// Opening a device with a wrong key is `Failed`, with the class
+    /// `Decrypt`, as damaged keys are.
+    WrongUnlockKey {
+        /// What was refused, and what to do.
+        reason: String,
+    },
 }
 
 impl core::fmt::Display for FrasilError {
@@ -94,7 +102,8 @@ impl core::fmt::Display for FrasilError {
             Self::Failed { reason }
             | Self::Unhosted { reason }
             | Self::Refused { reason, .. }
-            | Self::StoreFull { reason } => f.write_str(reason),
+            | Self::StoreFull { reason }
+            | Self::WrongUnlockKey { reason } => f.write_str(reason),
         }
     }
 }
@@ -116,6 +125,7 @@ impl From<frasil::Error> for FrasilError {
         match error {
             frasil::Error::Unhosted(_) => Self::Unhosted { reason },
             frasil::Error::StoreFull(_) => Self::StoreFull { reason },
+            frasil::Error::WrongUnlockKey => Self::WrongUnlockKey { reason },
             frasil::Error::PeerRefused(refusal) => Self::Refused {
                 reason,
                 status: refusal.status,
@@ -2689,6 +2699,23 @@ mod tests {
         );
         assert!(matches!(
             FrasilError::from(frasil::Error::Timeout),
+            FrasilError::Failed { .. }
+        ));
+    }
+
+    /// A wrong unlock key crosses as its own case; a key that does not open
+    /// the device at all stays `Failed`, as damaged keys do.
+    #[test]
+    fn a_wrong_unlock_key_crosses_as_its_own_case() {
+        let wrong = frasil::Error::WrongUnlockKey;
+        assert_eq!(
+            FrasilError::from(wrong.clone()),
+            FrasilError::WrongUnlockKey {
+                reason: format!("{wrong:#}"),
+            }
+        );
+        assert!(matches!(
+            FrasilError::from(frasil::Error::Class("Decrypt")),
             FrasilError::Failed { .. }
         ));
     }

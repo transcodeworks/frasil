@@ -568,7 +568,7 @@ async fn a_person_claims_a_link_after_a_void_roster_event() {
     use frasil_space::{Change, MemberRef};
     let peer = spawn_loopback().await.unwrap();
     let alice = device(1).await;
-    let person = alice.make_person(&[11; 32]).await.unwrap();
+    let person = alice.make_person(&[1; 32]).await.unwrap();
     alice.connect(&peer.origin).await.unwrap();
     let space = alice.create_space().await.unwrap();
     let note = space.create_document().unwrap();
@@ -601,7 +601,7 @@ async fn a_person_claims_a_link_after_a_void_roster_event() {
     .await
     .unwrap();
     let bob = device(2).await;
-    bob.make_person(&[12; 32]).await.unwrap();
+    bob.make_person(&[2; 32]).await.unwrap();
     bob.connect(&peer.origin).await.unwrap();
     let bobs_space = within(bob.join(&link, "Bob's browser", |_, _| async { true }))
         .await
@@ -632,7 +632,7 @@ async fn a_person_claims_a_link_after_a_void_roster_event() {
 async fn a_person_claims_a_link_and_its_list_reaches_the_inviter() {
     let peer = spawn_loopback().await.unwrap();
     let alice = device(1).await;
-    alice.make_person(&[11; 32]).await.unwrap();
+    alice.make_person(&[1; 32]).await.unwrap();
     alice.connect(&peer.origin).await.unwrap();
     let space = alice.create_space().await.unwrap();
     until(|| async { space.is_durable().await }).await;
@@ -651,7 +651,7 @@ async fn a_person_claims_a_link_and_its_list_reaches_the_inviter() {
     assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
 
     let bob = device(2).await;
-    let bobs_person = bob.make_person(&[12; 32]).await.unwrap();
+    let bobs_person = bob.make_person(&[2; 32]).await.unwrap();
     bob.connect(&peer.origin).await.unwrap();
     let bobs_space = within(bob.join(&link, "Bob's browser", |_, _| async { true }))
         .await
@@ -1147,7 +1147,7 @@ async fn a_claim_signed_while_a_present_awaits_its_answer_reaches_the_peer() {
 async fn a_claimants_list_dropped_before_the_successor_lands_when_sent_again() {
     let peer = spawn_loopback().await.unwrap();
     let alice = device(1).await;
-    alice.make_person(&[11; 32]).await.unwrap();
+    alice.make_person(&[1; 32]).await.unwrap();
     alice.connect(&peer.origin).await.unwrap();
     let space = alice.create_space().await.unwrap();
     until(|| async { space.is_durable().await }).await;
@@ -1164,7 +1164,7 @@ async fn a_claimants_list_dropped_before_the_successor_lands_when_sent_again() {
 
     let clock = Arc::new(ManualClock::new(1_000, Some(now())));
     let bob = device_at(2, &clock).await;
-    let bobs_person = bob.make_person(&[12; 32]).await.unwrap();
+    let bobs_person = bob.make_person(&[2; 32]).await.unwrap();
     bob.connect(&peer.origin).await.unwrap();
     let bobs_space = within(bob.join(&link, "Bob's browser", |_, _| async { true }))
         .await

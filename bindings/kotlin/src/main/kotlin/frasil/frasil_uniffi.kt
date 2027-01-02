@@ -15158,6 +15158,23 @@ sealed class FrasilException: kotlin.Exception() {
             get() = "reason=${ `reason` }"
     }
 
+    /**
+     * A call that seals the device's keys again was given another unlock
+     * key than the one the device was opened with: nothing was changed.
+     * Opening a device with a wrong key is `Failed`, with the class
+     * `Decrypt`, as damaged keys are.
+     */
+    class WrongUnlockKey(
+
+        /**
+         * What was refused, and what to do.
+         */
+        val `reason`: kotlin.String
+        ) : FrasilException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+
 
 
 
@@ -15191,6 +15208,9 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
             4 -> FrasilException.StoreFull(
                 FfiConverterString.read(buf),
                 )
+            5 -> FrasilException.WrongUnlockKey(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -15219,6 +15239,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
                 4UL
                 + FfiConverterString.allocationSize(value.`reason`)
             )
+            is FrasilException.WrongUnlockKey -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
         }
     }
 
@@ -15243,6 +15268,11 @@ public object FfiConverterTypeFrasilError : FfiConverterRustBuffer<FrasilExcepti
             }
             is FrasilException.StoreFull -> {
                 buf.putInt(4)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+            is FrasilException.WrongUnlockKey -> {
+                buf.putInt(5)
                 FfiConverterString.write(value.`reason`, buf)
                 Unit
             }

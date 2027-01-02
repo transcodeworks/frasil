@@ -170,8 +170,9 @@ impl Device {
     /// # Errors
     ///
     /// [`Error::NotAllowed`] for a device of a person already;
-    /// [`Error::Invalid`] for text that is no device invitation; `BadSeal`
-    /// when `unlock_key` does not open this device's keys; `WrongPerson`
+    /// [`Error::Invalid`] for text that is no device invitation;
+    /// [`Error::WrongUnlockKey`] when `unlock_key` is not the key this
+    /// device was opened with; `WrongPerson`
     /// when a device of another person than `person` answered; `Mismatch` when
     /// this device's person did not confirm the code: if the other device
     /// had signed the `add` already, it ends with `AlreadyListed`, and this
