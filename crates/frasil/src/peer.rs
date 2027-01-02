@@ -2126,17 +2126,7 @@ const ADMINISTRATION_RECHECK: Duration = Duration::from_millis(100);
 /// peer.
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 pub(crate) async fn pending_ids(device: &Engine, space: &EventId) -> Vec<EventId> {
-    device
-        .administration(space, |_| Vec::new())
-        .await
-        .map(|(_, _, pending)| {
-            pending
-                .iter()
-                .filter_map(|signed| frasil_events::decode(signed).ok())
-                .map(|event| event.id())
-                .collect()
-        })
-        .unwrap_or_default()
+    device.skeleton_waiting(space, None).await
 }
 
 /// What a mailbox ask of a space this device shows no peer is answered,
@@ -2159,10 +2149,43 @@ pub(crate) fn refused_as_erased(error: &Error) -> bool {
     error.peer_code() == Some(crate::refusal::ERASED)
 }
 
-/// One administration connection's flow, after the transport opened.
+/// One administration connection's flow, after the transport opened. A
+/// connection that leaves the device's skeleton events as they were
+/// passes the turn to the next of its pseudonyms with events that wait
+/// ([`Engine::administration_at`]).
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 #[allow(clippy::too_many_arguments)]
 async fn administer(
+    device: &Engine,
+    wire: &mut Wire,
+    runtime: &Runtime,
+    channel: &Channel,
+    by: Acknowledger,
+    incoming_tx: mpsc::UnboundedSender<Incoming>,
+    incoming: mpsc::UnboundedReceiver<Incoming>,
+    space: EventId,
+) -> Result<bool> {
+    let waiting = pending_ids(device, &space).await;
+    let done = administer_as(
+        device,
+        wire,
+        runtime,
+        channel,
+        by,
+        incoming_tx,
+        incoming,
+        space,
+    )
+    .await;
+    let changed = pending_ids(device, &space).await != waiting;
+    device.administration_ended(space, by, changed);
+    done
+}
+
+/// [`administer`], for the pseudonym whose turn it is.
+#[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+#[allow(clippy::too_many_arguments)]
+async fn administer_as(
     device: &Engine,
     wire: &mut Wire,
     runtime: &Runtime,
@@ -2181,16 +2204,21 @@ async fn administer(
     let side = DeviceSide::answer_with(channel, &hello, nonce, Purpose::Administration)
         .map_err(|closed| Error::Connection(format!("{:?}", closed.class)))?;
     wire.control(&side.hello).await?;
-    // One present: the newest pseudonym, proved over the binding.
+    // One present: the pseudonym whose turn it is, proved over the binding.
     let credential = Credential::Pseudonym.code();
     let Some((public, proof, pending)) = device
-        .administration(&space, |public| {
+        .administration_at(&space, &by, |public| {
             frasil_peers::proof::presented(&side.binding, &space.0, credential, public)
         })
         .await
     else {
         return Ok(false);
     };
+    // A pseudonym from before the device enrolled again: the connection
+    // stores what it signed and answers no awaiting report, which only
+    // the newest acknowledges, so it is done once nothing of its own
+    // waits.
+    let former = !device.is_newest_pseudonym(&space, &public).await;
     wire.control(
         &frasil_transport::messages::Present {
             request: 1,
@@ -2253,7 +2281,7 @@ async fn administer(
     let mut refused: BTreeSet<EventId> = BTreeSet::new();
     let mut kept: BTreeSet<EventId> = BTreeSet::new();
     let mut granted = false;
-    let mut answered = false;
+    let mut answered = former;
     let mut stored = false;
     // The whole connection ends within its deadline, whatever the peer
     // sends meanwhile: while a skeleton cut awaits votes, the peer's
@@ -2272,7 +2300,7 @@ async fn administer(
             () = runtime.sleep(ADMINISTRATION_RECHECK) => None,
         };
         let Some(next) = next else {
-            let left = pending_ids(device, &space).await;
+            let left = device.skeleton_waiting(&space, Some(&public)).await;
             if administered(
                 granted,
                 answered,
@@ -2347,7 +2375,8 @@ async fn administer(
                 MessageType::Awaiting => {
                     // A residue has no checkpoint record or space keys and
                     // cannot vote. Its only store is its retained erasure.
-                    if device.erasing().await.contains(&space) {
+                    // A former pseudonym acknowledges nothing.
+                    if former || device.erasing().await.contains(&space) {
                         answered = true;
                         continue;
                     }
@@ -2376,7 +2405,7 @@ async fn administer(
             }
             _ => {}
         }
-        let left = pending_ids(device, &space).await;
+        let left = device.skeleton_waiting(&space, Some(&public)).await;
         if administered(
             granted,
             answered,
@@ -2413,10 +2442,8 @@ fn stored_all_the_same(code: &str) -> bool {
 /// one it did not store as a parent, directly or through another, which
 /// the peer holds pending and answers nothing for (peers.md, 3.2 Storing
 /// an event, "Pending"). The peer answers an event once on a connection,
-/// and this connection sends none again. The events go in the order of
-/// the device's outbox, by author, so one of a later pseudonym may come
-/// before a parent an earlier one signed: the descent is followed to its
-/// end.
+/// and this connection sends none again. The descent is followed to its
+/// end, whatever order the events were sent in.
 #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
 fn settled(
     lineage: &[(EventId, Vec<EventId>)],
@@ -2439,9 +2466,11 @@ fn settled(
     settled
 }
 
-/// Whether an administration connection is done, from the device's own
-/// skeleton events still unacknowledged (`left`), those it sent, and those
-/// of them the peer will not acknowledge on it (`settled`). Once the
+/// Whether an administration connection is done, from the skeleton events
+/// of the pseudonym it presented that are still unacknowledged (`left`),
+/// those it sent, and those of them the peer will not acknowledge on it
+/// (`settled`). `answered` holds from the start for a pseudonym from
+/// before the device enrolled again, which answers no report. Once the
 /// pseudonym is granted, it ends once the peer acknowledged what it sent
 /// and its awaiting report is answered; as soon as a skeleton event waits
 /// that it did not send, whether or not the peer sends anything more on

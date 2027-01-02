@@ -535,6 +535,171 @@ async fn the_events_after_one_the_peer_keeps_as_a_fork_are_still_awaited() {
     );
 }
 
+/// A device granted `administer` that enrolled its pseudonym while the
+/// founder checkpointed, then took the checkpoint and voted: its
+/// enrolment is late, and it enrolled its slot again (peers.md, "Skeleton
+/// cuts", "A late enrolment"). It holds two pseudonyms, each with events
+/// that wait for a peer. With the signed events of the first and of the
+/// second.
+async fn enrolled_again() -> (Engine, EventId, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut devices = Vec::new();
+    for key in [91, 92, 93] {
+        let (device, _) = Engine::create(
+            Platform::memory(),
+            &[key; 32],
+            AdapterRegistry::with_builtins(),
+        )
+        .await
+        .unwrap();
+        devices.push(device);
+    }
+    let [founder, device, other] = &devices[..] else {
+        unreachable!()
+    };
+    let space = founder.create_space().await.unwrap();
+    founder
+        .grant_administrator(
+            space,
+            device.public_keys().clone(),
+            255,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    device.follow(space).await;
+    device
+        .ingest(space, founder.events(&space).await)
+        .await
+        .unwrap();
+    device
+        .grant_device(
+            space,
+            other.public_keys().clone(),
+            frasil_space::Level::Write,
+            HistoryMode::WithHistory,
+            Via::Code,
+        )
+        .await
+        .unwrap();
+    founder.propose_checkpoint(space).await.unwrap();
+    device
+        .ingest(space, founder.events(&space).await)
+        .await
+        .unwrap();
+    for locator in device.missing_objects(&space).await {
+        if let Some(stored) = founder.stored_object(&space, &locator).await {
+            device
+                .receive_object(space, &locator, &stored)
+                .await
+                .unwrap();
+        }
+    }
+    device.acknowledge_checkpoint(space).await.unwrap();
+    let (first, _, firsts) = device
+        .administration(&space, |_| Vec::new())
+        .await
+        .expect("the first pseudonym presents");
+    assert!(!device.is_newest_pseudonym(&space, &first).await);
+    assert!(!firsts.is_empty(), "the first pseudonym's events wait");
+    let waiting = crate::peer::pending_ids(device, &space).await;
+    let seconds: Vec<Vec<u8>> = device
+        .events(&space)
+        .await
+        .into_iter()
+        .filter(|signed| !firsts.contains(signed))
+        .filter(|signed| {
+            frasil_events::decode(signed).is_ok_and(|event| waiting.contains(&event.id()))
+        })
+        .collect();
+    assert!(!seconds.is_empty(), "the second pseudonym's events wait");
+    (device.clone(), space, firsts, seconds)
+}
+
+/// The IDs of signed events.
+fn ids(events: &[Vec<u8>]) -> Vec<EventId> {
+    events
+        .iter()
+        .map(|signed| frasil_events::decode(signed).unwrap().id())
+        .collect()
+}
+
+/// A connection stores only the skeleton events of the pseudonym it
+/// presents (peers.md, "Administration connections"): a device that
+/// enrolled again presents its first pseudonym while what that one signed
+/// waits, sends nothing of the second there, and ends once the peer
+/// acknowledged what it sent, since a former pseudonym answers no report.
+/// The next connection presents the second.
+#[tokio::test(start_paused = true)]
+async fn each_pseudonym_with_events_that_wait_has_a_connection_of_its_own() {
+    let (device, space, firsts, seconds) = enrolled_again().await;
+    let acknowledged = Sync {
+        scope: Scope::Space(space.0),
+        message: SyncMessage {
+            space,
+            message: Message::Ack {
+                heads: ids(&firsts),
+            },
+        }
+        .encode(),
+    }
+    .encode();
+    let peer = Scripted::open(vec![granted(), acknowledged], true);
+    let (stored, ran) = timed(&device, space, peer.clone()).await;
+    assert!(stored.unwrap());
+    assert!(
+        ran < crate::peer::ADMINISTRATION_DEADLINE / 4,
+        "ended at the acknowledgement: {ran:?}"
+    );
+    assert!(firsts.iter().all(|signed| peer.carried(signed)));
+    assert!(!seconds.iter().any(|signed| peer.carried(signed)));
+    assert_eq!(
+        crate::peer::pending_ids(&device, &space).await,
+        ids(&seconds),
+        "the second pseudonym's events wait for the next connection"
+    );
+    let (second, _, pending) = device.administration(&space, |_| Vec::new()).await.unwrap();
+    assert!(device.is_newest_pseudonym(&space, &second).await);
+    assert_eq!(pending, seconds);
+}
+
+/// A pseudonym whose events a peer does not take keeps none of the
+/// device's others from its turn: after a connection that left the
+/// device's skeleton events as they were, the next presents the pseudonym
+/// after it, and the one after that the first again.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_changed_nothing_passes_the_turn_on() {
+    let (device, space, firsts, seconds) = enrolled_again().await;
+    let waiting = crate::peer::pending_ids(&device, &space).await;
+    for (turn, (mine, others)) in [
+        (&firsts, &seconds),
+        (&seconds, &firsts),
+        (&firsts, &seconds),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut script = vec![granted()];
+        script.extend(
+            ids(mine)
+                .into_iter()
+                .map(|event| refused(space, event, "not_authorized")),
+        );
+        let peer = Scripted::open(script, true);
+        let (stored, _) = timed(&device, space, peer.clone()).await;
+        assert!(stored.unwrap());
+        assert!(
+            mine.iter().all(|signed| peer.carried(signed)),
+            "connection {turn} sent its pseudonym's events"
+        );
+        assert!(
+            !others.iter().any(|signed| peer.carried(signed)),
+            "connection {turn} sent no other pseudonym's events"
+        );
+        assert_eq!(crate::peer::pending_ids(&device, &space).await, waiting);
+    }
+}
+
 /// `busy` and `rate_limited` judge nothing (peers.md, "An event refused
 /// for now"): a connection whose events were refused so still runs to its
 /// deadline, as one the peer answered nothing on.
