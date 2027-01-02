@@ -928,9 +928,10 @@ pub(crate) mod hooks {
 
     /// Devices whose member connections take, just before a notice that
     /// places events of an unhosted space that end the other side's
-    /// membership, a notice of that space that places nothing, as one
-    /// queued before the removal and taken after it: its re-check finds the
-    /// other side out before the removal's own notice is taken.
+    /// membership or the device's own, a notice of that space that places
+    /// nothing, as one queued before the removal and taken after it: its
+    /// re-check finds the membership ended before the removal's own notice
+    /// is taken.
     pub(crate) static NOTICE_BEFORE_REMOVAL: Mutex<BTreeSet<DeviceId>> =
         Mutex::new(BTreeSet::new());
 
@@ -2069,12 +2070,13 @@ impl Driver {
     }
 
     /// Before this side detaches the other from an unhosted space for a
-    /// membership that ended: in an unhosted space only a member can tell a
-    /// device of its removal, so each space event the other side lacks as
-    /// far as the attach shows, the removal among them, goes on the attach
-    /// first, and the device receives them before the `Detach`
-    /// (ext-unhosted-spaces.md, 3.6 Leaving); those the notices sent
-    /// already are not sent again. The sends end within [`LEAVING_LINGER`]:
+    /// membership that ended, or itself on learning of its own removal: in
+    /// an unhosted space only a member can tell a device of a removal, so
+    /// each space event the other side lacks as far as the attach shows,
+    /// the removal among them, goes on the attach first, and the device
+    /// receives them before the `Detach` (ext-unhosted-spaces.md, 3.6
+    /// Leaving); those the notices sent already are not sent again. The
+    /// sends end within [`LEAVING_LINGER`]:
     /// what a device that stopped reading has not taken by then is dropped,
     /// and the `Detach` goes.
     async fn tell_removal(&mut self, attach: u32) -> Result<()> {
@@ -3538,6 +3540,17 @@ impl Driver {
             return Ok(());
         }
         if matches!(standing, Standing::Ended(_) | Standing::Forked) {
+            // In an unhosted space only a member can tell the others of a
+            // removal, and this device stores its own: each space event the
+            // other side lacks goes on the attach before this device
+            // detaches itself, whichever notice led to this re-check
+            // (ext-unhosted-spaces.md, 3.6 Leaving).
+            if matches!(standing, Standing::Ended(_)) && self.device.is_unhosted(&space).await {
+                self.tell_removal(attach).await?;
+                if self.failed.contains(&attach) {
+                    return Ok(());
+                }
+            }
             let events = self.apply(attach, SELF_REMOVED).await?;
             self.handle(events).await?;
             return Ok(());
@@ -4068,7 +4081,7 @@ impl Driver {
 
     /// [`hooks::NOTICE_BEFORE_REMOVAL`]: whether `notice` places events of
     /// an unhosted space the connection carries that ended the other
-    /// side's membership.
+    /// side's membership, or this device's.
     #[cfg(test)]
     async fn notice_before_removal(&self, notice: &Notice) -> bool {
         if notice.placed.is_empty()
@@ -4081,8 +4094,12 @@ impl Driver {
         let Some(remote) = self.session.remote_device().copied() else {
             return false;
         };
+        let me = self.device.device_id();
         matches!(
             self.device.standing(&notice.space, &remote).await,
+            Standing::Ended(_)
+        ) || matches!(
+            self.device.standing(&notice.space, &me).await,
             Standing::Ended(_)
         )
     }

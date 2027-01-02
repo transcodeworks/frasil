@@ -400,9 +400,31 @@ async fn a_removal_noticed_after_an_earlier_notice_reaches_the_device_removed() 
 #[cfg(feature = "ext-unhosted-spaces")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_device_removed_passes_its_removal_on_before_it_detaches_itself() {
-    let alice = engine(126).await;
+    a_device_removed_passes_its_removal_on([126, 127, 128, 129], false).await;
+}
+
+/// As [`a_device_removed_passes_its_removal_on_before_it_detaches_itself`],
+/// and Bob's side of his connection to Carol takes a notice queued before
+/// the removal only after the removal is placed, and before the removal's
+/// own notice: its re-check finds Bob out first. He still passes the
+/// removal on to Carol before he detaches himself.
+#[cfg(feature = "ext-unhosted-spaces")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_removed_passes_its_removal_on_after_an_earlier_notice() {
+    a_device_removed_passes_its_removal_on([132, 133, 134, 135], true).await;
+}
+
+/// Alice removes Bob, connected to her and to Carol, from an unhosted
+/// space, and Carol comes to hold the removal; the devices' keys are
+/// `keys`: Alice's, Bob's, Carol's, and that of Bob's endpoint toward
+/// Carol. With `early`, Bob's connections take a notice that places
+/// nothing just before the notice of his removal
+/// ([`hooks::NOTICE_BEFORE_REMOVAL`]).
+#[cfg(feature = "ext-unhosted-spaces")]
+async fn a_device_removed_passes_its_removal_on(keys: [u8; 4], early: bool) {
+    let alice = engine(keys[0]).await;
     let space = unhosted(&alice).await;
-    let carol = engine(128).await;
+    let carol = engine(keys[2]).await;
     alice
         .grant_device(
             space,
@@ -415,15 +437,15 @@ async fn a_device_removed_passes_its_removal_on_before_it_detaches_itself() {
         .unwrap();
     carol.follow(space).await;
     let (alice, bob, space, _alices, _bobs, _endpoints) =
-        attached_in(alice, space, (126, 127)).await;
+        attached_in(alice, space, (keys[0], keys[1])).await;
     carol
         .ingest(space, alice.events(&space).await)
         .await
         .unwrap();
-    let carol_endpoint = Endpoint::bind(Config::new([128; 32], &[Alpn::Member]).loopback())
+    let carol_endpoint = Endpoint::bind(Config::new([keys[2]; 32], &[Alpn::Member]).loopback())
         .await
         .unwrap();
-    let bob_endpoint = Endpoint::bind(Config::new([129; 32], &[Alpn::Member]).loopback())
+    let bob_endpoint = Endpoint::bind(Config::new([keys[3]; 32], &[Alpn::Member]).loopback())
         .await
         .unwrap();
     let (key, addresses) = (carol_endpoint.key(), carol_endpoint.local_addresses());
@@ -448,6 +470,9 @@ async fn a_device_removed_passes_its_removal_on_before_it_detaches_itself() {
     .expect("Bob and Carol attached the space");
     // What the attaches' start placed has been noticed.
     tokio::time::sleep(Duration::from_millis(300)).await;
+    if early {
+        hooks::add(&hooks::NOTICE_BEFORE_REMOVAL, bob.device_id());
+    }
     alice
         .remove(space, frasil_space::MemberRef::device(bob.device_id()))
         .await
