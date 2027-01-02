@@ -256,7 +256,7 @@ impl KeepKeys for IndexedDbStore {
         Box::pin(async move {
             self.save_sealed_keys(sealed)
                 .await
-                .map_err(|error| crate::Error::Store(error.to_string()))
+                .map_err(crate::Error::from)
         })
     }
 }

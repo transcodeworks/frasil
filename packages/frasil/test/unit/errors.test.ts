@@ -1,6 +1,19 @@
-/** `isFrasilError`: a program tells a Frasil failure, and its code, without reading the message. */
+/**
+ * A `FrasilError`'s advice, and `isFrasilError`: a program tells a Frasil failure, and its code,
+ * without reading the message.
+ */
 import { describe, expect, it } from "vitest";
 import { FrasilError, isFrasilError } from "../../src/errors.js";
+
+describe("a FrasilError the package raises itself", () => {
+  it("says what to do about a store with no room", () => {
+    const full = new FrasilError("store_full", "The store could not commit.");
+    expect(full.whatToDo).toContain("make room");
+    expect(new FrasilError("store", "The store could not commit.").whatToDo).not.toBe(
+      full.whatToDo,
+    );
+  });
+});
 
 describe("isFrasilError", () => {
   it("tells a FrasilError, and its code", () => {

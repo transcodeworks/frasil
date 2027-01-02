@@ -326,7 +326,9 @@ impl Device {
                     // An acknowledgement, or any other item, is taken as at
                     // a connected peer; a welcome found here is collected
                     // again only at a peer the device connects to.
-                    if let Err(Error::Store(_)) = self.engine().take_device_item(&item).await {
+                    if let Err(Error::Store(_) | Error::StoreFull(_)) =
+                        self.engine().take_device_item(&item).await
+                    {
                         break;
                     }
                     collecting.cursor = Some(id);

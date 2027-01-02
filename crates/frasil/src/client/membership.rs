@@ -110,7 +110,7 @@ impl Device {
         #[cfg(feature = "sqlite")]
         if let Some(path) = &self.inner.directory {
             let sealed = std::fs::read(path.join(super::KEYS_FILE))
-                .map_err(|error| Error::Store(format!("{}: {error}", path.display())))?;
+                .map_err(|error| Error::of_file(path, &error))?;
             frasil_store::device_keys::open_device_keys(
                 &sealed,
                 frasil_store::device_keys::KeyKind::UnlockKey,

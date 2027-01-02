@@ -331,7 +331,7 @@ fn refused(refusal: file::Refusal) -> Error {
 /// Reads a whole file.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_path(path: &std::path::Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|error| Error::Store(format!("{}: {error}", path.display())))
+    std::fs::read(path).map_err(|error| Error::of_file(path, &error))
 }
 
 /// How old a file aside must be, by its modification time, for a writer
@@ -354,7 +354,7 @@ const STALE_PARTIAL: Duration = Duration::from_secs(60 * 60);
 fn write_path(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let failed = |error: std::io::Error| Error::Store(format!("{}: {error}", path.display()));
+    let failed = |error: std::io::Error| Error::of_file(path, &error);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

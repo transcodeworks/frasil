@@ -252,7 +252,7 @@ is the guide; this is what is particular to a browser.
   storage, which the same quota covers.
 - **A write the browser refuses.** IndexedDB aborts a transaction past the
   quota with a `QuotaExceededError`. `IndexedDbStore` rejects the commit
-  with a `store` error whose `cause` is that exception, and the binding
+  with a `store_full` error whose `cause` is that exception, and the binding
   gives the client `StoreError::full`, as `frasil`'s own
   `browser::IndexedDbStore` does. For the chunks a read fetched, the client
   then drops cached blobs, the one read longest ago first, until as many

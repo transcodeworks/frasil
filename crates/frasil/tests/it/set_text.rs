@@ -601,7 +601,7 @@ impl frasil_store::Store for FillingStore {
             && size > 32 * 1024
             && self.made.fetch_add(1, Ordering::SeqCst) > 0
         {
-            return Box::pin(async { Err(frasil_store::StoreError::new("the disk is full")) });
+            return Box::pin(async { Err(frasil_store::StoreError::full("the disk is full")) });
         }
         self.inner.commit(commit)
     }
@@ -645,7 +645,7 @@ async fn a_writer_whose_store_fails_part_way_writes_again_after() {
     // the units before written, signed and on their way.
     store.armed.store(true, Ordering::SeqCst);
     let failed = document.set_text("body", &new, at_once()).await;
-    assert!(matches!(failed, Err(Error::Store(_))), "{failed:?}");
+    assert!(matches!(failed, Err(Error::StoreFull(_))), "{failed:?}");
     let stranded = own_seqs(&alice, id).await;
     assert!(stranded.len() > before.len(), "some units written");
     assert_eq!(document.text("body").await.unwrap(), old);

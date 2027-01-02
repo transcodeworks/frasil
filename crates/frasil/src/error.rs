@@ -29,6 +29,21 @@ pub enum Error {
     /// The store or the device-bound slot failed: its medium did, not a
     /// record (at-rest.md, "What the application provides").
     Store(String),
+    /// The store, or a file the device writes, had no room for a write:
+    /// the disk is full, the user's disk quota ran out, or a browser
+    /// refused a write past the origin's quota. The write that met it
+    /// changed nothing, and the store works as before; a call that writes
+    /// in steps, as a long `set_text` does, keeps the steps before it. The
+    /// same call can succeed once there is room. The text is the medium's.
+    ///
+    /// Raised where the medium says so: SQLite's `SQLITE_FULL`, the
+    /// operating system's "no space" and "quota exceeded" errors, a
+    /// `QuotaExceededError` of IndexedDB or of a store the application
+    /// supplies, and a store with no room for an object's parts after the
+    /// device dropped what it caches. A medium that fails another way when
+    /// it is full, as SQLite does when a disk quota runs out under it (an
+    /// I/O error), fails with [`Store`](Self::Store).
+    StoreFull(String),
     /// The store's head moved under this device: another process of the
     /// same device committed first (at-rest.md, "Committing").
     Conflict,
@@ -226,6 +241,7 @@ impl Error {
         match self {
             Self::Class(name) => frasil_base::errors::snake_case(name).into(),
             Self::Store(_) => Borrowed("store"),
+            Self::StoreFull(_) => Borrowed("store_full"),
             Self::Conflict => Borrowed("conflict"),
             Self::NoRandomness => Borrowed("no_randomness"),
             Self::UnknownSpace => Borrowed("unknown_space"),
@@ -297,6 +313,9 @@ impl Error {
             Self::Store(_) => {
                 "check that the store's location is writable and has space, then open the device again"
             }
+            Self::StoreFull(_) => {
+                "make room on the device, or in a browser ask for persistent storage (navigator.storage.persist()), then call again"
+            }
             Self::Conflict => {
                 "another process opened this device's store; open each device in one process only"
             }
@@ -353,6 +372,7 @@ impl core::fmt::Display for Error {
         match self {
             Self::Class(name) => write!(f, "refused: {name}"),
             Self::Store(message) => write!(f, "the store failed: {message}"),
+            Self::StoreFull(message) => write!(f, "the store is full: {message}"),
             Self::Conflict => f.write_str("another process of this device committed first"),
             Self::NoRandomness => f.write_str("the platform has no working source of randomness"),
             Self::UnknownSpace => f.write_str("this device does not hold the space"),
@@ -397,7 +417,11 @@ impl std::error::Error for Error {}
 
 impl From<StoreError> for Error {
     fn from(error: StoreError) -> Self {
-        Self::Store(error.message().to_owned())
+        if error.is_full() {
+            Self::StoreFull(error.message().to_owned())
+        } else {
+            Self::Store(error.message().to_owned())
+        }
     }
 }
 
@@ -414,6 +438,24 @@ impl From<frasil_base::ErrorClass> for Error {
 }
 
 impl Error {
+    /// A file at `path` failed with `error`: [`StoreFull`](Self::StoreFull)
+    /// when the disk had no room (`ENOSPC`) or the user's disk quota ran
+    /// out (`EDQUOT`), [`Store`](Self::Store) otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(any(feature = "sqlite", feature = "space-files")),
+        allow(dead_code)
+    )]
+    pub(crate) fn of_file(path: &std::path::Path, error: &std::io::Error) -> Self {
+        let message = format!("{}: {error}", path.display());
+        match error.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                Self::StoreFull(message)
+            }
+            _ => Self::Store(message),
+        }
+    }
+
     /// A refusal a peer answered: [`PeerRefused`](Self::PeerRefused), for
     /// an application that builds one, as in a test of its own handling.
     pub fn peer_refused(status: Option<u16>, code: Option<String>, detail: String) -> Self {
@@ -480,6 +522,41 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 mod tests {
     use super::Error;
 
+    /// A store's commit with no room fails as `StoreFull`, and any other
+    /// failure of a store as `Store`.
+    #[test]
+    fn a_store_with_no_room_is_full() {
+        let full = Error::from(frasil_store::StoreError::full("no room"));
+        assert_eq!(full, Error::StoreFull("no room".into()));
+        assert_eq!(full.code(), "store_full");
+        assert_eq!(
+            Error::from(frasil_store::StoreError::new("failed")),
+            Error::Store("failed".into())
+        );
+    }
+
+    /// A file with no room on its disk, or past the user's disk quota,
+    /// fails as `StoreFull`; another failure of a file as `Store`.
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn a_file_with_no_room_is_full() {
+        const ENOSPC: i32 = 28;
+        #[cfg(target_os = "linux")]
+        const EDQUOT: i32 = 122;
+        #[cfg(not(target_os = "linux"))]
+        const EDQUOT: i32 = 69;
+        let path = std::path::Path::new("/device/keys");
+        for errno in [ENOSPC, EDQUOT] {
+            let error = std::io::Error::from_raw_os_error(errno);
+            assert!(
+                matches!(Error::of_file(path, &error), Error::StoreFull(_)),
+                "{error}"
+            );
+        }
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(matches!(Error::of_file(path, &denied), Error::Store(_)));
+    }
+
     /// One error of every variant. The match has no catch-all, so a new
     /// variant does not compile until it is listed here, and with it in
     /// [`CODES`].
@@ -487,6 +564,7 @@ mod tests {
         let every = vec![
             Error::Class("Malformed"),
             Error::Store(String::new()),
+            Error::StoreFull(String::new()),
             Error::Conflict,
             Error::NoRandomness,
             Error::UnknownSpace,
@@ -513,6 +591,7 @@ mod tests {
             match error {
                 Error::Class(_)
                 | Error::Store(_)
+                | Error::StoreFull(_)
                 | Error::Conflict
                 | Error::NoRandomness
                 | Error::UnknownSpace
@@ -544,6 +623,7 @@ mod tests {
     const CODES: &[&str] = &[
         "malformed",
         "store",
+        "store_full",
         "conflict",
         "no_randomness",
         "unknown_space",

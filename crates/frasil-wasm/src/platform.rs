@@ -17,9 +17,10 @@
 //!   `commit` that rejects with an error named `QuotaExceededError`, or
 //!   whose `cause` is one, as the browser's is past the origin's quota,
 //!   had no room: the device makes room in its blob cache and commits
-//!   again (`StoreError::full`). Its
-//!   `saveSealedKeys(sealed)` keeps the device's keys when `makePerson`
-//!   seals them again ([`JsKeys`]).
+//!   again (`StoreError::full`); a commit it cannot do without fails as
+//!   `store_full`. Its `saveSealedKeys(sealed)` keeps the device's keys
+//!   when `makePerson` seals them again ([`JsKeys`]), and fails as
+//!   `store_full` the same way.
 //! - **The restore mode** is `never-restored` by default: a browser has no
 //!   place that no backup restores, and at-rest.md lets an application
 //!   state that its browser storage is never restored. `none` makes every
@@ -44,17 +45,20 @@ pub(crate) use frasil::browser::message_of;
 /// Calls `object[name](...args)` and waits for its value, which may be a
 /// promise.
 async fn call(object: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, String> {
-    let method = Reflect::get(object, &JsValue::from_str(name)).map_err(|e| message_of(&e))?;
+    call_thrown(object, name, args)
+        .await
+        .map_err(|thrown| message_of(&thrown))
+}
+
+/// [`call`], failing with what the call threw or rejected with.
+async fn call_thrown(object: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
+    let method = Reflect::get(object, &JsValue::from_str(name))?;
     let method = method
         .dyn_into::<Function>()
-        .map_err(|_| format!("the store has no method `{name}`"))?;
+        .map_err(|_| JsValue::from_str(&format!("the store has no method `{name}`")))?;
     let arguments: Array = args.iter().collect();
-    let value = method
-        .apply(object, &arguments)
-        .map_err(|e| message_of(&e))?;
-    JsFuture::from(Promise::resolve(&value))
-        .await
-        .map_err(|e| message_of(&e))
+    let value = method.apply(object, &arguments)?;
+    JsFuture::from(Promise::resolve(&value)).await
 }
 
 /// Where the device's sealed keys are kept: the application store's
@@ -73,10 +77,16 @@ impl JsKeys {
 impl KeepKeys for JsKeys {
     fn keep<'a>(&'a self, sealed: &'a [u8]) -> BoxFuture<'a, frasil::Result<()>> {
         Box::pin(async move {
-            call(&self.object, "saveSealedKeys", &[bytes(sealed)])
+            call_thrown(&self.object, "saveSealedKeys", &[bytes(sealed)])
                 .await
                 .map(drop)
-                .map_err(frasil::Error::Store)
+                .map_err(|thrown| {
+                    if no_room(&thrown) {
+                        frasil::Error::StoreFull(message_of(&thrown))
+                    } else {
+                        frasil::Error::Store(message_of(&thrown))
+                    }
+                })
         })
     }
 }

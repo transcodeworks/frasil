@@ -204,3 +204,37 @@ describe("a device in memory", () => {
     await device.close();
   });
 });
+
+describe("a store with no room", () => {
+  it("fails a write as store_full, writes nothing, and takes the write once there is room", async () => {
+    const inner = new MemoryStore();
+    let full = false;
+    const store: Store = {
+      get: (address) => inner.get(address),
+      scan: (prefix) => inner.scan(prefix),
+      commit: (commit) => {
+        // As the browser's own refusal past the origin's quota is named.
+        if (full) throw new DOMException("the origin's quota is used up", "QuotaExceededError");
+        return inner.commit(commit);
+      },
+      loadSealedKeys: () => inner.loadSealedKeys(),
+      saveSealedKeys: (sealed) => inner.saveSealedKeys(sealed),
+    };
+    const device = await Device.open(Storage.of(store), crypto.getRandomValues(new Uint8Array(32)));
+    const space = await device.createSpace();
+    const note = space.createDocument();
+    await note.edit((doc) => doc.text("body").insert(0, "kept"));
+
+    full = true;
+    const records = inner.size;
+    await expect(
+      note.edit((doc) => doc.text("body").insert(4, ", and more")),
+    ).rejects.toMatchObject({ name: "FrasilError", code: "store_full" });
+    expect(inner.size).toBe(records);
+
+    full = false;
+    await note.edit((doc) => doc.text("body").insert(4, ", at last"));
+    expect(inner.size).toBeGreaterThan(records);
+    await device.close();
+  });
+});

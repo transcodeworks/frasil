@@ -10,11 +10,13 @@
  * - A check of the specification failed: the class in snake case, as the wire writes it
  *   (`malformed`, `bad_signature`, `not_a_member`, …), with the class's own name in
  *   {@link FrasilError.class} (`Malformed`).
- * - The client's own failures: `store` (the store failed), `conflict` (another tab of this device
- *   committed first), `no_randomness` (the platform has no working `crypto.getRandomValues`),
- *   `unknown_space`, `unknown_stream`, `not_allowed` (the device may not act so in the space;
- *   nothing was signed), `sync_before_writing` (the store was restored: sync the space before
- *   writing there), `rotation_due` (the space must rotate first), `adapter` (the adapter refused
+ * - The client's own failures: `store` (the store failed), `store_full` (the browser refused a
+ *   write past the origin's quota, or the application's store had no room; nothing of it was
+ *   kept: make room, or ask for persistent storage, and try again), `conflict` (another tab of
+ *   this device committed first), `no_randomness` (the platform has no working
+ *   `crypto.getRandomValues`), `unknown_space`, `unknown_stream`, `not_allowed` (the device may
+ *   not act so in the space; nothing was signed), `sync_before_writing` (the store was restored:
+ *   sync the space before writing there), `rotation_due` (the space must rotate first), `adapter` (the adapter refused
  *   the change), `operation_too_large` (an edit holds one operation that no unit can carry, such as
  *   a long string inserted or set at once; nothing was written: write a long text with `setText`,
  *   and put large opaque data in a blob), `too_large` (a live channel's message or value is over
@@ -46,6 +48,7 @@
  */
 export type KnownErrorCode =
   | "store"
+  | "store_full"
   | "conflict"
   | "no_randomness"
   | "unknown_space"
@@ -83,6 +86,8 @@ export type ErrorCode = KnownErrorCode | (string & {});
 const advice: Partial<Record<KnownErrorCode, string>> = {
   store:
     "check that the browser allows this origin storage and has space, then open the device again",
+  store_full:
+    "make room on the device, or ask for persistent storage (navigator.storage.persist()), then call again",
   disposed: "keep the object until you are done with it, or get it again",
   panicked: "reload the page; report the panic message if it happens again",
   invalid_input: "pass a value of the form the message names",

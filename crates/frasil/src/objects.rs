@@ -1692,7 +1692,7 @@ impl Engine {
         {
             Ok(())
         } else {
-            Err(Error::Store(
+            Err(Error::StoreFull(
                 "the store has no room for the object's parts".into(),
             ))
         }
@@ -2292,7 +2292,7 @@ impl Engine {
                 .collect();
             let read = source == Source::Sent && keys.iter().all(|key| self.readers().watches(key));
             if !read {
-                return Err(Error::Store(
+                return Err(Error::StoreFull(
                     "the store has no room for the object's parts".into(),
                 ));
             }
