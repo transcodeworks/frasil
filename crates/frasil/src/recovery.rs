@@ -232,6 +232,80 @@ fn entries_of(state: &State, person: &[u8; 32], personal_space: &EventId) -> Vec
         .collect()
 }
 
+/// The person's first device: the author of the list's first event, which
+/// every list this device holds keeps (identity.md, 2.2 The person ID and
+/// the personal space).
+fn first_device(state: &State, person: &[u8; 32]) -> Option<DeviceId> {
+    state
+        .lists
+        .get(person)?
+        .event(EventId(*person))
+        .map(|event| *event.author())
+}
+
+/// Whether the space's recovery entries name itself with a list member
+/// (identity.md, "Fetch keys and recovery entries"): only the personal
+/// space holds such entries.
+fn records_own_entries(space: &EventId, replica: &crate::replica::Replica) -> bool {
+    if replica.is_unhosted() {
+        return false;
+    }
+    replica
+        .system_contents(RECOVERY_ENTRY)
+        .iter()
+        .filter_map(|content| RecoveryEntry::read(content, &space.0).ok())
+        .any(|entry| entry.space == space.0 && matches!(entry.holder, Holder::Member(_)))
+}
+
+/// Whether the space grants the person and nobody else but the person's
+/// own devices, as the personal space does (identity.md, "The person ID
+/// and the personal space"). An unhosted space never is the personal
+/// space, whose recovery entries peers hold (ext-unhosted-spaces.md, "The
+/// client's rule").
+fn grants_the_person_alone(
+    replica: &crate::replica::Replica,
+    person: &[u8; 32],
+    merged: Option<&frasil_identity::MergedList>,
+) -> bool {
+    if replica.is_unhosted() {
+        return false;
+    }
+    let roster = replica.roster();
+    let grants = roster
+        .members_in()
+        .any(|(m, _)| m.kind == MemberType::Person && m.id == *person);
+    let only_person = roster.members_in().all(|(m, _)| match m.kind {
+        MemberType::Person => m.id == *person,
+        MemberType::Device => merged.is_some_and(|merged| merged.member(&DeviceId(m.id)).is_some()),
+        _ => false,
+    });
+    grants && only_person
+}
+
+/// Whether the space's genesis was signed by `first`, the person's first
+/// device, which founds the personal space (identity.md, "The person ID
+/// and the personal space").
+fn founded_by(replica: &crate::replica::Replica, first: Option<&DeviceId>) -> bool {
+    match (replica.log(), first) {
+        (Some(log), Some(first)) => log.genesis().author() == first,
+        _ => false,
+    }
+}
+
+/// Whether the log's `state` record marks it as the person's personal
+/// space (at-rest.md, "Tables", `state` key 5).
+async fn marked_personal(state: &State, space: &EventId) -> Result<bool> {
+    if !state.vault.has_log(&space.0) {
+        return Ok(false);
+    }
+    Ok(state
+        .vault
+        .scan(&space.0, Table::State)
+        .await?
+        .into_iter()
+        .any(|(_, value)| matches!(value, TableValue::State(held) if held.personal)))
+}
+
 impl Engine {
     /// The person's personal space, once this device knows it: it made the
     /// person, recovered into it, or holds the space that records a list
@@ -286,7 +360,14 @@ impl Engine {
     /// member (identity.md, "Fetch keys and recovery entries"); failing
     /// that, the one space that grants the person and nobody else but the
     /// person's own devices (identity.md, "The person ID and the personal
-    /// space").
+    /// space"); and among several such spaces, the one the person's first
+    /// device founded, since that device founds the personal space right
+    /// after the list's first event. Two such spaces that device founded
+    /// leave the personal space unknown until a device of the person says
+    /// which ([`Engine::confirm_personal_space`]). While a space the device
+    /// follows has not arrived, it takes none by its grants: the one on
+    /// its way may be the personal space, and the one that is here a
+    /// space like it.
     pub(crate) async fn find_personal_space(&self) {
         let mut state = self.lock().await;
         let Some(person) = state.person else {
@@ -299,45 +380,99 @@ impl Engine {
             .lists
             .get(&person)
             .map(crate::lists::PersonList::merge);
+        let first = first_device(&state, &person);
         let mut own = Vec::new();
         let mut alone = Vec::new();
+        let mut on_its_way = false;
         for (space, replica) in &state.replicas {
-            // An unhosted space is never the personal space, whose
-            // recovery entries peers hold (ext-unhosted-spaces.md, "The
-            // client's rule"); nor is one that is not the device's own yet,
-            // followed only to check a welcome or held for the application
+            // A space that is not the device's own yet, followed only to
+            // check a welcome or held for the application, is none
             // (admission.md, 3.10 Welcomes).
-            if replica.is_unhosted() || state.hidden(space) {
+            if state.hidden(space) {
                 continue;
             }
-            let records = replica
-                .system_contents(RECOVERY_ENTRY)
-                .iter()
-                .filter_map(|content| RecoveryEntry::read(content, &space.0).ok())
-                .any(|entry| entry.space == space.0 && matches!(entry.holder, Holder::Member(_)));
-            if records {
+            // One the device took up and has not read the genesis of: it
+            // grants whom it grants only once it has arrived.
+            if replica.log().is_none() {
+                on_its_way = true;
+                continue;
+            }
+            if records_own_entries(space, replica) {
                 own.push(*space);
                 continue;
             }
-            let roster = replica.roster();
-            let grants = roster
-                .members_in()
-                .any(|(m, _)| m.kind == MemberType::Person && m.id == person);
-            let only_person = roster.members_in().all(|(m, _)| match m.kind {
-                MemberType::Person => m.id == person,
-                MemberType::Device => merged
-                    .as_ref()
-                    .is_some_and(|merged| merged.member(&DeviceId(m.id)).is_some()),
-                _ => false,
-            });
-            if grants && only_person {
+            if grants_the_person_alone(replica, &person, merged.as_ref()) {
                 alone.push(*space);
             }
         }
-        state.personal_space = match (own.as_slice(), alone.as_slice()) {
-            ([space], _) | ([], [space]) => Some(*space),
+        let founded: Vec<EventId> = alone
+            .iter()
+            .copied()
+            .filter(|space| {
+                state
+                    .replicas
+                    .get(space)
+                    .is_some_and(|replica| founded_by(replica, first.as_ref()))
+            })
+            .collect();
+        state.personal_space = match (own.as_slice(), alone.as_slice(), founded.as_slice()) {
+            ([space], _, _) => Some(*space),
+            ([], [space], _) | ([], [_, _, ..], [space]) if !on_its_way => Some(*space),
             _ => None,
         };
+    }
+
+    /// Takes `space` as the person's personal space, as a device of the
+    /// person that knows it says, and marks its log's `state` record so
+    /// that a restart finds it (at-rest.md, "Tables", `state` key 5).
+    /// Accepted only for a space this device could take for it: hosted,
+    /// granting the person and nobody but the person's devices, and
+    /// founded by the person's first device. Does nothing more when the
+    /// device knows it already. A space the device guessed among several
+    /// gives way; one it made, recovered into, was told of, or reads the
+    /// person's recovery entries in does not.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`] for a device of no person;
+    /// [`Error::UnknownSpace`] when this device does not hold `space` as
+    /// its own; [`Error::Invalid`] for a space that cannot be the personal
+    /// space, or when this device knows another one; the store's.
+    pub(crate) async fn confirm_personal_space(&self, space: EventId) -> Result<()> {
+        self.find_personal_space().await;
+        let mut state = self.lock().await;
+        let person = state
+            .person
+            .ok_or(Error::NotAllowed("the device is no person's"))?;
+        if state.hidden(&space) {
+            return Err(Error::UnknownSpace);
+        }
+        let replica = state.replicas.get(&space).ok_or(Error::UnknownSpace)?;
+        let merged = state
+            .lists
+            .get(&person)
+            .map(crate::lists::PersonList::merge);
+        let first = first_device(&state, &person);
+        if !grants_the_person_alone(replica, &person, merged.as_ref())
+            || !founded_by(replica, first.as_ref())
+        {
+            return Err(Error::Invalid(
+                "the space cannot be the person's personal space",
+            ));
+        }
+        if let Some(known) = state.personal_space
+            && known != space
+        {
+            let settled = marked_personal(&state, &known).await?
+                || state
+                    .replicas
+                    .get(&known)
+                    .is_some_and(|replica| records_own_entries(&known, replica));
+            if settled {
+                return Err(Error::Invalid("the device knows another personal space"));
+            }
+        }
+        self.keep_personal_space(&mut state, space).await
     }
 
     /// This device's person and personal space.

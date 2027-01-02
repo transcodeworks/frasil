@@ -730,6 +730,21 @@ impl Device {
         })
     }
 
+    /// Tells this device which space, 64 hex digits, is its person's
+    /// personal space, as `personalSpace()` gives it on a device of the
+    /// person that knows. Kept at rest. Rejects with `not_allowed` for a
+    /// device of no person, `unknown_space`, or `invalid_input` for a space
+    /// that cannot be the personal space or when the device knows another.
+    #[wasm_bindgen(js_name = confirmPersonalSpace)]
+    pub fn confirm_personal_space(&self, space: String) -> Result<Promise, JsValue> {
+        let space = space_id(&space)?;
+        let device = self.inner.clone();
+        Ok(promise(async move {
+            device.confirm_personal_space(space).await.js()?;
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+
     /// Signs a request to an application's server (ext-app-requests.md):
     /// `subject` is the access token's `sub`, `url` the absolute URL, and
     /// `body` the exact bytes sent. Resolves to the headers to add, as

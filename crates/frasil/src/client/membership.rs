@@ -20,15 +20,49 @@ impl Device {
 
     /// The personal space of this device's person (identity.md, "The
     /// person ID and the personal space"), once the device knows it: it
-    /// made the person, recovered into it, or holds the one space that
-    /// records a list member's recovery entry of itself, or else the one
-    /// space that grants the person and nobody but the person's devices.
-    /// `None` for a device of no person, and while the device cannot tell
-    /// which space it is.
+    /// made the person, recovered into it, was told
+    /// ([`Device::confirm_personal_space`]), or holds the one space that
+    /// records a list member's recovery entry of itself; or else the one
+    /// space that grants the person and nobody but the person's devices,
+    /// and among several such spaces the one the person's first device
+    /// founded. `None` for a device of no person, and while the device
+    /// cannot tell which space it is: also while a space it was welcomed
+    /// to has not arrived and no space holds the person's recovery
+    /// entries, since the one on its way may be the personal space
+    /// (`Joined::arriving`).
     pub async fn personal_space(&self) -> Option<SpaceId> {
         let engine = self.engine();
         engine.find_personal_space().await;
         engine.personal_space().await.map(SpaceId::of)
+    }
+
+    /// Tells this device which space is its person's personal space, as
+    /// [`Device::personal_space`] gives it on a device of the person that
+    /// knows, such as the one that made the person. A device that joined
+    /// tells the personal space apart by itself unless the person's first
+    /// device founded two or more spaces that grant the person and nobody
+    /// but the person's devices, before any recovery entry was written;
+    /// with no server or channel of the application's own between the two
+    /// devices, it then cannot learn which one it is. Accepted only for a
+    /// space this device could take for it: hosted, granting the person
+    /// and nobody but the person's devices, and founded by the person's
+    /// first device. This device keeps the answer at rest, and a restart
+    /// keeps it. Its recovery entries then go there
+    /// ([`Device::create_recovery_sheet`], [`Device::add_passkey`]): a
+    /// wrong answer can only pick another such space of the same person.
+    /// Does nothing more when the device knows the space already. Needs
+    /// no connection, and tells no one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`] for a device of no person;
+    /// [`Error::UnknownSpace`] when this device does not hold `space`;
+    /// [`Error::Invalid`] for a space that cannot be the personal space, or
+    /// when this device already knows another one: it made the person,
+    /// recovered, was told, or reads the person's recovery entries there;
+    /// the store's.
+    pub async fn confirm_personal_space(&self, space: SpaceId) -> Result<()> {
+        self.engine().confirm_personal_space(space.event()).await
     }
 
     /// Makes this device the first device of a new person, with a
