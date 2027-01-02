@@ -347,6 +347,8 @@ mod recovering {
         /// `CredentialRefused` when the peer holds no recovery entry of the
         /// sheet's key, so a sheet of another key or person; `NotOnList`
         /// when the person's list does not hold the recovery key;
+        /// [`Error::WrongUnlockKey`] when `unlock_key` is not the key this
+        /// device was opened with, and nothing was changed;
         /// [`Error::NotAllowed`] for a device that is already a person's;
         /// [`Error::Timeout`]; a failure to retain the resealed keys; as
         /// [`Device::connect`].
@@ -356,6 +358,7 @@ mod recovering {
             sheet: RecoverySheet,
             peer_url: &str,
         ) -> Result<[u8; SEALED_DEVICE_KEYS_BYTES]> {
+            self.check_unlock_key(unlock_key)?;
             let member = RecoveryMember::from_sheet(
                 sheet.secret(),
                 *sheet.person().as_bytes(),
@@ -381,6 +384,8 @@ mod recovering {
             passkey: &dyn Passkey,
             peer_url: &str,
         ) -> Result<[u8; SEALED_DEVICE_KEYS_BYTES]> {
+            // Before the passkey is asked for an assertion.
+            self.check_unlock_key(unlock_key)?;
             let input = prf_input();
             let assertion = passkey.assert(&input).await?;
             let handle = UserHandle::parse(&assertion.user_handle)

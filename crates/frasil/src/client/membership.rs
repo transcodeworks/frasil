@@ -43,8 +43,9 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// `BadSeal` when `unlock_key` does not open this device's keys; the
-    /// store's, and what keeping the keys fails with.
+    /// [`Error::WrongUnlockKey`] when `unlock_key` is not the key this
+    /// device was opened with, and nothing was changed; the store's, and
+    /// what keeping the keys fails with.
     pub async fn make_person(&self, unlock_key: &[u8; 32]) -> Result<PersonId> {
         let engine = self.engine();
         if let Some(person) = engine.person().await {
@@ -102,27 +103,15 @@ impl Device {
         Ok(())
     }
 
-    /// Fails with `BadSeal` when `unlock_key` does not open the keys a
-    /// directory store keeps: keys sealed again under another key would
-    /// not open at the next start.
-    #[cfg_attr(not(feature = "sqlite"), allow(clippy::unused_self))]
+    /// Fails with [`Error::WrongUnlockKey`] when `unlock_key` is not the
+    /// key the device's keys are sealed under, whatever the store: keys
+    /// sealed again under another key would not open at the next start.
     pub(super) fn check_unlock_key(&self, unlock_key: &[u8; 32]) -> Result<()> {
-        #[cfg(feature = "sqlite")]
-        if let Some(path) = &self.inner.directory {
-            let sealed = std::fs::read(path.join(super::KEYS_FILE))
-                .map_err(|error| Error::of_file(path, &error))?;
-            frasil_store::device_keys::open_device_keys(
-                &sealed,
-                frasil_store::device_keys::KeyKind::UnlockKey,
-                unlock_key,
-                &[0; 32],
-                None,
-            )
-            .map_err(|_| Error::Class("BadSeal"))?;
+        if self.engine().is_unlock_key(unlock_key) {
+            Ok(())
+        } else {
+            Err(Error::WrongUnlockKey)
         }
-        #[cfg(not(feature = "sqlite"))]
-        let _ = unlock_key;
-        Ok(())
     }
 
     /// Keeps the device's keys, sealed again to name `person`, in place of

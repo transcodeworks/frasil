@@ -47,9 +47,12 @@ try {
 ```
 
 In Swift and Kotlin, `FrasilError` has the cases `Failed`, `Unhosted`,
-`Refused` and `StoreFull`, each with a `reason` that holds the message and the advice;
+`Refused`, `StoreFull` and `WrongUnlockKey`, each with a `reason` that holds
+the message and the advice;
 `Refused` also carries `status` and `code`. The native bindings carry no
-code for the other failures yet: they are `Failed`.
+code for the other failures yet: they are `Failed`. No call of the native
+bindings raises `WrongUnlockKey` yet, since they have none of the calls that
+seal a device's keys again.
 
 ## Two kinds of code
 
@@ -75,6 +78,7 @@ admission and a call the application asked to stop, which has no class.
 | --- | --- | --- | --- |
 | `store` | The device's store or its device-bound slot failed: the medium did, not a record. | Check that the store's location is writable and has room, then open the device again. | Once the medium works |
 | `store_full` | The store, or a file the device writes, had no room for a write. The write that met it changed nothing; a call that writes in steps keeps the steps before it. | Make room on the device. In a browser, ask for persistent storage with `navigator.storage.persist()`. Then call again. | Once there is room |
+| `wrong_unlock_key` | A call that seals the device's keys again (`make_person`, `join_person`, `join_person_via_peer`, `recover_from_sheet`, `recover_from_passkey`) was given another unlock key than the one the device was opened with. Nothing was changed. | Pass the unlock key the device was opened with. | With the right key |
 | `conflict` | Another process of the same device committed to its store first. | Open each device in one process only. In a browser, another tab of the same device committed first. | No |
 | `no_randomness` | The platform has no working source of randomness, so nothing was signed, sealed or wrapped. | Run on a platform with one. | No |
 | `unknown_space` | This device does not hold the space. | Create it, join it, or use one that `Device::spaces` lists. | No |
@@ -99,6 +103,17 @@ admission and a call the application asked to stop, which has no class.
 
 `Error::is_other_revision()`, and `isOtherRevision(error)` in the browser,
 tell `incompatible_data` and `other_revision` together.
+
+## A wrong unlock key
+
+Opening a device with a wrong unlock key fails with the class `decrypt`
+(`Error::Class("Decrypt")`), and so does opening sealed keys whose bytes are
+damaged: the authenticated cipher that seals them refuses both alike, so no
+one can tell them apart from the failure alone. A device that opened holds
+its sealed keys in memory, where they are known to be whole, so the calls
+that seal them again under a key they are given check that key first and
+refuse another with `wrong_unlock_key`. Without that check, keys sealed
+again under a wrong key would not open at the next start.
 
 ## A full store
 
@@ -206,7 +221,7 @@ handles:
 | `expired` | An exchanged instant, such as an invitation's or a code's, is past. | Ask for a new one. | No |
 | `too_large` | Over a size or count limit: a live channel's message or value over 16,384 bytes, or too many values held in a space. Nothing was sent. | Send less. | No |
 | `left`, `session_ended`, `window_elapsed`, `not_online` | This device may not write in the space now: it asked to leave, its guest session is over, or the space's policy wants contact it has not had. It can still read. | Follow the space's policy; a guest asks for a new session. | After the condition ends |
-| `decrypt` | An AEAD or a wrap did not open under the key tried. | Report it if it persists. | No |
+| `decrypt` | An AEAD or a wrap did not open under the key tried. From `Device::open`: the unlock key is not the device's, or its sealed keys are damaged. | From `Device::open`, check the unlock key the application passes; otherwise report it if it persists. | No |
 
 ## Codes of the browser package alone
 

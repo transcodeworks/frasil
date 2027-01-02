@@ -10594,6 +10594,17 @@ public enum FrasilError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
          * What had no room, and what to do.
          */reason: String
     )
+    /**
+     * A call that seals the device's keys again was given another unlock
+     * key than the one the device was opened with: nothing was changed.
+     * Opening a device with a wrong key is `Failed`, with the class
+     * `Decrypt`, as damaged keys are.
+     */
+    case WrongUnlockKey(
+        /**
+         * What was refused, and what to do.
+         */reason: String
+    )
 
 
 
@@ -10637,6 +10648,9 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
         case 4: return .StoreFull(
             reason: try FfiConverterString.read(from: &buf)
             )
+        case 5: return .WrongUnlockKey(
+            reason: try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10668,6 +10682,11 @@ public struct FfiConverterTypeFrasilError: FfiConverterRustBuffer {
 
         case let .StoreFull(reason):
             writeInt(&buf, Int32(4))
+            FfiConverterString.write(reason, into: &buf)
+
+
+        case let .WrongUnlockKey(reason):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(reason, into: &buf)
 
         }

@@ -810,8 +810,12 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// [`Error::Store`] when the store does not open; a class such as
-    /// `BadSeal` when `unlock_key` does not open the device's keys.
+    /// [`Error::Store`] when the store does not open; the class `Decrypt`
+    /// when `unlock_key` does not open the device's keys, or their sealed
+    /// bytes are damaged: the authenticated cipher that seals them tells
+    /// neither apart, so the device cannot; `Malformed`,
+    /// `UnsupportedVersion`, `WrongKeyKind` or `WrongPerson` for sealed keys
+    /// whose clear header does not read, or names another kind or person.
     pub async fn open(storage: Storage, unlock_key: &[u8; 32]) -> Result<Self> {
         Self::open_with(storage, unlock_key, Options::new()).await
     }

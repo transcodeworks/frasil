@@ -44,6 +44,19 @@ pub enum Error {
     /// it is full, as SQLite does when a disk quota runs out under it (an
     /// I/O error), fails with [`Store`](Self::Store).
     StoreFull(String),
+    /// The unlock key given to a device that is open is not the key its
+    /// keys are sealed under, so keys sealed again under it would not open
+    /// at the next start: nothing was changed. Raised where the device can
+    /// tell: by the calls that seal its keys again (`make_person`,
+    /// `join_person`, `join_person_via_peer`, `recover_from_sheet`,
+    /// `recover_from_passkey`), which check the key against the sealed keys
+    /// the device opened with, held in memory.
+    ///
+    /// Opening a device with a wrong key is not this error: the cipher
+    /// that seals the keys tells a wrong key from damaged bytes no more
+    /// than it opens either, and [`Device::open`](crate::Device::open)
+    /// fails with the class `Decrypt` for both.
+    WrongUnlockKey,
     /// The store's head moved under this device: another process of the
     /// same device committed first (at-rest.md, "Committing").
     Conflict,
@@ -242,6 +255,7 @@ impl Error {
             Self::Class(name) => frasil_base::errors::snake_case(name).into(),
             Self::Store(_) => Borrowed("store"),
             Self::StoreFull(_) => Borrowed("store_full"),
+            Self::WrongUnlockKey => Borrowed("wrong_unlock_key"),
             Self::Conflict => Borrowed("conflict"),
             Self::NoRandomness => Borrowed("no_randomness"),
             Self::UnknownSpace => Borrowed("unknown_space"),
@@ -316,6 +330,9 @@ impl Error {
             Self::StoreFull(_) => {
                 "make room on the device, or in a browser ask for persistent storage (navigator.storage.persist()), then call again"
             }
+            Self::WrongUnlockKey => {
+                "pass the unlock key the device was opened with; nothing was changed"
+            }
             Self::Conflict => {
                 "another process opened this device's store; open each device in one process only"
             }
@@ -373,6 +390,9 @@ impl core::fmt::Display for Error {
             Self::Class(name) => write!(f, "refused: {name}"),
             Self::Store(message) => write!(f, "the store failed: {message}"),
             Self::StoreFull(message) => write!(f, "the store is full: {message}"),
+            Self::WrongUnlockKey => {
+                f.write_str("the unlock key is not the one this device's keys are sealed under")
+            }
             Self::Conflict => f.write_str("another process of this device committed first"),
             Self::NoRandomness => f.write_str("the platform has no working source of randomness"),
             Self::UnknownSpace => f.write_str("this device does not hold the space"),
@@ -565,6 +585,7 @@ mod tests {
             Error::Class("Malformed"),
             Error::Store(String::new()),
             Error::StoreFull(String::new()),
+            Error::WrongUnlockKey,
             Error::Conflict,
             Error::NoRandomness,
             Error::UnknownSpace,
@@ -592,6 +613,7 @@ mod tests {
                 Error::Class(_)
                 | Error::Store(_)
                 | Error::StoreFull(_)
+                | Error::WrongUnlockKey
                 | Error::Conflict
                 | Error::NoRandomness
                 | Error::UnknownSpace
@@ -624,6 +646,7 @@ mod tests {
         "malformed",
         "store",
         "store_full",
+        "wrong_unlock_key",
         "conflict",
         "no_randomness",
         "unknown_space",

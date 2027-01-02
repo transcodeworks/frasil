@@ -238,3 +238,28 @@ describe("a store with no room", () => {
     await device.close();
   });
 });
+
+describe("a wrong unlock key", () => {
+  it("fails an open as decrypt, and a call that seals the keys again as wrong_unlock_key", async () => {
+    const store = new MemoryStore();
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const other = crypto.getRandomValues(new Uint8Array(32));
+    const device = await Device.open(Storage.of(store), key);
+    await expect(device.makePerson(other)).rejects.toMatchObject({
+      name: "FrasilError",
+      code: "wrong_unlock_key",
+    });
+    expect(await device.person()).toBeNull();
+    const person = await device.makePerson(key);
+    expect(await device.person()).toBe(person);
+    await device.close();
+
+    await expect(Device.open(Storage.of(store), other)).rejects.toMatchObject({
+      name: "FrasilError",
+      code: "decrypt",
+    });
+    const again = await Device.open(Storage.of(store), key);
+    expect(await again.person()).toBe(person);
+    await again.close();
+  });
+});
