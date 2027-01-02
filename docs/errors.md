@@ -98,7 +98,7 @@ admission and a call the application asked to stop, which has no class.
 | `released` | The stream is released: peers refuse its new units. | Restore it first, or write in another stream. | After a restore |
 | `incompatible_data` | The store, or a space file, was written under another protocol revision. Nothing of it was read or changed. | Open a new device on an empty store; it gets what is shared back by sync. | No |
 | `other_revision` | The peer or member at the other end runs another protocol revision. The connection ended. | Update this application or the peer. | No, until one is updated |
-| `needs_later_version` | The space uses a hook a later document of protocol 1 defines. The device signs nothing more there. | Update the application. | No |
+| `needs_later_version` | The space uses a hook a later document of protocol 1 defines. The device signs nothing more there; `Space::update_state` is `Now`. | Update the application; show the space as read-only and keep the text whose write failed. | No |
 | `unhosted` | The space is unhosted and the call needs an always-on peer, or a member connection that is not there. Nothing was signed, sent or kept. | Do it in a space that peers host, or connect a member's device first. | No |
 
 `Error::is_other_revision()`, and `isOtherRevision(error)` in the browser,

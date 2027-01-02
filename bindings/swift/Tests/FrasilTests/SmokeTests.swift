@@ -183,7 +183,7 @@ private final class Connections: PeerConnectionListener, @unchecked Sendable {
     // checkpoint is none, so it states nothing yet.
     #expect(
         try await space.deviceFeatures()
-            == [DeviceFeatures(device: device.id(), level: "administer", stated: nil)])
+            == [DeviceFeatures(device: device.id(), level: "administer", stated: nil, missing: [])])
 
     // A device of no person has no device list to checkpoint.
     let list = await device.listCheckpoints()

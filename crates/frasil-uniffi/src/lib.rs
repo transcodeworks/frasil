@@ -713,6 +713,11 @@ pub struct DeviceFeatures {
     /// statements never does: show none as "not confirmed", not as "out of
     /// date".
     pub stated: Option<Vec<u16>>,
+    /// The feature numbers the space is going to need, by its
+    /// administrators' statements, that `stated` leaves out, ascending; all
+    /// of them when `stated` is none. A device with any has not confirmed
+    /// it is ready.
+    pub missing: Vec<u16>,
 }
 
 impl From<frasil::DeviceFeatures> for DeviceFeatures {
@@ -721,6 +726,7 @@ impl From<frasil::DeviceFeatures> for DeviceFeatures {
             device: features.device.to_string(),
             level: features.level.name().to_owned(),
             stated: features.stated,
+            missing: features.missing,
         }
     }
 }
@@ -2647,6 +2653,7 @@ impl Blobs {
 mod tests {
     use super::{
         CheckpointPolicy, CheckpointStatus, DeviceFeatures, FrasilError, PeerConnectionReport,
+        UpdateState,
     };
     use frasil::advanced::{AdapterRegistry, Engine, Platform};
 
@@ -2886,6 +2893,80 @@ mod tests {
         );
         assert_eq!(of(&dave_id).level, "administer");
         assert_eq!(of(&dave_id).stated, None);
+        assert!(features.iter().all(|features| features.missing.is_empty()));
+    }
+
+    /// An administrator's need of a feature no build has crosses as
+    /// `soon`, with the feature and who asked, and each device listed
+    /// crosses with what it lacks of it: all of it for one that states
+    /// nothing.
+    #[tokio::test]
+    async fn an_announced_need_crosses_in_the_update_state_and_each_devices_features() {
+        let alice = engine(5).await;
+        let bob = engine(6).await;
+        let space = alice.create_space().await.unwrap();
+        alice
+            .grant_device(
+                space,
+                bob.public_keys().clone(),
+                frasil::Level::Write,
+                frasil::HistoryMode::WithHistory,
+                frasil::Via::Code,
+            )
+            .await
+            .unwrap();
+        // {1: [], 2: [65535]}: Alice states no features and that the space
+        // is going to need feature 65,535, the number kept for tests.
+        let statement = vec![0xa2, 0x01, 0x80, 0x02, 0x81, 0x19, 0xff, 0xff];
+        alice
+            .write_system(space, "frasil:features", statement)
+            .await
+            .unwrap();
+        carry!(alice, bob, space);
+
+        let state = UpdateState::from(bob.update_state(&space).await.unwrap());
+        let alice_id = frasil::MemberId::from_bytes(alice.device_id().0).to_string();
+        let bob_id = frasil::MemberId::from_bytes(bob.device_id().0).to_string();
+        assert_eq!(
+            state,
+            UpdateState {
+                need: "soon".into(),
+                missing: vec![65_535],
+                asked_by: vec![alice_id.clone()],
+            }
+        );
+        let features: Vec<DeviceFeatures> = bob
+            .device_features(&space)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let of = |id: &str| {
+            features
+                .iter()
+                .find(|features| features.device == id)
+                .unwrap_or_else(|| panic!("{id} is listed: {features:?}"))
+                .clone()
+        };
+        assert_eq!(
+            of(&alice_id),
+            DeviceFeatures {
+                device: alice_id.clone(),
+                level: "administer".into(),
+                stated: Some(Vec::new()),
+                missing: vec![65_535],
+            }
+        );
+        assert_eq!(
+            of(&bob_id),
+            DeviceFeatures {
+                device: bob_id.clone(),
+                level: "write".into(),
+                stated: None,
+                missing: vec![65_535],
+            }
+        );
     }
 
     /// A threshold of 0 counts as 1, and the flags cross as they are.

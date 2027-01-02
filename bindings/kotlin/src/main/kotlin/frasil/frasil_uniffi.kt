@@ -13649,6 +13649,14 @@ data class DeviceFeatures (
      * date".
      */
     var `stated`: List<kotlin.UShort>?
+    ,
+    /**
+     * The feature numbers the space is going to need, by its
+     * administrators' statements, that `stated` leaves out, ascending; all
+     * of them when `stated` is none. A device with any has not confirmed
+     * it is ready.
+     */
+    var `missing`: List<kotlin.UShort>
 
 ){
 
@@ -13668,19 +13676,22 @@ public object FfiConverterTypeDeviceFeatures: FfiConverterRustBuffer<DeviceFeatu
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalSequenceUShort.read(buf),
+            FfiConverterSequenceUShort.read(buf),
         )
     }
 
     override fun allocationSize(value: DeviceFeatures) = (
             FfiConverterString.allocationSize(value.`device`) +
             FfiConverterString.allocationSize(value.`level`) +
-            FfiConverterOptionalSequenceUShort.allocationSize(value.`stated`)
+            FfiConverterOptionalSequenceUShort.allocationSize(value.`stated`) +
+            FfiConverterSequenceUShort.allocationSize(value.`missing`)
     )
 
     override fun write(value: DeviceFeatures, buf: ByteBuffer) {
             FfiConverterString.write(value.`device`, buf)
             FfiConverterString.write(value.`level`, buf)
             FfiConverterOptionalSequenceUShort.write(value.`stated`, buf)
+            FfiConverterSequenceUShort.write(value.`missing`, buf)
     }
 }
 
