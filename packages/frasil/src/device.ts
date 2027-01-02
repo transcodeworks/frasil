@@ -321,12 +321,30 @@ export class Device extends Handle<raw.Device> {
 
   /**
    * The personal space of the device's person (identity.md, "The person ID and the personal
-   * space"), once the device knows it: it made the person or recovered into it, and still knows
-   * it after a reload. `null` for a device of no person, and while the device cannot tell which
-   * space it is.
+   * space"), once the device knows it: it made the person, recovered into it, or was told
+   * ({@link Device.confirmPersonalSpace}), and still knows it after a reload; or it tells the space
+   * apart among those that grant the person alone, by the recovery entries there or as the one the
+   * person's first device founded. `null` for a device of no person, and while the device cannot
+   * tell which space it is: also while a space it was welcomed to has not arrived and none holds
+   * the person's recovery entries, since the one on its way may be the personal space.
    */
   personalSpace(): Promise<SpaceId | null> {
     return callAsync(() => this.raw().personalSpace() as Promise<SpaceId | null>);
+  }
+
+  /**
+   * Tells this device which space is its person's personal space, as {@link Device.personalSpace}
+   * gives it on a device of the person that knows, such as the one that made the person. A device
+   * that joined tells the personal space apart by itself unless the person's first device founded
+   * two or more spaces that grant the person and nobody else, before any recovery sheet or passkey
+   * existed; with no server or channel of the application's own between the devices, it cannot
+   * learn which one it is. Accepted only for a space that grants the person and nobody but the
+   * person's devices, founded by the person's first device; kept at rest. Rejects with
+   * `not_allowed` for a device of no person, `unknown_space`, or `invalid_input` for a space that
+   * cannot be the personal space, or when the device already knows another one.
+   */
+  async confirmPersonalSpace(space: SpaceId): Promise<void> {
+    await callAsync(() => this.raw().confirmPersonalSpace(space) as Promise<void>);
   }
 
   /**

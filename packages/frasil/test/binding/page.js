@@ -570,6 +570,11 @@ const agent = {
     return this.device.personalSpace();
   },
 
+  /** Tells the device which space is its person's personal space. */
+  async confirmPersonalSpace(space) {
+    await this.device.confirmPersonalSpace(space);
+  },
+
   /** The person's devices, as `device.devices()` gives them. */
   async devices() {
     return this.device.devices();

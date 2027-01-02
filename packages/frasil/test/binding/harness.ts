@@ -187,6 +187,7 @@ export interface Agent {
   admitDevice(text: string, peer?: string): Promise<string>;
   person(): Promise<string | null>;
   personalSpace(): Promise<string | null>;
+  confirmPersonalSpace(space: string): Promise<void>;
   devices(): Promise<
     { id: string; thisDevice: boolean; active: boolean; addedBy: string | null }[]
   >;

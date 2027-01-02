@@ -92,6 +92,17 @@ test("a browser becomes a person's new device through the peer's exchange mailbo
   expect(phones.map(({ thisDevice: _, ...rest }) => rest)).toEqual(
     alices.map(({ thisDevice: _, ...rest }) => rest),
   );
+  // Alice made two spaces that grant the person alone before any sheet: the phone cannot tell
+  // which is the personal space until it is told, and keeps the answer.
+  expect(await phone.page.evaluate(() => window.agent.personalSpace())).toBeNull();
+  expect(
+    await phone.page.evaluate(
+      (s) => window.agent.confirmPersonalSpace(s).catch((error: { code: string }) => error.code),
+      "00".repeat(32),
+    ),
+  ).toBe("unknown_space");
+  await phone.page.evaluate((s) => window.agent.confirmPersonalSpace(s), personalSpace);
+  expect(await phone.page.evaluate(() => window.agent.personalSpace())).toBe(personalSpace);
   // A sheet made on one shows on the other once the list event arrives.
   expect(await phone.page.evaluate(() => window.agent.recovery())).toEqual({
     sheets: 0,
@@ -111,6 +122,7 @@ test("a browser becomes a person's new device through the peer's exchange mailbo
   await reload(phone.page);
   await phone.page.evaluate((name) => window.agent.open(name), phoneName);
   expect(await phone.page.evaluate(() => window.agent.person())).toBe(person);
+  expect(await phone.page.evaluate(() => window.agent.personalSpace())).toBe(personalSpace);
   expect(alice.errors).toEqual([]);
   expect(phone.errors).toEqual([]);
 });

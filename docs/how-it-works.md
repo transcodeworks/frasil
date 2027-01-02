@@ -647,9 +647,28 @@ list: `Device::devices` gives the person's devices, revoked ones included,
 and `Device::recovery` how many sheets, passkeys and agents are on it and
 not revoked, so an application can ask for a sheet while none exists.
 `Event::DevicesChanged` tells when either changes, here or on another of
-the person's devices. Both read the device's own person only. The recovery agent
-extension adds one more route, with a waiting period the person can veto.
-With the `ext-recovery-agent` feature, a device names an agent with
+the person's devices. Both read the device's own person only.
+
+Recovery entries live in the person's personal space, so a device must
+know which space that is before it makes a sheet or adds a passkey. The
+device that made the person knows, and so does one that recovered. A
+device that joined tells it apart by itself: it is the space holding the
+person's recovery entries; failing that, the one space that grants the
+person and nobody but the person's devices; among several such spaces, the
+one the person's first device founded, since that device founds the
+personal space first. It names none this way while a space it was welcomed
+to is still on its way, which may be the personal space. When that first device founded two or more such
+spaces before any sheet or passkey existed, `Device::personal_space` stays
+`None` on the joined device, and `Device::confirm_personal_space` tells it
+which one it is, as `personal_space` gives it on the device that made the
+person. It takes only a space that could be the personal space, and keeps
+the answer at rest. An application passes the answer through what it
+already has between the devices, such as an account's server; two devices
+with neither a server nor a channel of the application's own between them
+cannot settle it this way.
+
+The recovery agent extension adds one more route, with a waiting period
+the person can veto. With the `ext-recovery-agent` feature, a device names an agent with
 `Device::name_agent`, from the keys and proof the agent returns
 (`AgentKeys::new`), and gives the agent the returned list events. The agent
 signs its proof for the device that names it, so it needs that device's ID
