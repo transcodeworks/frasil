@@ -378,7 +378,10 @@ space where it writes: with its next unit there, whenever its latest
 statement there does not state them. `Space::device_features`
 (`space.deviceFeatures()`) lists every device that reaches the space with
 its level and `stated`, the numbers of its latest statement, or `None`
-(`null`) when this device holds no statement of it.
+(`null`) when this device holds no statement of it, and `missing`, the
+features the space is going to need, as `update_state` counts its
+administrators' statements, that `stated` leaves out: all of them for a
+device that states none.
 A device states nothing until it writes a unit in the space, a member at
 `read` never does, and a device of a build that writes no statements
 never does: show `None` as "not confirmed", not as "out of date". A

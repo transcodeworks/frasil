@@ -94,6 +94,13 @@ pub struct DeviceFeatures {
     /// nothing until it writes a unit in the space, and a build that writes
     /// no statements never does.
     pub stated: Option<Vec<u16>>,
+    /// The feature numbers the space is going to need, by its
+    /// administrators' statements, that `stated` leaves out, ascending:
+    /// every one of them when `stated` is `None`, since such a device is not
+    /// known to implement any feature. Empty when the space announces no
+    /// need, or the device states all of it. A device with any is one that
+    /// has not confirmed it is ready.
+    pub missing: Vec<u16>,
 }
 
 /// What the device tracks of one space: [`UpdateState`] in the engine's
@@ -166,12 +173,12 @@ fn read_statements(replica: &Replica) -> Vec<ReadStatement> {
         .collect()
 }
 
-/// What a replica's statements and judgement say: whether the space needs a
-/// later version than a build of `implemented`, now or soon.
-pub(crate) fn update_of(replica: &Replica, implemented: &[Feature]) -> Update {
-    let now = replica.needs_later_version();
-    let statements = read_statements(replica);
-    let needs = Needs::of_read(statements.iter().map(|statement| {
+/// What the space is going to need by `statements`, as the replica reads
+/// them (units.md, 3.11 "Feature statements"): of each device that did not
+/// fork, its latest statement's needs, while it holds `administer` in the
+/// replica's view.
+fn needs_of(replica: &Replica, statements: &[ReadStatement]) -> Needs<DeviceId> {
+    Needs::of_read(statements.iter().map(|statement| {
         let device = statement.device;
         ReadUnit {
             device,
@@ -180,7 +187,14 @@ pub(crate) fn update_of(replica: &Replica, implemented: &[Feature]) -> Update {
             administers: replica.level_of(&device) == Some(Level::Administer),
             forked: replica.forked(&device),
         }
-    }));
+    }))
+}
+
+/// What a replica's statements and judgement say: whether the space needs a
+/// later version than a build of `implemented`, now or soon.
+pub(crate) fn update_of(replica: &Replica, implemented: &[Feature]) -> Update {
+    let now = replica.needs_later_version();
+    let needs = needs_of(replica, &read_statements(replica));
     let (missing, asked_by) = needs.lacking(implemented);
     let need = if now {
         UpdateNeed::Now
@@ -222,17 +236,25 @@ fn latest_has(
 }
 
 /// The features each device that reaches the space states it implements,
-/// by the statements the replica reads, by device.
+/// by the statements the replica reads, by device, with those the space is
+/// going to need that it does not state.
 pub(crate) fn device_features_of(replica: &Replica) -> Vec<DeviceFeatures> {
-    let stated = latest_has(replica, read_statements(replica));
+    let statements = read_statements(replica);
+    let needs = needs_of(replica, &statements);
+    let stated = latest_has(replica, statements);
     let mut devices = replica.devices();
     devices.sort_unstable_by_key(|(device, _)| *device);
     devices
         .into_iter()
-        .map(|(device, level)| DeviceFeatures {
-            device: crate::MemberId::from_bytes(device.0),
-            level,
-            stated: stated.get(&device).cloned().flatten(),
+        .map(|(device, level)| {
+            let stated = stated.get(&device).cloned().flatten();
+            let (missing, _) = needs.lacking(stated.as_deref().unwrap_or_default());
+            DeviceFeatures {
+                device: crate::MemberId::from_bytes(device.0),
+                level,
+                stated,
+                missing,
+            }
         })
         .collect()
 }

@@ -10,7 +10,7 @@ use crate::checkpoints::CheckpointPolicy;
 use crate::{Device, DeviceFeatures, Options, Storage, UpdateState};
 use frasil_events::EventId;
 use frasil_space::{HistoryMode, Level, Via};
-use frasil_units::features::{FOR_TESTS, Feature, FeatureStatement};
+use frasil_units::features::{ADMINISTRATOR_SLOTS, FOR_TESTS, Feature, FeatureStatement};
 use frasil_units::types;
 
 /// A device whose checkpoints and forgetting happen only when a test asks.
@@ -166,8 +166,8 @@ async fn a_device_states_its_features_with_its_first_unit_once() {
         listed(&alice, space)
             .await
             .iter()
-            .all(|listed| listed.stated.is_none()),
-        "nobody states anything before a unit"
+            .all(|listed| listed.stated.is_none() && listed.missing.is_empty()),
+        "nobody states anything before a unit, and nothing is needed"
     );
 
     let doc = bob.engine().new_document().unwrap();
@@ -517,4 +517,133 @@ async fn a_statement_that_waits_for_the_devices_chain_is_not_written_again() {
     assert_eq!(own[0], first[0]);
     edit(&bob, space, &doc, "c").await;
     assert_eq!(own_statements(&bob, space).await, own);
+}
+
+/// What `at` lists as missing of `of` in `space`.
+async fn missing(at: &Device, space: EventId, of: &Device) -> Vec<Feature> {
+    listed(at, space)
+        .await
+        .into_iter()
+        .find(|listed| listed.device == of.id())
+        .expect("the device reaches the space")
+        .missing
+}
+
+/// Each device listed carries the features the space is going to need that
+/// its latest statement leaves out: all of them for a device that states
+/// nothing, none once it states them. Only an administrator's needs count,
+/// and a device that confirms leaves the list of those not ready while the
+/// need stands; the update state on its side clears as its build gains the
+/// feature.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_device_listed_carries_what_it_lacks_of_the_spaces_needs() {
+    let alice = device(77).await;
+    let bob = device(78).await;
+    let carol = device(79).await;
+    let dave = device(80).await;
+    let space = shared(
+        &alice,
+        &[
+            (&bob, Level::Write),
+            (&carol, Level::Write),
+            (&dave, Level::Write),
+        ],
+    )
+    .await;
+    let features = implemented(&bob).await;
+    assert!(features.contains(&ADMINISTRATOR_SLOTS));
+    assert!(!features.contains(&FOR_TESTS));
+    let doc = bob.engine().new_document().unwrap();
+    edit(&bob, space, &doc, "a").await;
+    carry(&bob, &alice, space).await;
+
+    // Alice announces two needs: one every build has, one none has. Dave,
+    // a writer, announces one too, which counts for nothing.
+    alice
+        .engine()
+        .write_system(
+            space,
+            types::FEATURES,
+            FeatureStatement {
+                has: Some(features.clone()),
+                needs: vec![ADMINISTRATOR_SLOTS, FOR_TESTS],
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+    dave.engine()
+        .write_system(
+            space,
+            types::FEATURES,
+            FeatureStatement {
+                has: Some(features.clone()),
+                needs: vec![FOR_TESTS - 1],
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+    for from in [&alice, &dave] {
+        for to in [&alice, &bob, &carol, &dave] {
+            if !std::ptr::eq(from, to) {
+                carry(from, to, space).await;
+            }
+        }
+    }
+    for at in [&alice, &bob, &carol] {
+        assert_eq!(missing(at, space, &alice).await, [FOR_TESTS]);
+        assert_eq!(missing(at, space, &bob).await, [FOR_TESTS]);
+        assert_eq!(missing(at, space, &dave).await, [FOR_TESTS]);
+        assert_eq!(stated(at, space, &carol).await, None);
+        assert_eq!(
+            missing(at, space, &carol).await,
+            [ADMINISTRATOR_SLOTS, FOR_TESTS],
+            "a device that states nothing lacks all of it"
+        );
+    }
+    let soon = bob.engine().update_state(&space).await.unwrap();
+    assert_eq!(soon.need, crate::UpdateNeed::Soon);
+    assert_eq!(soon.missing, [FOR_TESTS]);
+    assert_eq!(soon.asked_by, [alice.id()]);
+
+    // Bob's build gains the feature: his state clears at once, and his
+    // statement goes with his next unit, which confirms him at the others.
+    bob.engine().lock().await.later.implement(FOR_TESTS);
+    assert_eq!(
+        bob.engine().update_state(&space).await.unwrap(),
+        UpdateState::default()
+    );
+    assert_eq!(missing(&alice, space, &bob).await, [FOR_TESTS], "not yet");
+    edit(&bob, space, &doc, "b").await;
+    carry(&bob, &alice, space).await;
+    assert_eq!(missing(&alice, space, &bob).await, Vec::<Feature>::new());
+    assert_eq!(missing(&alice, space, &carol).await.len(), 2);
+    let not_ready = listed(&alice, space)
+        .await
+        .into_iter()
+        .filter(|listed| !listed.missing.is_empty())
+        .count();
+    assert_eq!(not_ready, 3, "Alice, Carol and Dave have not confirmed");
+
+    // Alice withdraws her needs: nothing is missing of anyone.
+    alice
+        .engine()
+        .write_system(
+            space,
+            types::FEATURES,
+            FeatureStatement {
+                has: Some(features),
+                needs: Vec::new(),
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        listed(&alice, space)
+            .await
+            .iter()
+            .all(|listed| listed.missing.is_empty())
+    );
 }
