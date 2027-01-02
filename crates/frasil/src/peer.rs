@@ -7377,8 +7377,21 @@ impl SliceTask {
                     return SliceFetch::GaveWay;
                 }
             };
-            let Ok(slice) = slice else {
-                return SliceFetch::Stopped;
+            let slice = match slice {
+                Ok(slice) => slice,
+                // The peer does not hold the object: tried again later, as
+                // any fetch that stopped. Where this fetch kept nothing of
+                // it, the connection counts the peer as lacking it until it
+                // serves a chunk of it.
+                Err(NoSlice::Lacking) => {
+                    if !self.kept
+                        && let Some(taker) = &self.taker
+                    {
+                        taker.lacks(&locator);
+                    }
+                    return SliceFetch::Stopped;
+                }
+                Err(NoSlice::Failed(_)) => return SliceFetch::Stopped,
             };
             let Ok(parts) = reader.take(&slice) else {
                 drop(slice);
@@ -7419,7 +7432,7 @@ impl SliceTask {
                     stores: self.request.stores,
                     taken: &|| {
                         if let Some(taker) = taker {
-                            taker.progressed();
+                            taker.progressed(&locator);
                         }
                     },
                 };

@@ -9,7 +9,7 @@ use crate::error::{Js, error, invalid};
 use crate::promise;
 use crate::space::Space;
 use crate::streams::{Blobs, Document, Records, row_out};
-use frasil::{BlobChange, BlobId, BlobStatus, Origin, RecordChange, StreamId};
+use frasil::{Availability, BlobChange, BlobId, BlobStatus, Origin, RecordChange, StreamId};
 use js_sys::Promise;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -345,6 +345,17 @@ fn status_out(status: BlobStatus) -> JsValue {
     }
 }
 
+/// A blob's availability, as the TypeScript layer names it.
+fn availability_out(availability: Availability) -> &'static str {
+    match availability {
+        Availability::Here => "here",
+        Availability::Reachable => "reachable",
+        Availability::NotAtSources => "notAtSources",
+        Availability::KeyPending => "keyPending",
+        _ => "noSource",
+    }
+}
+
 #[wasm_bindgen]
 impl Blobs {
     /// The blobs that change from now on. Resolves to a feed.
@@ -386,6 +397,21 @@ impl Blobs {
         let blobs = self.inner.clone();
         Ok(promise(async move {
             Ok(status_out(blobs.status(blob).await.js()?))
+        }))
+    }
+
+    /// Why a blob's bytes are or are not readable on this device now: one
+    /// of `"here"`, `"reachable"` (a peer is connected that has not said it
+    /// lacks the blob), `"noSource"` (nothing is connected that could send
+    /// it), `"notAtSources"` (every connected peer was asked and none
+    /// served it when last asked: a read asks again) and `"keyPending"`
+    /// (the key it is sealed under has not arrived). Nothing is sent to
+    /// answer.
+    pub fn availability(&self, blob: String) -> Result<Promise, JsValue> {
+        let blob = id::<BlobId>(&blob)?;
+        let blobs = self.inner.clone();
+        Ok(promise(async move {
+            Ok(availability_out(blobs.availability(blob).await.js()?).into())
         }))
     }
 

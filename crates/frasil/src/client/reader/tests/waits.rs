@@ -18,7 +18,7 @@ async fn a_read_queued_behind_another_readers_chunks_is_not_stalled() {
     first.set_read_ahead(0);
     second.set_read_ahead(6);
     // As the connection that holds the space's requests brings a part.
-    let taken = || absent._taker.progressed();
+    let taken = || absent._taker.progressed(&absent.locator);
     let send = |index: usize| {
         let asked = Asked {
             wanted: &|| true,

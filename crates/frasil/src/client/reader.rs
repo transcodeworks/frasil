@@ -850,14 +850,7 @@ impl BlobReader {
 
     /// Whether something is connected that could send the blob.
     fn reachable(&self) -> bool {
-        self.blobs.can_fetch()
-            || self
-                .blobs
-                .space()
-                .device
-                .engine()
-                .fetches()
-                .taken(&self.space)
+        self.blobs.has_source()
     }
 
     /// Waits until the object changes, the request for `index` ends,

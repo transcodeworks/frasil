@@ -211,7 +211,7 @@ handles:
 
 | Code | What happened | What to do | Retry helps |
 | --- | --- | --- | --- |
-| `missing` | What this needs has not reached this device whole: a document's state, an object's bytes, an event. | Let the device sync with a peer or a member that holds it. | Yes, after syncing |
+| `missing` | What this needs has not reached this device whole: a document's state, an object's bytes, an event. | Let the device sync with a peer or a member that holds it. For a blob's bytes, ask `Blobs::availability` (`blobs.availability(id)` in the browser) why: nothing connected, or connected sources that do not hold them. | Yes, after syncing |
 | `sealed` | The bytes are here but no key this device holds opens them yet. | Wait: the key arrives with the space's key deliveries. | Yes, after the key arrives |
 | `quota_exceeded` | A library at the peer has no room for this space. This is the peer's library, not the device's own store. | Free room in the library, or attach the space to another. | No, until there is room |
 | `already_member` | The device already holds the space, or the space already lists it. | Check whether it holds the space; if not, an administrator removes it and invites it again. | No |

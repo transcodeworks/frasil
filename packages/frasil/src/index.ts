@@ -189,6 +189,7 @@ export {
 } from "./space.js";
 export { type Commit, IndexedDbStore, MemoryStore, Storage, type Store } from "./stores.js";
 export {
+  type Availability,
   type BlobChange,
   type BlobId,
   type BlobInfo,

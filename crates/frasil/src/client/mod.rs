@@ -172,9 +172,9 @@ pub use person_devices::{PersonDevice, Recovery};
 pub use presence::Presence;
 #[cfg(feature = "adapter-blobs")]
 pub use reader::{BlobReader, MAX_READ_AHEAD, READ_AHEAD, Verified};
-#[cfg(feature = "adapter-blobs")]
-pub use reads::BlobStatus;
 pub use reads::Receipt;
+#[cfg(feature = "adapter-blobs")]
+pub use reads::{Availability, BlobStatus};
 pub use recovery::{Passkey, PasskeyAssertion, PasskeyFuture, PrfOutput, RecoverySheet};
 #[cfg(feature = "adapter-blobs")]
 pub use references::BlobInfo;

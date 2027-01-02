@@ -667,8 +667,6 @@ pub mod drive_format {
 pub use checkpoints::{CheckpointPolicy, PROPOSE_AT_FRAME_BYTES, PROPOSE_AT_ROSTER_EVENTS};
 #[cfg(feature = "adapter-blobs")]
 pub use client::BlobInfo;
-#[cfg(feature = "adapter-blobs")]
-pub use client::BlobStatus;
 #[cfg(all(
     feature = "ext-deposit-tokens",
     any(feature = "server", feature = "iroh", feature = "server-socket")
@@ -698,6 +696,8 @@ pub use client::{
     Space, SpaceChange, SpaceChanges, SpaceId, Status, Storage, StreamId, StreamInfo, StreamKind,
     SyncSource, SyncSourceStatus, SyncState, SyncStatus, UnitId, VersionId, WelcomeDecline,
 };
+#[cfg(feature = "adapter-blobs")]
+pub use client::{Availability, BlobStatus};
 pub use client::{
     BackdatedCheckpoint, ChangeId, CheckpointId, CheckpointStatus, CheckpointWork,
     ContestedCheckpoint, LateChange, LateChangeKind, ListCheckpointStatus, ListCheckpointWork,

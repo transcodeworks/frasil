@@ -13,6 +13,7 @@ mod client_admit_at;
 mod client_admit_member;
 mod client_app_requests;
 mod client_batch_admission;
+mod client_blob_availability;
 mod client_blob_cache;
 mod client_blob_reader;
 mod client_bound_keys;

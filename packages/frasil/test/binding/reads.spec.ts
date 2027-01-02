@@ -33,6 +33,7 @@ test("a read's options say what the device stores of a blob it fetches", async (
       bytes === undefined ? undefined : helpers.digest(bytes);
     const seen: Record<string, unknown> = { expected };
     seen.status = (await blobs.status(blob)).kind;
+    seen.availability = await blobs.availability(blob);
     seen.local = await digest(await blobs.get(blob, { local: true }));
     seen.localRange = await blobs.getRange(blob, 5, 10, { local: true });
     seen.afterLocal = await state();
@@ -61,6 +62,7 @@ test("a read's options say what the device stores of a blob it fetches", async (
     seen.cached = await digest(await blobs.get(blob));
     seen.afterCached = await state();
     seen.readable = (await blobs.status(blob)).kind;
+    seen.here = await blobs.availability(blob);
     seen.kept = await digest(await blobs.get(blob, { keep: true }));
     seen.afterKept = await state();
     await blobs.dropLocal(blob);
@@ -79,6 +81,7 @@ test("a read's options say what the device stores of a blob it fetches", async (
   expect(seen).toEqual({
     expected,
     status: "absent",
+    availability: "reachable",
     local: undefined,
     localRange: undefined,
     afterLocal: "absent",
@@ -92,6 +95,7 @@ test("a read's options say what the device stores of a blob it fetches", async (
     cached: expected,
     afterCached: "cached",
     readable: "readable",
+    here: "here",
     kept: expected,
     afterKept: "kept",
     afterDrop: "absent",
