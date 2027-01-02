@@ -114,7 +114,13 @@ export {
   type FileVersion,
   type ReleasedBlob,
 } from "./drive.js";
-export { type ErrorCode, FrasilError, isOtherRevision, type KnownErrorCode } from "./errors.js";
+export {
+  type ErrorCode,
+  FrasilError,
+  isFrasilError,
+  isOtherRevision,
+  type KnownErrorCode,
+} from "./errors.js";
 export { IndexClient } from "./index-client.js";
 export {
   type ChangeSource,

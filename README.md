@@ -273,6 +273,7 @@ adapter and extension it implements.
 - [Spaces with no peer](https://github.com/transcodeworks/frasil/blob/main/docs/unhosted-spaces.md)
 - [Welcomes the application answers](https://github.com/transcodeworks/frasil/blob/main/docs/welcome-policy.md)
 - [Live channels and presence](https://github.com/transcodeworks/frasil/blob/main/docs/live.md)
+- [Errors: codes for programs, messages for people](https://github.com/transcodeworks/frasil/blob/main/docs/errors.md)
 
 ## Checks
 

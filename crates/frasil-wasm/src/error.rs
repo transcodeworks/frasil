@@ -2,64 +2,34 @@
 //!
 //! Every error carries three fields besides its message:
 //!
-//! - `code`, stable. For a check of the specification that failed, it is
-//!   the class in snake case, as the wire writes it (overview.md, "Error
-//!   classes"). For the client's own failures it is the variant's name in
-//!   snake case: `store`, `conflict`, `no_randomness`, `unknown_space`,
-//!   `unknown_stream`, `not_allowed`, `sync_before_writing`,
-//!   `rotation_due`, `adapter`, `operation_too_large`, `connection`,
-//!   `timeout`, `limit_passed`,
-//!   `unsupported`, `released`, `incompatible_data`, `other_revision`,
-//!   `needs_later_version`, `unhosted`; and
-//!   `invalid_input` for an argument that does not read, and `cancelled`
-//!   for a reader's call that was asked to stop. `unknown` is a variant added to `frasil::Error` after this
-//!   binding was written.
+//! - `code`, stable: [`frasil::Error::code`]. For a check of the
+//!   specification that failed, it is the class in snake case, as the wire
+//!   writes it (overview.md, "Error classes"). For the client's own
+//!   failures it is the variant's name in snake case: `store`, `conflict`,
+//!   `no_randomness`, `unknown_space`, `unknown_stream`, `not_allowed`,
+//!   `sync_before_writing`, `rotation_due`, `adapter`,
+//!   `operation_too_large`, `connection`, `timeout`, `delayed`,
+//!   `limit_passed`, `unsupported`, `released`, `incompatible_data`,
+//!   `other_revision`, `needs_later_version`, `unhosted`; and
+//!   `invalid_input` for an argument that does not read. This binding adds
+//!   `cancelled` for a reader's call that was asked to stop, and `index` for
+//!   a failure of the local index that is not Frasil's own.
 //! - `class`, for a failed check of the specification: the class as the
 //!   specification names it, such as `Malformed`.
 //! - `whatToDo`: `frasil::Error::what_to_do`, a sentence an application can
 //!   show or log.
 
 use frasil::Error;
-use frasil_base::errors::snake_case;
 use js_sys::Reflect;
 use wasm_bindgen::JsValue;
 
 /// The name every error this binding throws carries.
 const NAME: &str = "FrasilError";
 
-/// The stable code of an error.
-pub fn code(error: &Error) -> String {
-    match error {
-        Error::Class(name) => snake_case(name),
-        Error::Store(_) => "store".into(),
-        Error::Conflict => "conflict".into(),
-        Error::NoRandomness => "no_randomness".into(),
-        Error::UnknownSpace => "unknown_space".into(),
-        Error::UnknownStream => "unknown_stream".into(),
-        Error::NotAllowed(_) => "not_allowed".into(),
-        Error::SyncBeforeWriting => "sync_before_writing".into(),
-        Error::RotationDue => "rotation_due".into(),
-        Error::Adapter(_) => "adapter".into(),
-        Error::OperationTooLarge(_) => "operation_too_large".into(),
-        Error::Connection(_) => "connection".into(),
-        Error::Timeout => "timeout".into(),
-        Error::Delayed(_) => "delayed".into(),
-        Error::LimitPassed => "limit_passed".into(),
-        Error::Invalid(_) => "invalid_input".into(),
-        Error::Unsupported(_) => "unsupported".into(),
-        Error::Released => "released".into(),
-        Error::IncompatibleData => "incompatible_data".into(),
-        Error::OtherRevision => "other_revision".into(),
-        Error::NeedsLaterVersion => "needs_later_version".into(),
-        Error::Unhosted(_) => "unhosted".into(),
-        _ => "unknown".into(),
-    }
-}
-
 /// `error` as the value JavaScript receives.
 pub(crate) fn error(error: Error) -> JsValue {
     let class = error.class_name().map(JsValue::from_str);
-    with_code(&code(&error), &error.to_string(), error.what_to_do(), class)
+    with_code(&error.code(), &error.to_string(), error.what_to_do(), class)
 }
 
 /// An error with this code, message, advice and class.

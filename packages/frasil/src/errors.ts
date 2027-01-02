@@ -108,6 +108,24 @@ export class FrasilError extends Error {
 }
 
 /**
+ * Whether `error` is a {@link FrasilError}, and, when `code` is given, one with that code. It also
+ * accepts a `FrasilError` of another copy of the package, which `instanceof` does not. Branch on
+ * the code, never on the message: the message is for people and may change.
+ *
+ * ```ts
+ * if (isFrasilError(error, "quota_exceeded")) showLibraryFull();
+ * ```
+ */
+export function isFrasilError(error: unknown, code?: ErrorCode): error is FrasilError {
+  return (
+    error instanceof Error &&
+    error.name === "FrasilError" &&
+    typeof (error as { code?: unknown }).code === "string" &&
+    (code === undefined || (error as FrasilError).code === code)
+  );
+}
+
+/**
  * Whether an error means this device met data or a party of another protocol revision:
  * `incompatible_data` (start the device over) or `other_revision` (update the app or the peer).
  */
