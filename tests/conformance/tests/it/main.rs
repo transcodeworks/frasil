@@ -9,6 +9,7 @@ mod administration_places;
 mod client_administration;
 #[cfg(feature = "server-socket")]
 mod client_administration_places;
+mod client_admit_at;
 mod client_admit_member;
 mod client_app_requests;
 mod client_batch_admission;

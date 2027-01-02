@@ -175,6 +175,14 @@ who reaches the carve-out through it, only from the snapshot of an
 admission from now on; admitted with history, it would hold that writer's
 edits.
 
+Through a peer's mailbox, the joiner's code names the peer as the joiner
+reaches it, which may be an address only the joiner can use, such as a
+page's own origin that forwards to the peer. An approver that reaches the
+same peer at another address reads the exchange there and takes the code
+as it is: `Space::admit_at`, `Space::admit_administrator_at`, and
+`Device::admit_device_at` for a person's new device. It still takes the
+Request only when its commitment is the code's.
+
 Invite links and lookups through an account are the other ways in. A lookup
 is shown as unverified until a code is compared. A device that is already a
 direct member of another space can be admitted from that space's roster,

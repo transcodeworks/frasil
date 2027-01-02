@@ -454,7 +454,8 @@ impl Space {
     /// [`admit`](Self::admit), admitting the newcomer as an administrator
     /// at `rank`, 0 to 255, at most this device's own; `admit` refuses
     /// `"administer"`, which has no default rank. Without `history`, the
-    /// newcomer is admitted as `admit` admits it.
+    /// newcomer is admitted as `admit` admits it. With `peer`, the
+    /// exchange is read there, as `admit` says.
     #[wasm_bindgen(js_name = admitAdministrator)]
     pub fn admit_administrator(
         &self,
@@ -463,17 +464,26 @@ impl Space {
         name: String,
         confirm_with: Function,
         history_name: Option<String>,
+        peer: Option<String>,
     ) -> Result<Promise, JsValue> {
         let history = named_history(history_name)?;
         let space = self.inner.clone();
         Ok(promise(async move {
             let history = history_in(&space, history).await;
-            space
-                .admit_administrator(&code, rank, history, &name, move |code, newcomer| {
-                    confirm(confirm_with, code, newcomer)
-                })
-                .await
-                .js()?;
+            let ask = move |code, newcomer| confirm(confirm_with, code, newcomer);
+            match peer {
+                Some(peer) => {
+                    space
+                        .admit_administrator_at(&peer, &code, rank, history, &name, ask)
+                        .await
+                }
+                None => {
+                    space
+                        .admit_administrator(&code, rank, history, &name, ask)
+                        .await
+                }
+            }
+            .js()?;
             Ok(JsValue::UNDEFINED)
         }))
     }
@@ -485,7 +495,9 @@ impl Space {
     /// person saw it on both. `name` is what the newcomer's screen shows for this
     /// device. `history` is `"with-history"` or `"from-now-on"`; without
     /// it, the newcomer is admitted with history, or from now on in a
-    /// carve-out (`Space::default_history`).
+    /// carve-out (`Space::default_history`). With `peer`, this device's own
+    /// URL of the same peer, the exchange is read there and not at the
+    /// address the text names (`Space::admit_at`).
     pub fn admit(
         &self,
         code: String,
@@ -493,18 +505,23 @@ impl Space {
         name: String,
         confirm_with: Function,
         history_name: Option<String>,
+        peer: Option<String>,
     ) -> Result<Promise, JsValue> {
         let level = level(&level_name)?;
         let history = named_history(history_name)?;
         let space = self.inner.clone();
         Ok(promise(async move {
             let history = history_in(&space, history).await;
-            space
-                .admit_with(&code, level, history, &name, move |code, newcomer| {
-                    confirm(confirm_with, code, newcomer)
-                })
-                .await
-                .js()?;
+            let ask = move |code, newcomer| confirm(confirm_with, code, newcomer);
+            match peer {
+                Some(peer) => {
+                    space
+                        .admit_at(&peer, &code, level, history, &name, ask)
+                        .await
+                }
+                None => space.admit_with(&code, level, history, &name, ask).await,
+            }
+            .js()?;
             Ok(JsValue::UNDEFINED)
         }))
     }

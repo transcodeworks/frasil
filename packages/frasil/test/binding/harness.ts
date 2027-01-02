@@ -178,10 +178,16 @@ export interface Agent {
   joined(): Promise<string>;
   joinPersonViaPeer(kept: string, person: string, name: string): Promise<string>;
   joinedPerson(): Promise<string[]>;
-  admitDevice(text: string): Promise<string>;
+  admitDevice(text: string, peer?: string): Promise<string>;
   person(): Promise<string | null>;
   personalSpace(): Promise<string | null>;
-  admit(space: string, text: string, level: string, history?: string): Promise<string>;
+  admit(
+    space: string,
+    text: string,
+    level: string,
+    history?: string,
+    peer?: string,
+  ): Promise<string>;
   blobRead(space: string, stream: string, blob: string): Promise<string | null>;
   outbox(space: string): Promise<number>;
   connect(): Promise<void>;

@@ -194,7 +194,43 @@ impl Device {
     where
         F: Future<Output = bool>,
     {
-        admit(self, text, name, confirm).await
+        admit(self, None, text, name, confirm).await
+    }
+
+    /// [`Device::admit_device`], reading the exchange at `peer`, a URL of
+    /// the same always-on peer that this device reaches, and not at the
+    /// address the text names (admission.md, 3.6 Exchange mailboxes). A
+    /// new device in a browser names the origin it reaches the peer
+    /// through, such as its own page's, which another device may not
+    /// reach: give this device's own address of that peer, and pass the
+    /// text as it is. Only where the exchange is read changes: the Request
+    /// is taken only when its commitment is the text's, the welcomes go to
+    /// the new device's mailbox at that same peer, and they still name the
+    /// text's address, which the new device reaches. An address of another
+    /// peer holds no such Request: the call then waits out the code's
+    /// lifetime and ends with [`Error::Timeout`], with no one added.
+    ///
+    /// `peer` is this device's to name: take it from what the application
+    /// is set up with or from a peer this device is connected to, never
+    /// from the text or from the other party. This device connects to it
+    /// as [`Device::connect`] does, and stays connected.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`] for a `peer` that is not a peer's origin this
+    /// device may connect to, as [`Device::connect`] says, before any
+    /// exchange; as [`Device::admit_device`].
+    pub async fn admit_device_at<F>(
+        &self,
+        peer: &str,
+        text: &str,
+        name: &str,
+        confirm: impl FnOnce(String, String) -> F,
+    ) -> Result<()>
+    where
+        F: Future<Output = bool>,
+    {
+        admit(self, Some(peer), text, name, confirm).await
     }
 }
 
@@ -439,9 +475,10 @@ async fn welcomed(device: &Device, peer: &Peer, host: &ResponseBody) -> Result<V
 }
 
 /// [`Device::admit_device`]: the approver, ctx `0x01`, through the mailbox
-/// the QR code names.
+/// the QR code names, read at the QR code's location or at `at`.
 async fn admit<F>(
     device: &Device,
+    at: Option<&str>,
     code: &str,
     name: &str,
     confirm: impl FnOnce(String, String) -> F,
@@ -459,7 +496,7 @@ where
     if qr.ctx != Ctx::DeviceList {
         return Err(Error::Class("Malformed"));
     }
-    let peer = peer_at(device, &qr.location).await?;
+    let peer = peer_at(device, at.unwrap_or(&qr.location)).await?;
     let mut heads = engine.list_heads(&person).await;
     heads.sort_unstable();
     heads.truncate(256);

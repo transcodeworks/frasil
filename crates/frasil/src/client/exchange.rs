@@ -502,9 +502,12 @@ async fn welcomed(device: &Device, welcome: &Welcome, host: &ResponseBody) -> Re
 }
 
 /// [`Space::admit`]: the approver (admission.md, "The approver"), through
-/// the mailbox the QR code names.
+/// the mailbox the QR code names, read at the QR code's location or at
+/// `at`, an address of the same peer (admission.md, 3.6 Exchange
+/// mailboxes).
 pub(super) async fn admit<F>(
     space: &Space,
+    at: Option<&str>,
     code: &str,
     offer: Offer,
     rank: Option<u8>,
@@ -561,7 +564,7 @@ where
     if qr.ctx != Ctx::Space {
         return Err(Error::Class("Malformed"));
     }
-    let peer = peer_at(device, &qr.location).await?;
+    let peer = peer_at(device, at.unwrap_or(&qr.location)).await?;
     let id = space.id().event();
     let heads = space
         .read(|replica| {

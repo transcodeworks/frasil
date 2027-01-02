@@ -854,6 +854,7 @@ impl Space {
     {
         super::exchange::admit(
             self,
+            None,
             code,
             frasil_admission::Offer::new(level, self.default_history().await),
             None,
@@ -886,6 +887,7 @@ impl Space {
     {
         super::exchange::admit(
             self,
+            None,
             code,
             frasil_admission::Offer::new(level, history),
             None,
@@ -917,6 +919,89 @@ impl Space {
     {
         super::exchange::admit(
             self,
+            None,
+            code,
+            frasil_admission::Offer::new(Level::Administer, history),
+            Some(rank),
+            name,
+            confirm,
+        )
+        .await
+    }
+
+    /// [`Space::admit_with`], reading the exchange at `peer`, a URL of the
+    /// same always-on peer that this device reaches, and not at the
+    /// address the code names (admission.md, 3.6 Exchange mailboxes). A
+    /// newcomer in a browser names the origin it reaches the peer through,
+    /// such as its own page's, which this device may not reach: give this
+    /// device's own address of that peer, and pass the code as it is.
+    /// [`Space::default_history`] is the history [`Space::admit`] gives.
+    /// Only where the exchange is read changes: the Request is taken only
+    /// when its commitment is the code's, and the welcome still names the
+    /// code's address, which the newcomer reaches. An address of another
+    /// peer holds no such Request: the call then waits out the code's
+    /// lifetime and ends with [`Error::Timeout`](crate::Error::Timeout),
+    /// with nothing signed.
+    ///
+    /// `peer` is this device's to name: take it from what the application
+    /// is set up with or from a peer this device is connected to, never
+    /// from the code or from the newcomer. This device connects to it as
+    /// [`Device::connect`](super::Device::connect) does, and stays
+    /// connected.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAllowed`](crate::Error::NotAllowed) for a `peer` that is
+    /// not a peer's origin this device may connect to, as
+    /// [`Device::connect`](super::Device::connect) says; as
+    /// [`Space::admit`].
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub async fn admit_at<F>(
+        &self,
+        peer: &str,
+        code: &str,
+        level: Level,
+        history: frasil_space::HistoryMode,
+        name: &str,
+        confirm: impl FnOnce(String, String) -> F + MaybeSend + 'static,
+    ) -> Result<()>
+    where
+        F: Future<Output = bool> + MaybeSend + 'static,
+    {
+        super::exchange::admit(
+            self,
+            Some(peer),
+            code,
+            frasil_admission::Offer::new(level, history),
+            None,
+            name,
+            confirm,
+        )
+        .await
+    }
+
+    /// [`Space::admit_administrator`], reading the exchange at `peer`, as
+    /// [`Space::admit_at`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Space::admit_at`] and [`Space::admit_administrator`].
+    #[cfg(any(feature = "server", feature = "iroh", feature = "server-socket"))]
+    pub async fn admit_administrator_at<F>(
+        &self,
+        peer: &str,
+        code: &str,
+        rank: u8,
+        history: frasil_space::HistoryMode,
+        name: &str,
+        confirm: impl FnOnce(String, String) -> F + MaybeSend + 'static,
+    ) -> Result<()>
+    where
+        F: Future<Output = bool> + MaybeSend + 'static,
+    {
+        super::exchange::admit(
+            self,
+            Some(peer),
             code,
             frasil_admission::Offer::new(Level::Administer, history),
             Some(rank),

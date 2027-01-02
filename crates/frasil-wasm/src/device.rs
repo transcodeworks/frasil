@@ -579,20 +579,27 @@ impl Device {
 
     /// Adds the device whose `JoiningPerson.text` a new device shows to
     /// this device's person, through the exchange mailbox at the peer that
-    /// text names. `confirm(code, newName)` is called with the six-digit
-    /// code both screens show and returns `true`, or a promise of `true`,
-    /// when the person saw it on both. `name` is what the new device's
-    /// screen shows for this device.
+    /// text names, or at `peer`, this device's own URL of that same peer
+    /// (`Device::admit_device_at`). `confirm(code, newName)` is called with
+    /// the six-digit code both screens show and returns `true`, or a
+    /// promise of `true`, when the person saw it on both. `name` is what
+    /// the new device's screen shows for this device.
     #[wasm_bindgen(js_name = admitDevice)]
-    pub fn admit_device(&self, text: String, name: String, confirm_with: Function) -> Promise {
+    pub fn admit_device(
+        &self,
+        text: String,
+        name: String,
+        confirm_with: Function,
+        peer: Option<String>,
+    ) -> Promise {
         let device = self.inner.clone();
         promise(async move {
-            device
-                .admit_device(&text, &name, move |code, other| {
-                    confirm(confirm_with, code, other)
-                })
-                .await
-                .js()?;
+            let ask = move |code, other| confirm(confirm_with, code, other);
+            match peer {
+                Some(peer) => device.admit_device_at(&peer, &text, &name, ask).await,
+                None => device.admit_device(&text, &name, ask).await,
+            }
+            .js()?;
             Ok(JsValue::UNDEFINED)
         })
     }

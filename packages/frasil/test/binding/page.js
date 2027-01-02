@@ -529,13 +529,21 @@ const agent = {
     return (await this.joiningPerson.joined()).map((space) => space.id).sort();
   },
 
-  /** Adds the device whose `text` is entered to this device's person. Resolves to the six digits. */
-  async admitDevice(text) {
+  /**
+   * Adds the device whose `text` is entered to this device's person, reading the exchange at `peer`
+   * when given. Resolves to the six digits.
+   */
+  async admitDevice(text, peer) {
     let shown;
-    await this.device.admitDevice(text, "the person's browser", async (code) => {
-      shown = code;
-      return true;
-    });
+    await this.device.admitDevice(
+      text,
+      "the person's browser",
+      async (code) => {
+        shown = code;
+        return true;
+      },
+      peer === undefined ? {} : { peer },
+    );
     return shown;
   },
 
@@ -555,9 +563,10 @@ const agent = {
 
   /**
    * Admits the device whose `text` is entered, at `level`, with `history` when given and the
-   * package's default when not. Resolves to the six digits shown.
+   * package's default when not, reading the exchange at `peer` when given. Resolves to the six
+   * digits shown.
    */
-  async admit(space, text, level, history) {
+  async admit(space, text, level, history, peer) {
     let shown;
     await (await this.device.space(space)).admit(
       text,
@@ -567,7 +576,10 @@ const agent = {
         shown = code;
         return true;
       },
-      history === undefined ? {} : { history },
+      {
+        ...(history === undefined ? {} : { history }),
+        ...(peer === undefined ? {} : { peer }),
+      },
     );
     return shown;
   },
