@@ -118,8 +118,10 @@ pub(crate) fn update_state_out(state: &UpdateState) -> JsValue {
 }
 
 /// The features each device of a space states it implements, as
-/// `Space.deviceFeatures` resolves to them: `[{ device, level, stated }]`,
-/// `stated` `null` when this device holds no statement of that device.
+/// `Space.deviceFeatures` resolves to them: `[{ device, level, stated,
+/// missing }]`, `stated` `null` when this device holds no statement of that
+/// device, `missing` the features the space is going to need that `stated`
+/// leaves out.
 pub(crate) fn device_features_out(devices: &[DeviceFeatures]) -> JsValue {
     array(devices, |device| {
         Obj::new()
@@ -129,6 +131,7 @@ pub(crate) fn device_features_out(devices: &[DeviceFeatures]) -> JsValue {
                 "stated",
                 device.stated.as_deref().map_or(JsValue::NULL, features),
             )
+            .set("missing", features(&device.missing))
             .build()
     })
 }

@@ -8840,6 +8840,13 @@ public struct DeviceFeatures: Equatable, Hashable {
      * date".
      */
     public var stated: [UInt16]?
+    /**
+     * The feature numbers the space is going to need, by its
+     * administrators' statements, that `stated` leaves out, ascending; all
+     * of them when `stated` is none. A device with any has not confirmed
+     * it is ready.
+     */
+    public var missing: [UInt16]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8858,10 +8865,17 @@ public struct DeviceFeatures: Equatable, Hashable {
          * until it writes a unit in the space, and a build that writes no
          * statements never does: show none as "not confirmed", not as "out of
          * date".
-         */stated: [UInt16]?) {
+         */stated: [UInt16]?,
+        /**
+         * The feature numbers the space is going to need, by its
+         * administrators' statements, that `stated` leaves out, ascending; all
+         * of them when `stated` is none. A device with any has not confirmed
+         * it is ready.
+         */missing: [UInt16]) {
         self.device = device
         self.level = level
         self.stated = stated
+        self.missing = missing
     }
 
 
@@ -8882,7 +8896,8 @@ public struct FfiConverterTypeDeviceFeatures: FfiConverterRustBuffer {
             try DeviceFeatures(
                 device: FfiConverterString.read(from: &buf),
                 level: FfiConverterString.read(from: &buf),
-                stated: FfiConverterOptionSequenceUInt16.read(from: &buf)
+                stated: FfiConverterOptionSequenceUInt16.read(from: &buf),
+                missing: FfiConverterSequenceUInt16.read(from: &buf)
         )
     }
 
@@ -8890,6 +8905,7 @@ public struct FfiConverterTypeDeviceFeatures: FfiConverterRustBuffer {
         FfiConverterString.write(value.device, into: &buf)
         FfiConverterString.write(value.level, into: &buf)
         FfiConverterOptionSequenceUInt16.write(value.stated, into: &buf)
+        FfiConverterSequenceUInt16.write(value.missing, into: &buf)
     }
 }
 

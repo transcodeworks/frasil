@@ -167,7 +167,13 @@ test("a checkpoint whose record uses a feature tells who has not stated it", asy
   const of = (id: string) => seen.features.find((device) => device.device === id);
   expect(of(seen.alice)?.level).toBe("administer");
   expect(of(seen.alice)?.stated).toContain(4);
-  expect(of(bobKeys.id)).toEqual({ device: bobKeys.id, level: "administer", stated: null });
+  expect(of(seen.alice)?.missing).toEqual([]);
+  expect(of(bobKeys.id)).toEqual({
+    device: bobKeys.id,
+    level: "administer",
+    stated: null,
+    missing: [],
+  });
   expect(alice.errors).toEqual([]);
   expect(bob.errors).toEqual([]);
   await alice.page.evaluate(() => window.agent.close());

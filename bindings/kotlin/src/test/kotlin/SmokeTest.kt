@@ -174,7 +174,7 @@ class SmokeTest {
         assertTrue(space.lateChanges().isEmpty())
         // A device states its features with its first unit in a space: a
         // checkpoint is none, so it states nothing yet.
-        assertEquals(listOf(DeviceFeatures(device.id(), "administer", null)), space.deviceFeatures())
+        assertEquals(listOf(DeviceFeatures(device.id(), "administer", null, emptyList())), space.deviceFeatures())
 
         // A device of no person has no device list to checkpoint.
         val list = device.listCheckpoints()

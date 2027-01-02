@@ -224,6 +224,12 @@ export interface DeviceFeatures {
    * writes no statements never does: show `null` as "not confirmed", not as "out of date".
    */
   readonly stated: number[] | null;
+  /**
+   * The feature numbers the space is going to need, by its administrators' statements, that
+   * `stated` leaves out, ascending; all of them when `stated` is `null`. A device with any has not
+   * confirmed it is ready.
+   */
+  readonly missing: number[];
 }
 
 /** A space's checkpoints, as this device holds them ({@link Space.checkpoints}). */

@@ -27,5 +27,6 @@ describe("a device's stated features", () => {
     expectTypeOf<DeviceFeatures["device"]>().toEqualTypeOf<MemberId>();
     expectTypeOf<DeviceFeatures["level"]>().toEqualTypeOf<Level>();
     expectTypeOf<DeviceFeatures["stated"]>().toEqualTypeOf<number[] | null>();
+    expectTypeOf<DeviceFeatures["missing"]>().toEqualTypeOf<number[]>();
   });
 });

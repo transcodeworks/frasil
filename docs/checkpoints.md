@@ -345,7 +345,9 @@ space comes to need it, whatever brings that about, such as a checkpoint's
 record that arrives after the checkpoint. A stream of events made while a
 space needs it already, as after the device opens, reports it first.
 `Space::needs_later_version` gives the current answer; ask the person to
-update the application.
+update the application. It is true exactly when `Space::update_state`
+(below) is `Now`: `update_state` is the same answer with its earlier step,
+`Soon`, and the features and administrators behind it.
 
 ### Soon and now
 
@@ -389,6 +391,15 @@ device that updated states its earlier features until it writes there
 again. A statement is the device's own claim; it never carries
 the application's version, and it changes nothing a device judges or
 writes.
+
+An administrator's list of devices that have not confirmed they are ready
+is the devices of `device_features` whose `missing` is not empty. Show it
+as a count, such as "3 devices have not confirmed they are ready.", with
+each device's missing features on request. A device on that list may run
+an earlier version, or may have updated and not written in the space
+since: say "not confirmed", never "out of date". A device leaves the list
+once its next unit in the space carries a statement of the features, and
+the whole list empties when the administrators withdraw their needs.
 
 ### A checkpoint the device keeps out of
 
